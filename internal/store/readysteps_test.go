@@ -42,9 +42,11 @@ func TestListReadySteps_Order(t *testing.T) {
 			farm := mustCreateFarm(t, st, "order-farm")
 			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
 
-			// Job 1: priority 10, two steps. Job 2: priority 10, submitted
-			// later. Job 3: priority 0. A pause between submissions keeps the
-			// jobs' creation times apart on a coarse clock.
+			// Job 3 (priority 0) is submitted first, so priority has to
+			// override creation order. Job 1 (priority 10, two steps) precedes
+			// job 2 (priority 10) by submission time. A pause between
+			// submissions keeps the jobs' creation times apart on a coarse
+			// clock.
 			step0, step1, mid, low := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 			submit := func(priority int, steps ...string) {
 				job := storetest.NewJob(uuid.NewString(), farm.ID, q).As(store.JobStatusRunning)
@@ -55,9 +57,9 @@ func TestListReadySteps_Order(t *testing.T) {
 				job.Submit(t, st)
 				time.Sleep(20 * time.Millisecond)
 			}
+			submit(0, low)
 			submit(10, step0, step1)
 			submit(10, mid)
-			submit(0, low)
 
 			got, err := st.ListReadySteps(t.Context(), farm.ID, nil, time.Now().UTC())
 			if err != nil {
