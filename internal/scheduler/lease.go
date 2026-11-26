@@ -589,15 +589,19 @@ func (s *Scheduler) logLeaseRefused(ctx context.Context, taskID string, res stor
 // required_cores, or the worker's full CPUCount when undeclared.
 func fullMachineCost(task store.Task, worker store.Worker) int {
 	if task.RequiredCores != nil {
-		if *task.RequiredCores < 1 {
-			return 1
-		}
-		return *task.RequiredCores
+		return max(*task.RequiredCores, 1)
 	}
-	if worker.CPUCount > 0 {
+	return coresCost(0, worker)
+}
+
+// coresCost is fullMachineCost for a declared reservation: requiredCores, or
+// the worker's full CPUCount when it is 0 (undeclared). A reservation below 1,
+// or an undeclared one on a worker reporting no cores, costs 1.
+func coresCost(requiredCores int, worker store.Worker) int {
+	if requiredCores == 0 && worker.CPUCount > 0 {
 		return worker.CPUCount
 	}
-	return 1
+	return max(requiredCores, 1)
 }
 
 // NoteWorkerRevoked records that workerID's broker credential was revoked, so

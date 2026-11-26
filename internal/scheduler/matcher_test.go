@@ -609,7 +609,7 @@ func TestEligible_UsagePool_Unlimited(t *testing.T) {
 
 func TestEligible_UsagePoolAmount_Skipped(t *testing.T) {
 	// amount.worker.usagepool.* entries in Amounts are skipped by
-	// checkAmounts and delegated to checkUsagePools.
+	// checkAmounts and delegated to firstBlockedPool.
 	// Without a matching UsagePools entry the amount check passes (no
 	// usage pool requirement is checked via Amounts alone).
 	w := baseWorker()

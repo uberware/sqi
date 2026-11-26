@@ -167,6 +167,64 @@ func TestPolicyGate_FarmCountError(t *testing.T) {
 	}
 }
 
+// ── Keyed capacity checks ─────────────────────────────────────────────────────
+
+// countingSt answers the two active-task counts and records how often each was
+// read. The embedded Store is nil, so any other call panics.
+type countingSt struct {
+	store.Store
+
+	queueActive, farmActive int
+	queueReads, farmReads   int
+}
+
+func (c *countingSt) CountActiveTasksInQueue(_ context.Context, _ string) (int, error) {
+	c.queueReads++
+	return c.queueActive, nil
+}
+
+func (c *countingSt) CountActiveTasksInFarm(_ context.Context, _ string) (int, error) {
+	c.farmReads++
+	return c.farmActive, nil
+}
+
+func TestQueueFarmAtCapacity(t *testing.T) {
+	tests := []struct {
+		name      string
+		max       int
+		active    int
+		want      bool
+		wantReads int
+	}{
+		{name: "no limit reads no count", max: 0, active: 99, want: false, wantReads: 0},
+		{name: "active equals max", max: 3, active: 3, want: true, wantReads: 1},
+		{name: "active above max", max: 3, active: 4, want: true, wantReads: 1},
+		{name: "active below max", max: 3, active: 2, want: false, wantReads: 1},
+	}
+	for _, tc := range tests {
+		t.Run("queue/"+tc.name, func(t *testing.T) {
+			st := &countingSt{queueActive: tc.active}
+			got, err := queueAtCapacity(t.Context(), st, store.Queue{ID: "q", MaxConcurrentTasks: tc.max})
+			if err != nil {
+				t.Fatalf("queueAtCapacity: %v", err)
+			}
+			if got != tc.want || st.queueReads != tc.wantReads {
+				t.Errorf("got (%v, %d reads), want (%v, %d reads)", got, st.queueReads, tc.want, tc.wantReads)
+			}
+		})
+		t.Run("farm/"+tc.name, func(t *testing.T) {
+			st := &countingSt{farmActive: tc.active}
+			got, err := farmAtCapacity(t.Context(), st, store.Farm{ID: "f", MaxConcurrentTasks: tc.max})
+			if err != nil {
+				t.Fatalf("farmAtCapacity: %v", err)
+			}
+			if got != tc.want || st.farmReads != tc.wantReads {
+				t.Errorf("got (%v, %d reads), want (%v, %d reads)", got, st.farmReads, tc.want, tc.wantReads)
+			}
+		})
+	}
+}
+
 // ── policyErrSt wraps fake.Store to inject count errors ──────────────────────
 
 type policyErrSt struct {

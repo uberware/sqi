@@ -47,32 +47,63 @@ func policyGate(
 	farm store.Farm,
 ) error {
 	// ── 1. Per-queue limit ────────────────────────────────────────────────
-	if queue.MaxConcurrentTasks > 0 {
-		active, err := st.CountActiveTasksInQueue(ctx, job.QueueID)
-		if err != nil {
-			return fmt.Errorf("policy: count active tasks in queue %q: %w", job.QueueID, err)
-		}
-		if active >= queue.MaxConcurrentTasks {
-			return fmt.Errorf(
-				"policy: queue %q at capacity (%d/%d active tasks): %w",
-				queue.Name, active, queue.MaxConcurrentTasks, errPolicyBlocked,
-			)
-		}
+	if active, full, err := queueLoad(ctx, st, job.QueueID, queue); err != nil {
+		return err
+	} else if full {
+		return fmt.Errorf(
+			"policy: queue %q at capacity (%d/%d active tasks): %w",
+			queue.Name, active, queue.MaxConcurrentTasks, errPolicyBlocked,
+		)
 	}
 
 	// ── 2. Per-farm limit ─────────────────────────────────────────────────
-	if farm.MaxConcurrentTasks > 0 {
-		active, err := st.CountActiveTasksInFarm(ctx, job.FarmID)
-		if err != nil {
-			return fmt.Errorf("policy: count active tasks in farm %q: %w", job.FarmID, err)
-		}
-		if active >= farm.MaxConcurrentTasks {
-			return fmt.Errorf(
-				"policy: farm %q at capacity (%d/%d active tasks): %w",
-				farm.Name, active, farm.MaxConcurrentTasks, errPolicyBlocked,
-			)
-		}
+	if active, full, err := farmLoad(ctx, st, job.FarmID, farm); err != nil {
+		return err
+	} else if full {
+		return fmt.Errorf(
+			"policy: farm %q at capacity (%d/%d active tasks): %w",
+			farm.Name, active, farm.MaxConcurrentTasks, errPolicyBlocked,
+		)
 	}
 
 	return nil
+}
+
+// queueAtCapacity reports whether queue's concurrency limit is reached. A queue
+// with no limit is never at capacity and no count is read.
+func queueAtCapacity(ctx context.Context, st store.Store, queue store.Queue) (bool, error) {
+	_, full, err := queueLoad(ctx, st, queue.ID, queue)
+	return full, err
+}
+
+// farmAtCapacity reports whether farm's concurrency limit is reached. A farm
+// with no limit is never at capacity and no count is read.
+func farmAtCapacity(ctx context.Context, st store.Store, farm store.Farm) (bool, error) {
+	_, full, err := farmLoad(ctx, st, farm.ID, farm)
+	return full, err
+}
+
+// queueLoad returns the queue's active task count (0 when it has no limit and
+// none was read) and whether that count has reached the limit.
+func queueLoad(ctx context.Context, st store.Store, queueID string, queue store.Queue) (active int, full bool, err error) {
+	if queue.MaxConcurrentTasks <= 0 {
+		return 0, false, nil
+	}
+	active, err = st.CountActiveTasksInQueue(ctx, queueID)
+	if err != nil {
+		return 0, false, fmt.Errorf("policy: count active tasks in queue %q: %w", queueID, err)
+	}
+	return active, active >= queue.MaxConcurrentTasks, nil
+}
+
+// farmLoad is queueLoad for the farm.
+func farmLoad(ctx context.Context, st store.Store, farmID string, farm store.Farm) (active int, full bool, err error) {
+	if farm.MaxConcurrentTasks <= 0 {
+		return 0, false, nil
+	}
+	active, err = st.CountActiveTasksInFarm(ctx, farmID)
+	if err != nil {
+		return 0, false, fmt.Errorf("policy: count active tasks in farm %q: %w", farmID, err)
+	}
+	return active, active >= farm.MaxConcurrentTasks, nil
 }

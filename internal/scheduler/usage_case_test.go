@@ -30,8 +30,8 @@ func TestUsageContext_PoolNameCaseInsensitive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildUsageContext: %v", err)
 	}
-	if rej, ok := checkUsagePools(step.HostRequirements.UsagePools, pools, counts); !ok {
-		t.Errorf("requirement %q should match registered pool \"Maya\"; got rejection %v",
-			"maya", rej)
+	if name, blocked := firstBlockedPool(step.HostRequirements.UsagePools, pools, counts); blocked {
+		t.Errorf("requirement %q should match registered pool \"Maya\"; pool %q blocked it",
+			"maya", name)
 	}
 }
