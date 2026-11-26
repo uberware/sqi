@@ -178,6 +178,54 @@ SELECT j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0), COUNT(*)
 ` + sqlLeasableReadyScope + `
 GROUP BY j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0)`
 
+	// sqlListReadyStepsScope groups the leasable ready tasks by step and
+	// declared core reservation (0 = undeclared), then joins each group to its
+	// step and job for the columns a lease needs. Binds: farm ID twice
+	// ('' = all farms), now, then (with a queue list) the queue IDs.
+	sqlListReadyStepsScope = `
+SELECT s.id, s.job_id, s.name, s.depends_on, s.step_order, s.status,
+       s.host_requirements, s.compute_location, s.created_at, s.updated_at,
+       j.id, j.queue_id, j.farm_id, j.declared_extensions, d.cores, d.ready
+FROM (
+  SELECT t.step_id AS step_id, COALESCE(t.required_cores, 0) AS cores, COUNT(*) AS ready
+  ` + sqlLeasableReadyScope
+
+	// sqlListReadyStepsOrder closes the grouped subquery and orders the rows as
+	// the lease selects them (the ListReadyTasks order, step by step). The queue
+	// filter, when there is one, goes between the two halves.
+	sqlListReadyStepsOrder = `
+  GROUP BY t.step_id, COALESCE(t.required_cores, 0)
+) d
+JOIN steps s ON s.id = d.step_id
+JOIN jobs  j ON j.id = s.job_id
+ORDER BY j.priority DESC, j.created_at ASC, j.id ASC, s.step_order ASC, s.id ASC, d.cores ASC`
+
+	sqlListReadySteps = sqlListReadyStepsScope + sqlListReadyStepsOrder
+
+	// sqlListReadyTasksInStep pages one step's leasable ready tasks at one
+	// reservation by (created_at, id). The "After" form continues from a
+	// cursor. Binds: now, step ID, reservation, [created_at, created_at, id,]
+	// limit.
+	sqlListReadyTasksInStep = sqlListReadyTasksInStepScope + sqlListReadyTasksInStepOrder
+
+	sqlListReadyTasksInStepAfter = sqlListReadyTasksInStepScope + `
+  AND  (t.created_at > ? OR (t.created_at = ? AND t.id > ?))` + sqlListReadyTasksInStepOrder
+
+	sqlListReadyTasksInStepScope = `
+SELECT t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
+       t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
+       t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason
+FROM   tasks  t
+JOIN   jobs   j ON t.job_id   = j.id
+JOIN   queues q ON j.queue_id = q.id
+WHERE  ` + sqlLeasableTask + `
+  AND  t.step_id = ?
+  AND  COALESCE(t.required_cores, 0) = ?`
+
+	sqlListReadyTasksInStepOrder = `
+ORDER BY t.created_at ASC, t.id ASC
+LIMIT ?`
+
 	// sqlWorkerCommitments is sqlCommittedCores for every worker of a farm at
 	// once: the declared cores summed and the undeclared tasks counted, so the
 	// caller prices the undeclared ones at each worker's machine size. The
@@ -700,6 +748,73 @@ func (s *Store) ListReadyStepDemand(ctx context.Context, farmID string, now time
 		out = append(out, d)
 	}
 	return out, mapErr(rows.Err())
+}
+
+// ListReadySteps implements [store.TaskStore].
+func (s *Store) ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
+	query := sqlListReadySteps
+	args := []any{farmID, farmID, TimeText(now.UTC())}
+	if len(queueIDs) > 0 {
+		args = append(args, stringArgs(queueIDs)...)
+		// qmarks holds only "?" marks; every queue ID is bound.
+		query = sqlListReadyStepsScope + `
+  AND  j.queue_id IN (` + qmarks(len(queueIDs)) + `)` + sqlListReadyStepsOrder
+	}
+	rows, err := s.r.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []store.ReadyStep
+	for rows.Next() {
+		var (
+			sr   stepRow
+			r    store.ReadyStep
+			exts string
+		)
+		dest := append(sr.dest(), &r.JobID, &r.QueueID, &r.FarmID, &exts, &r.RequiredCores, &r.Ready)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, mapErr(err)
+		}
+		if r.Step, err = sr.decode(); err != nil {
+			return nil, err
+		}
+		var job store.Job
+		if err := decodeDeclaredExtensions(exts, &job); err != nil {
+			return nil, err
+		}
+		r.DeclaredExtensions, r.ExtensionsRecorded = job.DeclaredExtensions, job.ExtensionsRecorded
+		out = append(out, r)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// ListReadyTasksInStep implements [store.TaskStore].
+func (s *Store) ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
+	query := sqlListReadyTasksInStep
+	args := []any{TimeText(now.UTC()), stepID, requiredCores}
+	if !after.CreatedAt.IsZero() || after.ID != "" {
+		query = sqlListReadyTasksInStepAfter
+		created := TimeText(after.CreatedAt)
+		args = append(args, created, created, after.ID)
+	}
+	args = append(args, limit)
+	rows, err := s.r.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var tasks []store.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, mapErr(rows.Err())
 }
 
 // ListWorkerCommitments implements [store.TaskStore].

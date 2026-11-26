@@ -128,6 +128,26 @@ type StepDemand struct {
 	Ready int
 }
 
+// ReadyStep is one step's leasable ready work at one declared core
+// reservation, as [TaskStore.ListReadySteps] reports it.
+type ReadyStep struct {
+	JobID, QueueID, FarmID string
+	// DeclaredExtensions and ExtensionsRecorded are the job's, as on [Job].
+	DeclaredExtensions []string
+	ExtensionsRecorded bool
+	Step               Step
+	RequiredCores      int // 0 = undeclared
+	Ready              int
+}
+
+// TaskCursor is a position in one step's ready tasks, as
+// [TaskStore.ListReadyTasksInStep] pages them: the tasks after (CreatedAt, ID).
+// The zero value is the start.
+type TaskCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
 // WorkerCommitment is the CPU a worker holds across its assigned and running
 // tasks, as [TaskStore.ListWorkerCommitments] reports it: the declared
 // reservations summed, and the tasks that declared none, each of which costs
@@ -393,6 +413,22 @@ type TaskStore interface {
 	// farmID matches every farm. The rows are in no particular order. The
 	// grouping runs in the database; no task row is loaded.
 	ListReadyStepDemand(ctx context.Context, farmID string, now time.Time) ([]StepDemand, error)
+
+	// ListReadySteps groups the leasable ready tasks of a farm ("" = every
+	// farm) and, when queueIDs is non-empty, of those queues, by step and
+	// declared core reservation, under exactly [ListReadyTasks]'s eligibility,
+	// and returns each group with its step and its job's identifiers and
+	// extensions. The rows are in the lease's selection order: job priority
+	// descending, job submission time ascending, job ID, step order ascending,
+	// step ID, then RequiredCores ascending. The grouping runs in the database;
+	// no task row is loaded.
+	ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time) ([]ReadyStep, error)
+
+	// ListReadyTasksInStep returns up to limit leasable ready tasks of one step
+	// at one declared reservation (0 = undeclared), under [ListReadyTasks]'s
+	// eligibility, ordered by creation time then ID, starting after the cursor
+	// (the zero [TaskCursor] starts at the first task).
+	ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after TaskCursor, limit int) ([]Task, error)
 
 	// CancelJobExecution cancels a job's work in one transaction (invariant I3),
 	// in this statement order:

@@ -531,6 +531,117 @@ func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.T
 	return out, nil
 }
 
+// ListReadySteps implements [store.TaskStore], with the eligibility predicate
+// of ListReadyTasks (see isReadyInFarm) and the SQL store's row order.
+func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	queuePaused := make(map[string]bool)
+	for _, q := range s.queues {
+		if farmID == "" || q.FarmID == farmID {
+			queuePaused[q.ID] = q.Paused
+		}
+	}
+
+	type key struct {
+		stepID string
+		cores  int
+	}
+	groups := make(map[key]*store.ReadyStep)
+	for _, t := range s.tasks {
+		if !isReadyInFarm(t, farmID, now, s.jobs, queuePaused) {
+			continue
+		}
+		job := s.jobs[t.JobID]
+		if len(queueIDs) > 0 && !slices.Contains(queueIDs, job.QueueID) {
+			continue
+		}
+		k := key{stepID: t.StepID}
+		if t.RequiredCores != nil {
+			k.cores = *t.RequiredCores
+		}
+		g := groups[k]
+		if g == nil {
+			step, ok := s.steps[t.StepID]
+			if !ok {
+				continue
+			}
+			step.DependsOn = copySlice(step.DependsOn)
+			g = &store.ReadyStep{
+				JobID: job.ID, QueueID: job.QueueID, FarmID: job.FarmID,
+				DeclaredExtensions: copySlice(job.DeclaredExtensions), ExtensionsRecorded: job.ExtensionsRecorded,
+				Step: step, RequiredCores: k.cores,
+			}
+			groups[k] = g
+		}
+		g.Ready++
+	}
+
+	out := make([]store.ReadyStep, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, *g)
+	}
+	slices.SortFunc(out, func(a, b store.ReadyStep) int {
+		return cmpReadyStep(a, b, s.jobs)
+	})
+	return out, nil
+}
+
+// cmpReadyStep orders ready steps as the SQL store does: job priority
+// descending, job CreatedAt ascending, job ID, step order, step ID, then
+// reservation.
+func cmpReadyStep(a, b store.ReadyStep, jobs map[string]store.Job) int {
+	ja, jb := jobs[a.JobID], jobs[b.JobID]
+	return cmp.Or(
+		cmp.Compare(jb.Priority, ja.Priority),
+		ja.CreatedAt.Compare(jb.CreatedAt),
+		cmp.Compare(ja.ID, jb.ID),
+		cmp.Compare(a.Step.StepOrder, b.Step.StepOrder),
+		cmp.Compare(a.Step.ID, b.Step.ID),
+		cmp.Compare(a.RequiredCores, b.RequiredCores),
+	)
+}
+
+// ListReadyTasksInStep implements [store.TaskStore], with the eligibility
+// predicate of ListReadyTasks (see isReadyInFarm), ordered by creation time
+// then ID.
+func (s *Store) ListReadyTasksInStep(_ context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	queuePaused := make(map[string]bool, len(s.queues))
+	for _, q := range s.queues {
+		queuePaused[q.ID] = q.Paused
+	}
+
+	var tasks []store.Task
+	for _, t := range s.tasks {
+		if t.StepID != stepID || !isReadyInFarm(t, "", now, s.jobs, queuePaused) {
+			continue
+		}
+		cores := 0
+		if t.RequiredCores != nil {
+			cores = *t.RequiredCores
+		}
+		if cores != requiredCores {
+			continue
+		}
+		if c := t.CreatedAt.Compare(after.CreatedAt); c < 0 || (c == 0 && t.ID <= after.ID) {
+			continue
+		}
+		t.Parameters = copyMap(t.Parameters)
+		tasks = append(tasks, t)
+	}
+	slices.SortFunc(tasks, func(a, b store.Task) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	if limit >= 0 && len(tasks) > limit {
+		tasks = tasks[:limit]
+	}
+	return tasks, nil
+}
+
 // ListWorkerCommitments implements [store.TaskStore].
 func (s *Store) ListWorkerCommitments(_ context.Context, farmID string) (map[string]store.WorkerCommitment, error) {
 	s.mu.Lock()
