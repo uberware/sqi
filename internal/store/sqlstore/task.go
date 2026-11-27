@@ -99,8 +99,8 @@ LIMIT ?`
 	// leased, over the aliases t (tasks), j (jobs) and q (queues): the task is
 	// ready and its backoff has elapsed (its one bind parameter is now), its
 	// queue is unpaused, and its job is neither paused nor terminal.
-	// sqlListReadyTasks, sqlLeasableReadyScope (so sqlCountReadyTasksByQueue and
-	// sqlReadyStepDemand) and sqlLeaseTaskGuarded
+	// sqlListReadyTasks, sqlLeasableReadyScope (so sqlCountReadyTasksByQueue,
+	// sqlListReadySteps and sqlListReadyTasksInStep) and sqlLeaseTaskGuarded
 	// (lease.go) all embed it, so the lease's guard cannot drift from the list
 	// the scheduler chose the task from.
 	sqlLeasableTask = `t.status  = 'ready'
@@ -164,26 +164,20 @@ SELECT j.queue_id, COUNT(*)
 GROUP BY j.queue_id`
 
 	// sqlLeasableReadyScope is the FROM and WHERE of every grouped read of a
-	// farm's leasable ready tasks: sqlCountReadyTasksByQueue and
-	// sqlReadyStepDemand share it, so the two cannot disagree about which
-	// tasks count. Binds: farm ID twice ('' = all farms), then now.
+	// farm's leasable ready tasks: sqlCountReadyTasksByQueue,
+	// sqlListReadySteps and sqlListReadyTasksInStep share it, so they cannot
+	// disagree about which tasks count. Binds: farm ID twice ('' = all farms),
+	// then now.
 	sqlLeasableReadyScope = `FROM   tasks  t
 JOIN   jobs   j ON t.job_id   = j.id
 JOIN   queues q ON j.queue_id = q.id
 WHERE  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableTask
 
-	// sqlReadyStepDemand groups the leasable ready tasks by step and declared
-	// core reservation (0 = undeclared; the scheduler never stores a
-	// reservation below 1). Grouped in the database, so a farm of millions of
-	// ready tasks yields one row per (step, reservation).
-	sqlReadyStepDemand = `
-SELECT j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0), COUNT(*)
-` + sqlLeasableReadyScope + `
-GROUP BY j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0)`
-
 	// sqlListReadyStepsScope groups the leasable ready tasks by step and
-	// declared core reservation (0 = undeclared), then joins each group to its
+	// declared core reservation (0 = undeclared; the scheduler never stores a
+	// reservation below 1), in the database, so a farm of millions of ready
+	// tasks yields one row per (step, reservation). It then joins each group to its
 	// step and job for the columns a lease needs. Binds: farm ID twice
 	// ('' = all farms), now, then (with a queue list) the queue IDs.
 	sqlListReadyStepsScope = `
@@ -727,25 +721,6 @@ func (s *Store) CountReadyTasksByQueue(ctx context.Context, farmID string, now t
 		counts[queueID] = n
 	}
 	return counts, rows.Err()
-}
-
-// ListReadyStepDemand implements [store.TaskStore].
-func (s *Store) ListReadyStepDemand(ctx context.Context, farmID string, now time.Time) ([]store.StepDemand, error) {
-	rows, err := s.r.QueryContext(ctx, sqlReadyStepDemand, farmID, farmID, TimeText(now.UTC()))
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-
-	var out []store.StepDemand
-	for rows.Next() {
-		var d store.StepDemand
-		if err := rows.Scan(&d.JobID, &d.StepID, &d.QueueID, &d.RequiredCores, &d.Ready); err != nil {
-			return nil, mapErr(err)
-		}
-		out = append(out, d)
-	}
-	return out, mapErr(rows.Err())
 }
 
 // ListReadySteps implements [store.TaskStore].

@@ -117,17 +117,6 @@ type FailureSummary struct {
 	DistinctReasons int
 }
 
-// StepDemand is the leasable ready work of one step at one core reservation,
-// as [TaskStore.ListReadyStepDemand] reports it.
-type StepDemand struct {
-	JobID, StepID, QueueID string
-	// RequiredCores is the tasks' declared reservation; 0 means undeclared,
-	// which costs a whole machine (as the scheduler's coresCost).
-	RequiredCores int
-	// Ready is the number of leasable ready tasks with this RequiredCores.
-	Ready int
-}
-
 // ReadyStep is one step's leasable ready work at one declared core
 // reservation, as [TaskStore.ListReadySteps] reports it.
 type ReadyStep struct {
@@ -137,8 +126,11 @@ type ReadyStep struct {
 	DeclaredExtensions []string
 	ExtensionsRecorded bool
 	Step               Step
-	RequiredCores      int // 0 = undeclared
-	Ready              int
+	// RequiredCores is the tasks' declared reservation; 0 means undeclared,
+	// which costs a whole machine (as the scheduler's coresCost).
+	RequiredCores int
+	// Ready is the number of leasable ready tasks with this RequiredCores.
+	Ready int
 }
 
 // TaskCursor is a position in one step's ready tasks, as
@@ -407,19 +399,13 @@ type TaskStore interface {
 	// still backing off, or under an auto-parked job).
 	CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[string]int, error)
 
-	// ListReadyStepDemand groups the farm's leasable ready tasks by step and
-	// declared core reservation, under exactly [CountReadyTasksByQueue]'s
-	// eligibility (backoff elapsed, queue unpaused, job neither paused nor
-	// terminal), so summing Ready per QueueID reproduces that count. An empty
-	// farmID matches every farm. The rows are in no particular order. The
-	// grouping runs in the database; no task row is loaded.
-	ListReadyStepDemand(ctx context.Context, farmID string, now time.Time) ([]StepDemand, error)
-
 	// ListReadySteps groups the leasable ready tasks of a farm ("" = every
 	// farm) and, when queueIDs is non-empty, of those queues, by step and
-	// declared core reservation, under exactly [ListReadyTasks]'s eligibility,
-	// and returns each group with its step and its job's identifiers and
-	// extensions. The rows are in the lease's selection order: job priority
+	// declared core reservation, under exactly [ListReadyTasks]'s eligibility
+	// (backoff elapsed, queue unpaused, job neither paused nor terminal), and
+	// returns each group with its step and its job's identifiers and
+	// extensions. With no queue list, summing Ready per QueueID reproduces
+	// [CountReadyTasksByQueue]. The rows are in the lease's selection order: job priority
 	// descending, job submission time ascending, job ID, step order ascending,
 	// step ID, then RequiredCores ascending. The grouping runs in the database;
 	// no task row is loaded.

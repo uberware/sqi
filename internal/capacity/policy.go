@@ -68,12 +68,12 @@ type Member struct {
 	IdleSince *time.Time
 }
 
-// DemandItem is one step's leasable ready tasks, with the job and step rows
-// [Snapshot.CanRun] needs.
+// DemandItem is one step's leasable ready tasks at one core reservation, as
+// [store.TaskStore.ListReadySteps] reports them (with the step row), and the
+// job row [Snapshot.CanRun] needs.
 type DemandItem struct {
-	Demand store.StepDemand
+	Demand store.ReadyStep
 	Job    store.Job
-	Step   store.Step
 }
 
 // Snapshot is everything one evaluation reads.
@@ -261,9 +261,9 @@ func sortedItems(demand []DemandItem) []DemandItem {
 		return cmp.Or(
 			cmp.Compare(b.Job.Priority, a.Job.Priority),
 			a.Job.CreatedAt.Compare(b.Job.CreatedAt),
-			cmp.Compare(a.Step.StepOrder, b.Step.StepOrder),
-			cmp.Compare(a.Demand.JobID, b.Demand.JobID),
-			cmp.Compare(a.Demand.StepID, b.Demand.StepID),
+			cmp.Compare(a.Demand.Step.StepOrder, b.Demand.Step.StepOrder),
+			cmp.Compare(a.Demand.Step.JobID, b.Demand.Step.JobID),
+			cmp.Compare(a.Demand.Step.ID, b.Demand.Step.ID),
 			cmp.Compare(a.Demand.QueueID, b.Demand.QueueID),
 			cmp.Compare(a.Demand.RequiredCores, b.Demand.RequiredCores),
 			cmp.Compare(a.Demand.Ready, b.Demand.Ready),

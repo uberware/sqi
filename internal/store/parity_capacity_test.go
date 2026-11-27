@@ -839,7 +839,39 @@ func TestParity_DeleteCapacityGroupRemovesItsTokens(t *testing.T) {
 	}
 }
 
-func TestParity_ListReadyStepDemand(t *testing.T) {
+// stepDemand is the part of a [store.ReadyStep] the capacity sweep counts.
+type stepDemand struct {
+	JobID, StepID, QueueID string
+	RequiredCores, Ready   int
+}
+
+// readyStepDemand reads the farm's ready steps as stepDemand rows, sorted by
+// step then reservation.
+func readyStepDemand(t *testing.T, st store.Store, farmID string, now time.Time) []stepDemand {
+	t.Helper()
+	rows, err := st.ListReadySteps(t.Context(), farmID, nil, now)
+	if err != nil {
+		t.Fatalf("ListReadySteps(%q): %v", farmID, err)
+	}
+	out := make([]stepDemand, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, stepDemand{
+			JobID: r.Step.JobID, StepID: r.Step.ID, QueueID: r.QueueID, RequiredCores: r.RequiredCores, Ready: r.Ready,
+		})
+	}
+	sortDemand(out)
+	return out
+}
+
+func sortDemand(rows []stepDemand) {
+	slices.SortFunc(rows, func(a, b stepDemand) int {
+		return cmp.Or(strings.Compare(a.StepID, b.StepID), cmp.Compare(a.RequiredCores, b.RequiredCores))
+	})
+}
+
+// TestParity_ReadyStepDemand pins the demand the capacity sweep reads through
+// ListReadySteps: which tasks count, per step and reservation, per farm.
+func TestParity_ReadyStepDemand(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
@@ -884,26 +916,17 @@ func TestParity_ListReadyStepDemand(t *testing.T) {
 			// Another farm is invisible to this farm's read.
 			other := seedStepA(t, st, graphOpts{}, store.TaskStatusReady)
 
-			want := []store.StepDemand{
+			want := []stepDemand{
 				{JobID: job.ID, StepID: stepA, QueueID: g.Queue.ID, RequiredCores: 0, Ready: 2},
 				{JobID: job.ID, StepID: stepA, QueueID: g.Queue.ID, RequiredCores: 2, Ready: 1},
 				{JobID: job.ID, StepID: stepB, QueueID: g.Queue.ID, RequiredCores: 4, Ready: 2},
 				{JobID: j2.Sub.Job.ID, StepID: stepD, QueueID: q2.ID, RequiredCores: 2, Ready: 1},
 			}
-			sortDemand := func(rows []store.StepDemand) {
-				slices.SortFunc(rows, func(a, b store.StepDemand) int {
-					return cmp.Or(strings.Compare(a.StepID, b.StepID), cmp.Compare(a.RequiredCores, b.RequiredCores))
-				})
-			}
 			sortDemand(want)
 
-			got, err := st.ListReadyStepDemand(ctx, g.Farm.ID, now)
-			if err != nil {
-				t.Fatalf("ListReadyStepDemand: %v", err)
-			}
-			sortDemand(got)
+			got := readyStepDemand(t, st, g.Farm.ID, now)
 			if !slices.Equal(got, want) {
-				t.Fatalf("ListReadyStepDemand =\n%+v\nwant\n%+v", got, want)
+				t.Fatalf("ListReadySteps demand =\n%+v\nwant\n%+v", got, want)
 			}
 
 			// The per-queue sum is CountReadyTasksByQueue: one predicate.
@@ -919,15 +942,14 @@ func TestParity_ListReadyStepDemand(t *testing.T) {
 				t.Fatalf("per-queue demand sum = %v, CountReadyTasksByQueue = %v", perQueue, counted)
 			}
 
-			if got, err := st.ListReadyStepDemand(ctx, other.Farm.ID, now); err != nil || len(got) != 1 || got[0].Ready != 1 || got[0].RequiredCores != 0 {
-				t.Fatalf("other farm = (%+v, %v), want its one undeclared ready task", got, err)
+			if got := readyStepDemand(t, st, other.Farm.ID, now); len(got) != 1 || got[0].Ready != 1 || got[0].RequiredCores != 0 {
+				t.Fatalf("other farm = %+v, want its one undeclared ready task", got)
 			}
-			all, err := st.ListReadyStepDemand(ctx, "", now)
-			if err != nil || len(all) != len(want)+1 {
-				t.Fatalf("all farms = (%+v, %v), want %d rows", all, err, len(want)+1)
+			if all := readyStepDemand(t, st, "", now); len(all) != len(want)+1 {
+				t.Fatalf("all farms = %+v, want %d rows", all, len(want)+1)
 			}
-			if got, err := st.ListReadyStepDemand(ctx, uuid.NewString(), now); err != nil || len(got) != 0 {
-				t.Fatalf("unknown farm = (%+v, %v), want none", got, err)
+			if got := readyStepDemand(t, st, uuid.NewString(), now); len(got) != 0 {
+				t.Fatalf("unknown farm = %+v, want none", got)
 			}
 		})
 	}

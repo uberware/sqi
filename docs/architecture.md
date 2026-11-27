@@ -2383,9 +2383,10 @@ Each tick it:
    one goes back to `awake` (`ExpireRetirements`). This runs before the
    evaluation, so a member whose wake failed is no longer counted as pending;
 4. for the enabled groups, reads the per-worker commitments, the other online
-   workers, and the ready work per step (`ListReadyStepDemand`, one row per
-   step with leasable ready tasks, then one job and one step read each), so the
-   cost follows the number of steps with ready work, never their tasks; and,
+   workers, and the ready work per step (`ListReadySteps`, the lease walk's
+   read, one row per step and core reservation with leasable ready tasks,
+   carrying the step, then one job read each), so the cost follows the number
+   of steps with ready work, never their tasks; and,
    when any group is a sized script group, the launch records
    (`ListCapacityGroupStates`), held under a lock to the end of the tick;
 5. runs the pure policy in `internal/capacity` (`Evaluate`), whose

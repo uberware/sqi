@@ -480,39 +480,6 @@ func (s *Store) CommittedCores(_ context.Context, workerID string, fullMachineCo
 	return total, nil
 }
 
-// ListReadyStepDemand implements [store.TaskStore], with the eligibility
-// predicate of CountReadyTasksByQueue (see isReadyInFarm).
-func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.Time) ([]store.StepDemand, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	queuePaused := s.queuePausedLocked(farmID)
-
-	type key struct {
-		stepID string
-		cores  int
-	}
-	groups := make(map[key]*store.StepDemand)
-	for _, t := range s.tasks {
-		if !isReadyInFarm(t, farmID, now, s.jobs, queuePaused) {
-			continue
-		}
-		k := key{stepID: t.StepID, cores: declaredCores(t)}
-		d := groups[k]
-		if d == nil {
-			job := s.jobs[t.JobID]
-			d = &store.StepDemand{JobID: job.ID, StepID: t.StepID, QueueID: job.QueueID, RequiredCores: k.cores}
-			groups[k] = d
-		}
-		d.Ready++
-	}
-	out := make([]store.StepDemand, 0, len(groups))
-	for _, d := range groups {
-		out = append(out, *d)
-	}
-	return out, nil
-}
-
 // queuePausedLocked returns each queue of farmID ("" = every farm) keyed by
 // ID to whether it is paused, for [isReadyInFarm]. The caller holds s.mu.
 func (s *Store) queuePausedLocked(farmID string) map[string]bool {

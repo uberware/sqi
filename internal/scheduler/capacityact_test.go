@@ -611,12 +611,17 @@ func TestActuator_LeaseBetweenPickAndRetireKeepsMemberAwake(t *testing.T) {
 	}
 }
 
-// demandBlind reports no ready work, so a test can place a task the
-// evaluation does not see.
+// demandBlind reports no ready work to the capacity sweep, so a test can place
+// a task the evaluation does not see while a lease still finds it. The two
+// are told apart by farm: the fixture's scheduler has none, so the sweep reads
+// every farm (""), while a lease reads its worker's farm.
 type demandBlind struct{ store.Store }
 
-func (demandBlind) ListReadyStepDemand(context.Context, string, time.Time) ([]store.StepDemand, error) {
-	return nil, nil
+func (d demandBlind) ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
+	if farmID == "" {
+		return nil, nil
+	}
+	return d.Store.ListReadySteps(ctx, farmID, queueIDs, now)
 }
 
 // The disable flag is the maintenance hold: a disabled member is never woken,
