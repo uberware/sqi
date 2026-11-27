@@ -242,7 +242,7 @@ func jobUsesEXPR(job store.Job) bool {
 //
 // Treating an unrecorded row as "declares nothing" instead would dispatch
 // every such EXPR job to short workers, and parsing the document per
-// candidate task per lease request costs more than the failure it prevents.
+// job per lease request costs more than the failure it prevents.
 func jobMayUseEXPR(job store.Job) bool {
 	return strings.Contains(job.RawTemplate, openjd.ExtensionEXPR) &&
 		strings.Contains(job.RawTemplate, extensionsKey)

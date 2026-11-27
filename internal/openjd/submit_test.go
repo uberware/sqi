@@ -1187,8 +1187,8 @@ func TestSubmitter_Submit_ParamZeroWithoutEXPRUnaffected(t *testing.T) {
 // registry, so a declaration spelled with a JSON escape is the same value as a
 // plain one.
 //
-// The scheduler reads it per candidate task per lease request to decide whether
-// a job needs a worker capable of phase-3 expression evaluation. Scanning the
+// The scheduler reads it for each ready step of a lease request to decide
+// whether a job needs a worker capable of phase-3 expression evaluation. Scanning the
 // raw template for the bytes "EXPR" would be wrong in both directions, as the
 // escaped and HOUDINI_EXPR_CACHE cases below show.
 func TestSubmit_RecordsDeclaredExtensions(t *testing.T) {
