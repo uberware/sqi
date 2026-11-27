@@ -366,14 +366,21 @@ handleLeaseRequest(workerID, queueID)
   ├─ free = worker.CPUCount − committed
   │     If free ≤ 0: park request in the per-queue waiter registry (~30 s hold)
   │
-  ├─ store.ListReadySteps(farmID, worker.queue_ids, now) → one row per (step, declared
-  │     core reservation) holding leasable ready tasks, in the lease's priority order:
-  │     job priority DESC, job created_at ASC, job ID, step order ASC, step ID,
-  │     declared cores ASC. Scoped to the worker's queue_ids (every queue when empty) and, for a
-  │     scheduler managing every farm, to the worker's farm. A row carries the step,
-  │     its job's farm, queue and declared extensions, and its ready-task count. It does
-  │     not carry the tasks: a step with a million ready tasks is one row, so work the
-  │     worker cannot take never hides work behind it.
+  ├─ store.ListReadySteps(farmID, worker.queue_ids, now, after, limit) → one row per
+  │     (step, declared core reservation) holding leasable ready tasks, for up to
+  │     limit steps after the cursor, in the lease's priority order: job priority
+  │     DESC, job created_at ASC, job ID, step order ASC, step ID, declared cores
+  │     ASC. Scoped to the worker's queue_ids (every queue when empty) and, for a
+  │     scheduler managing every farm, to the worker's farm. A row carries the step
+  │     and its job's farm, queue, order keys and declared extensions. It does not
+  │     carry the tasks: a step with a million ready tasks is one row, so work the
+  │     worker cannot take never hides work behind it. The read walks the leasable
+  │     jobs in that order (index jobs_lease_order) and stops at the page's end, so
+  │     it costs the steps it returns and the jobs ahead of them, not the farm's
+  │     ready tasks; a step's reservations come from index seeks on
+  │     tasks_ready_step. The walk reads the first page (64 steps) and reads the
+  │     next, twice as large up to 1024, only once it has passed over every step of
+  │     the one before
   │
   │  Walk over the rows (internal/scheduler/leasewalk.go):
   ├─ Judge each row once, without reading a task. Cheapest first:
@@ -1055,7 +1062,7 @@ pause is never overridden by a task retry.
 
 **Two ready-selection gates support this.** `store.ListReadySteps` and
 `store.ListReadyTasksInStep`, which the lease-assignment path reads through,
-exclude:
+and `store.ListReadyStepDemand`, the capacity sweep's read, exclude:
 
 1. **Backoff gate** — tasks whose `retry_after` is in the future are skipped
    until the timestamp passes.
@@ -2383,10 +2390,12 @@ Each tick it:
    one goes back to `awake` (`ExpireRetirements`). This runs before the
    evaluation, so a member whose wake failed is no longer counted as pending;
 4. for the enabled groups, reads the per-worker commitments, the other online
-   workers, and the ready work per step (`ListReadySteps`, the lease walk's
-   read, one row per step and core reservation with leasable ready tasks,
-   carrying the step, then one job read each), so the cost follows the number
-   of steps with ready work, never their tasks; and,
+   workers, and the ready work per step (`ListReadyStepDemand`: under the
+   lease walk's eligibility, one row per step and core reservation with
+   leasable ready tasks, carrying the step and the count, for the whole farm,
+   then one job read each). The count reads every leasable ready task, but in
+   the database and once per tick, not per lease; the rows and job reads
+   follow the number of steps with ready work, never their tasks; and,
    when any group is a sized script group, the launch records
    (`ListCapacityGroupStates`), held under a lock to the end of the tick;
 5. runs the pure policy in `internal/capacity` (`Evaluate`), whose

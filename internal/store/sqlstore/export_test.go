@@ -60,6 +60,9 @@ var (
 	CasTaskStatusTx    = casTaskStatusTx
 	ExpiredJobsQuery   = expiredJobsQuery
 	PurgeExpiredJobTx  = purgeExpiredJobTx
+
+	ReadyStepsQuery       = readyStepsQuery
+	ReadyTasksInStepQuery = readyTasksInStepQuery
 )
 
 // TimingQueries returns the remaining-time read's per-step and running-task

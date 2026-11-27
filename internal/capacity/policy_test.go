@@ -83,8 +83,11 @@ func idle(w store.Worker, d time.Duration) Member {
 // carried by any worker that runs it.
 func item(step, queue string, cores, ready int, tag string) DemandItem {
 	return DemandItem{
-		Demand: store.ReadyStep{
-			QueueID: queue, Step: store.Step{ID: step, JobID: "job-" + step, Name: tag}, RequiredCores: cores, Ready: ready,
+		Demand: store.StepDemand{
+			ReadyStep: store.ReadyStep{
+				QueueID: queue, Step: store.Step{ID: step, JobID: "job-" + step, Name: tag}, RequiredCores: cores,
+			},
+			Ready: ready,
 		},
 		Job: store.Job{ID: "job-" + step, Priority: 50, CreatedAt: now.Add(-time.Hour)},
 	}

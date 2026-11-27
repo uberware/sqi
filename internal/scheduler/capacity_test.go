@@ -197,9 +197,9 @@ func (s *spyStore) ListCapacityGroupMembers(ctx context.Context, id string) ([]s
 	return s.Store.ListCapacityGroupMembers(ctx, id)
 }
 
-func (s *spyStore) ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
-	s.count("ListReadySteps")
-	return s.Store.ListReadySteps(ctx, farmID, queueIDs, now)
+func (s *spyStore) ListReadyStepDemand(ctx context.Context, farmID string, now time.Time) ([]store.StepDemand, error) {
+	s.count("ListReadyStepDemand")
+	return s.Store.ListReadyStepDemand(ctx, farmID, now)
 }
 
 func (s *spyStore) ListWorkerCommitments(ctx context.Context, farmID string) (map[string]store.WorkerCommitment, error) {

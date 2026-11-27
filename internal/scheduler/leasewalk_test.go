@@ -48,9 +48,11 @@ func (c *leaseCallCounter) snapshot() map[string]int {
 	return maps.Clone(c.calls)
 }
 
-func (c *leaseCallCounter) ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
+func (c *leaseCallCounter) ListReadySteps(
+	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+) ([]store.ReadyStep, error) {
 	c.count("ListReadySteps")
-	return c.Store.ListReadySteps(ctx, farmID, queueIDs, now)
+	return c.Store.ListReadySteps(ctx, farmID, queueIDs, now, after, limit)
 }
 
 func (c *leaseCallCounter) ListReadyTasksInStep(
@@ -331,6 +333,46 @@ func TestLeaseWalk_ReachesWorkBehindBlockedSteps(t *testing.T) {
 			}
 			assertRefusedBeforeTasksRead(t, counted.snapshot())
 		})
+	}
+}
+
+// TestLeaseWalk_PagesPastBlockedSteps pins the walk's paging: behind more
+// blocked steps than one page holds, it reads the next page and reaches the
+// work it can take, and a walk that fills its reply in the first page reads no
+// other.
+func TestLeaseWalk_PagesPastBlockedSteps(t *testing.T) {
+	st := newCheckedFake(t)
+	counted := newLeaseCallCounter(st)
+	s := newMetricsScheduler(counted, &recordBus{}, "f1")
+	w := seedWalkFarm(t, st, nil)
+	one := 1
+	elsewhere := atPriority(100, func(sub *store.JobSubmission) { sub.Steps[0].ComputeLocation = "studioB" })
+	for range firstReadyStepPage + 5 {
+		submitReadyWith(t, st, "q1", []*int{&one}, nil, elsewhere)
+	}
+	own := submitReadyWith(t, st, "q1", []*int{&one}, nil, atPriority(0, nil))[0]
+
+	batch, err := s.selectLeaseBatch(t.Context(), w)
+	if err != nil {
+		t.Fatalf("selectLeaseBatch: %v", err)
+	}
+	if ids := leasedTaskIDs(t, batch); !slices.Equal(ids, []string{own}) {
+		t.Fatalf("leased %v, want [%s] behind %d blocked steps", ids, own, firstReadyStepPage+5)
+	}
+	if n := counted.snapshot()["ListReadySteps"]; n != 2 {
+		t.Fatalf("ListReadySteps called %d times, want 2 (the blocked first page, then the rest)", n)
+	}
+
+	for range 4 {
+		submitReadyWith(t, st, "q1", []*int{&one}, nil, atPriority(200, nil))
+	}
+	before := counted.snapshot()["ListReadySteps"]
+	batch, err = s.selectLeaseBatch(t.Context(), w)
+	if err != nil {
+		t.Fatalf("selectLeaseBatch: %v", err)
+	}
+	if n := counted.snapshot()["ListReadySteps"] - before; len(batch) != w.CPUCount-1 || n != 1 {
+		t.Fatalf("leased %d with %d page reads; want %d leased from one page", len(batch), n, w.CPUCount-1)
 	}
 }
 
@@ -622,7 +664,7 @@ func TestLeaseWalk_PausedJobDrainsNothing(t *testing.T) {
 	w, ids := seedLeaseFixture(t, inner, []*int{&one})
 	ctx := t.Context()
 	now := time.Now().UTC()
-	rows, err := inner.ListReadySteps(ctx, "f1", nil, now)
+	rows, err := inner.ListReadySteps(ctx, "f1", nil, now, store.ReadyStepCursor{}, firstReadyStepPage)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListReadySteps = %d rows, err %v; want 1", len(rows), err)
 	}
@@ -664,11 +706,7 @@ func inStudioB(w *store.Worker) { w.ComputeLocation = "studioB" }
 func runWalk(t *testing.T, s *Scheduler, w store.Worker) *leaseWalk {
 	t.Helper()
 	walk := s.newLeaseWalk(w, w.CPUCount)
-	rows, err := s.store.ListReadySteps(t.Context(), "f1", w.QueueIDs, walk.now)
-	if err != nil {
-		t.Fatalf("ListReadySteps: %v", err)
-	}
-	if err := walk.walkRows(t.Context(), rows); err != nil {
+	if err := walk.walk(t.Context(), "f1"); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 	return walk

@@ -354,11 +354,7 @@ func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) (
 	if farmID == "" {
 		farmID = worker.FarmID
 	}
-	rows, err := s.store.ListReadySteps(ctx, farmID, worker.QueueIDs, walk.now)
-	if err != nil {
-		return nil, fmt.Errorf("lease: list ready steps: %w", err)
-	}
-	err = walk.walkRows(ctx, rows)
+	err = walk.walk(ctx, farmID)
 	return walk.batch, err
 }
 

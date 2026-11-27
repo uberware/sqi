@@ -500,19 +500,51 @@ func declaredCores(t store.Task) int {
 	return *t.RequiredCores
 }
 
-// ListReadySteps implements [store.TaskStore], with the eligibility predicate
-// of ListReadyTasks (see isReadyInFarm) and the SQL store's row order.
-func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
+// ListReadySteps implements [store.TaskStore]: [Store.ListReadyStepDemand]'s
+// rows for queueIDs, after the cursor, for up to limit steps.
+func (s *Store) ListReadySteps(
+	_ context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+) ([]store.ReadyStep, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var out []store.ReadyStep
+	steps := 0
+	for _, d := range s.readyStepDemandLocked(farmID, queueIDs, now) {
+		if after.JobID != "" && cmpStepCursor(d.Cursor(), after) <= 0 {
+			continue
+		}
+		if len(out) == 0 || out[len(out)-1].Step.ID != d.Step.ID {
+			if steps == limit {
+				break
+			}
+			steps++
+		}
+		out = append(out, d.ReadyStep)
+	}
+	return out, nil
+}
+
+// ListReadyStepDemand implements [store.TaskStore], with the eligibility
+// predicate of ListReadyTasks (see isReadyInFarm) and the SQL store's row
+// order.
+func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.Time) ([]store.StepDemand, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readyStepDemandLocked(farmID, nil, now), nil
+}
+
+// readyStepDemandLocked groups the leasable ready tasks of farmID ("" = every
+// farm) and, when queueIDs is non-empty, of those queues, by step and
+// reservation, in the SQL store's row order. The caller holds s.mu.
+func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time.Time) []store.StepDemand {
 	queuePaused := s.queuePausedLocked(farmID)
 
 	type key struct {
 		stepID string
 		cores  int
 	}
-	groups := make(map[key]*store.ReadyStep)
+	groups := make(map[key]*store.StepDemand)
 	for _, t := range s.tasks {
 		if !isReadyInFarm(t, farmID, now, s.jobs, queuePaused) {
 			continue
@@ -529,38 +561,35 @@ func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []stri
 				continue
 			}
 			step.DependsOn = copySlice(step.DependsOn)
-			g = &store.ReadyStep{
-				QueueID: job.QueueID, FarmID: job.FarmID,
+			g = &store.StepDemand{ReadyStep: store.ReadyStep{
+				QueueID: job.QueueID, FarmID: job.FarmID, JobPriority: job.Priority, JobCreatedAt: job.CreatedAt,
 				DeclaredExtensions: copySlice(job.DeclaredExtensions), ExtensionsRecorded: job.ExtensionsRecorded,
 				Step: step, RequiredCores: k.cores,
-			}
+			}}
 			groups[k] = g
 		}
 		g.Ready++
 	}
 
-	out := make([]store.ReadyStep, 0, len(groups))
+	out := make([]store.StepDemand, 0, len(groups))
 	for _, g := range groups {
 		out = append(out, *g)
 	}
-	slices.SortFunc(out, func(a, b store.ReadyStep) int {
-		return cmpReadyStep(a, b, s.jobs)
+	slices.SortFunc(out, func(a, b store.StepDemand) int {
+		return cmp.Or(cmpStepCursor(a.Cursor(), b.Cursor()), cmp.Compare(a.RequiredCores, b.RequiredCores))
 	})
-	return out, nil
+	return out
 }
 
-// cmpReadyStep orders ready steps as the SQL store does: job priority
-// descending, job CreatedAt ascending, job ID, step order, step ID, then
-// reservation.
-func cmpReadyStep(a, b store.ReadyStep, jobs map[string]store.Job) int {
-	ja, jb := jobs[a.Step.JobID], jobs[b.Step.JobID]
+// cmpStepCursor orders step positions as the SQL store does: job priority
+// descending, then job CreatedAt, job ID, step order and step ID ascending.
+func cmpStepCursor(a, b store.ReadyStepCursor) int {
 	return cmp.Or(
-		cmp.Compare(jb.Priority, ja.Priority),
-		ja.CreatedAt.Compare(jb.CreatedAt),
-		cmp.Compare(ja.ID, jb.ID),
-		cmp.Compare(a.Step.StepOrder, b.Step.StepOrder),
-		cmp.Compare(a.Step.ID, b.Step.ID),
-		cmp.Compare(a.RequiredCores, b.RequiredCores),
+		cmp.Compare(b.JobPriority, a.JobPriority),
+		a.JobCreatedAt.Compare(b.JobCreatedAt),
+		cmp.Compare(a.JobID, b.JobID),
+		cmp.Compare(a.StepOrder, b.StepOrder),
+		cmp.Compare(a.StepID, b.StepID),
 	)
 }
 

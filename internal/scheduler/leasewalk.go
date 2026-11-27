@@ -138,27 +138,68 @@ func (w *leaseWalk) full() bool {
 	return w.free <= 0 || len(w.batch)+w.settled >= w.replyCap
 }
 
-// walkRows walks rows in order, draining each the worker may take, until the
-// walk is full, stops, or fails. The batch so far is w.batch whatever it
-// returns.
-func (w *leaseWalk) walkRows(ctx context.Context, rows []store.ReadyStep) error {
+// Ready-step page sizes, in steps. A lease usually ends inside its first page,
+// which holds more steps than a default reply has tasks; each later page, read
+// only once the walk has passed over every step of the one before, doubles,
+// so a worker behind any amount of work it cannot take reaches the end in a
+// number of reads that grows with the logarithm of the steps it passes.
+const (
+	firstReadyStepPage = 64
+	maxReadyStepPage   = 1024
+)
+
+// walk walks the ready steps of farmID and the worker's queues in the lease's
+// order ([store.TaskStore.ListReadySteps]), page by page, until the walk is
+// full, stops, fails or runs out of steps. The batch so far is w.batch
+// whatever it returns.
+func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
+	var after store.ReadyStepCursor
+	for limit := firstReadyStepPage; ; limit = min(2*limit, maxReadyStepPage) {
+		rows, err := w.s.store.ListReadySteps(ctx, farmID, w.worker.QueueIDs, w.now, after, limit)
+		if err != nil {
+			return fmt.Errorf("lease: list ready steps: %w", err)
+		}
+		ended, err := w.walkRows(ctx, rows)
+		if err != nil || ended || countSteps(rows) < limit {
+			return err
+		}
+		after = rows[len(rows)-1].Cursor()
+	}
+}
+
+// countSteps returns the number of steps rows holds; a step's rows are
+// adjacent.
+func countSteps(rows []store.ReadyStep) int {
+	n := 0
+	for i, row := range rows {
+		if i == 0 || rows[i-1].Step.ID != row.Step.ID {
+			n++
+		}
+	}
+	return n
+}
+
+// walkRows walks rows in order, draining each the worker may take, and
+// reports whether the walk ended (it is full or stopped) before the rows did,
+// or failed.
+func (w *leaseWalk) walkRows(ctx context.Context, rows []store.ReadyStep) (ended bool, err error) {
 	for _, row := range rows {
 		if w.full() {
-			return nil
+			return true, nil
 		}
 		ok, err := w.judgeRow(ctx, row)
 		if err != nil {
-			return err
+			return true, err
 		}
 		if !ok {
 			continue
 		}
 		stop, err := w.drainRow(ctx, row)
 		if err != nil || stop {
-			return err
+			return true, err
 		}
 	}
-	return nil
+	return w.full(), nil
 }
 
 // refuse records a refusal for the rest of the walk.

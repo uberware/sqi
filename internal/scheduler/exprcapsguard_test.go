@@ -27,7 +27,7 @@ import (
 //     protocol.AssignMsg, is called from exactly three production functions; and
 //  2. the one that delivers it is leaseTask, reached only through drainRow from
 //     leaseWalk.walkRows, which also calls judgeRow and is itself called only by
-//     selectLeaseBatch.
+//     leaseWalk.walk, called only by selectLeaseBatch.
 //
 // A new dispatch path must pass the same gate, and this test is then extended to
 // name it.
@@ -63,8 +63,11 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 		t.Fatalf("judgeRow is called from %v; want exactly [walkRows] — the same "+
 			"function that drains the rows it passes, so the gate cannot be bypassed", gates)
 	}
-	if runs := productionCallersOf(t, "walkRows"); len(runs) != 1 || runs[0] != "selectLeaseBatch" {
-		t.Fatalf("leaseWalk.walkRows is called from %v; want exactly [selectLeaseBatch]", runs)
+	if runs := productionCallersOf(t, "walkRows"); len(runs) != 1 || runs[0] != "walk" {
+		t.Fatalf("leaseWalk.walkRows is called from %v; want exactly [walk]", runs)
+	}
+	if runs := productionCallersOf(t, "walk"); len(runs) != 1 || runs[0] != "selectLeaseBatch" {
+		t.Fatalf("leaseWalk.walk is called from %v; want exactly [selectLeaseBatch]", runs)
 	}
 
 	// The unschedulable sweep must consult the same gates, or a task no worker

@@ -69,10 +69,10 @@ type Member struct {
 }
 
 // DemandItem is one step's leasable ready tasks at one core reservation, as
-// [store.TaskStore.ListReadySteps] reports them (with the step row), and the
+// [store.TaskStore.ListReadyStepDemand] reports them (with the step row), and the
 // job row [Snapshot.CanRun] needs.
 type DemandItem struct {
-	Demand store.ReadyStep
+	Demand store.StepDemand
 	Job    store.Job
 }
 

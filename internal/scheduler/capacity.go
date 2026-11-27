@@ -431,9 +431,9 @@ func committedCores(c store.WorkerCommitment, w store.Worker) int {
 // ready work, never with their tasks. Work whose job has gone since is
 // dropped.
 func (s *Scheduler) capacityDemand(ctx context.Context, now time.Time) ([]capacity.DemandItem, map[string]store.UsagePool, error) {
-	rows, err := s.store.ListReadySteps(ctx, s.cfg.FarmID, nil, now)
+	rows, err := s.store.ListReadyStepDemand(ctx, s.cfg.FarmID, now)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list ready steps: %w", err)
+		return nil, nil, fmt.Errorf("list ready step demand: %w", err)
 	}
 	jobs := map[string]*store.Job{}
 	var items []capacity.DemandItem

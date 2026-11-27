@@ -839,19 +839,19 @@ func TestParity_DeleteCapacityGroupRemovesItsTokens(t *testing.T) {
 	}
 }
 
-// stepDemand is the part of a [store.ReadyStep] the capacity sweep counts.
+// stepDemand is the part of a [store.StepDemand] the capacity sweep counts.
 type stepDemand struct {
 	JobID, StepID, QueueID string
 	RequiredCores, Ready   int
 }
 
-// readyStepDemand reads the farm's ready steps as stepDemand rows, sorted by
-// step then reservation.
+// readyStepDemand reads the farm's ready-step demand as stepDemand rows,
+// sorted by step then reservation.
 func readyStepDemand(t *testing.T, st store.Store, farmID string, now time.Time) []stepDemand {
 	t.Helper()
-	rows, err := st.ListReadySteps(t.Context(), farmID, nil, now)
+	rows, err := st.ListReadyStepDemand(t.Context(), farmID, now)
 	if err != nil {
-		t.Fatalf("ListReadySteps(%q): %v", farmID, err)
+		t.Fatalf("ListReadyStepDemand(%q): %v", farmID, err)
 	}
 	out := make([]stepDemand, 0, len(rows))
 	for _, r := range rows {
@@ -870,7 +870,7 @@ func sortDemand(rows []stepDemand) {
 }
 
 // TestParity_ReadyStepDemand pins the demand the capacity sweep reads through
-// ListReadySteps: which tasks count, per step and reservation, per farm.
+// ListReadyStepDemand: which tasks count, per step and reservation, per farm.
 func TestParity_ReadyStepDemand(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -926,7 +926,7 @@ func TestParity_ReadyStepDemand(t *testing.T) {
 
 			got := readyStepDemand(t, st, g.Farm.ID, now)
 			if !slices.Equal(got, want) {
-				t.Fatalf("ListReadySteps demand =\n%+v\nwant\n%+v", got, want)
+				t.Fatalf("ListReadyStepDemand =\n%+v\nwant\n%+v", got, want)
 			}
 
 			// The per-queue sum is CountReadyTasksByQueue: one predicate.
