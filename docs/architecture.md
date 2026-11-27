@@ -390,8 +390,9 @@ handleLeaseRequest(workerID, queueID)
   │     arithmetic fails again, and the match is computed from the row alone
   ├─ Drain a passing row with store.ListReadyTasksInStep, in pages no larger than
   │     what the worker's free cores and the reply can still take, in the order
-  │     task created_at, id. A job found paused, terminal or moved to another
-  │     queue or farm by now is refused whole
+  │     task created_at, id (index tasks_ready_step). A job found paused,
+  │     terminal or moved to another queue or farm by now, or a paused queue,
+  │     is refused whole
   ├─ For each task, build the AssignMsg for this worker, before anything is written:
   │     a store read failed → lease nothing more, stop the walk;
   │     a loc:// storage location has no root for this worker's compute
