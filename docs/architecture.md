@@ -382,18 +382,26 @@ handleLeaseRequest(workerID, queueID)
   │     free; the step does not match the worker (capability/queue/farm/location/
   │     amounts); an EXPR or worker-enforced extension job meets a worker that cannot
   │     run it; the queue's or farm's MaxConcurrentTasks is reached; a requested usage
-  │     pool is full or not configured. A refusal found here is recorded for the rest
-  │     of the walk, keyed by what it is about, so it covers every later row of that
-  │     farm, queue, pool, job or step with no further read. A core misfit is not
-  │     recorded: free cores only fall, so the same arithmetic fails again
+  │     pool is full or not configured. A job, queue, farm or pool refusal found
+  │     here is recorded for the rest of the walk, keyed by what it is about, so it
+  │     covers every later row of that farm, queue, pool or job with no further
+  │     read. A core misfit and a step that does not match the worker are not
+  │     recorded, because neither costs a read: free cores only fall, so the same
+  │     arithmetic fails again, and the match is computed from the row alone
   ├─ Drain a passing row with store.ListReadyTasksInStep, in pages no larger than
   │     what the worker's free cores and the reply can still take, in the order
-  │     task created_at, id. A job found paused or terminal by now is refused whole
+  │     task created_at, id. A job found paused, terminal or moved to another
+  │     queue or farm by now is refused whole
   ├─ For each task, build the AssignMsg for this worker, before anything is written:
   │     a store read failed → lease nothing more, stop the walk;
   │     a loc:// storage location has no root for this worker's compute
   │       location → skip the task for this worker (not charged; it stays
-  │       ready for a worker that has one);
+  │       ready for a worker that has one). When the task's own parameters
+  │       reference that location, the location is refused for the rest of the
+  │       walk: a later task whose parameters reference it, in any step, is
+  │       skipped without being built (each build parses the job's template).
+  │       Otherwise the location comes from the job or the step, every task of
+  │       the step fails the same way, and the step is refused;
   │     the stored template does not parse, the step is missing, or a storage location
   │       does not exist → lease it anyway and, once leased, apply the attempt
   │       as a failed report through the retry policy (reason "server could
@@ -412,8 +420,15 @@ handleLeaseRequest(workerID, queueID)
   │     Any outcome but Leased (Lost, QueueFull, FarmFull, PoolFull) writes
   │     nothing and the task stays ready for the next request. A full queue, farm
   │     or pool is recorded as a refusal that ends the row and covers later rows;
-  │     a lost lease skips the task, and three lost leases in a row end the walk
-  │     (another walk is leasing the same work)
+  │     a lost lease skips the task. Losing the race to another walk on the same
+  │     step is the common cause; the lost task is no longer ready, so the walk
+  │     pages on to other tasks. After three lost leases in a row the walk re-reads
+  │     the worker and ends only if it may no longer take work (disabled, retiring,
+  │     asleep, or offline or gone when it was read online); after three in a row
+  │     in one row it also re-reads that row's job and queue, refusing a job that
+  │     is paused, terminal, moved or deleted, or a queue that is paused or
+  │     deleted, and ending the row. Each lost lease uses up one ready task of the
+  │     row, so the walk always ends
   ├─ Leased: stamp the attempt ID and the lease time (the stored assigned_at)
   │     into the AssignMsg; decrement free; add to batch. The walk ends when no core
   │     is free or the reply holds scheduler.AssignBatchSize tasks (default 50),
