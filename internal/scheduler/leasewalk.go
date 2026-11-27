@@ -55,6 +55,11 @@ const (
 	leaseWalkStopped                  // end the whole walk
 )
 
+// maxConsecutiveLostLeases is how many lost leases in a row end a walk: a lease
+// lost this often means another walk is leasing the same work, so the rest of
+// this one would only lose too.
+const maxConsecutiveLostLeases = 3
+
 // leaseWalk is one lease request's walk over the ready steps. It is not safe
 // for concurrent use; the per-worker lease lock serializes walks for a worker.
 type leaseWalk struct {
@@ -71,6 +76,8 @@ type leaseWalk struct {
 	exprShortfall string
 	locs          *storageLocations
 	refused       map[refusalKey]bool
+	// lost counts the leases lost in a row; any other outcome resets it.
+	lost int
 
 	// Per-walk memos: each record and count is read at most once per walk.
 	jobs        map[string]store.Job
@@ -108,6 +115,32 @@ func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
 // the reply holds as many tasks as it may.
 func (w *leaseWalk) full() bool {
 	return w.free <= 0 || len(w.batch)+w.settled >= w.replyCap
+}
+
+// walkRows walks rows in order, draining each the worker may take, until the
+// walk is full, stops, or fails. The batch so far is w.batch whatever it
+// returns.
+func (w *leaseWalk) walkRows(ctx context.Context, rows []store.ReadyStep) error {
+	for _, row := range rows {
+		if w.full() {
+			return nil
+		}
+		ok, err := w.judgeRow(ctx, row)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		stop, err := w.drainRow(ctx, row)
+		if err != nil {
+			return err
+		}
+		if stop {
+			return nil
+		}
+	}
+	return nil
 }
 
 // refuse records a refusal for the rest of the walk.
@@ -347,15 +380,8 @@ func (w *leaseWalk) leaseTask(
 	// classifyAssignFailure).
 	msg, buildErr := buildAssignMsg(ctx, task, w.worker, job, row.Step, queue, w.locs)
 	if buildErr != nil {
-		switch classifyAssignFailure(buildErr) {
-		case assignSkipWorker:
-			s.logger.DebugContext(ctx, "scheduler: task's assignment cannot be built for this worker — leaving it for another",
-				slog.String("task_id", task.ID), slog.String("worker_id", w.worker.ID), slog.Any("error", buildErr))
-			return leaseSkipped, nil
-		case assignStoreFailure:
-			return leaseWalkStopped, fmt.Errorf("lease: build payload for %s: %w", task.ID, buildErr)
-		case assignFailsTask:
-			// Leased below, then failed through handleUndeliverableLease.
+		if next, done, err := w.unbuildable(ctx, row, task, buildErr); done {
+			return next, err
 		}
 	}
 
@@ -390,6 +416,7 @@ func (w *leaseWalk) leaseTask(
 		s.logLeaseRefused(ctx, task.ID, res)
 		return w.refusedAtLease(row, res), nil
 	}
+	w.lost = 0
 	attempt := res.Attempt
 	// The scheduler already knows both fields the log-ingest path needs, so
 	// the cache is filled here and the first log chunk needs no store read.
@@ -402,7 +429,7 @@ func (w *leaseWalk) leaseTask(
 			return leaseWalkStopped, fmt.Errorf("lease: fail undeliverable task %s: %w", task.ID, err)
 		}
 		w.settled++
-		return leaseSkipped, nil
+		return w.stepAfterFailure(row, task), nil
 	}
 	payload, err := marshalAssignMsg(msg, attempt.ID, now)
 	if err != nil {
@@ -413,10 +440,50 @@ func (w *leaseWalk) leaseTask(
 	return leaseLeased, nil
 }
 
+// unbuildable decides what a failed build means before the lease. done reports
+// that next (and err) end this task's turn; otherwise the task is leased anyway,
+// to be failed as undeliverable.
+func (w *leaseWalk) unbuildable(
+	ctx context.Context, row store.ReadyStep, task store.Task, buildErr error,
+) (next leaseStep, done bool, err error) {
+	switch classifyAssignFailure(buildErr) {
+	case assignSkipWorker:
+		w.s.logger.DebugContext(ctx, "scheduler: task's assignment cannot be built for this worker — leaving it for another",
+			slog.String("task_id", task.ID), slog.String("worker_id", w.worker.ID), slog.Any("error", buildErr))
+		return w.stepAfterFailure(row, task), true, nil
+	case assignStoreFailure:
+		return leaseWalkStopped, true, fmt.Errorf("lease: build payload for %s: %w", task.ID, buildErr)
+	case assignFailsTask:
+		// Leased below, then failed through handleUndeliverableLease.
+	}
+	return leaseLeased, false, nil
+}
+
+// stepAfterFailure is what a task's failed build means for its row. A failure
+// no parameter of the task can cause (it names no loc:// location itself) comes
+// from the job, the step or the worker, so every other task of the step fails
+// the same way here: refuse the step for the rest of the walk. One whose
+// parameters reference a location may be that task's alone, so the row goes on.
+func (w *leaseWalk) stepAfterFailure(row store.ReadyStep, task store.Task) leaseStep {
+	if paramsReferenceLocs(task.Parameters) {
+		return leaseSkipped
+	}
+	w.refuse(refuseStep, row.Step.ID)
+	return leaseRowRefused
+}
+
 // refusedAtLease records the cap a refused lease names, ending row, or skips
 // the task when the lease was lost (another lease took it, or it stopped being
-// leasable).
+// leasable), ending the walk once [maxConsecutiveLostLeases] are lost in a row.
 func (w *leaseWalk) refusedAtLease(row store.ReadyStep, res store.LeaseResult) leaseStep {
+	if res.Outcome == store.LeaseLost {
+		w.lost++
+		if w.lost >= maxConsecutiveLostLeases {
+			return leaseWalkStopped
+		}
+		return leaseSkipped
+	}
+	w.lost = 0
 	switch res.Outcome {
 	case store.LeaseQueueFull:
 		w.refuse(refuseQueue, row.QueueID)

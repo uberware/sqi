@@ -361,26 +361,8 @@ func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) (
 	if err != nil {
 		return nil, fmt.Errorf("lease: list ready steps: %w", err)
 	}
-	for _, row := range rows {
-		if walk.full() {
-			break
-		}
-		ok, err := walk.judgeRow(ctx, row)
-		if err != nil {
-			return walk.batch, err
-		}
-		if !ok {
-			continue
-		}
-		stop, err := walk.drainRow(ctx, row)
-		if err != nil {
-			return walk.batch, err
-		}
-		if stop {
-			break
-		}
-	}
-	return walk.batch, nil
+	err = walk.walkRows(ctx, rows)
+	return walk.batch, err
 }
 
 // logLeaseRefused records why [store.TaskStore.LeaseTask] did not lease a task.

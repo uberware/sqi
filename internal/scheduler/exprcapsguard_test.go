@@ -26,7 +26,8 @@ import (
 //  1. buildAssignMsg, the only production function that builds a
 //     protocol.AssignMsg, is called from exactly three production functions; and
 //  2. the one that delivers it is leaseTask, reached only through drainRow from
-//     selectLeaseBatch, which also calls judgeRow.
+//     leaseWalk.walkRows, which also calls judgeRow and is itself called only by
+//     selectLeaseBatch.
 //
 // A new dispatch path must pass the same gate, and this test is then extended to
 // name it.
@@ -54,13 +55,16 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 		t.Fatalf("leaseTask is called from %v; want exactly [drainRow] — the walk that leases "+
 			"only rows the gate passed, so the gate cannot be bypassed", drains)
 	}
-	if walks := productionCallersOf(t, "drainRow"); len(walks) != 1 || walks[0] != "selectLeaseBatch" {
-		t.Fatalf("drainRow is called from %v; want exactly [selectLeaseBatch] — the walk that "+
+	if walks := productionCallersOf(t, "drainRow"); len(walks) != 1 || walks[0] != "walkRows" {
+		t.Fatalf("drainRow is called from %v; want exactly [walkRows] — the walk that "+
 			"drains a row only after judgeRow passed it", walks)
 	}
-	if gates := productionCallersOf(t, "judgeRow"); len(gates) != 1 || gates[0] != "selectLeaseBatch" {
-		t.Fatalf("judgeRow is called from %v; want exactly [selectLeaseBatch] — the same "+
+	if gates := productionCallersOf(t, "judgeRow"); len(gates) != 1 || gates[0] != "walkRows" {
+		t.Fatalf("judgeRow is called from %v; want exactly [walkRows] — the same "+
 			"function that drains the rows it passes, so the gate cannot be bypassed", gates)
+	}
+	if runs := productionCallersOf(t, "walkRows"); len(runs) != 1 || runs[0] != "selectLeaseBatch" {
+		t.Fatalf("leaseWalk.walkRows is called from %v; want exactly [selectLeaseBatch]", runs)
 	}
 
 	// The unschedulable sweep must consult the same gates, or a task no worker
