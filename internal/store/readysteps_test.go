@@ -42,14 +42,21 @@ func TestListReadySteps_Order(t *testing.T) {
 			farm := mustCreateFarm(t, st, "order-farm")
 			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
 
+			// Every ID is chosen so that its order contradicts the wanted one,
+			// so the ID tiebreakers cannot stand in for a dropped sort key.
 			// Job 3 (priority 0) is submitted first, so priority has to
 			// override creation order. Job 1 (priority 10, two steps) precedes
-			// job 2 (priority 10) by submission time. A pause between
+			// job 2 (priority 10) by submission time, with the greater ID.
+			// Job 1's step 0 has a greater ID than its step 1. A pause between
 			// submissions keeps the jobs' creation times apart on a coarse
 			// clock.
-			step0, step1, mid, low := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-			submit := func(priority int, steps ...string) {
-				job := storetest.NewJob(uuid.NewString(), farm.ID, q).As(store.JobStatusRunning)
+			const (
+				job3, job1, job2 = "00000000-0000-4000-8000-000000000003", "ffffffff-0000-4000-8000-000000000001", "88888888-0000-4000-8000-000000000002"
+				step0, step1     = "ffffffff-0000-4000-8000-0000000000a0", "11111111-0000-4000-8000-0000000000a1"
+				mid, low         = "22222222-0000-4000-8000-0000000000b0", "00000000-0000-4000-8000-0000000000c0"
+			)
+			submit := func(jobID string, priority int, steps ...string) {
+				job := storetest.NewJob(jobID, farm.ID, q).As(store.JobStatusRunning)
 				job.Sub.Job.Priority = priority
 				for _, id := range steps {
 					job.Step(id, store.StepStatusReady).Task(uuid.NewString(), id, store.TaskStatusReady)
@@ -57,9 +64,9 @@ func TestListReadySteps_Order(t *testing.T) {
 				job.Submit(t, st)
 				time.Sleep(20 * time.Millisecond)
 			}
-			submit(0, low)
-			submit(10, step0, step1)
-			submit(10, mid)
+			submit(job3, 0, low)
+			submit(job1, 10, step0, step1)
+			submit(job2, 10, mid)
 
 			got, err := st.ListReadySteps(t.Context(), farm.ID, nil, time.Now().UTC())
 			if err != nil {
