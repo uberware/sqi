@@ -197,8 +197,9 @@ func exprCapShortfall(caps store.WorkerExprLimits, srv openjd.ExprLimits) string
 // parsed and registry-validated by internal/openjd at submission) the answer
 // is exact.
 //
-// It costs no extra query: the column is on jobCols, so the GetJob the lease
-// path issues for each candidate task carries it.
+// It costs no extra query: the column is on jobCols, and the lease walk takes
+// the declared extensions from the [store.ReadyStep] row, reading the job only
+// when the row records none.
 //
 // A row whose column holds the default empty string records nothing and falls back to the
 // byte scan in [jobMayUseEXPR]. A recorded empty list ('[]') means the template

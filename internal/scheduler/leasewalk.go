@@ -464,6 +464,10 @@ func (w *leaseWalk) unbuildable(
 // from the job, the step or the worker, so every other task of the step fails
 // the same way here: refuse the step for the rest of the walk. One whose
 // parameters reference a location may be that task's alone, so the row goes on.
+//
+// The test reads the task's own parameters whatever the cause of the failure,
+// so any [assignFailsTask] failure on a task with no loc:// parameter refuses
+// the step, and such a step progresses one task per request.
 func (w *leaseWalk) stepAfterFailure(row store.ReadyStep, task store.Task) leaseStep {
 	if paramsReferenceLocs(task.Parameters) {
 		return leaseSkipped
