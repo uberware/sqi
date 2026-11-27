@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/store/fake"
 	"github.com/uberware/sqi/internal/store/storetest"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/protocol"
@@ -721,9 +723,9 @@ func TestLeaseWalk_StepWideNoRoot(t *testing.T) {
 	}
 }
 
-// TestLeaseWalk_PerTaskNoRoot pins that a task whose own parameters name the
-// unrooted location is skipped alone: the step is not refused and its next task
-// is leased.
+// TestLeaseWalk_PerTaskNoRoot pins that tasks whose own parameters name the
+// unrooted location are skipped alone: the location is refused, not the step,
+// and the step's task naming no location is leased.
 func TestLeaseWalk_PerTaskNoRoot(t *testing.T) {
 	inner := newCheckedFake(t)
 	w := seedWalkFarm(t, inner, inStudioB)
@@ -738,13 +740,88 @@ func TestLeaseWalk_PerTaskNoRoot(t *testing.T) {
 
 	walk := runWalk(t, s, w)
 
-	if len(walk.refused) != 0 {
-		t.Errorf("refusals = %v, want none: the failure belongs to those tasks, not the step", walk.refused)
+	if want := (refusalKey{refuseLocation, "projects"}); !walk.refused[want] || len(walk.refused) != 1 {
+		t.Errorf("refusals = %v, want only %v: the failure belongs to those tasks' location, not the step", walk.refused, want)
+	}
+	if walk.built != 2 {
+		t.Errorf("assignments built = %d, want 2: the second task naming the refused location is not built", walk.built)
 	}
 	for i, want := range []store.TaskStatus{store.TaskStatusReady, store.TaskStatusReady, store.TaskStatusAssigned} {
 		if got := mustTask(t, inner, ids[i]); got.Status != want {
 			t.Errorf("task %d = %q, want %q", i, got.Status, want)
 		}
+	}
+}
+
+// TestLeaseWalk_UnrootedLocationBuiltOnce pins that a location this worker has
+// no root for is refused for the rest of the walk once one task's build names
+// it: a later task whose parameters reference it is skipped without being
+// built, and so without its template being parsed again. A failure naming a
+// location the task's own parameters do not reference is the step's, and
+// refuses the step.
+func TestLeaseWalk_UnrootedLocationBuiltOnce(t *testing.T) {
+	cases := []struct {
+		name     string
+		mutate   func(*store.JobSubmission)
+		wantKind refusalKind
+		wantID   func(stepID string) string
+	}{
+		{
+			name: "every task names the location",
+			mutate: func(sub *store.JobSubmission) {
+				for i := range sub.Tasks {
+					sub.Tasks[i].Parameters = map[string]string{"Scene": fmt.Sprintf("loc://projects/shot_%d.ma", i)}
+				}
+			},
+			wantKind: refuseLocation,
+			wantID:   func(string) string { return "projects" },
+		},
+		{
+			name: "the job names the location, each task another one",
+			mutate: func(sub *store.JobSubmission) {
+				sub.Job.Parameters = map[string]string{"Show": "loc://projects/show"}
+				for i := range sub.Tasks {
+					sub.Tasks[i].Parameters = map[string]string{"Plate": fmt.Sprintf("loc://plates/p_%d.exr", i)}
+				}
+			},
+			wantKind: refuseStep,
+			wantID:   func(stepID string) string { return stepID },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newCheckedFake(t)
+			w := seedWalkFarm(t, inner, inStudioB)
+			seedProjectsLocation(t, inner)
+			if _, err := inner.CreateStorageLocation(t.Context(), store.StorageLocation{
+				ID: uuid.NewString(), Name: "plates", Type: store.StorageLocationTypeFilesystem,
+				Roots: map[string]string{"studioB": "/mnt/plates"},
+			}); err != nil {
+				t.Fatalf("CreateStorageLocation: %v", err)
+			}
+			one := 1
+			ids := submitReadyWith(t, inner, "q1", slices.Repeat([]*int{&one}, 20), nil, tc.mutate)
+			st := newLeaseCallCounter(inner)
+			s := newMetricsScheduler(st, &recordBus{}, "f1")
+
+			walk := runWalk(t, s, w)
+
+			if walk.built != 1 {
+				t.Errorf("assignments built = %d, want 1: a refused location is not built again", walk.built)
+			}
+			stepID := mustTask(t, inner, ids[0]).StepID
+			if key := (refusalKey{tc.wantKind, tc.wantID(stepID)}); !walk.refused[key] || len(walk.refused) != 1 {
+				t.Errorf("refusals = %v, want exactly %v", walk.refused, key)
+			}
+			if n := st.snapshot()["LeaseTask"]; n != 0 || len(walk.batch) != 0 {
+				t.Errorf("LeaseTask calls = %d, batch %d; want neither", n, len(walk.batch))
+			}
+			for _, id := range ids {
+				if got := mustTask(t, inner, id); got.Status != store.TaskStatusReady || got.FailedAttempts != 0 {
+					t.Errorf("task %s = %q (failed attempts %d), want ready and uncharged", id, got.Status, got.FailedAttempts)
+				}
+			}
+		})
 	}
 }
 
@@ -850,18 +927,48 @@ func TestLeaseWalk_LostRaceSkipsOneTask(t *testing.T) {
 	}
 }
 
-// TestLeaseWalk_StopsAfterThreeLostLeases pins that the walk ends after
-// maxConsecutiveLostLeases lost leases in a row, across rows, and that a lease
-// that is not lost starts the count again.
-func TestLeaseWalk_StopsAfterThreeLostLeases(t *testing.T) {
+// TestLeaseWalk_LostLeasesRereadTheWorker pins what maxConsecutiveLostLeases
+// lost leases in a row, across rows, mean: the walk re-reads the worker and ends
+// only when the worker may no longer be leased work; otherwise it goes on. A
+// lease that is not lost starts the count again.
+func TestLeaseWalk_LostLeasesRereadTheWorker(t *testing.T) {
 	cases := []struct {
 		name      string
 		lose      func(n int) bool
+		change    func(t *testing.T, st *fake.Store) // the worker's row after the walk read it; nil for none
 		wantCalls int
 		wantBatch int
 	}{
-		{"every lease lost", func(int) bool { return true }, maxConsecutiveLostLeases, 0},
-		{"a lease in between resets the count", func(n int) bool { return n != 3 }, 6, 1},
+		{"the worker can still take work: the walk goes on", func(int) bool { return true }, nil, 8, 0},
+		{"a lease in between resets the count", func(n int) bool { return n != 3 }, nil, 8, 1},
+		{
+			"the worker was disabled: the walk ends", func(int) bool { return true },
+			func(t *testing.T, st *fake.Store) {
+				t.Helper()
+				if _, err := st.SetWorkerDisabled(t.Context(), "w1", true); err != nil {
+					t.Fatalf("SetWorkerDisabled: %v", err)
+				}
+			},
+			maxConsecutiveLostLeases, 0,
+		},
+		{
+			"the worker is retiring: the walk ends", func(int) bool { return true },
+			func(t *testing.T, st *fake.Store) {
+				t.Helper()
+				storetest.InjectWorkerPower(t, st, "w1", store.PowerRetiring, "")
+			},
+			maxConsecutiveLostLeases, 0,
+		},
+		{
+			"the worker read online went offline: the walk ends", func(int) bool { return true },
+			func(t *testing.T, st *fake.Store) {
+				t.Helper()
+				if _, _, err := st.OfflineWorker(t.Context(), "w1", "", time.Now()); err != nil {
+					t.Fatalf("OfflineWorker: %v", err)
+				}
+			},
+			maxConsecutiveLostLeases, 0,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -871,6 +978,9 @@ func TestLeaseWalk_StopsAfterThreeLostLeases(t *testing.T) {
 			for range 8 { // one step per job, so the lost leases span rows
 				submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
 			}
+			if tc.change != nil {
+				tc.change(t, inner)
+			}
 			st := &lostLeaseStore{Store: inner, lose: tc.lose}
 			s := newMetricsScheduler(st, &recordBus{}, "f1")
 
@@ -878,6 +988,121 @@ func TestLeaseWalk_StopsAfterThreeLostLeases(t *testing.T) {
 
 			if st.calls != tc.wantCalls || len(walk.batch) != tc.wantBatch {
 				t.Errorf("LeaseTask calls %d, batch %d; want %d and %d", st.calls, len(walk.batch), tc.wantCalls, tc.wantBatch)
+			}
+		})
+	}
+}
+
+// rowLostStore answers every lease of one of tasks with LeaseLost, after
+// running change once, just before the first of them: the job or queue stops
+// being leasable while the walk drains its row. Other leases go through. It
+// counts the leases of tasks.
+type rowLostStore struct {
+	store.Store
+
+	tasks  map[string]bool
+	change func()
+	once   sync.Once
+	calls  int
+}
+
+func (s *rowLostStore) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.LeaseResult, error) {
+	if !s.tasks[req.TaskID] {
+		return s.Store.LeaseTask(ctx, req)
+	}
+	s.once.Do(s.change)
+	s.calls++
+	return store.LeaseResult{Outcome: store.LeaseLost}, nil
+}
+
+// TestLeaseWalk_LostLeasesRereadTheRow pins that maxConsecutiveLostLeases lost
+// leases in a row inside one row re-read that row's job and queue, past the
+// walk's memo: a job or queue no longer leasable is refused for the rest of the
+// walk, its row ends, and a later row is still leased.
+func TestLeaseWalk_LostLeasesRereadTheRow(t *testing.T) {
+	cases := []struct {
+		name   string
+		later  string // the later job's queue
+		change func(t *testing.T, st *fake.Store, jobID string)
+		want   func(jobID string) refusalKey
+	}{
+		{
+			name: "job paused", later: "q1",
+			change: func(t *testing.T, st *fake.Store, jobID string) {
+				t.Helper()
+				if err := st.PauseJob(t.Context(), jobID, time.Now().UTC()); err != nil {
+					t.Fatalf("PauseJob: %v", err)
+				}
+			},
+			want: func(jobID string) refusalKey { return refusalKey{refuseJob, jobID} },
+		},
+		{
+			name: "job deleted", later: "q1",
+			change: func(t *testing.T, st *fake.Store, jobID string) {
+				t.Helper()
+				if err := st.DeleteJob(t.Context(), jobID); err != nil {
+					t.Fatalf("DeleteJob: %v", err)
+				}
+			},
+			want: func(jobID string) refusalKey { return refusalKey{refuseJob, jobID} },
+		},
+		{
+			name: "job moved to another queue", later: "q1",
+			change: func(t *testing.T, st *fake.Store, jobID string) {
+				t.Helper()
+				job := mustJob(t, st, jobID)
+				job.QueueID = "q2"
+				if _, err := st.UpdateJob(t.Context(), job); err != nil {
+					t.Fatalf("UpdateJob: %v", err)
+				}
+			},
+			want: func(jobID string) refusalKey { return refusalKey{refuseJob, jobID} },
+		},
+		{
+			name: "queue paused", later: "q2",
+			change: func(t *testing.T, st *fake.Store, _ string) {
+				t.Helper()
+				q, err := st.GetQueue(t.Context(), "q1")
+				if err != nil {
+					t.Fatalf("GetQueue: %v", err)
+				}
+				q.Paused = true
+				if _, err := st.UpdateQueue(t.Context(), q); err != nil {
+					t.Fatalf("UpdateQueue: %v", err)
+				}
+			},
+			want: func(string) refusalKey { return refusalKey{refuseQueue, "q1"} },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newCheckedFake(t)
+			w := seedWalkFarm(t, inner, func(w *store.Worker) { w.CPUCount = 16 })
+			if _, err := inner.CreateQueue(t.Context(), store.Queue{ID: "q2", FarmID: "f1", Name: "Q2"}); err != nil {
+				t.Fatal(err)
+			}
+			one := 1
+			first := submitReadyWith(t, inner, "q1", slices.Repeat([]*int{&one}, 8), nil, atPriority(100, nil))
+			later := submitReadyWith(t, inner, tc.later, []*int{&one}, nil, atPriority(0, nil))[0]
+			jobID := mustTask(t, inner, first[0]).JobID
+			st := &rowLostStore{Store: inner, tasks: map[string]bool{}}
+			for _, id := range first {
+				st.tasks[id] = true
+			}
+			st.change = func() { tc.change(t, inner, jobID) }
+			s := newMetricsScheduler(st, &recordBus{}, "f1")
+
+			walk := runWalk(t, s, w)
+
+			if st.calls != maxConsecutiveLostLeases {
+				t.Errorf("leases of the first job = %d, want %d: the row ends once the re-read refuses it",
+					st.calls, maxConsecutiveLostLeases)
+			}
+			if key := tc.want(jobID); !walk.refused[key] {
+				t.Errorf("refusals = %v, want %v", walk.refused, key)
+			}
+			if got := mustTask(t, inner, later); got.Status != store.TaskStatusAssigned || len(walk.batch) != 1 {
+				t.Errorf("later task = %q, batch %d; want it assigned alone", got.Status, len(walk.batch))
 			}
 		})
 	}
