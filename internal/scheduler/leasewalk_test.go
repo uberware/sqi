@@ -293,7 +293,8 @@ func TestLeaseWalk_ReachesWorkBehindBlockedSteps(t *testing.T) {
 			if tc.anyFarm {
 				schedFarm = ""
 			}
-			s := newMetricsScheduler(st, &recordBus{}, schedFarm)
+			counted := newLeaseCallCounter(st)
+			s := newMetricsScheduler(counted, &recordBus{}, schedFarm)
 			s.cfg.AssignBatchSize = 2
 			if tc.scheduler != nil {
 				tc.scheduler(s)
@@ -325,7 +326,21 @@ func TestLeaseWalk_ReachesWorkBehindBlockedSteps(t *testing.T) {
 					t.Errorf("blocked task %s = %q, want ready", id, got.Status)
 				}
 			}
+			assertRefusedBeforeTasksRead(t, counted.snapshot())
 		})
+	}
+}
+
+// assertRefusedBeforeTasksRead fails unless a walk that leased one task behind
+// blocked steps read one page of tasks and made one lease: the leased task's.
+// A step the worker cannot take is refused when it is judged, before any of
+// its tasks is read; one refused only by the lease would read its tasks and
+// attempt a lease first.
+func assertRefusedBeforeTasksRead(t *testing.T, calls map[string]int) {
+	t.Helper()
+	if calls["ListReadyTasksInStep"] != 1 || calls["LeaseTask"] != 1 {
+		t.Errorf("task page reads = %d, leases = %d; want 1 and 1 (the leased task's only): "+
+			"a blocked step must be refused before its tasks are read", calls["ListReadyTasksInStep"], calls["LeaseTask"])
 	}
 }
 
@@ -365,7 +380,9 @@ func poolWalkCalls(t *testing.T, poolNames []string, tasksEach int) map[string]i
 			t.Fatalf("blocked task %s = %q, want ready", id, got.Status)
 		}
 	}
-	return st.snapshot()
+	calls := st.snapshot()
+	assertRefusedBeforeTasksRead(t, calls)
+	return calls
 }
 
 // TestLeaseWalk_PoolRefusalSpansSteps pins that a pool refusal, keyed by the
