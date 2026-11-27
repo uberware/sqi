@@ -18,6 +18,12 @@ const taskCols = `
 	assigned_worker_id, assigned_at, created_at, updated_at, required_cores,
 	unschedulable_reason, failed_attempts, retry_after, failure_reason`
 
+// taskColsT is taskCols qualified by the alias t, for queries that join tasks.
+const taskColsT = `
+	t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
+	t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
+	t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason`
+
 // taskInsertColumns is how many values one task's insert binds: the "?" count
 // of [sqlTaskRowPlaceholders].
 const taskInsertColumns = 15
@@ -77,9 +83,7 @@ UPDATE tasks SET failure_reason = ?, updated_at = ? WHERE id = ?`
 	sqlListReadyTasks = sqlListReadyTasksScope + sqlListReadyTasksOrder
 
 	sqlListReadyTasksScope = `
-SELECT t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
-       t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
-       t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason
+SELECT ` + taskColsT + `
 FROM   tasks  t
 JOIN   jobs   j ON t.job_id   = j.id
 JOIN   queues q ON j.queue_id = q.id
@@ -183,9 +187,8 @@ GROUP BY j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0)`
 	// step and job for the columns a lease needs. Binds: farm ID twice
 	// ('' = all farms), now, then (with a queue list) the queue IDs.
 	sqlListReadyStepsScope = `
-SELECT s.id, s.job_id, s.name, s.depends_on, s.step_order, s.status,
-       s.host_requirements, s.compute_location, s.created_at, s.updated_at,
-       j.id, j.queue_id, j.farm_id, j.declared_extensions, d.cores, d.ready
+SELECT ` + stepColsS + `,
+       j.queue_id, j.farm_id, j.declared_extensions, d.cores, d.ready
 FROM (
   SELECT t.step_id AS step_id, COALESCE(t.required_cores, 0) AS cores, COUNT(*) AS ready
   ` + sqlLeasableReadyScope
@@ -204,21 +207,16 @@ ORDER BY j.priority DESC, j.created_at ASC, j.id ASC, s.step_order ASC, s.id ASC
 
 	// sqlListReadyTasksInStep pages one step's leasable ready tasks at one
 	// reservation by (created_at, id). The "After" form continues from a
-	// cursor. Binds: now, step ID, reservation, [created_at, created_at, id,]
-	// limit.
+	// cursor. Binds: farm ID twice (always ''), now, step ID, reservation,
+	// [created_at, created_at, id,] limit.
 	sqlListReadyTasksInStep = sqlListReadyTasksInStepScope + sqlListReadyTasksInStepOrder
 
 	sqlListReadyTasksInStepAfter = sqlListReadyTasksInStepScope + `
   AND  (t.created_at > ? OR (t.created_at = ? AND t.id > ?))` + sqlListReadyTasksInStepOrder
 
 	sqlListReadyTasksInStepScope = `
-SELECT t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
-       t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
-       t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason
-FROM   tasks  t
-JOIN   jobs   j ON t.job_id   = j.id
-JOIN   queues q ON j.queue_id = q.id
-WHERE  ` + sqlLeasableTask + `
+SELECT ` + taskColsT + `
+` + sqlLeasableReadyScope + `
   AND  t.step_id = ?
   AND  COALESCE(t.required_cores, 0) = ?`
 
@@ -773,7 +771,7 @@ func (s *Store) ListReadySteps(ctx context.Context, farmID string, queueIDs []st
 			r    store.ReadyStep
 			exts string
 		)
-		dest := append(sr.dest(), &r.JobID, &r.QueueID, &r.FarmID, &exts, &r.RequiredCores, &r.Ready)
+		dest := append(sr.dest(), &r.QueueID, &r.FarmID, &exts, &r.RequiredCores, &r.Ready)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, mapErr(err)
 		}
@@ -793,7 +791,7 @@ func (s *Store) ListReadySteps(ctx context.Context, farmID string, queueIDs []st
 // ListReadyTasksInStep implements [store.TaskStore].
 func (s *Store) ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
 	query := sqlListReadyTasksInStep
-	args := []any{TimeText(now.UTC()), stepID, requiredCores}
+	args := []any{"", "", TimeText(now.UTC()), stepID, requiredCores}
 	if !after.CreatedAt.IsZero() || after.ID != "" {
 		query = sqlListReadyTasksInStepAfter
 		created := TimeText(after.CreatedAt)

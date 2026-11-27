@@ -626,7 +626,7 @@ func TestLeaseWalk_PausedJobDrainsNothing(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListReadySteps = %d rows, err %v; want 1", len(rows), err)
 	}
-	if err := inner.PauseJob(ctx, rows[0].JobID, now); err != nil {
+	if err := inner.PauseJob(ctx, rows[0].Step.JobID, now); err != nil {
 		t.Fatalf("PauseJob: %v", err)
 	}
 
@@ -740,8 +740,9 @@ func TestLeaseWalk_PerTaskNoRoot(t *testing.T) {
 
 	walk := runWalk(t, s, w)
 
-	if want := (refusalKey{refuseLocation, "projects"}); !walk.refused[want] || len(walk.refused) != 1 {
-		t.Errorf("refusals = %v, want only %v: the failure belongs to those tasks' location, not the step", walk.refused, want)
+	if !walk.refusedLocs["projects"] || len(walk.refusedLocs) != 1 || len(walk.refused) != 0 {
+		t.Errorf("refused locations = %v, refusals = %v; want only location projects: the failure belongs to those tasks' location, not the step",
+			walk.refusedLocs, walk.refused)
 	}
 	if walk.built != 2 {
 		t.Errorf("assignments built = %d, want 2: the second task naming the refused location is not built", walk.built)
@@ -761,10 +762,10 @@ func TestLeaseWalk_PerTaskNoRoot(t *testing.T) {
 // refuses the step.
 func TestLeaseWalk_UnrootedLocationBuiltOnce(t *testing.T) {
 	cases := []struct {
-		name     string
-		mutate   func(*store.JobSubmission)
-		wantKind refusalKind
-		wantID   func(stepID string) string
+		name   string
+		mutate func(*store.JobSubmission)
+		// wantLoc is the location refused, or "" when the step is.
+		wantLoc string
 	}{
 		{
 			name: "every task names the location",
@@ -773,8 +774,7 @@ func TestLeaseWalk_UnrootedLocationBuiltOnce(t *testing.T) {
 					sub.Tasks[i].Parameters = map[string]string{"Scene": fmt.Sprintf("loc://projects/shot_%d.ma", i)}
 				}
 			},
-			wantKind: refuseLocation,
-			wantID:   func(string) string { return "projects" },
+			wantLoc: "projects",
 		},
 		{
 			name: "the job names the location, each task another one",
@@ -784,8 +784,6 @@ func TestLeaseWalk_UnrootedLocationBuiltOnce(t *testing.T) {
 					sub.Tasks[i].Parameters = map[string]string{"Plate": fmt.Sprintf("loc://plates/p_%d.exr", i)}
 				}
 			},
-			wantKind: refuseStep,
-			wantID:   func(stepID string) string { return stepID },
 		},
 	}
 	for _, tc := range cases {
@@ -810,8 +808,14 @@ func TestLeaseWalk_UnrootedLocationBuiltOnce(t *testing.T) {
 				t.Errorf("assignments built = %d, want 1: a refused location is not built again", walk.built)
 			}
 			stepID := mustTask(t, inner, ids[0]).StepID
-			if key := (refusalKey{tc.wantKind, tc.wantID(stepID)}); !walk.refused[key] || len(walk.refused) != 1 {
-				t.Errorf("refusals = %v, want exactly %v", walk.refused, key)
+			wantRefused, wantLocs := map[refusalKey]bool{}, map[string]bool{}
+			if tc.wantLoc != "" {
+				wantLocs[tc.wantLoc] = true
+			} else {
+				wantRefused[refusalKey{refuseStep, stepID}] = true
+			}
+			if !maps.Equal(walk.refused, wantRefused) || !maps.Equal(walk.refusedLocs, wantLocs) {
+				t.Errorf("refusals = %v, refused locations = %v; want %v, %v", walk.refused, walk.refusedLocs, wantRefused, wantLocs)
 			}
 			if n := st.snapshot()["LeaseTask"]; n != 0 || len(walk.batch) != 0 {
 				t.Errorf("LeaseTask calls = %d, batch %d; want neither", n, len(walk.batch))

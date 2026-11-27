@@ -979,6 +979,18 @@ func buildUsageClaims(step store.Step, pools map[string]store.UsagePool) []store
 	return claims
 }
 
+// poolsByName keys pools by lowercased name. Usage-pool names are the trailing
+// segment of a case-insensitive capability name (OpenJD jobtemplate-2023-09),
+// so every consumer ([firstBlockedPool], [buildUsageClaims]) looks up by
+// strings.ToLower(name).
+func poolsByName(pools []store.UsagePool) map[string]store.UsagePool {
+	out := make(map[string]store.UsagePool, len(pools))
+	for _, p := range pools {
+		out[strings.ToLower(p.Name)] = p
+	}
+	return out
+}
+
 // buildUsageContext fetches all configured usage pools and the current
 // active claim count for each pool required by step.
 // Both return values are safe to pass to [WorkerEligible] when step has no
@@ -994,18 +1006,12 @@ func (s *Scheduler) buildUsageContext(
 		return pools, activeCounts, nil
 	}
 
-	// Fetch all pools once and key them by lowercased name. Usage-pool names are
-	// the trailing segment of a case-insensitive capability name (OpenJD
-	// jobtemplate-2023-09), so the returned maps are keyed case-insensitively and
-	// every consumer ([firstBlockedPool], [buildUsageClaims]) looks up by
-	// strings.ToLower(name).
+	// Fetch all pools once, keyed by lowercased name ([poolsByName]).
 	allPools, err := s.store.ListUsagePools(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list usage pools: %w", err)
 	}
-	for _, p := range allPools {
-		pools[strings.ToLower(p.Name)] = p
-	}
+	pools = poolsByName(allPools)
 
 	// Fetch active claim count only for pools the step actually requires.
 	for _, name := range step.HostRequirements.UsagePools {

@@ -261,7 +261,7 @@ const extensionsKey = "extensions"
 // rather than recomputed because it depends only on the worker and this
 // server's configuration, constant for a whole lease walk, while this
 // function is called once per job the walk judges. On a misconfigured farm it
-// formats up to five sentences, so [Scheduler.selectLeaseBatch] computes it
+// formats up to five sentences, so [Scheduler.newLeaseWalk] computes it
 // once before the walk. The template scan runs only when the shortfall is
 // non-empty.
 //

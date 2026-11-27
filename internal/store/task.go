@@ -131,7 +131,8 @@ type StepDemand struct {
 // ReadyStep is one step's leasable ready work at one declared core
 // reservation, as [TaskStore.ListReadySteps] reports it.
 type ReadyStep struct {
-	JobID, QueueID, FarmID string
+	// QueueID and FarmID are the step's job's; Step.JobID is the job.
+	QueueID, FarmID string
 	// DeclaredExtensions and ExtensionsRecorded are the job's, as on [Job].
 	DeclaredExtensions []string
 	ExtensionsRecorded bool

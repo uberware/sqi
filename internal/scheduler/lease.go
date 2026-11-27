@@ -347,9 +347,6 @@ func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) (
 	}
 
 	walk := s.newLeaseWalk(worker, free)
-	// This worker's EXPR shortfall depends only on the worker and this
-	// server's configuration, so it is computed once for the whole walk.
-	walk.exprShortfall = s.workerExprShortfall(worker)
 
 	// Scope the steps to the worker's queues and farm. A scheduler bound to one
 	// farm keeps that farm; the matcher refuses a worker bound to another.

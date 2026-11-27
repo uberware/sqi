@@ -218,8 +218,8 @@ func TestListReadySteps_CarriesJobAndStep(t *testing.T) {
 				t.Fatalf("ListReadySteps = %+v, %v; want one row", got, err)
 			}
 			r := got[0]
-			if r.JobID != seed.Sub.Job.ID || r.FarmID != farm.ID || r.QueueID != q {
-				t.Errorf("job ids = %s/%s/%s, want %s/%s/%s", r.JobID, r.FarmID, r.QueueID, seed.Sub.Job.ID, farm.ID, q)
+			if r.Step.JobID != seed.Sub.Job.ID || r.FarmID != farm.ID || r.QueueID != q {
+				t.Errorf("job ids = %s/%s/%s, want %s/%s/%s", r.Step.JobID, r.FarmID, r.QueueID, seed.Sub.Job.ID, farm.ID, q)
 			}
 			if !r.ExtensionsRecorded || !slices.Equal(r.DeclaredExtensions, []string{"EXPR"}) {
 				t.Errorf("extensions = %v recorded=%v, want [EXPR] true", r.DeclaredExtensions, r.ExtensionsRecorded)

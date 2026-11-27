@@ -139,12 +139,7 @@ func (s *Store) ListReadyTasks(_ context.Context, farmID string, queueIDs []stri
 
 	// Build lookups: queue paused state and job priority.
 	// farmID = "" means "all farms".
-	queuePaused := make(map[string]bool)
-	for _, q := range s.queues {
-		if farmID == "" || q.FarmID == farmID {
-			queuePaused[q.ID] = q.Paused
-		}
-	}
+	queuePaused := s.queuePausedLocked(farmID)
 
 	jobPriority := make(map[string]int)
 	for _, j := range s.jobs {
@@ -358,12 +353,7 @@ func (s *Store) CountReadyTasksByQueue(_ context.Context, farmID string, now tim
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	queuePaused := make(map[string]bool)
-	for _, q := range s.queues {
-		if farmID == "" || q.FarmID == farmID {
-			queuePaused[q.ID] = q.Paused
-		}
-	}
+	queuePaused := s.queuePausedLocked(farmID)
 
 	counts := make(map[string]int)
 	for _, t := range s.tasks {
@@ -496,12 +486,7 @@ func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.T
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	queuePaused := make(map[string]bool)
-	for _, q := range s.queues {
-		if farmID == "" || q.FarmID == farmID {
-			queuePaused[q.ID] = q.Paused
-		}
-	}
+	queuePaused := s.queuePausedLocked(farmID)
 
 	type key struct {
 		stepID string
@@ -512,10 +497,7 @@ func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.T
 		if !isReadyInFarm(t, farmID, now, s.jobs, queuePaused) {
 			continue
 		}
-		k := key{stepID: t.StepID}
-		if t.RequiredCores != nil {
-			k.cores = *t.RequiredCores
-		}
+		k := key{stepID: t.StepID, cores: declaredCores(t)}
 		d := groups[k]
 		if d == nil {
 			job := s.jobs[t.JobID]
@@ -531,18 +513,33 @@ func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.T
 	return out, nil
 }
 
+// queuePausedLocked returns each queue of farmID ("" = every farm) keyed by
+// ID to whether it is paused, for [isReadyInFarm]. The caller holds s.mu.
+func (s *Store) queuePausedLocked(farmID string) map[string]bool {
+	paused := make(map[string]bool, len(s.queues))
+	for _, q := range s.queues {
+		if farmID == "" || q.FarmID == farmID {
+			paused[q.ID] = q.Paused
+		}
+	}
+	return paused
+}
+
+// declaredCores returns t's declared core reservation, 0 when it declares none.
+func declaredCores(t store.Task) int {
+	if t.RequiredCores == nil {
+		return 0
+	}
+	return *t.RequiredCores
+}
+
 // ListReadySteps implements [store.TaskStore], with the eligibility predicate
 // of ListReadyTasks (see isReadyInFarm) and the SQL store's row order.
 func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	queuePaused := make(map[string]bool)
-	for _, q := range s.queues {
-		if farmID == "" || q.FarmID == farmID {
-			queuePaused[q.ID] = q.Paused
-		}
-	}
+	queuePaused := s.queuePausedLocked(farmID)
 
 	type key struct {
 		stepID string
@@ -557,10 +554,7 @@ func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []stri
 		if len(queueIDs) > 0 && !slices.Contains(queueIDs, job.QueueID) {
 			continue
 		}
-		k := key{stepID: t.StepID}
-		if t.RequiredCores != nil {
-			k.cores = *t.RequiredCores
-		}
+		k := key{stepID: t.StepID, cores: declaredCores(t)}
 		g := groups[k]
 		if g == nil {
 			step, ok := s.steps[t.StepID]
@@ -569,7 +563,7 @@ func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []stri
 			}
 			step.DependsOn = copySlice(step.DependsOn)
 			g = &store.ReadyStep{
-				JobID: job.ID, QueueID: job.QueueID, FarmID: job.FarmID,
+				QueueID: job.QueueID, FarmID: job.FarmID,
 				DeclaredExtensions: copySlice(job.DeclaredExtensions), ExtensionsRecorded: job.ExtensionsRecorded,
 				Step: step, RequiredCores: k.cores,
 			}
@@ -592,7 +586,7 @@ func (s *Store) ListReadySteps(_ context.Context, farmID string, queueIDs []stri
 // descending, job CreatedAt ascending, job ID, step order, step ID, then
 // reservation.
 func cmpReadyStep(a, b store.ReadyStep, jobs map[string]store.Job) int {
-	ja, jb := jobs[a.JobID], jobs[b.JobID]
+	ja, jb := jobs[a.Step.JobID], jobs[b.Step.JobID]
 	return cmp.Or(
 		cmp.Compare(jb.Priority, ja.Priority),
 		ja.CreatedAt.Compare(jb.CreatedAt),
@@ -610,27 +604,19 @@ func (s *Store) ListReadyTasksInStep(_ context.Context, stepID string, requiredC
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	queuePaused := make(map[string]bool, len(s.queues))
-	for _, q := range s.queues {
-		queuePaused[q.ID] = q.Paused
-	}
+	queuePaused := s.queuePausedLocked("")
 
 	var tasks []store.Task
 	for _, t := range s.tasks {
 		if t.StepID != stepID || !isReadyInFarm(t, "", now, s.jobs, queuePaused) {
 			continue
 		}
-		cores := 0
-		if t.RequiredCores != nil {
-			cores = *t.RequiredCores
-		}
-		if cores != requiredCores {
+		if declaredCores(t) != requiredCores {
 			continue
 		}
 		if c := t.CreatedAt.Compare(after.CreatedAt); c < 0 || (c == 0 && t.ID <= after.ID) {
 			continue
 		}
-		t.Parameters = copyMap(t.Parameters)
 		tasks = append(tasks, t)
 	}
 	slices.SortFunc(tasks, func(a, b store.Task) int {
@@ -638,6 +624,9 @@ func (s *Store) ListReadyTasksInStep(_ context.Context, stepID string, requiredC
 	})
 	if limit >= 0 && len(tasks) > limit {
 		tasks = tasks[:limit]
+	}
+	for i := range tasks {
+		tasks[i].Parameters = copyMap(tasks[i].Parameters)
 	}
 	return tasks, nil
 }

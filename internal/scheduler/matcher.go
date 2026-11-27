@@ -126,10 +126,8 @@ func workerEligible(
 	}
 
 	// ── 6. Usage pools ────────────────────────────────────────────────────────
-	if step.HostRequirements != nil {
-		if _, blocked := firstBlockedPool(step.HostRequirements.UsagePools, pools, activeCounts); blocked {
-			return rejectUsagePool, false
-		}
+	if _, blocked := firstBlockedPool(stepPools(step), pools, activeCounts); blocked {
+		return rejectUsagePool, false
 	}
 
 	return rejectNone, true

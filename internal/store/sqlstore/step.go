@@ -16,6 +16,11 @@ const stepCols = `
 	id, job_id, name, depends_on, step_order, status,
 	host_requirements, compute_location, created_at, updated_at`
 
+// stepColsS is stepCols qualified by the alias s, for queries that join steps.
+const stepColsS = `
+	s.id, s.job_id, s.name, s.depends_on, s.step_order, s.status,
+	s.host_requirements, s.compute_location, s.created_at, s.updated_at`
+
 const (
 	sqlInsertStep = `
 INSERT INTO steps (

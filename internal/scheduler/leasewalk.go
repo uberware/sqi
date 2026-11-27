@@ -37,12 +37,11 @@ import (
 type refusalKind int
 
 const (
-	refuseFarm     refusalKind = iota // the farm's concurrency cap is reached
-	refuseQueue                       // the queue's concurrency cap is reached
-	refusePool                        // a usage pool (lowercased name) is full or not configured
-	refuseJob                         // the job is paused, terminal, moved or gone, or this worker's binary cannot run it
-	refuseStep                        // the step's assignment cannot be built for this worker
-	refuseLocation                    // a storage location (by name) has no root for this worker
+	refuseFarm  refusalKind = iota // the farm's concurrency cap is reached
+	refuseQueue                    // the queue is paused, gone or at its concurrency cap
+	refusePool                     // a usage pool (lowercased name) is full or not configured
+	refuseJob                      // the job is paused, terminal, moved or gone, or this worker's binary cannot run it
+	refuseStep                     // the step's assignment cannot be built for this worker
 )
 
 // refusalKey names one recorded refusal.
@@ -55,8 +54,7 @@ type refusalKey struct {
 type leaseStep int
 
 const (
-	leaseLeased      leaseStep = iota // the task is in the batch
-	leaseSkipped                      // the task is not, and the row goes on
+	leaseNext        leaseStep = iota // the row goes on to its next task
 	leaseRowRefused                   // a refusal now covers the row: end it
 	leaseWalkStopped                  // end the whole walk
 )
@@ -83,13 +81,15 @@ type leaseWalk struct {
 	exprShortfall string
 	locs          *storageLocations
 	refused       map[refusalKey]bool
+	// passed holds the queue and farm caps the walk found below capacity.
+	passed map[refusalKey]bool
+	// refusedLocs holds the storage locations, by name, a task's own
+	// parameters named with no root for this worker.
+	refusedLocs map[string]bool
 	// lost counts the leases lost in a row anywhere in the walk, and rowLost
 	// those in the row being drained; a lease with any other outcome resets
 	// both.
 	lost, rowLost int
-	// locRefused reports whether a location refusal is recorded, so a task's
-	// parameters are scanned for refused locations only once there is one.
-	locRefused bool
 	// built counts the assignments the walk built (buildAssignMsg calls, each
 	// of which parses the job's template).
 	built int
@@ -97,32 +97,38 @@ type leaseWalk struct {
 	// Per-walk memos: each record and count is read at most once per walk.
 	jobs        map[string]store.Job
 	queues      map[string]store.Queue
-	farms       map[string]store.Farm
-	queueFull   map[string]bool
-	farmFull    map[string]bool
 	pools       map[string]store.UsagePool // by lowercased name; nil until read
 	claimCounts map[string]int             // by lowercased pool name
 
 	batch [][]byte
 }
 
-// newLeaseWalk starts a walk for worker with free cores free. The caller sets
-// exprShortfall.
+// rowRecords are the records drainRow builds a row's assignments and claims
+// from.
+type rowRecords struct {
+	job   store.Job
+	queue store.Queue
+	pools map[string]store.UsagePool // nil when the step requests none
+}
+
+// newLeaseWalk starts a walk for worker with free cores free.
 func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
 	return &leaseWalk{
-		s:           s,
-		worker:      worker,
-		now:         time.Now().UTC(),
-		free:        free,
-		replyCap:    s.cfg.AssignBatchSize,
-		locs:        newStorageLocations(s.store),
-		refused:     map[refusalKey]bool{},
-		jobs:        map[string]store.Job{},
-		queues:      map[string]store.Queue{},
-		farms:       map[string]store.Farm{},
-		queueFull:   map[string]bool{},
-		farmFull:    map[string]bool{},
-		claimCounts: map[string]int{},
+		s:      s,
+		worker: worker,
+		now:    time.Now().UTC(),
+		free:   free,
+		// This worker's EXPR shortfall depends only on the worker and this
+		// server's configuration, so it is computed once for the whole walk.
+		exprShortfall: s.workerExprShortfall(worker),
+		replyCap:      s.cfg.AssignBatchSize,
+		locs:          newStorageLocations(s.store),
+		refused:       map[refusalKey]bool{},
+		passed:        map[refusalKey]bool{},
+		refusedLocs:   map[string]bool{},
+		jobs:          map[string]store.Job{},
+		queues:        map[string]store.Queue{},
+		claimCounts:   map[string]int{},
 	}
 }
 
@@ -148,11 +154,8 @@ func (w *leaseWalk) walkRows(ctx context.Context, rows []store.ReadyStep) error 
 			continue
 		}
 		stop, err := w.drainRow(ctx, row)
-		if err != nil {
+		if err != nil || stop {
 			return err
-		}
-		if stop {
-			return nil
 		}
 	}
 	return nil
@@ -167,7 +170,7 @@ func (w *leaseWalk) refuse(kind refusalKind, id string) {
 // or step is refused, or it requests a refused pool.
 func (w *leaseWalk) covered(row store.ReadyStep) bool {
 	if w.refused[refusalKey{refuseFarm, row.FarmID}] || w.refused[refusalKey{refuseQueue, row.QueueID}] ||
-		w.refused[refusalKey{refuseJob, row.JobID}] || w.refused[refusalKey{refuseStep, row.Step.ID}] {
+		w.refused[refusalKey{refuseJob, row.Step.JobID}] || w.refused[refusalKey{refuseStep, row.Step.ID}] {
 		return true
 	}
 	for _, name := range stepPools(row.Step) {
@@ -208,7 +211,7 @@ func (w *leaseWalk) judgeRow(ctx context.Context, row store.ReadyStep) (bool, er
 	// reason onto it while that sweep is enabled. See exprcaps.go and
 	// extcaps.go.
 	if workerCompatBlock(w.exprShortfall, w.worker, job) != "" {
-		w.refuse(refuseJob, row.JobID)
+		w.refuse(refuseJob, row.Step.JobID)
 		return false, nil
 	}
 	if ok, err := w.capsAllow(ctx, row); err != nil || !ok {
@@ -241,47 +244,51 @@ func (w *leaseWalk) coresFit(ctx context.Context, row store.ReadyStep) bool {
 func (w *leaseWalk) compatJob(ctx context.Context, row store.ReadyStep) (store.Job, error) {
 	if row.ExtensionsRecorded {
 		return store.Job{
-			ID: row.JobID, FarmID: row.FarmID, QueueID: row.QueueID,
+			ID: row.Step.JobID, FarmID: row.FarmID, QueueID: row.QueueID,
 			DeclaredExtensions: row.DeclaredExtensions, ExtensionsRecorded: true,
 		}, nil
 	}
-	return w.job(ctx, row.JobID)
+	return w.job(ctx, row.Step.JobID)
 }
 
 // capsAllow reports whether row's queue and farm are below their concurrency
 // caps, recording the refusal of one that is not.
 func (w *leaseWalk) capsAllow(ctx context.Context, row store.ReadyStep) (bool, error) {
-	queue, err := w.queue(ctx, row.QueueID)
-	if err != nil {
-		return false, err
-	}
-	full, seen := w.queueFull[queue.ID]
-	if !seen {
-		if full, err = queueAtCapacity(ctx, w.s.store, queue); err != nil {
+	ok, err := w.capAllows(refusalKey{refuseQueue, row.QueueID}, func() (bool, error) {
+		queue, err := w.queue(ctx, row.QueueID)
+		if err != nil {
 			return false, err
 		}
-		w.queueFull[queue.ID] = full
+		return queueAtCapacity(ctx, w.s.store, queue)
+	})
+	if err != nil || !ok {
+		return false, err
 	}
-	if full {
-		w.refuse(refuseQueue, queue.ID)
-		return false, nil
-	}
+	return w.capAllows(refusalKey{refuseFarm, row.FarmID}, func() (bool, error) {
+		farm, err := w.s.store.GetFarm(ctx, row.FarmID)
+		if err != nil {
+			return false, fmt.Errorf("lease: get farm %s: %w", row.FarmID, err)
+		}
+		return farmAtCapacity(ctx, w.s.store, farm)
+	})
+}
 
-	farm, err := w.farm(ctx, row.FarmID)
+// capAllows reports whether the cap key names is below capacity, asking
+// atCapacity only the first time the walk meets it: a pass is remembered and a
+// refusal recorded.
+func (w *leaseWalk) capAllows(key refusalKey, atCapacity func() (bool, error)) (bool, error) {
+	if w.passed[key] {
+		return true, nil
+	}
+	full, err := atCapacity()
 	if err != nil {
 		return false, err
 	}
-	full, seen = w.farmFull[farm.ID]
-	if !seen {
-		if full, err = farmAtCapacity(ctx, w.s.store, farm); err != nil {
-			return false, err
-		}
-		w.farmFull[farm.ID] = full
-	}
 	if full {
-		w.refuse(refuseFarm, farm.ID)
+		w.refused[key] = true
 		return false, nil
 	}
+	w.passed[key] = true
 	return true, nil
 }
 
@@ -319,16 +326,16 @@ func (w *leaseWalk) poolsAllow(ctx context.Context, row store.ReadyStep) (bool, 
 }
 
 // drainRow leases the row's tasks in order; stop ends the whole walk. A row
-// whose job is no longer leasable by now (it stopped being leasable after the
-// list was read) is refused and drains nothing.
+// whose job or queue is no longer leasable by now (it stopped being leasable
+// after the list was read) is refused and drains nothing.
 //
 // It ends: every task it hands to leaseTask comes from a page after the
 // cursor, which then moves past it, so a row makes at most one build and one
 // LeaseTask call per ready task of its step, whatever their outcomes.
 func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop bool, err error) {
-	job, queue, ok, err := w.drainRecords(ctx, row)
+	rec, ok, err := w.drainRecords(ctx, row)
 	if err != nil || !ok {
-		return err != nil, err
+		return false, err
 	}
 	w.rowLost = 0
 
@@ -343,19 +350,19 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		}
 		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.now, after, limit)
 		if err != nil {
-			return true, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
+			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}
 		for _, task := range tasks {
-			next, err := w.leaseTask(ctx, row, job, queue, task)
+			next, err := w.leaseTask(ctx, row, rec, task)
 			if err != nil {
-				return true, err
+				return false, err
 			}
 			switch next {
 			case leaseRowRefused:
 				return false, nil
 			case leaseWalkStopped:
 				return true, nil
-			case leaseLeased, leaseSkipped:
+			case leaseNext:
 			}
 		}
 		if len(tasks) < limit {
@@ -366,49 +373,46 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 	}
 }
 
-// drainRecords reads the job and queue drainRow builds row's assignments from,
-// and the usage pools its leases claim, and reports whether row may be drained:
-// not when its job is no longer leasable ([jobLeasable]), which is then refused.
-func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (store.Job, store.Queue, bool, error) {
-	job, err := w.job(ctx, row.JobID)
+// drainRecords reads the records drainRow builds row's assignments and claims
+// from, and reports whether row may be drained: not when its job or queue is
+// no longer leasable ([leaseWalk.leasable]), which is then refused.
+func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowRecords, bool, error) {
+	job, err := w.job(ctx, row.Step.JobID)
 	if err != nil {
-		return store.Job{}, store.Queue{}, false, err
-	}
-	if !jobLeasable(job, row) {
-		w.refuse(refuseJob, job.ID)
-		return store.Job{}, store.Queue{}, false, nil
+		return rowRecords{}, false, err
 	}
 	queue, err := w.queue(ctx, row.QueueID)
 	if err != nil {
-		return store.Job{}, store.Queue{}, false, err
+		return rowRecords{}, false, err
 	}
+	if !w.leasable(row, job, queue) {
+		return rowRecords{}, false, nil
+	}
+	rec := rowRecords{job: job, queue: queue}
 	if len(stepPools(row.Step)) > 0 {
-		if _, err := w.usagePools(ctx); err != nil {
-			return store.Job{}, store.Queue{}, false, err
+		if rec.pools, err = w.usagePools(ctx); err != nil {
+			return rowRecords{}, false, err
 		}
 	}
-	return job, queue, true, nil
+	return rec, true, nil
 }
 
 // leaseTask builds one task's assignment and leases it: the only production
 // caller of buildAssignMsg on the lease path. A leased task's payload joins the
 // batch and its cores leave the free count.
-func (w *leaseWalk) leaseTask(
-	ctx context.Context, row store.ReadyStep, job store.Job, queue store.Queue, task store.Task,
-) (leaseStep, error) {
+func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowRecords, task store.Task) (leaseStep, error) {
 	s := w.s
 	if w.namesRefusedLocation(task) {
-		return leaseSkipped, nil
+		return leaseNext, nil
 	}
 	// The assignment is built before the lease, so a failure commits nothing
 	// unless it is one the task should be charged for (see
-	// classifyAssignFailure).
+	// classifyAssignFailure), which is leased below and then failed through
+	// handleUndeliverableLease.
 	w.built++
-	msg, buildErr := buildAssignMsg(ctx, task, w.worker, job, row.Step, queue, w.locs)
-	if buildErr != nil {
-		if next, done, err := w.unbuildable(ctx, row, task, buildErr); done {
-			return next, err
-		}
+	msg, buildErr := buildAssignMsg(ctx, task, w.worker, rec.job, row.Step, rec.queue, w.locs)
+	if buildErr != nil && classifyAssignFailure(buildErr) != assignFailsTask {
+		return w.unbuildable(ctx, row, task, buildErr)
 	}
 
 	// The walk's checks are early filters over values read a moment ago. This
@@ -432,7 +436,7 @@ func (w *leaseWalk) leaseTask(
 		WorkerID:      w.worker.ID,
 		AttemptID:     uuid.NewString(),
 		Now:           now,
-		Claims:        buildUsageClaims(row.Step, w.pools),
+		Claims:        buildUsageClaims(row.Step, rec.pools),
 		RequireOnline: w.worker.Status == store.WorkerStatusOnline,
 	})
 	if err != nil {
@@ -463,26 +467,18 @@ func (w *leaseWalk) leaseTask(
 	}
 	w.batch = append(w.batch, payload)
 	w.free -= coresCost(row.RequiredCores, w.worker)
-	return leaseLeased, nil
+	return leaseNext, nil
 }
 
-// unbuildable decides what a failed build means before the lease. done reports
-// that next (and err) end this task's turn; otherwise the task is leased anyway,
-// to be failed as undeliverable.
-func (w *leaseWalk) unbuildable(
-	ctx context.Context, row store.ReadyStep, task store.Task, buildErr error,
-) (next leaseStep, done bool, err error) {
-	switch classifyAssignFailure(buildErr) {
-	case assignSkipWorker:
-		w.s.logger.DebugContext(ctx, "scheduler: task's assignment cannot be built for this worker — leaving it for another",
-			slog.String("task_id", task.ID), slog.String("worker_id", w.worker.ID), slog.Any("error", buildErr))
-		return w.afterNoRoot(row, task, buildErr), true, nil
-	case assignStoreFailure:
-		return leaseWalkStopped, true, fmt.Errorf("lease: build payload for %s: %w", task.ID, buildErr)
-	case assignFailsTask:
-		// Leased below, then failed through handleUndeliverableLease.
+// unbuildable decides what a build failure that charges the task nothing
+// ([assignSkipWorker], [assignStoreFailure]) means for the walk.
+func (w *leaseWalk) unbuildable(ctx context.Context, row store.ReadyStep, task store.Task, buildErr error) (leaseStep, error) {
+	if classifyAssignFailure(buildErr) == assignStoreFailure {
+		return leaseWalkStopped, fmt.Errorf("lease: build payload for %s: %w", task.ID, buildErr)
 	}
-	return leaseLeased, false, nil
+	w.s.logger.DebugContext(ctx, "scheduler: task's assignment cannot be built for this worker — leaving it for another",
+		slog.String("task_id", task.ID), slog.String("worker_id", w.worker.ID), slog.Any("error", buildErr))
+	return w.afterNoRoot(row, task, buildErr), nil
 }
 
 // stepAfterFailure is what a task's failed build, leased and settled as
@@ -497,7 +493,7 @@ func (w *leaseWalk) unbuildable(
 // the step, and such a step progresses one task per request.
 func (w *leaseWalk) stepAfterFailure(row store.ReadyStep, task store.Task) leaseStep {
 	if paramsReferenceLocs(task.Parameters) {
-		return leaseSkipped
+		return leaseNext
 	}
 	w.refuse(refuseStep, row.Step.ID)
 	return leaseRowRefused
@@ -515,9 +511,8 @@ func (w *leaseWalk) stepAfterFailure(row store.ReadyStep, task store.Task) lease
 func (w *leaseWalk) afterNoRoot(row store.ReadyStep, task store.Task, buildErr error) leaseStep {
 	if noRoot, ok := errors.AsType[*openjd.NoRootError](buildErr); ok &&
 		paramsReferenceLoc(task.Parameters, func(name string) bool { return name == noRoot.Location }) {
-		w.refuse(refuseLocation, noRoot.Location)
-		w.locRefused = true
-		return leaseSkipped
+		w.refusedLocs[noRoot.Location] = true
+		return leaseNext
 	}
 	w.refuse(refuseStep, row.Step.ID)
 	return leaseRowRefused
@@ -526,8 +521,8 @@ func (w *leaseWalk) afterNoRoot(row store.ReadyStep, task store.Task, buildErr e
 // namesRefusedLocation reports whether task's parameters reference a location
 // the walk has refused, so the task is skipped without being built.
 func (w *leaseWalk) namesRefusedLocation(task store.Task) bool {
-	return w.locRefused && paramsReferenceLoc(task.Parameters, func(name string) bool {
-		return w.refused[refusalKey{refuseLocation, name}]
+	return len(w.refusedLocs) > 0 && paramsReferenceLoc(task.Parameters, func(name string) bool {
+		return w.refusedLocs[name]
 	})
 }
 
@@ -546,7 +541,7 @@ func (w *leaseWalk) refusedAtLease(ctx context.Context, row store.ReadyStep, res
 	case store.LeasePoolFull:
 		w.refuse(refusePool, strings.ToLower(res.FullPool))
 	default:
-		return leaseSkipped, nil
+		return leaseNext, nil
 	}
 	return leaseRowRefused, nil
 }
@@ -589,7 +584,7 @@ func (w *leaseWalk) lostLease(ctx context.Context, row store.ReadyStep) (leaseSt
 			return leaseRowRefused, nil
 		}
 	}
-	return leaseSkipped, nil
+	return leaseNext, nil
 }
 
 // workerMayLease re-reads the walk's worker and reports whether a lease to it
@@ -611,23 +606,18 @@ func (w *leaseWalk) workerMayLease(ctx context.Context) (bool, error) {
 }
 
 // rowLeasable re-reads row's job and queue, past the walk's memo, and reports
-// whether a lease of the row's tasks can still land. A job or queue that is
-// gone or no longer leasable is refused for the rest of the walk; a fresh read
+// whether a lease of the row's tasks can still land ([leaseWalk.leasable]). A
+// job or queue that is gone is refused for the rest of the walk; a fresh read
 // replaces the memo's.
 func (w *leaseWalk) rowLeasable(ctx context.Context, row store.ReadyStep) (bool, error) {
-	job, err := w.s.store.GetJob(ctx, row.JobID)
+	job, err := w.s.store.GetJob(ctx, row.Step.JobID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		w.refuse(refuseJob, row.JobID)
+		w.refuse(refuseJob, row.Step.JobID)
 		return false, nil
 	case err != nil:
-		return false, fmt.Errorf("lease: re-read job %s: %w", row.JobID, err)
-	case !jobLeasable(job, row):
-		w.refuse(refuseJob, row.JobID)
-		return false, nil
+		return false, fmt.Errorf("lease: re-read job %s: %w", row.Step.JobID, err)
 	}
-	w.jobs[job.ID] = job
-
 	queue, err := w.s.store.GetQueue(ctx, row.QueueID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -635,63 +625,56 @@ func (w *leaseWalk) rowLeasable(ctx context.Context, row store.ReadyStep) (bool,
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("lease: re-read queue %s: %w", row.QueueID, err)
-	case queue.Paused:
-		w.refuse(refuseQueue, row.QueueID)
-		return false, nil
 	}
-	w.queues[queue.ID] = queue
-	return true, nil
+	w.jobs[job.ID], w.queues[queue.ID] = job, queue
+	return w.leasable(row, job, queue), nil
 }
 
-// jobLeasable reports whether job's tasks can be leased under row: the job is
-// neither paused nor terminal, and is still in the queue and farm the row was
-// listed under (a lease checks both, see [store.TaskStore.LeaseTask]).
-func jobLeasable(job store.Job, row store.ReadyStep) bool {
-	return job.Status != store.JobStatusPaused && !job.Status.IsTerminal() &&
-		job.QueueID == row.QueueID && job.FarmID == row.FarmID
+// leasable reports whether a lease of row's tasks can still land given its job
+// and queue, refusing the one that stops it: the job is paused or terminal, or
+// is no longer in the queue and farm the row was listed under (a lease checks
+// all three, see [store.TaskStore.LeaseTask]), or the queue is paused.
+func (w *leaseWalk) leasable(row store.ReadyStep, job store.Job, queue store.Queue) bool {
+	if job.Status == store.JobStatusPaused || job.Status.IsTerminal() ||
+		job.QueueID != row.QueueID || job.FarmID != row.FarmID {
+		w.refuse(refuseJob, job.ID)
+		return false
+	}
+	if queue.Paused {
+		w.refuse(refuseQueue, queue.ID)
+		return false
+	}
+	return true
 }
 
 // job returns the job id, read once per walk.
 func (w *leaseWalk) job(ctx context.Context, id string) (store.Job, error) {
-	if j, ok := w.jobs[id]; ok {
-		return j, nil
-	}
-	j, err := w.s.store.GetJob(ctx, id)
-	if err != nil {
-		return store.Job{}, fmt.Errorf("lease: get job %s: %w", id, err)
-	}
-	w.jobs[id] = j
-	return j, nil
+	return readMemo(ctx, w.jobs, "job", id, w.s.store.GetJob)
 }
 
 // queue returns the queue id, read once per walk.
 func (w *leaseWalk) queue(ctx context.Context, id string) (store.Queue, error) {
-	if q, ok := w.queues[id]; ok {
-		return q, nil
-	}
-	q, err := w.s.store.GetQueue(ctx, id)
-	if err != nil {
-		return store.Queue{}, fmt.Errorf("lease: get queue %s: %w", id, err)
-	}
-	w.queues[id] = q
-	return q, nil
+	return readMemo(ctx, w.queues, "queue", id, w.s.store.GetQueue)
 }
 
-// farm returns the farm id, read once per walk.
-func (w *leaseWalk) farm(ctx context.Context, id string) (store.Farm, error) {
-	if f, ok := w.farms[id]; ok {
-		return f, nil
+// readMemo returns the record id from memo, reading it with get the first
+// time. Unlike [readOnce], a record that does not exist is an error.
+func readMemo[T any](
+	ctx context.Context, memo map[string]T, what, id string, get func(context.Context, string) (T, error),
+) (T, error) {
+	if v, ok := memo[id]; ok {
+		return v, nil
 	}
-	f, err := w.s.store.GetFarm(ctx, id)
+	v, err := get(ctx, id)
 	if err != nil {
-		return store.Farm{}, fmt.Errorf("lease: get farm %s: %w", id, err)
+		return v, fmt.Errorf("lease: get %s %s: %w", what, id, err)
 	}
-	w.farms[id] = f
-	return f, nil
+	memo[id] = v
+	return v, nil
 }
 
-// usagePools returns every configured usage pool keyed by lowercased name (pool
-// names are case-insensitive per OpenJD), read once per walk.
+// usagePools returns every configured usage pool keyed by lowercased name
+// ([poolsByName]), read once per walk.
 func (w *leaseWalk) usagePools(ctx context.Context) (map[string]store.UsagePool, error) {
 	if w.pools != nil {
 		return w.pools, nil
@@ -700,10 +683,6 @@ func (w *leaseWalk) usagePools(ctx context.Context) (map[string]store.UsagePool,
 	if err != nil {
 		return nil, fmt.Errorf("lease: list usage pools: %w", err)
 	}
-	pools := make(map[string]store.UsagePool, len(all))
-	for _, p := range all {
-		pools[strings.ToLower(p.Name)] = p
-	}
-	w.pools = pools
-	return pools, nil
+	w.pools = poolsByName(all)
+	return w.pools, nil
 }

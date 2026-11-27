@@ -90,14 +90,13 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 	}
 
 	// exprCapShortfall is the single implementation of the comparisons, reached
-	// through workerExprShortfall. selectLeaseBatch computes it once per walk and
-	// passes it down, evaluateSchedulabilityWith computes it per worker,
+	// through workerExprShortfall. newLeaseWalk computes it once per walk, evaluateSchedulabilityWith computes it per worker,
 	// warnOnExprCapShortfall computes it for a diagnostic warning only, and couldRun
 	// passes the result to workerCompatBlock. All four go through this accessor.
 	if short := productionCallersOf(t, "workerExprShortfall"); len(short) != 4 ||
-		!slices.Contains(short, "selectLeaseBatch") || !slices.Contains(short, "evaluateSchedulabilityWith") ||
+		!slices.Contains(short, "newLeaseWalk") || !slices.Contains(short, "evaluateSchedulabilityWith") ||
 		!slices.Contains(short, "warnOnExprCapShortfall") || !slices.Contains(short, "couldRun") {
-		t.Fatalf("workerExprShortfall is called from %v; want exactly [selectLeaseBatch "+
+		t.Fatalf("workerExprShortfall is called from %v; want exactly [newLeaseWalk "+
 			"evaluateSchedulabilityWith warnOnExprCapShortfall couldRun] -- a call site that computes its own "+
 			"comparison instead is a second implementation that can drift", short)
 	}
