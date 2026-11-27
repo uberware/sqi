@@ -35,7 +35,7 @@ import (
 // this file's), in the order their reasons are reported. exprShortfall is
 // [Scheduler.workerExprShortfall] of worker.
 //
-// Neither caller may be dropped: [Scheduler.leaseGatesPass] is the bound and
+// Neither caller may be dropped: [leaseWalk.judgeRow] is the bound and
 // [Scheduler.evaluateSchedulability] is the explanation the sweep writes onto
 // the task. A new cross-binary gate goes here, so both see it.
 func workerCompatBlock(exprShortfall string, worker store.Worker, job store.Job) string {

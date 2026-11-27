@@ -122,7 +122,7 @@ type FailureSummary struct {
 type StepDemand struct {
 	JobID, StepID, QueueID string
 	// RequiredCores is the tasks' declared reservation; 0 means undeclared,
-	// which costs a whole machine (as the scheduler's fullMachineCost).
+	// which costs a whole machine (as the scheduler's coresCost).
 	RequiredCores int
 	// Ready is the number of leasable ready tasks with this RequiredCores.
 	Ready int

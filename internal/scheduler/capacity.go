@@ -459,7 +459,7 @@ func (s *Scheduler) capacityDemand(ctx context.Context, now time.Time) ([]capaci
 	if err != nil {
 		return nil, nil, fmt.Errorf("list usage pools: %w", err)
 	}
-	// Keyed as buildUsageContext keys them, for checkUsagePools.
+	// Keyed as buildUsageContext keys them, for firstBlockedPool.
 	pools := make(map[string]store.UsagePool, len(all))
 	for _, p := range all {
 		pools[strings.ToLower(p.Name)] = p

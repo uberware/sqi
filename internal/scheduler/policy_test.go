@@ -4,7 +4,8 @@ package scheduler
 
 // Tests for policy.go.
 //
-// policyGate is unexported so these tests live in package scheduler (white-box).
+// queueAtCapacity and farmAtCapacity are unexported so these tests live in
+// package scheduler (white-box).
 // All tests use the fake store (newCheckedFake) — no NATS or real SQLite needed.
 
 import (
@@ -22,15 +23,15 @@ import (
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-// seedPolicy creates a farm, queue, and job with the given concurrency limits,
-// and active running tasks of that job, each leased and started through
+// seedPolicy creates a farm and queue with the given concurrency limits, and
+// active running tasks of one job in them, each leased and started through
 // production writes in the job's one step. The leases count against the caps,
 // so active must not exceed them.
 func seedPolicy(
 	t *testing.T,
 	st *fake.Store,
 	farmMax, queueMax, active int,
-) (farm store.Farm, queue store.Queue, job store.Job) {
+) (farm store.Farm, queue store.Queue) {
 	t.Helper()
 	ctx := t.Context()
 
@@ -67,103 +68,57 @@ func seedPolicy(
 			Name: fmt.Sprintf("t%d", i), Status: store.TaskStatusReady,
 		})
 	}
-	job = storetest.Submit(t, st, sub).Job
+	storetest.Submit(t, st, sub)
 	for _, task := range sub.Tasks {
 		storetest.Running(t, st, store.LeaseRequest{TaskID: task.ID, WorkerID: "w-policy"})
 	}
-	return farm, queue, job
+	return farm, queue
 }
 
-// ── Queue limit ───────────────────────────────────────────────────────────────
+// ── Queue and farm limits over a store ───────────────────────────────────────
 
-func TestPolicyGate_QueueUnlimited(t *testing.T) {
-	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 0, 0, 5)
-	if err := policyGate(t.Context(), st, job, queue, farm); err != nil {
-		t.Fatalf("expected nil for unlimited queue, got %v", err)
+func TestQueueFarmAtCapacity_CountsActiveTasks(t *testing.T) {
+	tests := []struct {
+		name                        string
+		farmMax, queueMax, active   int
+		wantQueueFull, wantFarmFull bool
+	}{
+		{name: "both unlimited", farmMax: 0, queueMax: 0, active: 5},
+		{name: "queue under limit", farmMax: 0, queueMax: 2, active: 1},
+		{name: "queue at capacity", farmMax: 0, queueMax: 2, active: 2, wantQueueFull: true},
+		{name: "farm at capacity", farmMax: 1, queueMax: 0, active: 1, wantFarmFull: true},
+		{name: "queue passes, farm blocks", farmMax: 1, queueMax: 10, active: 1, wantFarmFull: true},
 	}
-}
-
-func TestPolicyGate_QueueUnderLimit(t *testing.T) {
-	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 0, 2, 1) // limit=2, 1 active
-	if err := policyGate(t.Context(), st, job, queue, farm); err != nil {
-		t.Fatalf("expected nil (1 active, limit 2), got %v", err)
-	}
-}
-
-func TestPolicyGate_QueueAtCapacity(t *testing.T) {
-	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 0, 2, 2) // 2 active — at limit
-	err := policyGate(t.Context(), st, job, queue, farm)
-	if err == nil {
-		t.Fatal("expected errPolicyBlocked, got nil")
-	}
-	if !errors.Is(err, errPolicyBlocked) {
-		t.Errorf("expected errPolicyBlocked, got %v", err)
-	}
-}
-
-// ── Farm limit ────────────────────────────────────────────────────────────────
-
-func TestPolicyGate_FarmUnlimited(t *testing.T) {
-	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 0, 0, 5)
-	if err := policyGate(t.Context(), st, job, queue, farm); err != nil {
-		t.Fatalf("expected nil for unlimited farm, got %v", err)
-	}
-}
-
-func TestPolicyGate_FarmAtCapacity(t *testing.T) {
-	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 1, 0, 1) // farm limit=1, 1 active — farm at limit
-	err := policyGate(t.Context(), st, job, queue, farm)
-	if err == nil {
-		t.Fatal("expected errPolicyBlocked for farm at capacity, got nil")
-	}
-	if !errors.Is(err, errPolicyBlocked) {
-		t.Errorf("expected errPolicyBlocked, got %v", err)
-	}
-}
-
-func TestPolicyGate_QueuePassesFarmBlocks(t *testing.T) {
-	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 1, 10, 1) // farm=1, queue=10, 1 active — farm full
-	err := policyGate(t.Context(), st, job, queue, farm)
-	if err == nil {
-		t.Fatal("expected errPolicyBlocked when farm at capacity")
-	}
-	if !errors.Is(err, errPolicyBlocked) {
-		t.Errorf("expected errPolicyBlocked, got %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newCheckedFake(t)
+			farm, queue := seedPolicy(t, st, tc.farmMax, tc.queueMax, tc.active)
+			queueFull, err := queueAtCapacity(t.Context(), st, queue)
+			if err != nil {
+				t.Fatalf("queueAtCapacity: %v", err)
+			}
+			farmFull, err := farmAtCapacity(t.Context(), st, farm)
+			if err != nil {
+				t.Fatalf("farmAtCapacity: %v", err)
+			}
+			if queueFull != tc.wantQueueFull || farmFull != tc.wantFarmFull {
+				t.Errorf("queue full %v, farm full %v; want %v, %v", queueFull, farmFull, tc.wantQueueFull, tc.wantFarmFull)
+			}
+		})
 	}
 }
 
 // ── Store error paths ──────────────────────────────────────────────────────────
 
-func TestPolicyGate_QueueCountError(t *testing.T) {
+func TestQueueFarmAtCapacity_CountErrorPropagates(t *testing.T) {
+	errDB := errors.New("db error")
 	st := newCheckedFake(t)
-	farm, queue, job := seedPolicy(t, st, 0, 5, 0) // non-zero limit triggers the count
-	est := &policyErrSt{Store: st, queueErr: errors.New("db error")}
-	err := policyGate(t.Context(), est, job, queue, farm)
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	farm, queue := seedPolicy(t, st, 5, 5, 0) // non-zero limits trigger the counts
+	if _, err := queueAtCapacity(t.Context(), &policyErrSt{Store: st, queueErr: errDB}, queue); !errors.Is(err, errDB) {
+		t.Errorf("queueAtCapacity err = %v, want it to wrap the store error", err)
 	}
-	if errors.Is(err, errPolicyBlocked) {
-		t.Error("store error must not be wrapped as errPolicyBlocked")
-	}
-}
-
-func TestPolicyGate_FarmCountError(t *testing.T) {
-	st := newCheckedFake(t)
-	// queue limit=0 (unlimited) so we skip queue check and hit farm check
-	farm, queue, job := seedPolicy(t, st, 5, 0, 0)
-	est := &policyErrSt{Store: st, farmErr: errors.New("db error")}
-	err := policyGate(t.Context(), est, job, queue, farm)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if errors.Is(err, errPolicyBlocked) {
-		t.Error("store error must not be wrapped as errPolicyBlocked")
+	if _, err := farmAtCapacity(t.Context(), &policyErrSt{Store: st, farmErr: errDB}, farm); !errors.Is(err, errDB) {
+		t.Errorf("farmAtCapacity err = %v, want it to wrap the store error", err)
 	}
 }
 

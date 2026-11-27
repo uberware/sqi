@@ -551,9 +551,9 @@ func TestFailedReportReleasesClaims(t *testing.T) {
 
 // ── Queue and farm caps must hold under parallel leases ─────────────────────
 
-// leaseDuringPolicyStore fires its hook right after policyGate reads a cap
-// count, which is the window between the cap check and the lease. policyGate is
-// the pre-filter, so the hook fires before the lease transaction.
+// leaseDuringPolicyStore fires its hook right after the lease walk reads a cap
+// count, which is the window between the cap check and the lease. The count is
+// the walk's pre-filter, so the hook fires before the lease transaction.
 type leaseDuringPolicyStore struct {
 	store.Store
 
@@ -573,8 +573,8 @@ func (s *leaseDuringPolicyStore) CountActiveTasksInFarm(ctx context.Context, id 
 }
 
 // TestCapsHoldUnderParallelLease leases task A while a parallel lease
-// wins task B between A's policy check and A's lease. With a cap of one, the
-// policy gate counts zero active tasks and passes; assigning A as well would
+// wins task B between A's cap check and A's lease. With a cap of one, the
+// walk counts zero active tasks and passes; assigning A as well would
 // run two tasks under a cap of one. The lease transaction re-checks the cap
 // with the task already counted.
 func TestCapsHoldUnderParallelLease(t *testing.T) {
@@ -635,23 +635,22 @@ func TestCapsHoldUnderParallelLease(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					worker, ids := seedLeaseFixture(t, st, []*int{&one, &one})
 					tc.setCap(t, st)
-					taskA := mustTaskOf(t, st, ids[0])
 					wrapped := &leaseDuringPolicyStore{Store: st, hook: &once{fn: func() {
 						// Another lease wins task B between the policy count and this lease.
 						storetest.Lease(t, st, store.LeaseRequest{TaskID: ids[1], WorkerID: "w-other"})
 					}}}
 					s := newMetricsScheduler(wrapped, &recordBus{}, "f1")
 
-					_, _, leased, err := s.tryLeaseTask(t.Context(), taskA, worker, worker.CPUCount, "", newStorageLocations(st))
+					batch, err := s.selectLeaseBatch(t.Context(), worker)
 					if err != nil {
-						t.Fatalf("tryLeaseTask: %v", err)
+						t.Fatalf("selectLeaseBatch: %v", err)
 					}
 
 					if n := tc.active(t, st); n > 1 {
 						t.Fatalf("active tasks = %d, want at most the cap of 1", n)
 					}
-					if leased {
-						t.Fatal("tryLeaseTask leased task A although the cap was already taken")
+					if len(batch) != 0 {
+						t.Fatalf("selectLeaseBatch leased %d tasks although the cap was already taken", len(batch))
 					}
 					if got := mustTaskOf(t, st, ids[0]); got.Status != store.TaskStatusReady {
 						t.Fatalf("task A = %q, want ready (a refused lease writes nothing)", got.Status)
@@ -703,8 +702,8 @@ func TestCancelRacingLease(t *testing.T) {
 			}}}
 			s := newMetricsScheduler(wrapped, &recordBus{}, "f1")
 
-			if _, _, _, err := s.tryLeaseTask(t.Context(), taskA, worker, worker.CPUCount, "", newStorageLocations(st)); err != nil {
-				t.Fatalf("tryLeaseTask: %v", err)
+			if _, err := s.selectLeaseBatch(t.Context(), worker); err != nil {
+				t.Fatalf("selectLeaseBatch: %v", err)
 			}
 
 			if got := mustTaskOf(t, st, ids[0]); got.Status != store.TaskStatusCanceled {
@@ -773,8 +772,8 @@ func TestLeaseDuringCancelLeaksNothing(t *testing.T) {
 			}}}
 			s := newMetricsScheduler(wrapped, &recordBus{}, "f1")
 
-			if _, _, _, err := s.tryLeaseTask(t.Context(), task, worker, worker.CPUCount, "", newStorageLocations(st)); err != nil {
-				t.Fatalf("tryLeaseTask: %v", err)
+			if _, err := s.selectLeaseBatch(t.Context(), worker); err != nil {
+				t.Fatalf("selectLeaseBatch: %v", err)
 			}
 
 			if got := mustTaskOf(t, st, task.ID); got.Status != store.TaskStatusCanceled {
@@ -802,13 +801,13 @@ func TestLeaseDuringCancelLeaksNothing(t *testing.T) {
 
 // ── Lease outcomes other than Leased leave the task ready and write nothing ──
 
-// TestTryLeaseTask_NonLeasedOutcomesWriteNothing drives the two outcomes a
+// TestLeaseTask_NonLeasedOutcomesWriteNothing drives the two outcomes a
 // racing lease can produce after the scheduler's own checks passed: the task is
 // taken by another lease (Lost), and the usage pool fills (PoolFull). Neither
 // leaves an attempt or a claim behind. A three-call lease that created the
 // attempt before it claimed would leave an orphaned attempt row after a pool
 // refusal.
-func TestTryLeaseTask_NonLeasedOutcomesWriteNothing(t *testing.T) {
+func TestLeaseTask_NonLeasedOutcomesWriteNothing(t *testing.T) {
 	cases := []struct {
 		name string
 		// race runs between the scheduler's checks and its lease. It may use
@@ -863,17 +862,16 @@ func TestTryLeaseTask_NonLeasedOutcomesWriteNothing(t *testing.T) {
 					}
 					one := 1
 					worker, ids := seedLeaseFixtureWith(t, st, []*int{&one, &one}, &store.StepHostRequirements{UsagePools: []string{"maya"}})
-					taskA := mustTaskOf(t, st, ids[0])
 					wrapped := &racingLeaseStore{Store: st, hook: &once{fn: func() { tc.race(t, st, worker, ids, pool) }}}
 					s := newMetricsScheduler(wrapped, &recordBus{}, "f1")
 
-					payload, cost, leased, err := s.tryLeaseTask(t.Context(), taskA, worker, worker.CPUCount, "", newStorageLocations(st))
+					batch, err := s.selectLeaseBatch(t.Context(), worker)
 					if err != nil {
-						t.Fatalf("tryLeaseTask: %v", err)
+						t.Fatalf("selectLeaseBatch: %v", err)
 					}
 
-					if leased || payload != nil || cost != 0 {
-						t.Fatalf("tryLeaseTask = (payload %d bytes, cost %d, leased %v), want a skip", len(payload), cost, leased)
+					if len(batch) != 0 {
+						t.Fatalf("selectLeaseBatch leased %d tasks, want none", len(batch))
 					}
 					if got := mustTaskOf(t, st, ids[0]); got.Status != tc.wantStatus {
 						t.Fatalf("task = %q, want %q", got.Status, tc.wantStatus)

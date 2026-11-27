@@ -31,7 +31,7 @@
 // Worker selection. A task is matched to a worker by capability tags,
 // compute-location affinity, and queue/farm filtering ([WorkerEligible]),
 // subject to per-queue and per-farm maximum-concurrent-task limits
-// ([policyGate]). Those checks are early filters. Once a worker is chosen,
+// ([queueAtCapacity], [farmAtCapacity]). Those checks are early filters. Once a worker is chosen,
 // [store.TaskStore.LeaseTask] makes the real decision in one transaction: it
 // moves the task to assigned, re-checks the queue, farm and usage-pool caps
 // against their current values, creates the provisional [store.TaskAttempt] and
@@ -147,9 +147,9 @@ type Config struct {
 	// Default: 1 s.
 	AssignInterval time.Duration
 
-	// AssignBatchSize is the maximum number of ready tasks fetched per
-	// assignment loop tick. Limits burst DB load without capping throughput
-	// over time. Default: 50.
+	// AssignBatchSize is the most tasks one lease reply carries. It does not
+	// limit how much ready work a lease may pass over to reach work the worker
+	// can take. Default: 50.
 	AssignBatchSize int
 
 	// AssignWorkers is the size of the goroutine pool that processes assignment
@@ -997,7 +997,7 @@ func (s *Scheduler) buildUsageContext(
 	// Fetch all pools once and key them by lowercased name. Usage-pool names are
 	// the trailing segment of a case-insensitive capability name (OpenJD
 	// jobtemplate-2023-09), so the returned maps are keyed case-insensitively and
-	// every consumer ([checkUsagePools], [buildUsageClaims]) looks up by
+	// every consumer ([firstBlockedPool], [buildUsageClaims]) looks up by
 	// strings.ToLower(name).
 	allPools, err := s.store.ListUsagePools(ctx)
 	if err != nil {

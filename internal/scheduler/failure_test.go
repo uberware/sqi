@@ -540,51 +540,6 @@ func TestHandleTaskFailed_LostWorkDoesNotCount(t *testing.T) {
 	}
 }
 
-// TestLeaseGatesPass_SkipsPausedJob covers the defense-in-depth skip added to
-// leaseGatesPass: even if a ready task for a paused job reaches the lease gate
-// (the ready-list→lease race window), the gate must refuse it so a parked job's
-// leftover work is never dispatched.
-func TestLeaseGatesPass_SkipsPausedJob(t *testing.T) {
-	h := newFailureHarness(t, RetryPolicy{MaxAttempts: 2, RetryDelay: 0})
-	ctx := t.Context()
-	now := time.Now().UTC()
-
-	worker, _, err := h.st.RegisterWorker(ctx, store.Worker{
-		ID: "w1", FarmID: "farm-1", Hostname: "w1",
-		Status: store.WorkerStatusOnline, CPUCount: 4,
-	})
-	if err != nil {
-		t.Fatalf("RegisterWorker: %v", err)
-	}
-	// The job is paused by the operator's write, after submission, with its
-	// task still ready.
-	storetest.Submit(t, h.st, store.JobSubmission{
-		Job: store.Job{
-			ID: "jp", FarmID: "farm-1", QueueID: "queue-1", Name: "jp",
-			Status: store.JobStatusRunning, TemplateFormat: store.TemplateFormatJSON,
-		},
-		Steps: []store.Step{{ID: "sp", JobID: "jp", Name: "Step1", Status: store.StepStatusRunning}},
-		Tasks: []store.Task{{ID: "tp", JobID: "jp", StepID: "sp", Name: "tp", Status: store.TaskStatusReady}},
-	})
-	if err := h.st.PauseJob(ctx, "jp", now); err != nil {
-		t.Fatalf("PauseJob: %v", err)
-	}
-	task, err := h.st.GetTask(ctx, "tp")
-	if err != nil {
-		t.Fatalf("GetTask: %v", err)
-	}
-
-	// "" = no EXPR cap shortfall for this worker; the paused-job gate under
-	// test is unrelated to it.
-	_, pass, err := h.s.leaseGatesPass(ctx, task, worker, "")
-	if err != nil {
-		t.Fatalf("leaseGatesPass: unexpected error: %v", err)
-	}
-	if pass {
-		t.Fatal("leaseGatesPass should refuse a task whose job is paused")
-	}
-}
-
 // TestHandleTaskFailed_PersistsReason asserts that a worker-reported failure
 // message that goes terminal (max_attempts=1, so the first failure is
 // exhausted, not retried) persists on both the closed attempt's Message and

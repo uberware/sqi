@@ -22,7 +22,7 @@ const undeliverableReasonPrefix = "server could not build the task's assignment:
 // succeed with nothing changed.
 var errAssignStoreRead = errors.New("store read failed")
 
-// assignFailure says what [Scheduler.tryLeaseTask] does when building a task's
+// assignFailure says what [leaseWalk.leaseTask] does when building a task's
 // assignment for a worker fails.
 type assignFailure int
 
@@ -57,7 +57,7 @@ func classifyAssignFailure(err error) assignFailure {
 	}
 }
 
-// handleUndeliverableLease settles an attempt [Scheduler.tryLeaseTask] leased
+// handleUndeliverableLease settles an attempt [leaseWalk.leaseTask] leased
 // although its assignment could not be built, because the failure is the job's
 // (assignFailsTask). An unsettled attempt would hold the task assigned, with the
 // worker's cores and its usage claims, until the stale-assignment reaper

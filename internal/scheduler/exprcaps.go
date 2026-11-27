@@ -258,14 +258,14 @@ const extensionsKey = "extensions"
 //
 // workerShortfall is [exprCapShortfall] for that worker, taken as a parameter
 // rather than recomputed because it depends only on the worker and this
-// server's configuration, constant for a whole lease batch, while this
-// function is called once per candidate task. On a misconfigured farm it
+// server's configuration, constant for a whole lease walk, while this
+// function is called once per job the walk judges. On a misconfigured farm it
 // formats up to five sentences, so [Scheduler.selectLeaseBatch] computes it
-// once outside the candidate loop. The template scan runs only when the
-// shortfall is non-empty.
+// once before the walk. The template scan runs only when the shortfall is
+// non-empty.
 //
 // It is reached through [workerCompatBlock], which both callers need:
-// [Scheduler.leaseGatesPass] withholds the task, and
+// [leaseWalk.judgeRow] withholds the task, and
 // [Scheduler.evaluateSchedulability] gives the operator the same reason,
 // written onto the task by the unschedulable sweep.
 func exprCapsBlock(workerShortfall string, job store.Job) string {

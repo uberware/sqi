@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/uberware/sqi/internal/openjd"
+	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/store/storetest"
+	"github.com/uberware/sqi/internal/worker/fmtres"
+	"github.com/uberware/sqi/internal/worker/protocol"
+)
+
+// leaseCallCounter counts the store calls a lease walk makes, by method name.
+type leaseCallCounter struct {
+	store.Store
+
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func newLeaseCallCounter(st store.Store) *leaseCallCounter {
+	return &leaseCallCounter{Store: st, calls: map[string]int{}}
+}
+
+func (c *leaseCallCounter) count(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls[name]++
+}
+
+// snapshot returns a copy of the counts so far.
+func (c *leaseCallCounter) snapshot() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.calls)
+}
+
+func (c *leaseCallCounter) ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time) ([]store.ReadyStep, error) {
+	c.count("ListReadySteps")
+	return c.Store.ListReadySteps(ctx, farmID, queueIDs, now)
+}
+
+func (c *leaseCallCounter) ListReadyTasksInStep(
+	ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int,
+) ([]store.Task, error) {
+	c.count("ListReadyTasksInStep")
+	return c.Store.ListReadyTasksInStep(ctx, stepID, requiredCores, now, after, limit)
+}
+
+func (c *leaseCallCounter) GetJob(ctx context.Context, id string) (store.Job, error) {
+	c.count("GetJob")
+	return c.Store.GetJob(ctx, id)
+}
+
+func (c *leaseCallCounter) GetQueue(ctx context.Context, id string) (store.Queue, error) {
+	c.count("GetQueue")
+	return c.Store.GetQueue(ctx, id)
+}
+
+func (c *leaseCallCounter) GetFarm(ctx context.Context, id string) (store.Farm, error) {
+	c.count("GetFarm")
+	return c.Store.GetFarm(ctx, id)
+}
+
+func (c *leaseCallCounter) ListUsagePools(ctx context.Context) ([]store.UsagePool, error) {
+	c.count("ListUsagePools")
+	return c.Store.ListUsagePools(ctx)
+}
+
+func (c *leaseCallCounter) ActiveClaimCount(ctx context.Context, poolID string) (int, error) {
+	c.count("ActiveClaimCount")
+	return c.Store.ActiveClaimCount(ctx, poolID)
+}
+
+func (c *leaseCallCounter) CountActiveTasksInQueue(ctx context.Context, id string) (int, error) {
+	c.count("CountActiveTasksInQueue")
+	return c.Store.CountActiveTasksInQueue(ctx, id)
+}
+
+func (c *leaseCallCounter) CountActiveTasksInFarm(ctx context.Context, id string) (int, error) {
+	c.count("CountActiveTasksInFarm")
+	return c.Store.CountActiveTasksInFarm(ctx, id)
+}
+
+func (c *leaseCallCounter) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.LeaseResult, error) {
+	c.count("LeaseTask")
+	return c.Store.LeaseTask(ctx, req)
+}
+
+// seedWalkFarm creates farm f1 and queue q1 and registers worker w1 (4 cores,
+// linux, in f1), with mutate (nil for none) applied before it registers.
+func seedWalkFarm(t *testing.T, st store.Store, mutate func(*store.Worker)) store.Worker {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := st.CreateFarm(ctx, store.Farm{ID: "f1", Name: "F1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateQueue(ctx, store.Queue{ID: "q1", FarmID: "f1", Name: "Q1"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	w := store.Worker{
+		ID: "w1", FarmID: "f1", Hostname: "h1", Status: store.WorkerStatusOnline,
+		CPUCount: 4, OS: "linux", LastHeartbeatAt: &now, Tags: map[string]string{},
+	}
+	if mutate != nil {
+		mutate(&w)
+	}
+	reg, _, err := st.RegisterWorker(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+// atPriority returns a submission mutator setting the job's priority and then
+// applying more (nil for none).
+func atPriority(priority int, more func(*store.JobSubmission)) func(*store.JobSubmission) {
+	return func(sub *store.JobSubmission) {
+		sub.Job.Priority = priority
+		if more != nil {
+			more(sub)
+		}
+	}
+}
+
+// holdOne submits a one-task 1-core job into queueID (farm f1 unless mutate
+// moves it) and leases its task with req, started when running is set, so it
+// counts against the queue, farm and any pool the request claims.
+func holdOne(
+	t *testing.T, st store.Store, queueID string, mutate func(*store.JobSubmission), req store.LeaseRequest, running bool,
+) {
+	t.Helper()
+	one := 1
+	req.TaskID = submitReadyWith(t, st, queueID, []*int{&one}, nil, mutate)[0]
+	if running {
+		storetest.Running(t, st, req)
+		return
+	}
+	storetest.Lease(t, st, req)
+}
+
+// createPool creates a usage pool named name with room for maxConcurrent.
+func createPool(t *testing.T, st store.Store, name string, maxConcurrent int) store.UsagePool {
+	t.Helper()
+	p, err := st.CreateUsagePool(t.Context(), store.UsagePool{ID: uuid.NewString(), Name: name, MaxConcurrent: maxConcurrent})
+	if err != nil {
+		t.Fatalf("CreateUsagePool: %v", err)
+	}
+	return p
+}
+
+// fillPool creates the pool name with room for one and holds that one claim
+// with a task leased to another worker.
+func fillPool(t *testing.T, st store.Store, name string) {
+	t.Helper()
+	p := createPool(t, st, name, 1)
+	holdOne(t, st, "q1", nil, store.LeaseRequest{
+		WorkerID: "w-other",
+		Claims:   []store.UsagePoolClaim{{ClaimID: uuid.NewString(), PoolID: p.ID, PoolName: p.Name}},
+	}, false)
+}
+
+// tightExprCaps are the lowest EXPR caps a worker may advertise, below the
+// server limits withRaisedExprLimits configures.
+var tightExprCaps = store.WorkerExprLimits{
+	OperationLimit:          fmtres.MinExprOperationLimit,
+	MemoryLimit:             fmtres.MinExprMemoryLimit,
+	AssignmentPositions:     fmtres.MinExprAssignmentPositions,
+	AssignmentRetainedBytes: fmtres.MinExprAssignmentRetainedBytes,
+}
+
+// ampleExprCaps are the highest EXPR caps a worker may advertise, short of no
+// server limit.
+var ampleExprCaps = store.WorkerExprLimits{
+	OperationLimit:          fmtres.MaxExprOperationLimit,
+	MemoryLimit:             fmtres.MaxExprMemoryLimit,
+	AssignmentPositions:     fmtres.MaxExprAssignmentPositions,
+	AssignmentRetainedBytes: fmtres.MaxExprAssignmentRetainedBytes,
+}
+
+// withRaisedExprLimits raises the scheduler's template-position limit to its
+// maximum, so a worker advertising tightExprCaps falls short of it.
+func withRaisedExprLimits(s *Scheduler) {
+	s.cfg.ExprLimits = withPositions(openjd.DefaultExprLimits(), openjd.MaxExprTemplatePositions).Normalized()
+}
+
+func TestLeaseWalk_ReachesWorkBehindBlockedSteps(t *testing.T) {
+	one, eight := 1, 8
+	cases := []struct {
+		name      string
+		anyFarm   bool // the scheduler manages every farm, not just f1
+		worker    func(*store.Worker)
+		scheduler func(*Scheduler)
+		// setup seeds what refuses the blocker, after the worker registers.
+		setup        func(t *testing.T, st store.Store)
+		blockerQueue string // "q1" unless set
+		blockerCores []*int // one 1-core task per slot unless set
+		hostReqs     *store.StepHostRequirements
+		blocker      func(*store.JobSubmission)
+	}{
+		{
+			name:     "license pool at capacity",
+			setup:    func(t *testing.T, st store.Store) { t.Helper(); fillPool(t, st, "license") },
+			hostReqs: &store.StepHostRequirements{UsagePools: []string{"license"}},
+		},
+		{
+			name:     "pool not configured",
+			hostReqs: &store.StepHostRequirements{UsagePools: []string{"nosuch"}},
+		},
+		{
+			name: "queue cap",
+			setup: func(t *testing.T, st store.Store) {
+				t.Helper()
+				if _, err := st.CreateQueue(t.Context(), store.Queue{ID: "qCap", FarmID: "f1", Name: "qCap", MaxConcurrentTasks: 1}); err != nil {
+					t.Fatal(err)
+				}
+				holdOne(t, st, "qCap", nil, store.LeaseRequest{WorkerID: "w-other"}, true)
+			},
+			blockerQueue: "qCap",
+		},
+		{
+			name:    "farm cap",
+			anyFarm: true,
+			worker:  func(w *store.Worker) { w.FarmID = "" },
+			setup: func(t *testing.T, st store.Store) {
+				t.Helper()
+				if _, err := st.CreateFarm(t.Context(), store.Farm{ID: "f2", Name: "F2", MaxConcurrentTasks: 1}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.CreateQueue(t.Context(), store.Queue{ID: "q2", FarmID: "f2", Name: "q2"}); err != nil {
+					t.Fatal(err)
+				}
+				inF2 := func(sub *store.JobSubmission) { sub.Job.FarmID = "f2" }
+				holdOne(t, st, "q2", inF2, store.LeaseRequest{WorkerID: "w-other"}, true)
+			},
+			blockerQueue: "q2",
+			blocker:      func(sub *store.JobSubmission) { sub.Job.FarmID = "f2" },
+		},
+		{
+			name:   "os.family",
+			worker: func(w *store.Worker) { w.OS = "windows" },
+			hostReqs: &store.StepHostRequirements{Attributes: []store.StepAttributeRequirement{
+				{Name: "attr.worker.os.family", AnyOf: []string{"linux"}},
+			}},
+		},
+		{
+			name:    "compute location",
+			blocker: func(sub *store.JobSubmission) { sub.Steps[0].ComputeLocation = "studioB" },
+		},
+		{
+			name:      "EXPR shortfall",
+			worker:    func(w *store.Worker) { w.ExprLimits = tightExprCaps },
+			scheduler: withRaisedExprLimits,
+			blocker: func(sub *store.JobSubmission) {
+				sub.Job.RawTemplate = exprTemplateJSON
+				sub.Job.DeclaredExtensions, sub.Job.ExtensionsRecorded = []string{openjd.ExtensionEXPR}, true
+			},
+		},
+		{
+			name: "worker-enforced extension",
+			blocker: func(sub *store.JobSubmission) {
+				sub.Job.DeclaredExtensions, sub.Job.ExtensionsRecorded = []string{protocol.ExtensionLogChecks}, true
+			},
+		},
+		{
+			name:         "oversized",
+			blockerCores: []*int{&eight, &eight, &eight},
+		},
+		{
+			name: "undeclared on a partly busy worker",
+			setup: func(t *testing.T, st store.Store) {
+				t.Helper()
+				holdOne(t, st, "q1", nil, store.LeaseRequest{WorkerID: "w1"}, false)
+			},
+			blockerCores: []*int{nil, nil, nil},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newCheckedFake(t)
+			schedFarm := "f1"
+			if tc.anyFarm {
+				schedFarm = ""
+			}
+			s := newMetricsScheduler(st, &recordBus{}, schedFarm)
+			s.cfg.AssignBatchSize = 2
+			if tc.scheduler != nil {
+				tc.scheduler(s)
+			}
+			w := seedWalkFarm(t, st, tc.worker)
+			if tc.setup != nil {
+				tc.setup(t, st)
+			}
+			queue := tc.blockerQueue
+			if queue == "" {
+				queue = "q1"
+			}
+			cores := tc.blockerCores
+			if cores == nil {
+				cores = []*int{&one, &one, &one} // AssignBatchSize + 1
+			}
+			blocked := submitReadyWith(t, st, queue, cores, tc.hostReqs, atPriority(100, tc.blocker))
+			own := submitReadyWith(t, st, "q1", []*int{&one}, nil, atPriority(0, nil))[0]
+
+			batch, err := s.selectLeaseBatch(t.Context(), w)
+			if err != nil {
+				t.Fatalf("selectLeaseBatch: %v", err)
+			}
+			if got := mustTask(t, st, own); len(batch) != 1 || got.Status != store.TaskStatusAssigned || got.AssignedWorkerID != w.ID {
+				t.Fatalf("leased %d; own task = %q on %q, want the one task assigned to %s", len(batch), got.Status, got.AssignedWorkerID, w.ID)
+			}
+			for _, id := range blocked {
+				if got := mustTask(t, st, id); got.Status != store.TaskStatusReady {
+					t.Errorf("blocked task %s = %q, want ready", id, got.Status)
+				}
+			}
+		})
+	}
+}
+
+// poolWalkCalls seeds a full pool "license", one blocker job per entry of
+// poolNames (each requesting that spelling, with tasksEach ready tasks, at
+// priority 100) and one priority-0 task with no pool, runs one lease and
+// returns the store calls it made. It fails unless exactly that task was leased.
+func poolWalkCalls(t *testing.T, poolNames []string, tasksEach int) map[string]int {
+	t.Helper()
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, nil)
+	fillPool(t, inner, "license")
+	one := 1
+	var blocked []string
+	for _, name := range poolNames {
+		cores := make([]*int, tasksEach)
+		for i := range cores {
+			cores[i] = &one
+		}
+		blocked = append(blocked, submitReadyWith(t, inner, "q1", cores,
+			&store.StepHostRequirements{UsagePools: []string{name}}, atPriority(100, nil))...)
+	}
+	own := submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(0, nil))[0]
+	st := newLeaseCallCounter(inner)
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	s.cfg.AssignBatchSize = 2
+
+	batch, err := s.selectLeaseBatch(t.Context(), w)
+	if err != nil {
+		t.Fatalf("selectLeaseBatch: %v", err)
+	}
+	if got := mustTask(t, inner, own); len(batch) != 1 || got.Status != store.TaskStatusAssigned {
+		t.Fatalf("leased %d; own task = %q, want the one task assigned", len(batch), got.Status)
+	}
+	for _, id := range blocked {
+		if got := mustTask(t, inner, id); got.Status != store.TaskStatusReady {
+			t.Fatalf("blocked task %s = %q, want ready", id, got.Status)
+		}
+	}
+	return st.snapshot()
+}
+
+// TestLeaseWalk_PoolRefusalSpansSteps pins that a pool refusal, keyed by the
+// lowercased pool name, refuses a later step requesting the same pool in
+// another spelling without a single further store read.
+func TestLeaseWalk_PoolRefusalSpansSteps(t *testing.T) {
+	alone := poolWalkCalls(t, []string{"license"}, 3)
+	both := poolWalkCalls(t, []string{"license", "License"}, 3)
+	if !maps.Equal(alone, both) {
+		t.Fatalf("store calls with one blocked step = %v, with a second step on the same full pool = %v; "+
+			"want the second step to add none", alone, both)
+	}
+	for _, name := range []string{"ListUsagePools", "ActiveClaimCount"} {
+		if both[name] != 1 {
+			t.Errorf("%s called %d times, want once per walk", name, both[name])
+		}
+	}
+}
+
+// TestLeaseWalk_ReadBudgetIndependentOfTaskCount pins that a step refused by a
+// full pool costs the same reads whatever its number of ready tasks.
+func TestLeaseWalk_ReadBudgetIndependentOfTaskCount(t *testing.T) {
+	var first map[string]int
+	for _, n := range []int{10, 1000} {
+		calls := poolWalkCalls(t, []string{"license"}, n)
+		if first == nil {
+			first = calls
+			continue
+		}
+		if !maps.Equal(first, calls) {
+			t.Fatalf("store calls behind 10 blocked tasks = %v, behind %d = %v; want equal", first, n, calls)
+		}
+	}
+}
+
+// leasedTaskIDs decodes the task IDs of a lease batch, in payload order.
+func leasedTaskIDs(t *testing.T, batch [][]byte) []string {
+	t.Helper()
+	ids := make([]string, 0, len(batch))
+	for _, b := range batch {
+		var msg protocol.AssignMsg
+		if err := json.Unmarshal(b, &msg); err != nil {
+			t.Fatalf("unmarshal assignment: %v", err)
+		}
+		ids = append(ids, msg.TaskID)
+	}
+	return ids
+}
+
+// twoStepJSON is a minimal template with two steps, "first" and "later".
+const twoStepJSON = `{
+  "specificationVersion": "jobtemplate-2023-09",
+  "name": "j",
+  "steps": [
+    {"name": "first", "script": {"actions": {"onRun": {"command": "render"}}}},
+    {"name": "later", "script": {"actions": {"onRun": {"command": "render"}}}}
+  ]
+}`
+
+// TestLeaseWalk_OrderUnchanged pins the lease order when nothing is refused:
+// job priority descending, then job submission, then step order, then task
+// creation. Each job's step 1 is submitted, and its tasks created, before its
+// step 0, and the later of the two equal-priority jobs has the smaller ID, so
+// an order by creation or ID alone gives a different answer.
+func TestLeaseWalk_OrderUnchanged(t *testing.T) {
+	st := newCheckedFake(t)
+	w := seedWalkFarm(t, st, func(w *store.Worker) { w.CPUCount = 8 })
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	one := 1
+	// submit adds a job whose step 1 holds step1 tasks and step 0 holds step0
+	// tasks, and returns the task IDs in the expected lease order: step 0's,
+	// then step 1's, each in creation order.
+	submit := func(jobID string, priority, step0, step1 int) []string {
+		sub := store.JobSubmission{Job: store.Job{
+			ID: jobID, FarmID: "f1", QueueID: "q1", Name: jobID, Priority: priority,
+			Status: store.JobStatusRunning, TemplateFormat: store.TemplateFormatJSON, RawTemplate: twoStepJSON,
+		}}
+		later := store.Step{ID: uuid.NewString(), JobID: jobID, Name: "later", Status: store.StepStatusReady, StepOrder: 1}
+		first := store.Step{ID: uuid.NewString(), JobID: jobID, Name: "first", Status: store.StepStatusReady, StepOrder: 0}
+		sub.Steps = []store.Step{later, first}
+		var order0, order1 []string
+		add := func(stepID string, ids *[]string) {
+			tk := store.Task{
+				ID: uuid.NewString(), JobID: jobID, StepID: stepID, Name: "t",
+				Status: store.TaskStatusReady, Parameters: map[string]string{}, RequiredCores: &one,
+			}
+			sub.Tasks = append(sub.Tasks, tk)
+			*ids = append(*ids, tk.ID)
+		}
+		for range step1 {
+			add(later.ID, &order1)
+		}
+		for range step0 {
+			add(first.ID, &order0)
+		}
+		storetest.Submit(t, st, sub)
+		// The store stamps a job's submission time with the wall clock, which
+		// can return the same instant for two quick submissions; the wait makes
+		// the submission order observable.
+		time.Sleep(20 * time.Millisecond)
+		return append(order0, order1...)
+	}
+	var want []string
+	want = append(want, submit("job-z", 10, 2, 1)...)
+	want = append(want, submit("job-a", 10, 1, 2)...)
+	want = append(want, submit("job-m", 0, 1, 1)...)
+
+	batch, err := s.selectLeaseBatch(t.Context(), w)
+	if err != nil {
+		t.Fatalf("selectLeaseBatch: %v", err)
+	}
+	if got := leasedTaskIDs(t, batch); !slices.Equal(got, want) {
+		t.Fatalf("leased order = %v\nwant           %v", got, want)
+	}
+}
+
+// TestLeaseWalk_ReplyCapMidStep pins that AssignBatchSize ends a reply part
+// way through a step, and the next request carries on from there.
+func TestLeaseWalk_ReplyCapMidStep(t *testing.T) {
+	st := newCheckedFake(t)
+	w := seedWalkFarm(t, st, func(w *store.Worker) { w.CPUCount = 8 })
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	s.cfg.AssignBatchSize = 2
+	one := 1
+	ids := submitReadyWith(t, st, "q1", []*int{&one, &one, &one, &one, &one}, nil, nil)
+
+	for i, want := range [][]string{ids[0:2], ids[2:4]} {
+		batch, err := s.selectLeaseBatch(t.Context(), w)
+		if err != nil {
+			t.Fatalf("request %d: selectLeaseBatch: %v", i+1, err)
+		}
+		if got := leasedTaskIDs(t, batch); !slices.Equal(got, want) {
+			t.Fatalf("request %d leased %v, want %v", i+1, got, want)
+		}
+	}
+	if got := mustTask(t, st, ids[4]); got.Status != store.TaskStatusReady {
+		t.Fatalf("fifth task = %q, want ready", got.Status)
+	}
+}
+
+// TestLeaseWalk_UnrecordedExtensionsReadTheTemplate pins that a job row that
+// records no declared extensions is judged on its template: an EXPR template
+// is withheld from a worker short of the server's EXPR limits and leased to
+// one that is not.
+func TestLeaseWalk_UnrecordedExtensionsReadTheTemplate(t *testing.T) {
+	st := newCheckedFake(t)
+	short := seedWalkFarm(t, st, func(w *store.Worker) { w.ExprLimits = tightExprCaps })
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	withRaisedExprLimits(s)
+	one := 1
+	id := submitReadyWith(t, st, "q1", []*int{&one}, nil, func(sub *store.JobSubmission) {
+		sub.Job.RawTemplate = exprTemplateJSON
+		sub.Job.ExtensionsRecorded = false
+	})[0]
+
+	if batch, err := s.selectLeaseBatch(t.Context(), short); err != nil || len(batch) != 0 {
+		t.Fatalf("short worker: %d leased, err %v; want none", len(batch), err)
+	}
+	now := time.Now().UTC()
+	capable, _, err := st.RegisterWorker(t.Context(), store.Worker{
+		ID: "w2", FarmID: "f1", Hostname: "h2", Status: store.WorkerStatusOnline,
+		CPUCount: 4, OS: "linux", LastHeartbeatAt: &now, Tags: map[string]string{}, ExprLimits: ampleExprCaps,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch, err := s.selectLeaseBatch(t.Context(), capable); err != nil || len(batch) != 1 {
+		t.Fatalf("capable worker: %d leased, err %v; want the task", len(batch), err)
+	}
+	if got := mustTask(t, st, id); got.AssignedWorkerID != capable.ID {
+		t.Fatalf("task assigned to %q, want %s", got.AssignedWorkerID, capable.ID)
+	}
+}
+
+// poolFullAtLeaseStore answers every lease that claims a usage pool with
+// LeasePoolFull naming pool, as a pool another worker filled after the walk
+// judged it does, and counts those leases.
+type poolFullAtLeaseStore struct {
+	store.Store
+
+	pool   string
+	refuse int
+}
+
+func (s *poolFullAtLeaseStore) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.LeaseResult, error) {
+	if len(req.Claims) > 0 {
+		s.refuse++
+		return store.LeaseResult{Outcome: store.LeasePoolFull, FullPool: s.pool}, nil
+	}
+	return s.Store.LeaseTask(ctx, req)
+}
+
+// TestLeaseWalk_StaleCapRefusesAtLease pins that a pool with room when the walk
+// judged its step, but full by the lease, refuses that lease, ends the row,
+// and refuses a later step naming the pool without another lease attempt.
+func TestLeaseWalk_StaleCapRefusesAtLease(t *testing.T) {
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, nil)
+	createPool(t, inner, "license", 1)
+	one := 1
+	three := []*int{&one, &one, &one}
+	first := submitReadyWith(t, inner, "q1", three, &store.StepHostRequirements{UsagePools: []string{"license"}}, atPriority(100, nil))
+	later := submitReadyWith(t, inner, "q1", three, &store.StepHostRequirements{UsagePools: []string{"LICENSE"}}, atPriority(50, nil))
+	own := submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(0, nil))[0]
+	st := &poolFullAtLeaseStore{Store: inner, pool: "License"}
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+
+	batch, err := s.selectLeaseBatch(t.Context(), w)
+	if err != nil {
+		t.Fatalf("selectLeaseBatch: %v", err)
+	}
+	if st.refuse != 1 {
+		t.Errorf("pool leases attempted = %d, want 1: the refusal ends the row and refuses the later step", st.refuse)
+	}
+	if got := mustTask(t, inner, own); len(batch) != 1 || got.Status != store.TaskStatusAssigned {
+		t.Fatalf("leased %d; own task = %q, want the one task assigned", len(batch), got.Status)
+	}
+	for _, id := range append(first, later...) {
+		if got := mustTask(t, inner, id); got.Status != store.TaskStatusReady {
+			t.Errorf("pool task %s = %q, want ready", id, got.Status)
+		}
+	}
+}
+
+// TestLeaseWalk_PausedJobDrainsNothing pins the walk's defense of the window
+// between listing the ready steps and leasing: a row whose job was paused after
+// the list drains nothing, reading none of its tasks and leasing none, so a
+// parked job's leftover work is never dispatched.
+func TestLeaseWalk_PausedJobDrainsNothing(t *testing.T) {
+	inner := newCheckedFake(t)
+	st := newLeaseCallCounter(inner)
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	one := 1
+	w, ids := seedLeaseFixture(t, inner, []*int{&one})
+	ctx := t.Context()
+	now := time.Now().UTC()
+	rows, err := inner.ListReadySteps(ctx, "f1", nil, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListReadySteps = %d rows, err %v; want 1", len(rows), err)
+	}
+	if err := inner.PauseJob(ctx, rows[0].JobID, now); err != nil {
+		t.Fatalf("PauseJob: %v", err)
+	}
+
+	walk := s.newLeaseWalk(w, w.CPUCount)
+	if _, err := walk.drainRow(ctx, rows[0]); err != nil {
+		t.Fatalf("drainRow: %v", err)
+	}
+	calls := st.snapshot()
+	if len(walk.batch) != 0 || calls["ListReadyTasksInStep"] != 0 || calls["LeaseTask"] != 0 {
+		t.Fatalf("drainRow on a paused job's row leased %d tasks, store calls %v; want no task read or lease",
+			len(walk.batch), calls)
+	}
+	if got := mustTask(t, inner, ids[0]); got.Status != store.TaskStatusReady {
+		t.Fatalf("task = %q, want ready", got.Status)
+	}
+}

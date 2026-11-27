@@ -76,7 +76,7 @@ func marshalAssignMsg(msg protocol.AssignMsg, attemptID string, assignedAt time.
 }
 
 // buildAssignMsg builds the [protocol.AssignMsg] for a task, without its
-// attempt ID. [Scheduler.tryLeaseTask] calls it before the lease, so a task
+// attempt ID. [leaseWalk.leaseTask] calls it before the lease, so a task
 // whose assignment cannot be built for this worker is never leased to it.
 //
 // It receives the store-level task, worker, job, step, and queue records, and

@@ -319,7 +319,7 @@ func Wakeable(w store.Worker, bootTimeout time.Duration, now time.Time) bool {
 }
 
 // machineCores is what one task declaring no cores costs on w, as the lease
-// path's fullMachineCost: the whole machine, or 1 for a worker that reports
+// path's coresCost: the whole machine, or 1 for a worker that reports
 // no cores.
 func machineCores(w store.Worker) int64 { return max(int64(w.CPUCount), 1) }
 
