@@ -88,6 +88,16 @@ describe('RetryWorkerFailuresDialog', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
   })
 
+  it('words the result in the past tense when parked jobs resumed', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ tasks: 3, jobs: 2, resumed_jobs: 1, skipped_jobs: [] }))
+      .mockResolvedValueOnce(json({ tasks: 3, jobs: 2, resumed_jobs: 1, skipped_jobs: [] }))
+    open()
+    fireEvent.click(screen.getByLabelText('Last hour'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry 3 tasks' }))
+    expect(await screen.findByText('Retried 3 tasks in 2 jobs, 1 parked job resumed')).toBeVisible()
+  })
+
   it('disables confirm when there is nothing to retry', async () => {
     fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [] }))
     open()

@@ -25,6 +25,14 @@ function summary(r: RetryWorkerFailedTasksResponse): string {
     : base
 }
 
+/** "Retried 3 tasks in 2 jobs, 1 parked job resumed" */
+function doneSummary(r: RetryWorkerFailedTasksResponse): string {
+  const base = `Retried ${plural(r.tasks, 'task', 'tasks')} in ${plural(r.jobs, 'job', 'jobs')}`
+  return r.resumed_jobs > 0
+    ? `${base}, ${plural(r.resumed_jobs, 'parked job', 'parked jobs')} resumed`
+    : base
+}
+
 /** One line per distinct skip reason, in first-seen order. */
 function skippedLines(r: RetryWorkerFailedTasksResponse): string[] {
   const counts = new Map<string, number>()
@@ -171,9 +179,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
           {loading && done === null && <p className={styles.preview}>Counting…</p>}
           {shown !== null && !loading && (
             <>
-              <p className={styles.preview}>
-                {done !== null ? `Retried ${summary(done)}` : summary(shown)}
-              </p>
+              <p className={styles.preview}>{done !== null ? doneSummary(done) : summary(shown)}</p>
               <ul className={styles.skipped}>
                 {skippedLines(shown).map((l) => (
                   <li key={l}>{l}</li>
