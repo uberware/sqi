@@ -457,11 +457,15 @@ handleLeaseRequest(workerID, queueID)
 
 A parked request is woken when new work becomes available for that queue (job
 submitted, task becomes `ready`, task completes freeing cores, or stale-task
-reaper reclaims a task). A wake that lands after a request has read the store
-but before it parks is not lost: the scheduler counts the wakes on each queue,
-and a request whose count moved since its read returns at once and selects
-again. Unfulfillable requests time out after ~30 s and return an empty batch;
-the worker immediately re-requests.
+reaper reclaims a task). A completion's wake is sent once the finished step's
+dependents have been promoted, so a request it wakes sees the dependent step
+ready and leases it ahead of later jobs. Completion and promotion are separate
+writes, so a new request that arrives between them can still lease another
+job's task. A wake that lands after a request has read the store but before it
+parks is not lost: the scheduler counts the wakes on each queue, and a request
+whose count moved since its read returns at once and selects again.
+Unfulfillable requests time out after ~30 s and return an empty batch; the
+worker immediately re-requests.
 
 **Compute-location registry.** sqi maintains a curated, auto-populated catalog
 of named compute locations (`compute_locations` table; served at
@@ -1080,6 +1084,15 @@ elapsed, queue unpaused, job neither paused nor terminal), so a job paused
 between the list and the lease leaves its task unleased. The gate applies to
 both manually paused and auto-parked jobs: without it, the `ready` tasks of a
 job paused via the REST API would still be leased and run.
+
+A paused **queue** leases nothing either: its `ready` tasks fail the same
+`LeaseTask` predicate, and a worker's request on it parks as an idle one does.
+`POST /queues/{id}/pause` and `POST /queues/{id}/resume` write only the flag
+(`store.SetQueuePaused`), and resume wakes the parked requests through
+`Scheduler.WakeQueue`, so they are leased the queue's work at once. A
+`PUT /queues/{id}` that clears the flag does not wake: its work is leased when
+the next heartbeat sweep wakes every queue with leasable work, or when a parked
+request's `leaseHoldTimeout` (30 s) runs out.
 
 `failed` and `canceled` tasks can also be retried manually — individually via
 `POST /api/v1/tasks/{id}/retry` or in bulk via `POST /api/v1/jobs/{id}/retry`.
