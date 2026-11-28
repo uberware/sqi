@@ -3,7 +3,11 @@
 package scheduler
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +72,16 @@ func (f *workerRetryFixture) park(jobID, reason string) {
 	}
 	if err := f.st.ParkJob(f.t.Context(), jobID, reason, time.Now().UTC()); err != nil {
 		f.t.Fatalf("ParkJob: %v", err)
+	}
+}
+
+func (f *workerRetryFixture) cancel(jobID string) {
+	f.t.Helper()
+	if _, err := f.st.CancelJobExecution(f.t.Context(), jobID, "", time.Now().UTC()); err != nil {
+		f.t.Fatalf("CancelJobExecution: %v", err)
+	}
+	if err := f.st.CancelJobStatus(f.t.Context(), jobID); err != nil {
+		f.t.Fatalf("CancelJobStatus: %v", err)
 	}
 }
 
@@ -245,6 +259,55 @@ func TestRetryWorkerFailures(t *testing.T) {
 				return WorkerRetryResult{Skipped: []SkippedJob{{ID: "ja", Reason: skipNoAccess}}}, func() {}
 			},
 		},
+		{
+			"canceled job skipped", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
+				a := f.job("ja", 2)
+				f.fail(a[0], "w1")
+				f.fail(a[1], "w1")
+				f.cancel("ja")
+				return WorkerRetryResult{Skipped: []SkippedJob{{ID: "ja", Reason: skipCanceled}}}, func() {
+					if got := f.job1("ja").Status; got != store.JobStatusCanceled {
+						t.Errorf("job status = %s, want canceled", got)
+					}
+					if got := f.taskStatus(a[0]); got != store.TaskStatusFailed {
+						t.Errorf("task = %s, want failed", got)
+					}
+				}
+			},
+		},
+		{
+			"canceled job skipped on a dry run", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s, DryRun: true} },
+			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
+				a := f.job("ja", 1)
+				f.fail(a[0], "w1")
+				f.cancel("ja")
+				return WorkerRetryResult{Skipped: []SkippedJob{{ID: "ja", Reason: skipCanceled}}}, func() {}
+			},
+		},
+		{
+			"no access wins over canceled", func(s time.Time) WorkerRetryOptions {
+				return WorkerRetryOptions{Since: s, Allow: func(store.Job) bool { return false }}
+			},
+			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
+				a := f.job("ja", 1)
+				f.fail(a[0], "w1")
+				f.cancel("ja")
+				return WorkerRetryResult{Skipped: []SkippedJob{{ID: "ja", Reason: skipNoAccess}}}, func() {}
+			},
+		},
+		{
+			"canceled wins over parked elsewhere", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
+				a := f.job("ja", 3)
+				f.fail(a[0], "w1")
+				f.fail(a[1], "w2")
+				f.fail(a[2], "w2")
+				f.park("ja", parked)
+				f.cancel("ja")
+				return WorkerRetryResult{Skipped: []SkippedJob{{ID: "ja", Reason: skipCanceled}}}, func() {}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -317,6 +380,113 @@ func TestRetryWorkerFailures_PagesThroughEveryTask(t *testing.T) {
 		}
 		if got.Tasks != 5 || got.Jobs != 2 {
 			t.Fatalf("dry=%v: result = %+v, want 5 tasks in 2 jobs", dry, got)
+		}
+	}
+}
+
+// vanishingStore reports ErrNotFound from the retry and resume writes of one
+// job, as if it were deleted after the call listed it.
+type vanishingStore struct {
+	store.Store
+	jobID string
+}
+
+func (v vanishingStore) RetryTasks(ctx context.Context, jobID string, ids []string, now time.Time) ([]store.Task, error) {
+	if jobID == v.jobID {
+		return nil, store.ErrNotFound
+	}
+	return v.Store.RetryTasks(ctx, jobID, ids, now)
+}
+
+func (v vanishingStore) ResumeJob(ctx context.Context, jobID string, now time.Time) error {
+	if jobID == v.jobID {
+		return store.ErrNotFound
+	}
+	return v.Store.ResumeJob(ctx, jobID, now)
+}
+
+func TestRetryWorkerFailures_JobDeletedMidRun(t *testing.T) {
+	f := newWorkerRetryFixture(t)
+	a := f.job("ja", 1)
+	b := f.job("jb", 1)
+	f.fail(a[0], "w1")
+	f.fail(b[0], "w1")
+	f.park("ja", "failure limit reached (3)")
+	s, _ := newTestSchedulerWithNotifier(t, vanishingStore{Store: f.st, jobID: "ja"})
+	got, err := s.RetryWorkerFailures(t.Context(), "w1", WorkerRetryOptions{Since: time.Now().UTC().Add(-time.Minute)})
+	if err != nil {
+		t.Fatalf("RetryWorkerFailures: %v", err)
+	}
+	if got.Tasks != 1 || got.Jobs != 1 || got.ResumedJobs != 0 {
+		t.Fatalf("result = %+v, want only jb retried", got)
+	}
+	if f.taskStatus(b[0]) == store.TaskStatusFailed {
+		t.Error("the other job was not processed")
+	}
+}
+
+func TestApplyWorkerRetry_DecidesFromFreshJob(t *testing.T) {
+	since := time.Now().UTC().Add(-time.Minute)
+	t.Run("a plan to resume a job no longer parked resumes nothing", func(t *testing.T) {
+		f := newWorkerRetryFixture(t)
+		a := f.job("ja", 1)
+		f.fail(a[0], "w1")
+		s, _ := newTestSchedulerWithNotifier(t, f.st)
+		var res WorkerRetryResult
+		p := &workerRetryPlan{taskIDs: a, resume: true}
+		if err := s.applyWorkerRetry(t.Context(), "ja", p, WorkerRetryOptions{Since: since}, &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.ResumedJobs != 0 || res.Tasks != 1 {
+			t.Fatalf("result = %+v", res)
+		}
+	})
+	t.Run("a job parked since listing is not resumed without a majority", func(t *testing.T) {
+		f := newWorkerRetryFixture(t)
+		a := f.job("ja", 1)
+		f.fail(a[0], "w1")
+		f.park("ja", "failure limit reached (3)")
+		s, _ := newTestSchedulerWithNotifier(t, f.st)
+		var res WorkerRetryResult
+		p := &workerRetryPlan{taskIDs: a}
+		if err := s.applyWorkerRetry(t.Context(), "ja", p, WorkerRetryOptions{Since: since}, &res); err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Skipped) != 1 || res.Skipped[0].Reason != skipParkedElsewhere || res.Tasks != 0 {
+			t.Fatalf("result = %+v", res)
+		}
+	})
+	t.Run("dry run counts a resume only for a job parked now", func(t *testing.T) {
+		f := newWorkerRetryFixture(t)
+		a := f.job("ja", 1)
+		f.fail(a[0], "w1")
+		s, _ := newTestSchedulerWithNotifier(t, f.st)
+		var res WorkerRetryResult
+		p := &workerRetryPlan{taskIDs: a, resume: true}
+		if err := s.applyWorkerRetry(t.Context(), "ja", p, WorkerRetryOptions{Since: since, DryRun: true}, &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.ResumedJobs != 0 {
+			t.Fatalf("ResumedJobs = %d", res.ResumedJobs)
+		}
+	})
+}
+
+func TestRetryWorkerFailures_SummaryLogsDryRun(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		f := newWorkerRetryFixture(t)
+		s, _ := newTestSchedulerWithNotifier(t, f.st)
+		logs := &bytes.Buffer{}
+		s.logger = slog.New(slog.NewTextHandler(logs, nil))
+		if _, err := s.RetryWorkerFailures(t.Context(), "w1", WorkerRetryOptions{Since: time.Now().UTC().Add(-time.Minute), DryRun: dry}); err != nil {
+			t.Fatal(err)
+		}
+		want := "dry_run=false"
+		if dry {
+			want = "dry_run=true"
+		}
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log %q lacks %s", logs.String(), want)
 		}
 	}
 }

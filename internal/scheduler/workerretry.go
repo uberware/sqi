@@ -16,6 +16,10 @@ import (
 // skipNoAccess is the reason recorded for a job the caller may not touch.
 const skipNoAccess = "no access"
 
+// skipCanceled is the reason recorded for a canceled job, which a retry would
+// otherwise move back to pending.
+const skipCanceled = "job is canceled"
+
 // skipParkedElsewhere is the reason recorded for a parked job whose failures
 // were mostly on other workers.
 const skipParkedElsewhere = "parked: most failures were on other workers"
@@ -53,10 +57,9 @@ type WorkerRetryResult struct {
 // workerRetryPlan is one job's share of a worker's failures.
 type workerRetryPlan struct {
 	taskIDs []string
-	resume  bool
-	// parkedElsewhere marks a parked job whose failures were not mostly this
-	// worker's; it is left entirely alone.
-	parkedElsewhere bool
+	// resume is set when this worker holds more than half of the failures
+	// that parked the job; whether the job is still parked is read fresh.
+	resume bool
 }
 
 // RetryWorkerFailures retries every task workerID failed since opts.Since
@@ -108,6 +111,7 @@ func (s *Scheduler) RetryWorkerFailures(ctx context.Context, workerID string, op
 		slog.Int("resumed_jobs", res.ResumedJobs),
 		slog.Int("skipped_jobs", len(res.Skipped)),
 		slog.String("caller", opts.Caller),
+		slog.Bool("dry_run", opts.DryRun),
 	)
 	return res, errors.Join(errs...)
 }
@@ -150,11 +154,7 @@ func planWorkerRetry(failed []store.FailedOnWorker, shares []store.ParkedJobFail
 	}
 	for _, sh := range shares {
 		p := plan(sh.JobID)
-		if sh.WorkerFailures*2 > sh.TotalFailures {
-			p.resume = true
-		} else {
-			p.parkedElsewhere = true
-		}
+		p.resume = sh.WorkerFailures*2 > sh.TotalFailures
 	}
 	return plans
 }
@@ -172,12 +172,18 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipNoAccess})
 		return nil
 	}
-	if p.parkedElsewhere {
+	if job.Status == store.JobStatusCanceled {
+		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipCanceled})
+		return nil
+	}
+	parked := job.Status == store.JobStatusPaused && job.ParkReason != ""
+	if parked && !p.resume {
 		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipParkedElsewhere})
 		return nil
 	}
+	resume := parked && p.resume
 	if opts.DryRun {
-		if p.resume {
+		if resume {
 			res.ResumedJobs++
 		}
 		if len(p.taskIDs) > 0 {
@@ -187,8 +193,10 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 		return nil
 	}
 
-	if p.resume {
-		if err := s.store.ResumeJob(ctx, jobID, time.Now().UTC()); err != nil {
+	if resume {
+		if err := s.store.ResumeJob(ctx, jobID, time.Now().UTC()); errors.Is(err, store.ErrNotFound) {
+			return nil // deleted since it was listed
+		} else if err != nil {
 			return fmt.Errorf("scheduler: resume job %s: %w", jobID, err)
 		}
 		res.ResumedJobs++
@@ -200,6 +208,9 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 	var retryErr error
 	if len(p.taskIDs) > 0 {
 		n, err := s.retry(ctx, jobID, p.taskIDs)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil // deleted since it was listed
+		}
 		if err != nil {
 			retryErr = err
 		}
