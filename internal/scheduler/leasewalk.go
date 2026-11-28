@@ -138,6 +138,11 @@ func (w *leaseWalk) full() bool {
 	return w.free <= 0 || len(w.batch)+w.settled >= w.replyCap
 }
 
+// room is how many more tasks costing cost cores each the walk can lease.
+func (w *leaseWalk) room(cost int) int {
+	return min(w.free/cost, w.replyCap-len(w.batch)-w.settled)
+}
+
 // Ready-step page sizes, in steps. A lease usually ends inside its first page,
 // which holds more steps than a default reply has tasks; each later page, read
 // only once the walk has passed over every step of the one before, doubles,
@@ -146,6 +151,9 @@ func (w *leaseWalk) full() bool {
 const (
 	firstReadyStepPage = 64
 	maxReadyStepPage   = 1024
+
+	// maxReadyTaskPage caps a page of one step's ready tasks (see drainRow).
+	maxReadyTaskPage = 1024
 )
 
 // walk walks the ready steps of farmID and the worker's queues in the lease's
@@ -207,6 +215,17 @@ func (w *leaseWalk) refuse(kind refusalKind, id string) {
 	w.refused[refusalKey{kind, id}] = true
 }
 
+// refuseIfGone refuses kind id and reports true when err says that record no
+// longer exists: it was deleted after its step was listed, so the step cannot
+// be leased, which ends the row, not the walk (as in [leaseWalk.rowLeasable]).
+func (w *leaseWalk) refuseIfGone(err error, kind refusalKind, id string) bool {
+	if !errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	w.refuse(kind, id)
+	return true
+}
+
 // covered reports whether a recorded refusal covers row: its farm, queue, job
 // or step is refused, or it requests a refused pool.
 func (w *leaseWalk) covered(row store.ReadyStep) bool {
@@ -241,6 +260,9 @@ func (w *leaseWalk) judgeRow(ctx context.Context, row store.ReadyStep) (bool, er
 		return false, nil
 	}
 	job, err := w.compatJob(ctx, row)
+	if w.refuseIfGone(err, refuseJob, row.Step.JobID) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -322,6 +344,9 @@ func (w *leaseWalk) capAllows(key refusalKey, atCapacity func() (bool, error)) (
 		return true, nil
 	}
 	full, err := atCapacity()
+	if w.refuseIfGone(err, key.kind, key.id) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -382,18 +407,26 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 
 	cost := coresCost(row.RequiredCores, w.worker)
 	var after store.TaskCursor
-	for {
-		// Each page is no larger than what can still be leased, and is fetched
-		// only after a full one: a short page is the end of the row.
-		limit := min(w.free/cost, w.replyCap-len(w.batch)-w.settled)
-		if limit <= 0 {
+	for limit := 0; ; {
+		room := w.room(cost)
+		if room <= 0 {
 			return false, nil
 		}
+		// The first page holds what can still be leased, so a lease that takes
+		// every task on it makes no further read. A later page is read only because
+		// tasks of the one before were skipped (see namesRefusedLocation), and
+		// doubles, so a step of skipped tasks costs a few reads, not one per
+		// task. A page is fetched only after a full one: a short page is the
+		// end of the row.
+		limit = max(room, min(2*limit, maxReadyTaskPage))
 		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.now, after, limit)
 		if err != nil {
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}
 		for _, task := range tasks {
+			if w.room(cost) <= 0 {
+				return false, nil
+			}
 			next, err := w.leaseTask(ctx, row, rec, task)
 			if err != nil {
 				return false, err
@@ -419,10 +452,16 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 // no longer leasable ([leaseWalk.leasable]), which is then refused.
 func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowRecords, bool, error) {
 	job, err := w.job(ctx, row.Step.JobID)
+	if w.refuseIfGone(err, refuseJob, row.Step.JobID) {
+		return rowRecords{}, false, nil
+	}
 	if err != nil {
 		return rowRecords{}, false, err
 	}
 	queue, err := w.queue(ctx, row.QueueID)
+	if w.refuseIfGone(err, refuseQueue, row.QueueID) {
+		return rowRecords{}, false, nil
+	}
 	if err != nil {
 		return rowRecords{}, false, err
 	}

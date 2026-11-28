@@ -77,7 +77,9 @@ func TestWorkerOpenTaskQueries_UseWorkerOpenIndex(t *testing.T) {
 
 // TestReadyTasksInStepQuery_UsesReadyStepIndex pins that a page of one step's
 // ready tasks at one reservation, undeclared or declared, is read in page order
-// from tasks_ready_step, so the LIMIT stops it with no sort.
+// from tasks_ready_step, so the LIMIT stops it with no sort, and that a later
+// page starts at its cursor in the index rather than reading past every task
+// before it.
 func TestReadyTasksInStepQuery_UsesReadyStepIndex(t *testing.T) {
 	db := openTestStoreWB(t).ReadDB()
 	for _, declared := range []bool{false, true} {
@@ -87,15 +89,15 @@ func TestReadyTasksInStepQuery_UsesReadyStepIndex(t *testing.T) {
 				if declared {
 					args = append(args, 2)
 				}
+				want := "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=?)"
 				if after {
-					args = append(args, "c", "c", "id")
+					args = append(args, "c", "id")
+					want = "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=? AND (created_at,id)>(?,?))"
 				}
 				args = append(args, 10)
 				plan := queryPlan(t, db, sqlstore.ReadyTasksInStepQuery(declared, after), args...)
 				shown := strings.Join(plan, "\n  ")
-				if want := "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=?"; !slices.ContainsFunc(plan, func(row string) bool {
-					return strings.HasPrefix(row, want)
-				}) {
+				if !slices.Contains(plan, want) {
 					t.Errorf("plan has no %q\nplan:\n  %s", want, shown)
 				}
 				for _, row := range plan {

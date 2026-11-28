@@ -281,8 +281,10 @@ ORDER BY 1`
 	// undeclared one (sqlReadyTasksUndeclared) and "= ?" otherwise
 	// (sqlReadyTasksDeclared), so the index answers it; then the cursor
 	// (sqlReadyTasksAfter) when there is one, and sqlListReadyTasksInStepOrder.
+	// The cursor is a row-value comparison so it is a range on the index: a
+	// page starts at the cursor instead of reading past every task before it.
 	// Binds: farm ID twice (always ''), now, step ID, [reservation,]
-	// [created_at, created_at, id,] limit.
+	// [created_at, id,] limit.
 	sqlListReadyTasksInStepScope = `
 SELECT ` + taskColsT + `
 ` + sqlLeasableReadyScope + `
@@ -295,7 +297,7 @@ SELECT ` + taskColsT + `
   AND  t.required_cores = ?`
 
 	sqlReadyTasksAfter = `
-  AND  (t.created_at > ? OR (t.created_at = ? AND t.id > ?))`
+  AND  (t.created_at, t.id) > (?, ?)`
 
 	sqlListReadyTasksInStepOrder = `
 ORDER BY t.created_at ASC, t.id ASC
@@ -993,8 +995,7 @@ func (s *Store) ListReadyTasksInStep(ctx context.Context, stepID string, require
 	}
 	hasCursor := !after.CreatedAt.IsZero() || after.ID != ""
 	if hasCursor {
-		created := TimeText(after.CreatedAt)
-		args = append(args, created, created, after.ID)
+		args = append(args, TimeText(after.CreatedAt), after.ID)
 	}
 	args = append(args, limit)
 	query := readyTasksInStepQuery(requiredCores != 0, hasCursor)

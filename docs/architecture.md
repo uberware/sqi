@@ -396,11 +396,14 @@ handleLeaseRequest(workerID, queueID)
   │     read. A core misfit and a step that does not match the worker are not
   │     recorded, because neither costs a read: free cores only fall, so the same
   │     arithmetic fails again, and the match is computed from the row alone
-  ├─ Drain a passing row with store.ListReadyTasksInStep, in pages no larger than
-  │     what the worker's free cores and the reply can still take, in the order
-  │     task created_at, id (index tasks_ready_step). A job found paused,
-  │     terminal or moved to another queue or farm by now, or a paused queue,
-  │     is refused whole
+  ├─ Drain a passing row with store.ListReadyTasksInStep, in the order task
+  │     created_at, id (index tasks_ready_step, each page starting at its
+  │     cursor in the index). The first page is what the worker's free cores
+  │     and the reply can still take; a later one, read only because tasks of
+  │     the page before were skipped, doubles, up to 1024, so a step of skipped
+  │     tasks costs a few reads. A job found paused, terminal, deleted or moved
+  │     to another queue or farm by now, or a paused or deleted queue, is
+  │     refused whole
   ├─ For each task, build the AssignMsg for this worker, before anything is written:
   │     a store read failed → lease nothing more, stop the walk;
   │     a loc:// storage location has no root for this worker's compute

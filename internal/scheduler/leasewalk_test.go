@@ -792,6 +792,76 @@ func TestLeaseWalk_PerTaskNoRoot(t *testing.T) {
 	}
 }
 
+// goneJobStore reports one job as not found, as if it were deleted after its
+// steps were listed.
+type goneJobStore struct {
+	store.Store
+
+	gone string
+}
+
+func (s goneJobStore) GetJob(ctx context.Context, id string) (store.Job, error) {
+	if id == s.gone {
+		return store.Job{}, store.ErrNotFound
+	}
+	return s.Store.GetJob(ctx, id)
+}
+
+// TestLeaseWalk_DeletedJobIsRefused pins that a job deleted between the step
+// listing and the walk's read of it refuses its steps instead of failing the
+// lease, so the work behind it is still leased.
+func TestLeaseWalk_DeletedJobIsRefused(t *testing.T) {
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, nil)
+	one := 1
+	gone := submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(100, nil))[0]
+	own := submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(0, nil))[0]
+	goneJob := mustTask(t, inner, gone).JobID
+	s := newMetricsScheduler(goneJobStore{Store: inner, gone: goneJob}, &recordBus{}, "f1")
+
+	walk := runWalk(t, s, w)
+
+	if !walk.refused[refusalKey{refuseJob, goneJob}] {
+		t.Errorf("refusals = %v, want the deleted job %s refused", walk.refused, goneJob)
+	}
+	if ids := leasedTaskIDs(t, walk.batch); !slices.Equal(ids, []string{own}) {
+		t.Errorf("leased %v, want [%s] behind the deleted job", ids, own)
+	}
+}
+
+// TestLeaseWalk_SkippedTasksPageGrows pins that a step's task pages double
+// while its tasks are skipped: a worker with room for one task, behind 200
+// tasks naming a refused location, reaches the step's one leasable task in a
+// few reads, not one read per skipped task.
+func TestLeaseWalk_SkippedTasksPageGrows(t *testing.T) {
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, inStudioB)
+	seedProjectsLocation(t, inner)
+	whole := w.CPUCount
+	const skipped = 200
+	cores := make([]*int, skipped+1)
+	for i := range cores {
+		cores[i] = &whole
+	}
+	ids := submitReadyWith(t, inner, "q1", cores, nil, func(sub *store.JobSubmission) {
+		for i := range skipped {
+			sub.Tasks[i].Parameters = map[string]string{"Scene": "loc://projects/shot.ma"}
+		}
+	})
+	st := newLeaseCallCounter(inner)
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+
+	walk := runWalk(t, s, w)
+
+	if got := mustTask(t, inner, ids[skipped]); got.Status != store.TaskStatusAssigned || len(walk.batch) != 1 {
+		t.Fatalf("leasable task = %q, batch %d; want it assigned and alone in the batch", got.Status, len(walk.batch))
+	}
+	// Pages of 1, 2, 4, ... 128 hold 255 tasks, so 8 reads reach the last of 201.
+	if n := st.snapshot()["ListReadyTasksInStep"]; n > 8 {
+		t.Errorf("task page reads = %d, want at most 8: a page of skipped tasks must double the next", n)
+	}
+}
+
 // TestLeaseWalk_UnrootedLocationBuiltOnce pins that a location this worker has
 // no root for is refused for the rest of the walk once one task's build names
 // it: a later task whose parameters reference it is skipped without being
