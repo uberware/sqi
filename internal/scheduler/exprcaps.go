@@ -260,7 +260,7 @@ const extensionsKey = "extensions"
 // workerShortfall is [exprCapShortfall] for that worker, taken as a parameter
 // rather than recomputed because it depends only on the worker and this
 // server's configuration, constant for a whole lease walk, while this
-// function is called once per job the walk judges. On a misconfigured farm it
+// function is called once per row the walk judges. On a misconfigured farm it
 // formats up to five sentences, so [Scheduler.newLeaseWalk] computes it
 // once before the walk. The template scan runs only when the shortfall is
 // non-empty.

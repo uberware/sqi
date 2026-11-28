@@ -105,7 +105,7 @@ func leaseConcurrently(t *testing.T, s *Scheduler, workers []store.Worker) []int
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			t.Errorf("worker %s: selectLeaseBatch: %v", workers[i].ID, err)
+			t.Errorf("worker %s: selectLeaseBatchLocked: %v", workers[i].ID, err)
 		}
 	}
 	return got

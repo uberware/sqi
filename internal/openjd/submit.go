@@ -358,7 +358,7 @@ func (s *Submitter) Submit(
 		// scheduler need not scan rawTemplate for the bytes of an extension
 		// name; a declaration spelled "\u0045XPR" is EXPR here but not to a byte
 		// scan. See internal/scheduler/exprcaps.go, which reads it from the
-		// step row the lease walk judges, and migration 00027 for why the
+		// ready-step row the lease walk judges, and migration 00027 for why the
 		// "recorded" flag is separate.
 		DeclaredExtensions: declaredExtensions(tmpl),
 		ExtensionsRecorded: true,

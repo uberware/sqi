@@ -2,8 +2,9 @@
 
 package scheduler
 
-// White-box tests for the keyed pieces of matcher.go and lease.go's cost
-// function. The behavioral eligibility tests live in matcher_test.go.
+// White-box tests for matcher.go's firstBlockedPool and stepMatchesWorker and
+// lease.go's coresCost. The behavioral eligibility tests live in
+// matcher_test.go.
 
 import (
 	"testing"
@@ -38,7 +39,7 @@ func TestFirstBlockedPool(t *testing.T) {
 			blocked: true,
 		},
 		{
-			name:    "a free pool does not hide a later blocked one",
+			name:    "a pool with room does not hide a later blocked one",
 			names:   []string{"Seat", "Render"},
 			active:  map[string]int{"seat": 1, "render": 1},
 			want:    "render",

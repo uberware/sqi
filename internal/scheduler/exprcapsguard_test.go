@@ -15,11 +15,11 @@ import (
 
 // TestDispatchHasOneGatedPath is the completeness guard behind exprCapsBlock.
 // The EXPR cap gate lives in judgeRow, which protects exactly one path to a
-// worker: selectLeaseBatch -> drainRow -> leaseTask -> buildAssignMsg, where
-// selectLeaseBatch drains only a row judgeRow passed. A second dispatch path
-// would hand out EXPR assignments without consulting a worker's advertised
-// caps, and every test in exprcaps_test.go would still pass because they all
-// drive the first path.
+// worker: selectLeaseBatch -> leaseWalk.walk -> walkRows -> drainRow ->
+// leaseTask -> buildAssignMsg, where walkRows drains only a row judgeRow
+// passed. A second dispatch path would hand out EXPR assignments without
+// consulting a worker's advertised caps, and every test in exprcaps_test.go
+// would still pass because they all drive the first path.
 //
 // It asserts two things and fails on an empty result:
 //
@@ -47,20 +47,20 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 		t.Fatalf("buildAssignMsg is called from %v; want exactly %v.\n"+
 			"leaseTask is the production dispatch path, BuildAssignPayload (seam.go) is its\n"+
 			"test harness export, and storageRootBlock only reads the result. Every path that hands an assignment to a worker must first pass the EXPR "+
-			"capability gate in judgeRow (exprcaps.go), or a worker whose advertised "+
+			"capability gate in judgeRow (leasewalk.go), or a worker whose advertised "+
 			"EXPR caps are below this server's is given work it cannot run", callers, want)
 	}
 
 	if drains := productionCallersOf(t, "leaseTask"); len(drains) != 1 || drains[0] != "drainRow" {
-		t.Fatalf("leaseTask is called from %v; want exactly [drainRow] — the walk that leases "+
+		t.Fatalf("leaseTask is called from %v; want exactly [drainRow], which drains "+
 			"only rows the gate passed, so the gate cannot be bypassed", drains)
 	}
 	if walks := productionCallersOf(t, "drainRow"); len(walks) != 1 || walks[0] != "walkRows" {
-		t.Fatalf("drainRow is called from %v; want exactly [walkRows] — the walk that "+
+		t.Fatalf("drainRow is called from %v; want exactly [walkRows], which "+
 			"drains a row only after judgeRow passed it", walks)
 	}
 	if gates := productionCallersOf(t, "judgeRow"); len(gates) != 1 || gates[0] != "walkRows" {
-		t.Fatalf("judgeRow is called from %v; want exactly [walkRows] — the same "+
+		t.Fatalf("judgeRow is called from %v; want exactly [walkRows], the same "+
 			"function that drains the rows it passes, so the gate cannot be bypassed", gates)
 	}
 	if runs := productionCallersOf(t, "walkRows"); len(runs) != 1 || runs[0] != "walk" {
@@ -93,9 +93,10 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 	}
 
 	// exprCapShortfall is the single implementation of the comparisons, reached
-	// through workerExprShortfall. newLeaseWalk computes it once per walk, evaluateSchedulabilityWith computes it per worker,
-	// warnOnExprCapShortfall computes it for a diagnostic warning only, and couldRun
-	// passes the result to workerCompatBlock. All four go through this accessor.
+	// through workerExprShortfall. newLeaseWalk computes it once per walk,
+	// evaluateSchedulabilityWith computes it per worker, warnOnExprCapShortfall
+	// computes it for a diagnostic warning only, and couldRun passes the result
+	// to workerCompatBlock. All four go through this accessor.
 	if short := productionCallersOf(t, "workerExprShortfall"); len(short) != 4 ||
 		!slices.Contains(short, "newLeaseWalk") || !slices.Contains(short, "evaluateSchedulabilityWith") ||
 		!slices.Contains(short, "warnOnExprCapShortfall") || !slices.Contains(short, "couldRun") {

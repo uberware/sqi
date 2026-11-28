@@ -368,10 +368,10 @@ func checkAttributes(attrs []store.StepAttributeRequirement, worker store.Worker
 // ── Usage pool requirements ───────────────────────────────────────────────────
 
 // firstBlockedPool returns the lowercased name of the first pool in poolNames
-// that is not configured or is at capacity, and false when none is. A pool is
-// at capacity when its active claim count has reached MaxConcurrent; a pool
-// not found in pools is treated as having zero capacity, blocking assignment.
-// MaxConcurrent <= 0 means unlimited.
+// that is not configured or is at capacity, and true; or "" and false when
+// none is. A pool is at capacity when its active claim count has reached
+// MaxConcurrent, which is unlimited when <= 0; a pool not found in pools is
+// treated as having zero capacity, blocking assignment.
 func firstBlockedPool(
 	poolNames []string,
 	pools map[string]store.UsagePool,

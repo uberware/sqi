@@ -363,7 +363,7 @@ handleLeaseRequest(workerID, queueID)
   │     disabled, or the request comes from a worker process whose registration has not
   │     landed (its instance_id differs from the stored one, both non-empty)
   ├─ store.CommittedCores(workerID, worker.CPUCount) → committed (Σ required_cores of assigned+running
-  │     tasks; index tasks_worker_open, so it reads the worker's open tasks, not its history)
+  │     tasks; through index tasks_worker_open it reads only the worker's open tasks)
   ├─ free = worker.CPUCount − committed
   │     If free ≤ 0: park request in the per-queue waiter registry (~30 s hold)
   │
@@ -373,11 +373,11 @@ handleLeaseRequest(workerID, queueID)
   │     DESC, job created_at ASC, job ID, step order ASC, step ID, declared cores
   │     ASC. Scoped to the worker's queue_ids (every queue when empty) and, for a
   │     scheduler managing every farm, to the worker's farm. A row carries the step
-  │     and its job's farm, queue, order keys and declared extensions. It does not
-  │     carry the tasks: a step with a million ready tasks is one row, so work the
-  │     worker cannot take never hides work behind it. The read walks the leasable
-  │     jobs in that order (index jobs_lease_order) and stops at the page's end, so
-  │     it costs the steps it returns and the jobs ahead of them, not the farm's
+  │     and its job's farm, queue, order keys and declared extensions, but no tasks:
+  │     a step is one row whatever its number of ready tasks, so work the worker
+  │     cannot take never hides work behind it. The read walks the leasable jobs in
+  │     that order (index jobs_lease_order) and stops at the page's end, so its cost
+  │     follows the steps it returns and the jobs ahead of them, never the farm's
   │     ready tasks; a step's reservations come from index seeks on
   │     tasks_ready_step. The walk reads the first page (64 steps) and reads the
   │     next, twice as large up to 1024, only once it has passed over every step of
@@ -400,10 +400,10 @@ handleLeaseRequest(workerID, queueID)
   │     created_at, id (index tasks_ready_step, each page starting at its
   │     cursor in the index). The first page is what the worker's free cores
   │     and the reply can still take; a later one, read only because tasks of
-  │     the page before were skipped, doubles, up to 1024, so a step of skipped
-  │     tasks costs a few reads. A job found paused, terminal, deleted or moved
-  │     to another queue or farm by now, or a paused or deleted queue, is
-  │     refused whole
+  │     the page before were not leased, doubles, up to 1024, so a step of
+  │     skipped tasks costs a few reads. A job found paused, terminal, deleted or
+  │     moved to another queue or farm when the drain reads it, or a paused or
+  │     deleted queue, is refused whole
   ├─ For each task, build the AssignMsg for this worker, before anything is written:
   │     a store read failed → lease nothing more, stop the walk;
   │     a loc:// storage location has no root for this worker's compute
@@ -443,8 +443,9 @@ handleLeaseRequest(workerID, queueID)
   │     row, so the walk always ends
   ├─ Leased: stamp the attempt ID and the lease time (the stored assigned_at)
   │     into the AssignMsg; decrement free; add to batch. The walk ends when no core
-  │     is free or the reply holds scheduler.AssignBatchSize tasks (default 50),
-  │     the most one reply carries; it is not a limit on the work passed over
+  │     is free or the reply and the tasks settled as undeliverable together hold
+  │     scheduler.AssignBatchSize tasks (default 50); it is not a limit on the work
+  │     passed over
   │
   └─ bus.Reply(batch []AssignMsg)
          Each AssignMsg includes: task/job/step/attempt IDs, resolved OnRun action
@@ -1077,8 +1078,8 @@ and `store.ListReadyStepDemand`, the capacity sweep's read, exclude:
 2. **Job-status gate** — tasks belonging to a `paused` or terminal
    (`completed`/`failed`/`canceled`) job are skipped.
 
-The job-status gate is defense-in-depth, checked again at the lease-time
-lease walk and, decisively, inside `store.LeaseTask`, whose guarded
+The job-status gate is defense-in-depth, checked again by the lease walk
+and, decisively, inside `store.LeaseTask`, whose guarded
 `ready` → `assigned` write applies the same predicate as the list (backoff
 elapsed, queue unpaused, job neither paused nor terminal), so a job paused
 between the list and the lease leaves its task unleased. The gate applies to
@@ -2410,9 +2411,9 @@ Each tick it:
    workers, and the ready work per step (`ListReadyStepDemand`: under the
    lease walk's eligibility, one row per step and core reservation with
    leasable ready tasks, carrying the step and the count, for the whole farm,
-   then one job read each). The count reads every leasable ready task, but in
-   the database and once per tick, not per lease; the rows and job reads
-   follow the number of steps with ready work, never their tasks; and,
+   then one job read each). The count reads every leasable ready task, in the
+   database, once per tick and never per lease; the rows and job reads follow the number of steps
+   with ready work, never their tasks; and,
    when any group is a sized script group, the launch records
    (`ListCapacityGroupStates`), held under a lock to the end of the tick;
 5. runs the pure policy in `internal/capacity` (`Evaluate`), whose

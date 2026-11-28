@@ -18,9 +18,9 @@ import (
 
 // jobCols is every column scanJob reads, in scan order. declared_extensions is
 // included because the scheduler reads a job's declared OpenJD extensions
-// when it reads the job (the lease walk, for a step row that records none); it
-// rides on the SELECT that already fetches the row instead of costing a second
-// query (see internal/scheduler/exprcaps.go).
+// when it reads the job (the lease walk reads it for a ready step whose row
+// records none); it rides on the SELECT that already fetches the row instead
+// of costing a second query (see internal/scheduler/exprcaps.go).
 const jobCols = `
 	id, farm_id, queue_id, name, owner, submitter, priority, status, project,
 	raw_template, template_format, parameters, created_at, updated_at, started_at, completed_at,

@@ -338,7 +338,7 @@ func TestLeaseWalk_ReachesWorkBehindBlockedSteps(t *testing.T) {
 
 // TestLeaseWalk_PagesPastBlockedSteps pins the walk's paging: behind more
 // blocked steps than one page holds, it reads the next page and reaches the
-// work it can take, and a walk that fills its reply in the first page reads no
+// work it can take, and a walk that is full within the first page reads no
 // other.
 func TestLeaseWalk_PagesPastBlockedSteps(t *testing.T) {
 	st := newCheckedFake(t)
@@ -655,7 +655,7 @@ func TestLeaseWalk_StaleCapRefusesAtLease(t *testing.T) {
 // TestLeaseWalk_PausedJobDrainsNothing pins the walk's defense of the window
 // between listing the ready steps and leasing: a row whose job was paused after
 // the list drains nothing, reading none of its tasks and leasing none, so a
-// parked job's leftover work is never dispatched.
+// paused job's leftover work is never dispatched.
 func TestLeaseWalk_PausedJobDrainsNothing(t *testing.T) {
 	inner := newCheckedFake(t)
 	st := newLeaseCallCounter(inner)

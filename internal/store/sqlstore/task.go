@@ -100,9 +100,9 @@ LIMIT ?`
 	// ready and its backoff has elapsed (its one bind parameter is now), its
 	// queue is unpaused, and its job is neither paused nor terminal.
 	// sqlListReadyTasks, sqlLeasableReadyScope (so sqlCountReadyTasksByQueue,
-	// sqlListReadySteps and sqlListReadyTasksInStep) and sqlLeaseTaskGuarded
-	// (lease.go) all embed it, so the lease's guard cannot drift from the list
-	// the scheduler chose the task from.
+	// sqlListReadyStepDemand and sqlListReadyTasksInStep), sqlListReadyStepsScope
+	// and sqlLeaseTaskGuarded (lease.go) all embed it, so the lease's guard
+	// cannot drift from the list the scheduler chose the task from.
 	sqlLeasableTask = `t.status  = 'ready'
   AND  ` + sqlLeasableJob + `
   AND  (t.retry_after IS NULL OR t.retry_after <= ?)`
@@ -169,8 +169,8 @@ SELECT j.queue_id, COUNT(*)
 ` + sqlLeasableReadyScope + `
 GROUP BY j.queue_id`
 
-	// sqlLeasableReadyScope is the FROM and WHERE of every grouped read of a
-	// farm's leasable ready tasks: sqlCountReadyTasksByQueue,
+	// sqlLeasableReadyScope is the FROM and WHERE of a read of a farm's
+	// leasable ready tasks: sqlCountReadyTasksByQueue,
 	// sqlListReadyStepDemand and sqlListReadyTasksInStep share it, so they
 	// cannot disagree about which tasks count. Binds: farm ID twice ('' = all
 	// farms), then now.
@@ -237,7 +237,7 @@ WHERE  q.id = j.queue_id
   AND  EXISTS (SELECT 1 FROM tasks t WHERE t.step_id = s.id AND ` + sqlLeasableTask + `)`
 
 	// sqlListReadyStepsQueues narrows sqlListReadyStepsScope to a queue list,
-	// followed by qmarks for the IN list. The concatenation keeps the test off
+	// followed by qmarks for the IN list. The "|| ''" keeps the test off
 	// the jobs_queue_id index: on SQLite an IN over an indexed column outranks
 	// the ordered walk of jobs_lease_order, and reading every job of the queues,
 	// terminal ones included, to sort them is the cost the walk avoids.

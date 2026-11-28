@@ -3,21 +3,20 @@
 package scheduler
 
 // leasewalk.go selects a lease batch by walking the farm's ready steps in the
-// lease's priority order ([store.TaskStore.ListReadySteps]) rather than a fixed
-// number of ready tasks, so a worker behind any amount of work it cannot take
-// still reaches work it can.
+// lease's priority order ([store.TaskStore.ListReadySteps]), so a worker
+// behind any amount of work it cannot take still reaches work it can.
 //
 // Every refusal the walk can find before the lease is a function of the step
 // and its declared cores, the worker and live counts, never of one task, so the
 // walk judges a step once and refuses all its tasks together. The exception is
 // a storage location a task's own parameters name with no root for the worker,
 // found by building that task, which is refused by name for every later task
-// that names it ([leaseWalk.afterNoRoot]). Within one walk a
-// refusal never wears off (the walk's own leases only add to the counts, and
-// the worker's free cores only fall), so each is recorded and refuses every
-// later step it covers without another store read. A pass is remembered too,
-// which is safe only because [store.TaskStore.LeaseTask] re-checks every cap
-// and is the decision.
+// that names it ([leaseWalk.afterNoRoot]). Within one walk a refusal never
+// wears off (the walk's own leases only add to the counts, and the worker's
+// free cores only fall), so each is recorded and refuses every later step it
+// covers without another store read. A pass is remembered too, which is safe
+// only because [store.TaskStore.LeaseTask] re-checks every cap and is the
+// decision.
 
 import (
 	"context"
@@ -144,10 +143,11 @@ func (w *leaseWalk) room(cost int) int {
 }
 
 // Ready-step page sizes, in steps. A lease usually ends inside its first page,
-// which holds more steps than a default reply has tasks; each later page, read
-// only once the walk has passed over every step of the one before, doubles,
-// so a worker behind any amount of work it cannot take reaches the end in a
-// number of reads that grows with the logarithm of the steps it passes.
+// which holds more steps than a default reply has tasks. Each later page, read
+// only once the walk has passed over every step of the one before, doubles up
+// to maxReadyStepPage, so the reads grow with the logarithm of the steps the
+// walk passes over until pages reach that size, and by one per
+// maxReadyStepPage steps after that.
 const (
 	firstReadyStepPage = 64
 	maxReadyStepPage   = 1024
@@ -392,8 +392,8 @@ func (w *leaseWalk) poolsAllow(ctx context.Context, row store.ReadyStep) (bool, 
 }
 
 // drainRow leases the row's tasks in order; stop ends the whole walk. A row
-// whose job or queue is no longer leasable by now (it stopped being leasable
-// after the list was read) is refused and drains nothing.
+// whose job or queue stopped being leasable after the list was read is refused
+// and drains nothing.
 //
 // It ends: every task it hands to leaseTask comes from a page after the
 // cursor, which then moves past it, so a row makes at most one build and one
@@ -413,11 +413,12 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 			return false, nil
 		}
 		// The first page holds what can still be leased, so a lease that takes
-		// every task on it makes no further read. A later page is read only because
-		// tasks of the one before were skipped (see namesRefusedLocation), and
-		// doubles, so a step of skipped tasks costs a few reads, not one per
-		// task. A page is fetched only after a full one: a short page is the
-		// end of the row.
+		// every task on it makes no further read. A later page is read only
+		// because tasks of the one before were not leased (skipped for a refused
+		// location, lost to another lease, or settled as undeliverable), and
+		// doubles up to maxReadyTaskPage, so a step of skipped tasks costs a few
+		// reads. A page is fetched only after a full one: a short page is the end
+		// of the row.
 		limit = max(room, min(2*limit, maxReadyTaskPage))
 		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.now, after, limit)
 		if err != nil {
@@ -499,8 +500,8 @@ func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowR
 	// call is the decision: one transaction leases the task, re-checks the
 	// queue, farm and pool caps against their current values, and writes the
 	// attempt and its claims (invariants I3 and I5). Every outcome other than
-	// Leased writes nothing, so there is nothing to revert and the task simply
-	// stays ready (or is no longer ours) for the next lease request.
+	// Leased writes nothing, so there is nothing to revert and the task stays
+	// ready (or is no longer ours) for the next lease request.
 	//
 	// A worker read online must still be online, and still exist, when the
 	// lease commits. A deregister or a deletion can land between that read and
@@ -644,7 +645,8 @@ func (w *leaseWalk) refusedAtLease(ctx context.Context, row store.ReadyStep, res
 //
 // Otherwise the counts start again and the walk goes on. Every lost lease uses
 // up one ready task of its row (see [leaseWalk.drainRow]), so this cannot
-// loop, and the re-reads cost at most three reads per that many lost leases.
+// loop, and the re-reads cost at most three reads per
+// [maxConsecutiveLostLeases] lost leases.
 func (w *leaseWalk) lostLease(ctx context.Context, row store.ReadyStep) (leaseStep, error) {
 	w.lost++
 	w.rowLost++

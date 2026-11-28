@@ -147,9 +147,10 @@ type Config struct {
 	// Default: 1 s.
 	AssignInterval time.Duration
 
-	// AssignBatchSize is the most tasks one lease reply carries. It does not
-	// limit how much ready work a lease may pass over to reach work the worker
-	// can take. Default: 50.
+	// AssignBatchSize is the most tasks one lease request leases: those the
+	// reply carries plus any leased only to be failed as undeliverable. It
+	// does not limit how much ready work a lease may pass over to reach work
+	// the worker can take. Default: 50.
 	AssignBatchSize int
 
 	// AssignWorkers is the size of the goroutine pool that processes assignment
