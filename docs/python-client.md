@@ -281,6 +281,8 @@ for chunk in sqi.tail_task_logs(task_id, follow=True):
 | `remove_worker(worker_id) -> None` | Hard-delete a worker record; `204` → `None`. Only offline workers, disabled or not, are removable; an online worker raises `ConflictError`. |
 
 ```python
+from datetime import datetime, timedelta, timezone
+
 for worker in sqi.iter_workers(status="online"):
     print(worker.hostname, worker.status)
 
