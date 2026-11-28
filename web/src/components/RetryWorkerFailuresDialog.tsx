@@ -205,7 +205,9 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
                 disabled={loading || preview === null || nothing}
                 onClick={confirm}
               >
-                Retry {plural(preview?.tasks ?? 0, 'task', 'tasks')}
+                {preview !== null && preview.tasks === 0 && preview.resumed_jobs > 0
+                  ? `Resume ${plural(preview.resumed_jobs, 'parked job', 'parked jobs')}`
+                  : `Retry ${plural(preview?.tasks ?? 0, 'task', 'tasks')}`}
               </button>
             </>
           )}

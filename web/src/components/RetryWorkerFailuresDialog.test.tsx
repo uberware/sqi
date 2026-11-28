@@ -98,6 +98,20 @@ describe('RetryWorkerFailuresDialog', () => {
     expect(await screen.findByText('Retried 3 tasks in 2 jobs, 1 parked job resumed')).toBeVisible()
   })
 
+  it('words a resume-only run as a resume', async () => {
+    fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 2, skipped_jobs: [] }))
+    open()
+    fireEvent.click(screen.getByLabelText('Last hour'))
+    expect(await screen.findByRole('button', { name: 'Resume 2 parked jobs' })).toBeEnabled()
+  })
+
+  it('uses the singular for one parked job to resume', async () => {
+    fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 1, skipped_jobs: [] }))
+    open()
+    fireEvent.click(screen.getByLabelText('Last hour'))
+    expect(await screen.findByRole('button', { name: 'Resume 1 parked job' })).toBeEnabled()
+  })
+
   it('disables confirm when there is nothing to retry', async () => {
     fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [] }))
     open()

@@ -353,7 +353,8 @@ export function useRetryWorkerFailedTasks(workerId: string) {
   const queryClient = useQueryClient()
   return useMutation<RetryWorkerFailedTasksResponse, Error, RetryWorkerFailedTasksRequest>({
     mutationFn: (req) => fetchRetryWorkerFailedTasks(workerId, req),
-    onSuccess: (_data, req) => {
+    // onSettled, not onSuccess: a 500 can follow jobs that were already retried.
+    onSettled: (_data, _error, req) => {
       if (req.dry_run) return
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all })
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all })
