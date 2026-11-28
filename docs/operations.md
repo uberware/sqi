@@ -2141,6 +2141,39 @@ it for up to 30 s before taking it.
 
 ---
 
+## When a worker fails everything
+
+A misconfigured worker (a missing plugin, a bad mount) can fail every task it
+is given. Stop it first, then retry what it failed.
+
+1. **Disable the worker** from the worker page or with
+   `POST /workers/{id}/disable`, so it is leased nothing new while you fix it.
+2. **Retry its failed tasks.** On the worker page, choose "Retry failed
+   tasks", pick Last hour, Last 24 hours or Custom, and read the preview
+   (for example "3 tasks in 2 jobs, 1 parked job will resume") before
+   confirming. Or use the API or SDK:
+   `client.retry_worker_failed_tasks(worker_id, since, dry_run=True)`, then
+   again without `dry_run`. It needs `workers.manage`.
+
+The rules:
+
+- Tasks with status `failed` (not `canceled`) whose latest attempt failed on
+  this worker at or after `since` are retried, as `POST /tasks/{id}/retry`
+  does. A task whose latest failure was on another worker is left alone.
+- A job parked by its failure limit is resumed when this worker's failed
+  attempts are more than half of the job's failed attempts since `since`;
+  resuming clears the park reason and the failure count. A parked job where
+  the worker's share is half or less is skipped whole, because retrying its
+  tasks would un-park it; the preview names the reason. A job paused by hand
+  is never resumed.
+- With auth on, jobs the caller cannot write are skipped as `no access`.
+- No attempts are refunded on tasks that are still retrying. The call is safe
+  to repeat.
+
+Each call logs `scheduler: retried a worker's failed tasks` at INFO with
+`worker_id`, `since`, `tasks`, `jobs`, `resumed_jobs`, `skipped_jobs` and
+`caller`.
+
 ## Worker broker credentials
 
 `sqi-server worker` groups the offline CLI commands for NATS broker

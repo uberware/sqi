@@ -470,7 +470,7 @@ policy. There are four built-in roles (there is no custom-role builder):
 | jobs.write | ❌ | ✅ | ✅ | ✅ |
 | `jobs.submit_as` — set `Owner` to another user | ❌ | ❌ | ✅ | ✅ |
 | workers.read | ✅ | ✅ | ✅ | ✅ |
-| workers.manage | ❌ | ❌ | ✅ | ✅ |
+| workers.manage (disable, enable, delete, retry a worker's failed tasks) | ❌ | ❌ | ✅ | ✅ |
 | infra.read (farms/queues/storage/compute/usage-pools/capacity groups and providers) | ✅ | ✅ | ✅ | ✅ |
 | infra.manage | ❌ | ❌ | ✅ | ✅ |
 | products.read (products/presets) | ✅ | ✅ | ✅ | ✅ |

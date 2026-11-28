@@ -144,7 +144,7 @@ exception of `POST /api/v1/workers/enroll` noted above (`/healthz`,
 | `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/tasks`, `GET /tasks/{id}`, `GET /tasks/{id}/logs`, `GET /tasks/{id}/attempts` | `jobs.read` |
 | `POST /jobs`, `POST /products/{name}/jobs`, `PATCH/DELETE /jobs/{id}`, `POST /jobs/{id}/cancel`, `POST /jobs/{id}/retry`, `POST /tasks/{id}/retry`, `POST /tasks/{id}/cancel` | `jobs.write` |
 | `GET /workers`, `GET /workers/{id}` | `workers.read` |
-| `POST /workers/{id}/disable`, `POST /workers/{id}/enable`, `DELETE /workers/{id}` | `workers.manage` |
+| `POST /workers/{id}/disable`, `POST /workers/{id}/enable`, `POST /workers/{id}/retry-failed-tasks`, `DELETE /workers/{id}` | `workers.manage` |
 | `POST /workers/join-tokens`, `DELETE /workers/{id}/credential` | `workers.enroll` |
 | `GET` on farms, queues, storage-locations, compute-locations, usage-pools, capacity-groups (including a group's members), capacity-providers | `infra.read` |
 | `POST`/`PUT`/`DELETE` on farms, queues, storage-locations, compute-locations, usage-pools, capacity-groups; adding and removing a capacity group's members; listing, minting and revoking its tokens | `infra.manage` |
@@ -744,6 +744,65 @@ What disabling a worker does:
   `DELETE /workers/{id}` answers `409` for a worker that is online (disabled or
   not) and for any worker that still has a task assigned or running. A dead
   disabled worker becomes removable once the sweep has taken it offline.
+
+#### Retry a worker's failed tasks
+
+Retries every task a worker failed since a point in time, for a worker that
+turned out to be broken. Requires `workers.manage`.
+
+```sh
+# Preview: nothing is changed
+curl -s -X POST "$BASE/workers/$WORKER_ID/retry-failed-tasks" \
+  -H 'Content-Type: application/json' \
+  -d '{"since": "2026-11-28T09:00:00Z", "dry_run": true}'
+
+# Retry
+curl -s -X POST "$BASE/workers/$WORKER_ID/retry-failed-tasks" \
+  -H 'Content-Type: application/json' \
+  -d '{"since": "2026-11-28T09:00:00Z"}'
+```
+
+`since` is an RFC 3339 timestamp and is required; `dry_run` defaults to
+`false`. The response is the same for a dry run and a real one (a dry run
+changes nothing):
+
+```json
+{
+  "tasks": 3,
+  "jobs": 2,
+  "resumed_jobs": 1,
+  "skipped_jobs": [
+    {"id": "…", "reason": "parked: most failures were on other workers"}
+  ]
+}
+```
+
+`skipped_jobs` is always an array.
+
+- **Tasks selected.** A task with status `failed` (not `canceled`) whose
+  latest attempt failed on this worker and ended at or after `since`. A task
+  whose latest failure was on another worker is left alone. Each task is
+  retried as `POST /tasks/{id}/retry` does.
+- **Parked jobs.** A job parked automatically by its failure limit (not paused
+  by hand) is resumed when this worker's failed attempts are more than half of
+  the job's failed attempts that ended at or after `since`. Resuming clears
+  the park reason and the failure count. A manually paused job is never
+  resumed.
+- **Skipped jobs.** A parked job where this worker's share is half or less is
+  skipped whole, with no resume and no task retries, because retrying its
+  tasks would un-park it. Its reason is
+  `parked: most failures were on other workers`. With auth on, a job the
+  caller cannot write (an owner-scoped user) is skipped with reason
+  `no access`, which takes precedence.
+- **Every matching task** is selected, with no page limit, before anything is
+  written. The call is safe to repeat. It does not refund attempts on tasks
+  that are still retrying.
+
+Errors are problem JSON: `400` (`since is required (RFC 3339)`, `since must not
+be in the future`, or `invalid JSON body` for bad JSON or an unknown field),
+`403`, `404` (`worker not found`), `500` (`failed to retry some of the
+worker's tasks`: a partial failure, and the rest still ran) and `503`
+(`scheduler unavailable`).
 
 ---
 

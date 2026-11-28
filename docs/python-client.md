@@ -277,6 +277,7 @@ for chunk in sqi.tail_task_logs(task_id, follow=True):
 | `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks`. |
 | `disable_worker(worker_id) -> WorkerAction \| None` | Drain and stop new assignments. |
 | `enable_worker(worker_id) -> WorkerAction \| None` | Re-enable a disabled worker. |
+| `retry_worker_failed_tasks(worker_id, since, *, dry_run=False) -> WorkerRetryResult` | Retry every task the worker failed since `since` (timezone-aware, else `ValueError`). `dry_run=True` previews. Needs `workers.manage`. |
 | `remove_worker(worker_id) -> None` | Hard-delete a worker record; `204` → `None`. Only offline workers, disabled or not, are removable; an online worker raises `ConflictError`. |
 
 ```python
@@ -285,6 +286,13 @@ for worker in sqi.iter_workers(status="online"):
 
 action = sqi.disable_worker(worker_id)   # WorkerAction(id=..., status=DISABLED)
 sqi.enable_worker(worker_id)
+
+since = datetime.now(timezone.utc) - timedelta(hours=1)
+preview = sqi.retry_worker_failed_tasks(worker_id, since, dry_run=True)
+result = sqi.retry_worker_failed_tasks(worker_id, since)
+print(result.tasks, result.jobs, result.resumed_jobs)
+for skipped in result.skipped_jobs:     # SkippedJob(id, reason)
+    print(skipped.id, skipped.reason)
 ```
 
 `disable_worker`/`enable_worker` return a lightweight `WorkerAction` (`id`,
