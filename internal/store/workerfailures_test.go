@@ -132,7 +132,7 @@ func TestListTasksFailedOnWorker(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					f := newFailureFixture(t, st)
 					since, want := tc.run(f)
-					got, err := st.ListTasksFailedOnWorker(t.Context(), "w1", since, 100)
+					got, err := st.ListTasksFailedOnWorker(t.Context(), "w1", since, store.FailedOnWorker{}, 100)
 					if err != nil {
 						t.Fatalf("ListTasksFailedOnWorker: %v", err)
 					}
@@ -154,12 +154,51 @@ func TestListTasksFailedOnWorker_Limit(t *testing.T) {
 			for _, id := range ids {
 				f.failTerminally(id, "w1")
 			}
-			got, err := st.ListTasksFailedOnWorker(t.Context(), "w1", since, 2)
+			got, err := st.ListTasksFailedOnWorker(t.Context(), "w1", since, store.FailedOnWorker{}, 2)
 			if err != nil {
 				t.Fatalf("ListTasksFailedOnWorker: %v", err)
 			}
 			if len(got) != 2 {
 				t.Fatalf("got %d tasks, want the limit of 2", len(got))
+			}
+		})
+	}
+}
+
+func TestListTasksFailedOnWorker_CursorPages(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFailureFixture(t, st)
+			a := f.job("job-a", 3)
+			b := f.job("job-b", 2)
+			since := tick()
+			var want []store.FailedOnWorker
+			for _, j := range []struct {
+				job string
+				ids []string
+			}{{"job-a", a}, {"job-b", b}} {
+				for _, id := range slices.Sorted(slices.Values(j.ids)) {
+					f.failTerminally(id, "w1")
+					want = append(want, store.FailedOnWorker{TaskID: id, JobID: j.job})
+				}
+			}
+			var got []store.FailedOnWorker
+			var after store.FailedOnWorker
+			pages := 0
+			for {
+				page, err := st.ListTasksFailedOnWorker(t.Context(), "w1", since, after, 2)
+				if err != nil {
+					t.Fatalf("ListTasksFailedOnWorker: %v", err)
+				}
+				if len(page) == 0 {
+					break
+				}
+				pages++
+				got = append(got, page...)
+				after = page[len(page)-1]
+			}
+			if pages != 3 || !slices.Equal(got, want) {
+				t.Fatalf("pages = %d, got %+v, want %+v", pages, got, want)
 			}
 		})
 	}

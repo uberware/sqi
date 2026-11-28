@@ -756,7 +756,7 @@ func cmpReadyTask(a, b store.Task, jobPriority map[string]int) int {
 }
 
 // ListTasksFailedOnWorker implements [store.TaskStore].
-func (s *Store) ListTasksFailedOnWorker(_ context.Context, workerID string, since time.Time, limit int) ([]store.FailedOnWorker, error) {
+func (s *Store) ListTasksFailedOnWorker(_ context.Context, workerID string, since time.Time, after store.FailedOnWorker, limit int) ([]store.FailedOnWorker, error) {
 	page := store.Pagination{Limit: limit}
 	page.Validate() //nolint:errcheck // Validate only clamps; never errors
 
@@ -773,7 +773,8 @@ func (s *Store) ListTasksFailedOnWorker(_ context.Context, workerID string, sinc
 	for _, t := range s.tasks {
 		a, ok := latest[t.ID]
 		if t.Status == store.TaskStatusFailed && ok && a.WorkerID == workerID &&
-			a.Status == store.AttemptStatusFailed && a.EndedAt != nil && !a.EndedAt.Before(since) {
+			a.Status == store.AttemptStatusFailed && a.EndedAt != nil && !a.EndedAt.Before(since) &&
+			(t.JobID > after.JobID || (t.JobID == after.JobID && t.ID > after.TaskID)) {
 			out = append(out, store.FailedOnWorker{TaskID: t.ID, JobID: t.JobID})
 		}
 	}

@@ -92,12 +92,14 @@ WHERE  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableTask
 
 	// sqlListTasksFailedOnWorker selects failed tasks whose latest attempt
-	// failed on one worker at or after a cutoff (binds: worker, since, limit).
+	// failed on one worker at or after a cutoff, strictly after a (job, task)
+	// cursor (binds: worker, since, cursor job, cursor job, cursor task, limit).
 	sqlListTasksFailedOnWorker = `
 SELECT t.id, t.job_id FROM tasks t
 JOIN task_attempts a ON a.task_id = t.id
 WHERE t.status = 'failed' AND a.worker_id = ? AND a.status = 'failed' AND a.ended_at >= ?
   AND a.attempt_number = (SELECT MAX(a2.attempt_number) FROM task_attempts a2 WHERE a2.task_id = t.id)
+  AND (t.job_id > ? OR (t.job_id = ? AND t.id > ?))
 ORDER BY t.job_id, t.id
 LIMIT ?`
 
@@ -795,10 +797,10 @@ func (s *Store) ListReadyTasks(ctx context.Context, farmID string, queueIDs []st
 }
 
 // ListTasksFailedOnWorker implements [store.TaskStore].
-func (s *Store) ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, limit int) ([]store.FailedOnWorker, error) {
+func (s *Store) ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, after store.FailedOnWorker, limit int) ([]store.FailedOnWorker, error) {
 	page := store.Pagination{Limit: limit}
 	page.Validate() //nolint:errcheck // Validate only clamps; never errors
-	rows, err := s.r.QueryContext(ctx, sqlListTasksFailedOnWorker, workerID, TimeText(since), page.Limit)
+	rows, err := s.r.QueryContext(ctx, sqlListTasksFailedOnWorker, workerID, TimeText(since), after.JobID, after.JobID, after.TaskID, page.Limit)
 	if err != nil {
 		return nil, mapErr(err)
 	}

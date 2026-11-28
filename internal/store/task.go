@@ -381,9 +381,10 @@ type TaskStore interface {
 
 	// ListTasksFailedOnWorker returns up to limit tasks in [TaskStatusFailed]
 	// whose latest attempt failed on workerID at or after since, ordered by job
-	// ID then task ID. limit is clamped to [MaxLimit]; one below 1 is
-	// [DefaultLimit].
-	ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, limit int) ([]FailedOnWorker, error)
+	// ID then task ID, strictly after the cursor after (a zero after starts at
+	// the beginning; pass the last row of a page to fetch the next). limit is
+	// clamped to [MaxLimit]; one below 1 is [DefaultLimit].
+	ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, after FailedOnWorker, limit int) ([]FailedOnWorker, error)
 
 	// ListParkedJobsFailedOnWorker returns each auto-parked job (paused with a
 	// non-empty ParkReason) on which workerID has at least one failed attempt
