@@ -60,7 +60,7 @@ type recordingWaker struct{ woken []string }
 func (w *recordingWaker) WakeWorker(id string) { w.woken = append(w.woken, id) }
 
 func newWorkerRouterWith(st store.Store, notifier ws.Notifier, revoker WorkerRevoker, waker workerWaker) chi.Router {
-	h := newWorkerHandler(st, notifier, revoker, waker, newTestLogger())
+	h := newWorkerHandler(st, notifier, revoker, waker, nil, newTestLogger())
 	r := chi.NewRouter()
 	r.Get("/api/v1/workers", h.listWorkers)
 	r.Get("/api/v1/workers/{id}", h.getWorker)

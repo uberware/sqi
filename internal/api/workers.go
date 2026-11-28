@@ -10,16 +10,22 @@ package api
 //	GET /api/v1/workers/{id} — worker detail with capability and current-task
 //	POST /api/v1/workers/{id}/disable — administratively pause a worker
 //	POST /api/v1/workers/{id}/enable — re-enable a disabled worker
+//	POST /api/v1/workers/{id}/retry-failed-tasks — retry the tasks a worker failed
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/ws"
 )
@@ -39,8 +45,16 @@ type workerHandler struct {
 	// waker wakes an enabled worker's parked lease requests. May be nil (no
 	// scheduler wired): the worker is then leased work when its parked request
 	// times out instead.
-	waker  workerWaker
-	logger *slog.Logger
+	waker workerWaker
+	// retrier retries the tasks a worker failed. Nil when no scheduler is
+	// wired; the retry endpoint then answers 503.
+	retrier workerRetrier
+	logger  *slog.Logger
+}
+
+// workerRetrier is the subset of [scheduler.Scheduler] the retry endpoint uses.
+type workerRetrier interface {
+	RetryWorkerFailures(ctx context.Context, workerID string, opts scheduler.WorkerRetryOptions) (scheduler.WorkerRetryResult, error)
 }
 
 // workerWaker is the subset of [scheduler.Scheduler] the worker handler uses:
@@ -53,12 +67,13 @@ type workerWaker interface {
 // newWorkerHandler returns a workerHandler wired to the given store. notifier
 // and waker may be nil in tests that do not exercise WebSocket push or the
 // scheduler.
-func newWorkerHandler(st store.Store, notifier ws.Notifier, revoker WorkerRevoker, waker workerWaker, logger *slog.Logger) *workerHandler {
+func newWorkerHandler(st store.Store, notifier ws.Notifier, revoker WorkerRevoker, waker workerWaker, retrier workerRetrier, logger *slog.Logger) *workerHandler {
 	return &workerHandler{
 		store:    st,
 		notifier: notifier,
 		revoker:  revoker,
 		waker:    waker,
+		retrier:  retrier,
 		logger:   logger,
 	}
 }
@@ -553,4 +568,97 @@ func toWorkerSortField(s string) store.WorkerSortField {
 	default:
 		return store.WorkerSortByHostname
 	}
+}
+
+// ── POST /api/v1/workers/{id}/retry-failed-tasks ─────────────────────────────
+
+const workerRetryBodyLimit = 4 << 10
+
+// workerRetryRequest is the body of POST /api/v1/workers/{id}/retry-failed-tasks.
+type workerRetryRequest struct {
+	Since  *time.Time `json:"since"`
+	DryRun bool       `json:"dry_run"`
+}
+
+// skippedJobResponse names a job the retry left alone and why.
+type skippedJobResponse struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// workerRetryResponse is the result of a retry, or of a dry run.
+type workerRetryResponse struct {
+	Tasks       int                  `json:"tasks"`
+	Jobs        int                  `json:"jobs"`
+	ResumedJobs int                  `json:"resumed_jobs"`
+	SkippedJobs []skippedJobResponse `json:"skipped_jobs"`
+}
+
+// decodeWorkerRetryRequest reads and validates the body. problem is a 400
+// detail, or "".
+func decodeWorkerRetryRequest(r *http.Request) (since time.Time, dryRun bool, problem string) {
+	var req workerRetryRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, workerRetryBodyLimit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if strings.Contains(err.Error(), "parsing time") {
+			return time.Time{}, false, "since is required (RFC 3339)"
+		}
+		return time.Time{}, false, "invalid JSON body"
+	}
+	if req.Since == nil || req.Since.IsZero() {
+		return time.Time{}, false, "since is required (RFC 3339)"
+	}
+	if req.Since.After(time.Now()) {
+		return time.Time{}, false, "since must not be in the future"
+	}
+	return *req.Since, req.DryRun, ""
+}
+
+// retryFailedTasks retries every task the worker failed since the given time
+// and resumes the jobs that failures on this worker parked. Jobs the caller
+// cannot access are skipped, never failed.
+func (h *workerHandler) retryFailedTasks(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if h.retrier == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "scheduler unavailable")
+		return
+	}
+	since, dryRun, problem := decodeWorkerRetryRequest(r)
+	if problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
+	id := chi.URLParam(r, "id")
+
+	caller := "anonymous"
+	if p, ok := auth.FromContext(ctx); ok && p.Username != "" {
+		caller = p.Username
+	}
+	opts := scheduler.WorkerRetryOptions{Since: since, DryRun: dryRun, Caller: caller}
+	if owner, scoped := scopeFilter(ctx); scoped {
+		opts.Allow = func(j store.Job) bool { return ownerMatches(j.Owner, owner) }
+	}
+
+	res, err := h.retrier.RetryWorkerFailures(ctx, id, opts)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "worker not found")
+			return
+		}
+		h.logger.ErrorContext(ctx, "workers: retry of failed tasks failed",
+			slog.String("id", id),
+			slog.Any("error", err))
+		writeProblem(w, r, http.StatusInternalServerError, "failed to retry some of the worker's tasks")
+		return
+	}
+
+	out := workerRetryResponse{
+		Tasks: res.Tasks, Jobs: res.Jobs, ResumedJobs: res.ResumedJobs,
+		SkippedJobs: make([]skippedJobResponse, 0, len(res.Skipped)),
+	}
+	for _, sk := range res.Skipped {
+		out.SkippedJobs = append(out.SkippedJobs, skippedJobResponse{ID: sk.ID, Reason: sk.Reason})
+	}
+	writeJSON(w, http.StatusOK, out)
 }

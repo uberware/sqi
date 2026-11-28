@@ -388,6 +388,15 @@ func schedulerWaker(sched *scheduler.Scheduler) schedulerWakes {
 	return sched
 }
 
+// schedulerRetrier returns sched as the worker handler's retrier, or nil when
+// no scheduler is wired (same typed-nil guard as [schedulerWaker]).
+func schedulerRetrier(sched *scheduler.Scheduler) workerRetrier {
+	if sched == nil {
+		return nil
+	}
+	return sched
+}
+
 // NewRouter builds and returns the chi router that serves the full sqi-server
 // HTTP surface. The returned router is ready to be handed to http.Server.
 //
@@ -484,7 +493,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
 	tasks := newTaskHandler(deps.Store, deps.Scheduler, logger)
 	wakes := schedulerWaker(deps.Scheduler)
-	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, wakes, logger)
+	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, wakes, schedulerRetrier(deps.Scheduler), logger)
 	farms := newFarmHandler(deps.Store, logger)
 	queues := newQueueHandler(deps.Store, wakes, logger)
 	storageLocs := newStorageLocationHandler(deps.Store, logger)
@@ -676,6 +685,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 				g.Use(az.require(policy.WorkersManage))
 				g.Post("/workers/{id}/disable", workers.disableWorker)
 				g.Post("/workers/{id}/enable", workers.enableWorker)
+				g.Post("/workers/{id}/retry-failed-tasks", workers.retryFailedTasks)
 				g.Delete("/workers/{id}", workers.removeWorker)
 			})
 

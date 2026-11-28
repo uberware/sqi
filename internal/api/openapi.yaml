@@ -1052,6 +1052,44 @@ components:
           type: string
           enum: [online, offline, disabled]
 
+    WorkerRetryFailedTasksRequest:
+      type: object
+      additionalProperties: false
+      required: [since]
+      properties:
+        since:
+          type: string
+          format: date-time
+          description: Retry tasks that failed on the worker at or after this time. Must not be in the future.
+        dry_run:
+          type: boolean
+          default: false
+
+    WorkerRetryFailedTasksResponse:
+      type: object
+      required: [tasks, jobs, resumed_jobs, skipped_jobs]
+      properties:
+        tasks:
+          type: integer
+          description: Tasks retried.
+        jobs:
+          type: integer
+          description: Jobs those tasks belong to.
+        resumed_jobs:
+          type: integer
+          description: Parked jobs resumed.
+        skipped_jobs:
+          type: array
+          items:
+            type: object
+            required: [id, reason]
+            properties:
+              id:
+                type: string
+              reason:
+                type: string
+                description: "`no access`, or `parked: most failures were on other workers`."
+
     # ── Worker enrollment & broker credentials ───────────────────────────────
     WorkerEnrollRequest:
       type: object
@@ -3546,6 +3584,47 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WorkerActionResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /workers/{id}/retry-failed-tasks:
+    parameters:
+      - $ref: "#/components/parameters/id"
+
+    post:
+      operationId: retryWorkerFailedTasks
+      summary: Retry the tasks a worker failed
+      tags: [workers]
+      description: |
+        Retries every task whose latest attempt failed on this worker at or
+        after `since`, and resumes the jobs that failures on this worker
+        parked (never a manually paused job). A job is resumed only when this
+        worker accounts for more than half of the job's failures since
+        `since`. With `dry_run` nothing is changed and the response counts
+        what would be.
+
+        Jobs the caller cannot access are skipped with the reason `no access`
+        and listed in `skipped_jobs`. A partial failure answers `500`; the call
+        can be repeated, because it selects only tasks that are still failed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkerRetryFailedTasksRequest"
+      responses:
+        "200":
+          description: What was retried (or would be, for a dry run).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkerRetryFailedTasksResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
