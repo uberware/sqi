@@ -791,9 +791,12 @@ changes nothing):
 - **Skipped jobs.** A parked job where this worker's share is half or less is
   skipped whole, with no resume and no task retries, because retrying its
   tasks would un-park it. Its reason is
-  `parked: most failures were on other workers`. With auth on, a job the
-  caller cannot write (an owner-scoped user) is skipped with reason
-  `no access`, which takes precedence.
+  `parked: most failures were on other workers`. A canceled job is skipped whole
+  with reason `job is canceled`, so a retry never revives it. A job the
+  caller cannot write is skipped with reason `no access`, which takes
+  precedence over both. With the built-in roles every holder of
+  `workers.manage` can reach every job, so `no access` is a safeguard for
+  custom grants.
 - **Every matching task** is selected, with no page limit, before anything is
   written. The call is safe to repeat. It does not refund attempts on tasks
   that are still retrying.

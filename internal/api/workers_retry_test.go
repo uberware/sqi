@@ -22,12 +22,13 @@ type fakeRetrier struct {
 	called bool
 	id     string
 	opts   scheduler.WorkerRetryOptions
+	ctx    context.Context //nolint:containedctx // records the context the handler passed
 	result scheduler.WorkerRetryResult
 	err    error
 }
 
-func (f *fakeRetrier) RetryWorkerFailures(_ context.Context, id string, opts scheduler.WorkerRetryOptions) (scheduler.WorkerRetryResult, error) {
-	f.called, f.id, f.opts = true, id, opts
+func (f *fakeRetrier) RetryWorkerFailures(ctx context.Context, id string, opts scheduler.WorkerRetryOptions) (scheduler.WorkerRetryResult, error) {
+	f.called, f.id, f.opts, f.ctx = true, id, opts, ctx
 	return f.result, f.err
 }
 
@@ -119,6 +120,20 @@ func TestRetryFailedTasks(t *testing.T) {
 			},
 		},
 		{
+			name: "caller without jobs.write", body: body(since, false),
+			principal: &auth.Principal{Username: "viewer", Roles: []string{"viewer"}},
+			wantCode:  200, wantCall: true, fake: &fakeRetrier{},
+			check: func(t *testing.T, f *fakeRetrier, _ *httptest.ResponseRecorder) {
+				t.Helper()
+				if f.opts.Allow == nil {
+					t.Fatal("Allow is nil for a caller without jobs.write")
+				}
+				if f.opts.Allow(store.Job{Owner: "viewer"}) {
+					t.Fatal("Allow admits a job for a caller without jobs.write")
+				}
+			},
+		},
+		{
 			name: "unscoped caller", body: body(since, false), principal: &auth.Principal{Username: "ops", Superuser: true},
 			wantCode: 200, wantCall: true, fake: &fakeRetrier{},
 			check: func(t *testing.T, f *fakeRetrier, _ *httptest.ResponseRecorder) {
@@ -158,5 +173,29 @@ func TestRetryFailedTasks(t *testing.T) {
 				tc.check(t, tc.fake, rec)
 			}
 		})
+	}
+}
+
+func TestRetryFailedTasks_ClientDisconnect(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		f := &fakeRetrier{}
+		h := newWorkerHandler(nil, nil, nil, nil, nil, newTestLogger())
+		h.retrier = f
+		r := chi.NewRouter()
+		r.Post("/api/v1/workers/{id}/retry-failed-tasks", h.retryFailedTasks)
+		ctx, cancel := context.WithCancel(auth.NewContext(context.Background(), auth.Principal{Superuser: true}))
+		cancel()
+		b, err := json.Marshal(map[string]any{"since": time.Now().Add(-time.Hour).UTC(), "dry_run": dry})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/workers/w1/retry-failed-tasks", strings.NewReader(string(b)))
+		r.ServeHTTP(httptest.NewRecorder(), req)
+		if !f.called {
+			t.Fatalf("dry=%v: retrier not called", dry)
+		}
+		if got := f.ctx.Err() == nil; got == dry {
+			t.Errorf("dry=%v: context live = %v; a real run must outlive the client and a dry run must not", dry, got)
+		}
 	}
 }

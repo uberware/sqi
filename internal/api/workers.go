@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/auth/policy"
 	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/ws"
@@ -636,11 +637,22 @@ func (h *workerHandler) retryFailedTasks(w http.ResponseWriter, r *http.Request)
 		caller = p.Username
 	}
 	opts := scheduler.WorkerRetryOptions{Since: since, DryRun: dryRun, Caller: caller}
-	if owner, scoped := scopeFilter(ctx); scoped {
-		opts.Allow = func(j store.Job) bool { return ownerMatches(j.Owner, owner) }
+	principal, _ := auth.FromContext(ctx)
+	canWrite := policy.Can(principal, policy.JobsWrite)
+	owner, scoped := scopeFilter(ctx)
+	if scoped || !canWrite {
+		opts.Allow = func(j store.Job) bool {
+			return canWrite && (!scoped || ownerMatches(j.Owner, owner))
+		}
 	}
 
-	res, err := h.retrier.RetryWorkerFailures(ctx, id, opts)
+	// A real run finishes even if the client leaves: stopping partway would
+	// leave some jobs retried and the caller unable to tell which.
+	runCtx := ctx
+	if !dryRun {
+		runCtx = context.WithoutCancel(ctx)
+	}
+	res, err := h.retrier.RetryWorkerFailures(runCtx, id, opts)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "worker not found")

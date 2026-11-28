@@ -1088,7 +1088,7 @@ components:
                 type: string
               reason:
                 type: string
-                description: "`no access`, or `parked: most failures were on other workers`."
+                description: "`no access`, `job is canceled`, or `parked: most failures were on other workers`."
 
     # ── Worker enrollment & broker credentials ───────────────────────────────
     WorkerEnrollRequest:
@@ -3608,7 +3608,12 @@ paths:
         what would be.
 
         Jobs the caller cannot access are skipped with the reason `no access`
-        and listed in `skipped_jobs`. A partial failure answers `500`; the call
+        and listed in `skipped_jobs`; with the built-in roles every holder of
+        `workers.manage` can reach every job, so this is a safeguard for
+        custom grants. A canceled job is skipped with `job is canceled`, so a
+        retry never revives it. A parked job whose failures were mostly on
+        other workers is skipped with
+        `parked: most failures were on other workers`. A partial failure answers `500`; the call
         can be repeated, because it selects only tasks that are still failed.
       requestBody:
         required: true

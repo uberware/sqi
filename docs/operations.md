@@ -2166,13 +2166,17 @@ The rules:
   the worker's share is half or less is skipped whole, because retrying its
   tasks would un-park it; the preview names the reason. A job paused by hand
   is never resumed.
-- With auth on, jobs the caller cannot write are skipped as `no access`.
+- A canceled job is skipped whole as `job is canceled`, so a retry never
+  revives it.
+- Jobs the caller cannot write are skipped as `no access`, which takes
+  precedence. With the built-in roles every holder of `workers.manage` can
+  reach every job, so this is a safeguard for custom grants.
 - No attempts are refunded on tasks that are still retrying. The call is safe
   to repeat.
 
 Each call logs `scheduler: retried a worker's failed tasks` at INFO with
-`worker_id`, `since`, `tasks`, `jobs`, `resumed_jobs`, `skipped_jobs` and
-`caller`.
+`worker_id`, `since`, `tasks`, `jobs`, `resumed_jobs`, `skipped_jobs`,
+`caller` and `dry_run`; a dry run logs the same line with `dry_run=true`.
 
 ## Worker broker credentials
 
