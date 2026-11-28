@@ -8,6 +8,7 @@ import PageHeader from '@/components/PageHeader'
 import StatusBadge from '@/components/StatusBadge'
 import { Check, Copy } from '@/components/icons'
 import ErrorBanner from '@/components/ErrorBanner'
+import RetryWorkerFailuresDialog from '@/components/RetryWorkerFailuresDialog'
 import RefreshControls from '@/components/RefreshControls'
 import { useGetWorker, useListAllFarmQueues, queryKeys } from '@/api/queries'
 import { useDisableWorker, useEnableWorker } from '@/api/mutations'
@@ -324,6 +325,8 @@ export default function WorkerDetail() {
   const disableWorker = useDisableWorker()
   const enableWorker = useEnableWorker()
   const [isToggling, setIsToggling] = useState(false)
+  const [retryOpen, setRetryOpen] = useState(false)
+  const retryBtnRef = useRef<HTMLButtonElement>(null)
 
   const handleDisable = useCallback(async () => {
     enableWorker.reset()
@@ -420,6 +423,17 @@ export default function WorkerDetail() {
         action={
           <RefreshControls onRefresh={handleRefresh} label="Refresh worker">
             <StatusBadge status={worker.status} />
+            {canManage && (
+              <button
+                ref={retryBtnRef}
+                className={styles.toggleBtn}
+                onClick={() => setRetryOpen(true)}
+                type="button"
+                aria-label={`Retry tasks failed on ${worker.name || worker.hostname}`}
+              >
+                Retry failed tasks
+              </button>
+            )}
             <ToggleButton
               worker={worker}
               isToggling={isToggling}
@@ -430,6 +444,16 @@ export default function WorkerDetail() {
           </RefreshControls>
         }
       />
+
+      {retryOpen && (
+        <RetryWorkerFailuresDialog
+          worker={worker}
+          onClose={() => {
+            setRetryOpen(false)
+            retryBtnRef.current?.focus()
+          }}
+        />
+      )}
 
       <div className={styles.workerNameArea}>
         <h2 className={styles.workerName}>{worker.name || worker.hostname}</h2>

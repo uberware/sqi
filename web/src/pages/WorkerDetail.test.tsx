@@ -911,4 +911,26 @@ describe('WorkerDetail', () => {
       ).toBeInTheDocument()
     })
   })
+
+  describe('retry failed tasks', () => {
+    it('shows the button to operators and opens the dialog', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker()))
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      const btn = await screen.findByRole('button', {
+        name: 'Retry tasks failed on render-node-01',
+      })
+      fireEvent.click(btn)
+      expect(screen.getByRole('dialog', { name: 'Retry failed tasks' })).toBeInTheDocument()
+    })
+
+    it('hides the button from read-only principals', async () => {
+      setPrincipal(READONLY_PRINCIPAL)
+      fetchMock.mockResolvedValue(okJson(makeWorker()))
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      await screen.findByRole('heading', { level: 2, name: 'render-node-01' })
+      expect(
+        screen.queryByRole('button', { name: /Retry tasks failed on/ }),
+      ).not.toBeInTheDocument()
+    })
+  })
 })

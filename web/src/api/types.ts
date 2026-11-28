@@ -372,6 +372,28 @@ export interface WorkerActionResponse {
   status: WorkerStatus
 }
 
+/** Body of POST /api/v1/workers/{id}/retry-failed-tasks. */
+export interface RetryWorkerFailedTasksRequest {
+  /** RFC 3339 instant; tasks the worker failed at or after it are retried. */
+  since: string
+  /** When true the server counts what a run would do and changes nothing. */
+  dry_run: boolean
+}
+
+/** A job the retry left alone, with the reason. */
+export interface SkippedJob {
+  id: string
+  reason: string
+}
+
+/** Wire shape returned by POST /api/v1/workers/{id}/retry-failed-tasks. */
+export interface RetryWorkerFailedTasksResponse {
+  tasks: number
+  jobs: number
+  resumed_jobs: number
+  skipped_jobs: SkippedJob[]
+}
+
 // ── Farm ──────────────────────────────────────────────────────────────────────
 
 /** Wire shape returned by farm endpoints. */
