@@ -362,7 +362,8 @@ handleLeaseRequest(workerID, queueID)
   ├─ Refuse (empty batch, held ~1 s so the worker's loop cannot spin) if the worker is
   │     disabled, or the request comes from a worker process whose registration has not
   │     landed (its instance_id differs from the stored one, both non-empty)
-  ├─ store.CommittedCores(workerID, worker.CPUCount) → committed (Σ required_cores of assigned+running tasks)
+  ├─ store.CommittedCores(workerID, worker.CPUCount) → committed (Σ required_cores of assigned+running
+  │     tasks; index tasks_worker_open, so it reads the worker's open tasks, not its history)
   ├─ free = worker.CPUCount − committed
   │     If free ≤ 0: park request in the per-queue waiter registry (~30 s hold)
   │

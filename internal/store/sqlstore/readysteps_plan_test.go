@@ -50,6 +50,31 @@ func TestReadyStepsQuery_WalksLeaseOrder(t *testing.T) {
 	}
 }
 
+// TestWorkerOpenTaskQueries_UseWorkerOpenIndex pins that the reads of one
+// worker's assigned and running tasks (the committed cores every lease request
+// sums, the offline reclaim and its job anchors) search tasks_worker_open
+// (migration 00051), not tasks_assigned_worker_id, which holds every task the
+// worker has ever run.
+func TestWorkerOpenTaskQueries_UseWorkerOpenIndex(t *testing.T) {
+	db := openTestStoreWB(t).ReadDB()
+	const want = "SEARCH tasks USING INDEX tasks_worker_open (assigned_worker_id=?)"
+	for _, tc := range []struct {
+		name, query string
+		args        []any
+	}{
+		{"committed cores", sqlstore.SQLCommittedCores, []any{4, "w"}},
+		{"in-flight jobs", sqlstore.SQLWorkerInFlightJobIDs, []any{"w"}},
+		{"reclaim", sqlstore.SQLReclaimWorkerTasks, []any{"now", "w"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := queryPlan(t, db, tc.query, tc.args...)
+			if !slices.Contains(plan, want) {
+				t.Errorf("plan has no %q\nplan:\n  %s", want, strings.Join(plan, "\n  "))
+			}
+		})
+	}
+}
+
 // TestReadyTasksInStepQuery_UsesReadyStepIndex pins that a page of one step's
 // ready tasks at one reservation, undeclared or declared, is read in page order
 // from tasks_ready_step, so the LIMIT stops it with no sort.

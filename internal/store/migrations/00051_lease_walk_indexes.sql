@@ -2,10 +2,10 @@
 
 -- +goose Up
 
--- Indexes the lease walk's reads (ListReadySteps and ListReadyTasksInStep in
--- internal/store/sqlstore/task.go), which run on every lease request, so each
--- costs what the walk reads rather than what the farm holds. Pure indexes; no
--- data change.
+-- Indexes the reads every lease request makes (ListReadySteps,
+-- ListReadyTasksInStep and CommittedCores in internal/store/sqlstore/task.go),
+-- so each costs what the lease reads rather than what the farm holds. Pure
+-- indexes; no data change.
 
 -- The leasable jobs in the lease's order. ListReadySteps walks it and stops at
 -- the end of its page, where grouping and sorting every ready task of the farm
@@ -22,7 +22,18 @@ CREATE INDEX jobs_lease_order ON jobs (priority DESC, created_at, id)
 -- a task leaves it once it is leased.
 CREATE INDEX tasks_ready_step ON tasks (step_id, required_cores, created_at, id) WHERE status = 'ready';
 
+-- A worker's assigned and running tasks. CommittedCores sums their
+-- reservations on every lease request, and the offline reclaim and its job
+-- anchors read the same rows. tasks_assigned_worker_id alone reads every task
+-- the worker has ever run, because a finished task keeps its
+-- assigned_worker_id, so the lease cost grew with the worker's history.
+-- Partial, so a task leaves it once it finishes or is reclaimed, and a read
+-- costs the few tasks the worker is running.
+CREATE INDEX tasks_worker_open ON tasks (assigned_worker_id)
+    WHERE status IN ('assigned','running');
+
 -- +goose Down
 
+DROP INDEX IF EXISTS tasks_worker_open;
 DROP INDEX IF EXISTS tasks_ready_step;
 DROP INDEX IF EXISTS jobs_lease_order;
