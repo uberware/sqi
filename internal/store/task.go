@@ -379,6 +379,18 @@ type TaskStore interface {
 	// The farm and queue filters apply before limit.
 	ListReadyTasks(ctx context.Context, farmID string, queueIDs []string, now time.Time, limit int) ([]Task, error)
 
+	// ListTasksFailedOnWorker returns up to limit tasks in [TaskStatusFailed]
+	// whose latest attempt failed on workerID at or after since, ordered by job
+	// ID then task ID. limit is clamped to [MaxLimit]; one below 1 is
+	// [DefaultLimit].
+	ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, limit int) ([]FailedOnWorker, error)
+
+	// ListParkedJobsFailedOnWorker returns each auto-parked job (paused with a
+	// non-empty ParkReason) on which workerID has at least one failed attempt
+	// ended at or after since, with that worker's share of the job's failed
+	// attempts ended in the same window. Ordered by job ID.
+	ListParkedJobsFailedOnWorker(ctx context.Context, workerID string, since time.Time) ([]ParkedJobFailureShare, error)
+
 	// ReclaimStaleAssignedTasks returns tasks stuck in [TaskStatusAssigned] whose
 	// assigned_at is older than cutoff to [TaskStatusReady], clearing
 	// assigned_worker_id and assigned_at so the scheduler can reassign them.
@@ -664,4 +676,14 @@ type ListTasksOptions struct {
 
 	// Pagination — call Pagination.Validate() before use.
 	Pagination Pagination
+}
+
+// FailedOnWorker is a task whose latest attempt failed on a worker.
+type FailedOnWorker struct{ TaskID, JobID string }
+
+// ParkedJobFailureShare is an auto-parked job with one worker's share of its failures.
+type ParkedJobFailureShare struct {
+	JobID          string
+	WorkerFailures int // failed attempts on the worker, ended at or after since
+	TotalFailures  int // all failed attempts of the job, ended at or after since
 }

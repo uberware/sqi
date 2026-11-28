@@ -91,6 +91,28 @@ JOIN   steps  s ON t.step_id  = s.id
 WHERE  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableTask
 
+	// sqlListTasksFailedOnWorker selects failed tasks whose latest attempt
+	// failed on one worker at or after a cutoff (binds: worker, since, limit).
+	sqlListTasksFailedOnWorker = `
+SELECT t.id, t.job_id FROM tasks t
+JOIN task_attempts a ON a.task_id = t.id
+WHERE t.status = 'failed' AND a.worker_id = ? AND a.status = 'failed' AND a.ended_at >= ?
+  AND a.attempt_number = (SELECT MAX(a2.attempt_number) FROM task_attempts a2 WHERE a2.task_id = t.id)
+ORDER BY t.job_id, t.id
+LIMIT ?`
+
+	// sqlListParkedJobsFailedOnWorker groups the failed attempts since a cutoff
+	// of each auto-parked job (binds: worker, since, worker).
+	sqlListParkedJobsFailedOnWorker = `
+SELECT j.id, SUM(CASE WHEN a.worker_id = ? THEN 1 ELSE 0 END), COUNT(*)
+FROM jobs j
+JOIN tasks t ON t.job_id = j.id
+JOIN task_attempts a ON a.task_id = t.id
+WHERE j.status = 'paused' AND j.park_reason <> '' AND a.status = 'failed' AND a.ended_at >= ?
+GROUP BY j.id
+HAVING SUM(CASE WHEN a.worker_id = ? THEN 1 ELSE 0 END) > 0
+ORDER BY j.id`
+
 	sqlListReadyTasksOrder = `
 ORDER BY j.priority DESC, j.created_at ASC, s.step_order ASC, t.created_at ASC
 LIMIT ?`
@@ -770,6 +792,46 @@ func (s *Store) ListReadyTasks(ctx context.Context, farmID string, queueIDs []st
 		tasks = append(tasks, t)
 	}
 	return tasks, rows.Err()
+}
+
+// ListTasksFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, limit int) ([]store.FailedOnWorker, error) {
+	page := store.Pagination{Limit: limit}
+	page.Validate() //nolint:errcheck // Validate only clamps; never errors
+	rows, err := s.r.QueryContext(ctx, sqlListTasksFailedOnWorker, workerID, TimeText(since), page.Limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []store.FailedOnWorker
+	for rows.Next() {
+		var f store.FailedOnWorker
+		if err := rows.Scan(&f.TaskID, &f.JobID); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, f)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// ListParkedJobsFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListParkedJobsFailedOnWorker(ctx context.Context, workerID string, since time.Time) ([]store.ParkedJobFailureShare, error) {
+	rows, err := s.r.QueryContext(ctx, sqlListParkedJobsFailedOnWorker, workerID, TimeText(since), workerID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []store.ParkedJobFailureShare
+	for rows.Next() {
+		var p store.ParkedJobFailureShare
+		if err := rows.Scan(&p.JobID, &p.WorkerFailures, &p.TotalFailures); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, p)
+	}
+	return out, mapErr(rows.Err())
 }
 
 // CountActiveTasksInQueue implements [store.TaskStore].

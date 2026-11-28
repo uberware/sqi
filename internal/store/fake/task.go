@@ -754,3 +754,69 @@ func cmpReadyTask(a, b store.Task, jobPriority map[string]int) int {
 	}
 	return a.CreatedAt.Compare(b.CreatedAt)
 }
+
+// ListTasksFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListTasksFailedOnWorker(_ context.Context, workerID string, since time.Time, limit int) ([]store.FailedOnWorker, error) {
+	page := store.Pagination{Limit: limit}
+	page.Validate() //nolint:errcheck // Validate only clamps; never errors
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	latest := make(map[string]store.TaskAttempt)
+	for _, a := range s.taskAttempts {
+		if cur, ok := latest[a.TaskID]; !ok || a.AttemptNumber > cur.AttemptNumber {
+			latest[a.TaskID] = a
+		}
+	}
+	var out []store.FailedOnWorker
+	for _, t := range s.tasks {
+		a, ok := latest[t.ID]
+		if t.Status == store.TaskStatusFailed && ok && a.WorkerID == workerID &&
+			a.Status == store.AttemptStatusFailed && a.EndedAt != nil && !a.EndedAt.Before(since) {
+			out = append(out, store.FailedOnWorker{TaskID: t.ID, JobID: t.JobID})
+		}
+	}
+	slices.SortFunc(out, func(a, b store.FailedOnWorker) int {
+		return cmp.Or(cmp.Compare(a.JobID, b.JobID), cmp.Compare(a.TaskID, b.TaskID))
+	})
+	if len(out) > page.Limit {
+		out = out[:page.Limit]
+	}
+	return out, nil
+}
+
+// ListParkedJobsFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListParkedJobsFailedOnWorker(_ context.Context, workerID string, since time.Time) ([]store.ParkedJobFailureShare, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	shares := make(map[string]*store.ParkedJobFailureShare)
+	for _, a := range s.taskAttempts {
+		if a.Status != store.AttemptStatusFailed || a.EndedAt == nil || a.EndedAt.Before(since) {
+			continue
+		}
+		jobID := s.tasks[a.TaskID].JobID
+		j, ok := s.jobs[jobID]
+		if !ok || j.Status != store.JobStatusPaused || j.ParkReason == "" {
+			continue
+		}
+		p := shares[jobID]
+		if p == nil {
+			p = &store.ParkedJobFailureShare{JobID: jobID}
+			shares[jobID] = p
+		}
+		p.TotalFailures++
+		if a.WorkerID == workerID {
+			p.WorkerFailures++
+		}
+	}
+	var out []store.ParkedJobFailureShare
+	for _, p := range shares {
+		if p.WorkerFailures > 0 {
+			out = append(out, *p)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.ParkedJobFailureShare) int { return cmp.Compare(a.JobID, b.JobID) })
+	return out, nil
+}
