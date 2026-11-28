@@ -942,7 +942,10 @@ class WorkerAction:
 
 @dataclass(frozen=True)
 class SkippedJob:
-    """A job a worker retry left alone, and why (OpenAPI ``SkippedJob``)."""
+    """A job a worker retry left alone, and why.
+
+    An item of ``skipped_jobs`` in OpenAPI ``WorkerRetryFailedTasksResponse``.
+    """
 
     id: str
     reason: str
@@ -960,7 +963,7 @@ class SkippedJob:
 
 @dataclass(frozen=True)
 class WorkerRetryResult:
-    """Outcome of retrying a worker's failed tasks (OpenAPI ``WorkerRetryResponse``).
+    """Outcome of retrying a worker's failed tasks (OpenAPI ``WorkerRetryFailedTasksResponse``).
 
     Returned by :meth:`~sqi_client.client.SqiClient.retry_worker_failed_tasks`.
     With ``dry_run`` the counts are what a real call would change; nothing was

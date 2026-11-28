@@ -1110,8 +1110,13 @@ class SqiClient:
     ) -> WorkerRetryResult:
         """Retry the tasks that failed on a worker since a point in time.
 
-        Jobs those failures parked are resumed. With ``dry_run`` the server
-        counts what it would change and changes nothing.
+        A job parked by its failure limit is resumed only when this worker
+        accounts for more than half of the job's failures since ``since``; a
+        manually paused job is never resumed. Jobs left alone are listed in
+        ``skipped_jobs`` with a reason: ``no access`` (the caller may not write
+        the job), ``job is canceled``, or ``parked: most failures were on
+        other workers``. With ``dry_run`` the server counts what it would
+        change and changes nothing.
 
         Args:
             worker_id: The worker whose failed tasks to retry.
