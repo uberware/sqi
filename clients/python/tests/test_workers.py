@@ -8,6 +8,7 @@ HTTP is mocked at the transport layer with respx; no server runs.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,14 @@ import pytest
 import respx
 
 from sqi_client.errors import ConflictError, NotFoundError
-from sqi_client.models import Page, Worker, WorkerAction, WorkerStatus
+from sqi_client.models import (
+    Page,
+    SkippedJob,
+    Worker,
+    WorkerAction,
+    WorkerRetryResult,
+    WorkerStatus,
+)
 from tests.conftest import BASE_URL, ClientFactory
 
 _WORKERS_URL = f"{BASE_URL}/api/v1/workers"
@@ -258,6 +266,86 @@ def test_disable_worker_missing_raises_not_found(make_client: ClientFactory) -> 
 
     with pytest.raises(NotFoundError):
         client.disable_worker("nope")
+
+
+# ── retry_worker_failed_tasks ───────────────────────────────────────
+
+
+@respx.mock
+def test_retry_worker_failed_tasks_posts_since_and_dry_run(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_WORKERS_URL}/w1/retry-failed-tasks").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "tasks": 3,
+                "jobs": 2,
+                "resumed_jobs": 1,
+                "skipped_jobs": [{"id": "job-9", "reason": "job is canceled"}],
+            },
+        )
+    )
+    client = make_client()
+
+    result = client.retry_worker_failed_tasks(
+        "w1", datetime(2026, 11, 28, 9, 0, tzinfo=timezone.utc), dry_run=True
+    )
+
+    assert route.calls.last.request.method == "POST"
+    assert json.loads(route.calls.last.request.content) == {
+        "since": "2026-11-28T09:00:00+00:00",
+        "dry_run": True,
+    }
+    assert result == WorkerRetryResult(
+        tasks=3,
+        jobs=2,
+        resumed_jobs=1,
+        skipped_jobs=[SkippedJob(id="job-9", reason="job is canceled")],
+    )
+
+
+@respx.mock
+def test_retry_worker_failed_tasks_missing_skipped_jobs_is_empty(
+    make_client: ClientFactory,
+) -> None:
+    respx.post(f"{_WORKERS_URL}/w1/retry-failed-tasks").mock(
+        return_value=httpx.Response(200, json={"tasks": 0, "jobs": 0, "resumed_jobs": 0})
+    )
+    client = make_client()
+
+    result = client.retry_worker_failed_tasks("w1", datetime(2026, 11, 28, tzinfo=timezone.utc))
+
+    assert result.skipped_jobs == []
+
+
+@respx.mock
+def test_retry_worker_failed_tasks_rejects_naive_since(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_WORKERS_URL}/w1/retry-failed-tasks")
+    client = make_client()
+
+    with pytest.raises(ValueError, match="since must be timezone-aware"):
+        client.retry_worker_failed_tasks("w1", datetime(2026, 11, 28, 9, 0))
+
+    assert not route.called
+
+
+@respx.mock
+def test_retry_worker_failed_tasks_not_found(make_client: ClientFactory) -> None:
+    respx.post(f"{_WORKERS_URL}/nope/retry-failed-tasks").mock(
+        return_value=httpx.Response(
+            404,
+            json={
+                "type": "about:blank",
+                "title": "Not Found",
+                "status": 404,
+                "detail": "worker not found",
+            },
+            headers={"Content-Type": "application/problem+json"},
+        )
+    )
+    client = make_client()
+
+    with pytest.raises(NotFoundError):
+        client.retry_worker_failed_tasks("nope", datetime(2026, 11, 28, tzinfo=timezone.utc))
 
 
 # ── remove_worker ───────────────────────────────────────────────────
