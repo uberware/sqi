@@ -388,6 +388,7 @@ func TestRetryWorkerFailures_PagesThroughEveryTask(t *testing.T) {
 // job, as if it were deleted after the call listed it.
 type vanishingStore struct {
 	store.Store
+
 	jobID string
 }
 

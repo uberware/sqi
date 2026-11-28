@@ -168,20 +168,11 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 	if err != nil {
 		return fmt.Errorf("scheduler: get job %s: %w", jobID, err)
 	}
-	if opts.Allow != nil && !opts.Allow(job) {
-		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipNoAccess})
+	if reason := workerRetrySkipReason(job, p, opts); reason != "" {
+		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: reason})
 		return nil
 	}
-	if job.Status == store.JobStatusCanceled {
-		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipCanceled})
-		return nil
-	}
-	parked := job.Status == store.JobStatusPaused && job.ParkReason != ""
-	if parked && !p.resume {
-		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipParkedElsewhere})
-		return nil
-	}
-	resume := parked && p.resume
+	resume := job.Status == store.JobStatusPaused && job.ParkReason != "" && p.resume
 	if opts.DryRun {
 		if resume {
 			res.ResumedJobs++
@@ -194,15 +185,8 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 	}
 
 	if resume {
-		if err := s.store.ResumeJob(ctx, jobID, time.Now().UTC()); errors.Is(err, store.ErrNotFound) {
-			return nil // deleted since it was listed
-		} else if err != nil {
-			return fmt.Errorf("scheduler: resume job %s: %w", jobID, err)
-		}
-		res.ResumedJobs++
-		if err := s.ReconcileBlockedJob(ctx, jobID); err != nil {
-			s.logger.WarnContext(ctx, "scheduler: retry worker failures: reconcile after resume failed",
-				slog.String("job_id", jobID), slog.Any("error", err))
+		if gone, err := s.resumeParkedJob(ctx, jobID, res); gone || err != nil {
+			return err
 		}
 	}
 	var retryErr error
@@ -211,9 +195,7 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 		if errors.Is(err, store.ErrNotFound) {
 			return nil // deleted since it was listed
 		}
-		if err != nil {
-			retryErr = err
-		}
+		retryErr = err
 		if n > 0 {
 			res.Tasks += n
 			res.Jobs++
@@ -221,4 +203,36 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 	}
 	s.WakeQueue(job.QueueID)
 	return retryErr
+}
+
+// resumeParkedJob resumes a parked job and counts it. gone reports a job
+// deleted since it was listed.
+func (s *Scheduler) resumeParkedJob(ctx context.Context, jobID string, res *WorkerRetryResult) (gone bool, err error) {
+	err = s.store.ResumeJob(ctx, jobID, time.Now().UTC())
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("scheduler: resume job %s: %w", jobID, err)
+	}
+	res.ResumedJobs++
+	if err := s.ReconcileBlockedJob(ctx, jobID); err != nil {
+		s.logger.WarnContext(ctx, "scheduler: retry worker failures: reconcile after resume failed",
+			slog.String("job_id", jobID), slog.Any("error", err))
+	}
+	return false, nil
+}
+
+// workerRetrySkipReason says why the fresh read of a job rules it out, or "".
+// The checks run in order: no access, canceled, parked by other workers.
+func workerRetrySkipReason(job store.Job, p *workerRetryPlan, opts WorkerRetryOptions) string {
+	switch {
+	case opts.Allow != nil && !opts.Allow(job):
+		return skipNoAccess
+	case job.Status == store.JobStatusCanceled:
+		return skipCanceled
+	case job.Status == store.JobStatusPaused && job.ParkReason != "" && !p.resume:
+		return skipParkedElsewhere
+	}
+	return ""
 }
