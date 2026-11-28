@@ -311,7 +311,7 @@ func (s *Scheduler) evaluateCapacity(
 		Others:  in.others,
 		Demand:  in.demand,
 		CanRun: func(w store.Worker, item capacity.DemandItem) bool {
-			return s.couldRun(w, item.Job, item.Step, item.Demand.RequiredCores, in.pools)
+			return s.couldRun(w, item.Job, item.Demand.Step, item.Demand.RequiredCores, in.pools)
 		},
 		LastStepUp:  cs.lastStepUp,
 		LastDesired: cs.lastDesired,
@@ -425,32 +425,30 @@ func committedCores(c store.WorkerCommitment, w store.Worker) int {
 	return c.DeclaredCores + c.UndeclaredTasks*max(w.CPUCount, 1)
 }
 
-// capacityDemand reads the leasable ready work per step, with the job and
-// step row of each and, when any step needs one, the usage pools. Each job and
-// step is read once, so the reads scale with the steps holding ready work,
-// never with their tasks. Work whose job or step has gone since is dropped.
+// capacityDemand reads the leasable ready work per step, each row carrying
+// its step, with the job row of each and, when any step needs one, the usage
+// pools. Each job is read once, so the reads scale with the jobs holding
+// ready work, never with their tasks. Work whose job has gone since is
+// dropped.
 func (s *Scheduler) capacityDemand(ctx context.Context, now time.Time) ([]capacity.DemandItem, map[string]store.UsagePool, error) {
 	rows, err := s.store.ListReadyStepDemand(ctx, s.cfg.FarmID, now)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list ready step demand: %w", err)
 	}
 	jobs := map[string]*store.Job{}
-	steps := map[string]*store.Step{}
 	var items []capacity.DemandItem
 	needPools := false
 	for _, r := range rows {
-		if err := readOnce(ctx, jobs, r.JobID, s.store.GetJob); err != nil {
-			return nil, nil, fmt.Errorf("get job %s: %w", r.JobID, err)
+		jobID := r.Step.JobID
+		if err := readOnce(ctx, jobs, jobID, s.store.GetJob); err != nil {
+			return nil, nil, fmt.Errorf("get job %s: %w", jobID, err)
 		}
-		if err := readOnce(ctx, steps, r.StepID, s.store.GetStep); err != nil {
-			return nil, nil, fmt.Errorf("get step %s: %w", r.StepID, err)
-		}
-		job, step := jobs[r.JobID], steps[r.StepID]
-		if job == nil || step == nil {
+		job := jobs[jobID]
+		if job == nil {
 			continue
 		}
-		items = append(items, capacity.DemandItem{Demand: r, Job: *job, Step: *step})
-		needPools = needPools || (step.HostRequirements != nil && len(step.HostRequirements.UsagePools) > 0)
+		items = append(items, capacity.DemandItem{Demand: r, Job: *job})
+		needPools = needPools || len(stepPools(r.Step)) > 0
 	}
 	if !needPools {
 		return items, nil, nil
@@ -459,12 +457,7 @@ func (s *Scheduler) capacityDemand(ctx context.Context, now time.Time) ([]capaci
 	if err != nil {
 		return nil, nil, fmt.Errorf("list usage pools: %w", err)
 	}
-	// Keyed as buildUsageContext keys them, for checkUsagePools.
-	pools := make(map[string]store.UsagePool, len(all))
-	for _, p := range all {
-		pools[strings.ToLower(p.Name)] = p
-	}
-	return items, pools, nil
+	return items, poolsByName(all), nil
 }
 
 // readOnce reads the row id into cache unless it is already there, storing

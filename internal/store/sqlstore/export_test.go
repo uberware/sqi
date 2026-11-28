@@ -39,6 +39,8 @@ const (
 	SQLCancelJobTasks         = sqlCancelJobTasks
 	SQLNextAttemptNumber      = sqlNextAttemptNumber
 	SQLWorkerInFlightJobIDs   = sqlWorkerInFlightJobIDs
+	SQLCommittedCores         = sqlCommittedCores
+	SQLReclaimWorkerTasks     = sqlReclaimWorkerTasks
 	SQLSelectTaskStatus       = sqlSelectTaskStatus
 	SQLIsLatestAttempt        = sqlIsLatestAttempt
 	SQLInsertClaim            = sqlInsertClaim
@@ -60,6 +62,9 @@ var (
 	CasTaskStatusTx    = casTaskStatusTx
 	ExpiredJobsQuery   = expiredJobsQuery
 	PurgeExpiredJobTx  = purgeExpiredJobTx
+
+	ReadyStepsQuery       = readyStepsQuery
+	ReadyTasksInStepQuery = readyTasksInStepQuery
 )
 
 // TimingQueries returns the remaining-time read's per-step and running-task

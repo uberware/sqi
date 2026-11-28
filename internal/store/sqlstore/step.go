@@ -16,6 +16,11 @@ const stepCols = `
 	id, job_id, name, depends_on, step_order, status,
 	host_requirements, compute_location, created_at, updated_at`
 
+// stepColsS is stepCols qualified by the alias s, for queries that join steps.
+const stepColsS = `
+	s.id, s.job_id, s.name, s.depends_on, s.step_order, s.status,
+	s.host_requirements, s.compute_location, s.created_at, s.updated_at`
+
 const (
 	sqlInsertStep = `
 INSERT INTO steps (
@@ -31,37 +36,53 @@ FROM steps WHERE job_id = ?
 ORDER BY step_order ASC`
 )
 
-func scanStep(row scanner) (store.Step, error) {
-	var step store.Step
-	var dependsOnJSON, hostReqJSON, status, createdAt, updatedAt string
+// stepRow holds the raw values of one steps row, in stepCols order, so a
+// wider query can scan them alongside its own columns and decode them with
+// the same code as [scanStep].
+type stepRow struct {
+	step                                                     store.Step
+	dependsOnJSON, hostReqJSON, status, createdAt, updatedAt string
+}
 
-	if err := row.Scan(
-		&step.ID, &step.JobID, &step.Name, &dependsOnJSON,
-		&step.StepOrder, &status,
-		&hostReqJSON, &step.ComputeLocation,
-		&createdAt, &updatedAt,
-	); err != nil {
-		return store.Step{}, err
+// dest lists the scan targets for stepCols.
+func (r *stepRow) dest() []any {
+	return []any{
+		&r.step.ID, &r.step.JobID, &r.step.Name, &r.dependsOnJSON,
+		&r.step.StepOrder, &r.status,
+		&r.hostReqJSON, &r.step.ComputeLocation,
+		&r.createdAt, &r.updatedAt,
 	}
+}
 
-	step.Status = store.StepStatus(status)
-	step.CreatedAt = mustTime(createdAt)
-	step.UpdatedAt = mustTime(updatedAt)
+// decode turns the scanned values into a step.
+func (r *stepRow) decode() (store.Step, error) {
+	step := r.step
+	step.Status = store.StepStatus(r.status)
+	step.CreatedAt = mustTime(r.createdAt)
+	step.UpdatedAt = mustTime(r.updatedAt)
 
-	deps, err := unmarshalJSON(dependsOnJSON, []string{})
+	deps, err := unmarshalJSON(r.dependsOnJSON, []string{})
 	if err != nil {
 		return store.Step{}, err
 	}
 	step.DependsOn = deps
 
 	// host_requirements is stored as JSON; "null" → nil pointer.
-	hr, err := unmarshalJSON(hostReqJSON, (*store.StepHostRequirements)(nil))
+	hr, err := unmarshalJSON(r.hostReqJSON, (*store.StepHostRequirements)(nil))
 	if err != nil {
 		return store.Step{}, err
 	}
 	step.HostRequirements = hr
 
 	return step, nil
+}
+
+func scanStep(row scanner) (store.Step, error) {
+	var r stepRow
+	if err := row.Scan(r.dest()...); err != nil {
+		return store.Step{}, err
+	}
+	return r.decode()
 }
 
 // GetStep implements [store.StepStore].

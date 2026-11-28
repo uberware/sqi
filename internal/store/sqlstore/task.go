@@ -18,6 +18,12 @@ const taskCols = `
 	assigned_worker_id, assigned_at, created_at, updated_at, required_cores,
 	unschedulable_reason, failed_attempts, retry_after, failure_reason`
 
+// taskColsT is taskCols qualified by the alias t, for queries that join tasks.
+const taskColsT = `
+	t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
+	t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
+	t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason`
+
 // taskInsertColumns is how many values one task's insert binds: the "?" count
 // of [sqlTaskRowPlaceholders].
 const taskInsertColumns = 15
@@ -77,9 +83,7 @@ UPDATE tasks SET failure_reason = ?, updated_at = ? WHERE id = ?`
 	sqlListReadyTasks = sqlListReadyTasksScope + sqlListReadyTasksOrder
 
 	sqlListReadyTasksScope = `
-SELECT t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
-       t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
-       t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason
+SELECT ` + taskColsT + `
 FROM   tasks  t
 JOIN   jobs   j ON t.job_id   = j.id
 JOIN   queues q ON j.queue_id = q.id
@@ -95,14 +99,20 @@ LIMIT ?`
 	// leased, over the aliases t (tasks), j (jobs) and q (queues): the task is
 	// ready and its backoff has elapsed (its one bind parameter is now), its
 	// queue is unpaused, and its job is neither paused nor terminal.
-	// sqlListReadyTasks, sqlLeasableReadyScope (so sqlCountReadyTasksByQueue and
-	// sqlReadyStepDemand) and sqlLeaseTaskGuarded
-	// (lease.go) all embed it, so the lease's guard cannot drift from the list
-	// the scheduler chose the task from.
+	// sqlListReadyTasks, sqlLeasableReadyScope (so sqlCountReadyTasksByQueue,
+	// sqlListReadyStepDemand and sqlListReadyTasksInStep), sqlListReadyStepsScope
+	// and sqlLeaseTaskGuarded (lease.go) all embed it, so the lease's guard
+	// cannot drift from the list the scheduler chose the task from.
 	sqlLeasableTask = `t.status  = 'ready'
-  AND  NOT q.paused
-  AND  j.status NOT IN ('paused','completed','failed','canceled')
+  AND  ` + sqlLeasableJob + `
   AND  (t.retry_after IS NULL OR t.retry_after <= ?)`
+
+	// sqlLeasableJob is the part of sqlLeasableTask that judges the job and
+	// queue alone. The job-status test is written exactly as the predicate of
+	// the jobs_lease_order index (migration 00051), which SQLite uses only for
+	// a query whose WHERE carries that term.
+	sqlLeasableJob = `NOT q.paused
+  AND  j.status NOT IN ('paused','completed','failed','canceled')`
 
 	// sqlReclaimTaskSet is the reset every reclaim writes: the task goes back to
 	// ready with no worker. Its one bind parameter is updated_at.
@@ -159,24 +169,139 @@ SELECT j.queue_id, COUNT(*)
 ` + sqlLeasableReadyScope + `
 GROUP BY j.queue_id`
 
-	// sqlLeasableReadyScope is the FROM and WHERE of every grouped read of a
-	// farm's leasable ready tasks: sqlCountReadyTasksByQueue and
-	// sqlReadyStepDemand share it, so the two cannot disagree about which
-	// tasks count. Binds: farm ID twice ('' = all farms), then now.
+	// sqlLeasableReadyScope is the FROM and WHERE of a read of a farm's
+	// leasable ready tasks: sqlCountReadyTasksByQueue,
+	// sqlListReadyStepDemand and sqlListReadyTasksInStep share it, so they
+	// cannot disagree about which tasks count. Binds: farm ID twice ('' = all
+	// farms), then now.
 	sqlLeasableReadyScope = `FROM   tasks  t
 JOIN   jobs   j ON t.job_id   = j.id
 JOIN   queues q ON j.queue_id = q.id
 WHERE  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableTask
 
-	// sqlReadyStepDemand groups the leasable ready tasks by step and declared
-	// core reservation (0 = undeclared; the scheduler never stores a
-	// reservation below 1). Grouped in the database, so a farm of millions of
-	// ready tasks yields one row per (step, reservation).
-	sqlReadyStepDemand = `
-SELECT j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0), COUNT(*)
+	// sqlListReadyStepDemand groups the leasable ready tasks by step and
+	// declared core reservation (0 = undeclared; the scheduler never stores a
+	// reservation below 1), in the database, so a farm of millions of ready
+	// tasks yields one row per (step, reservation). It then joins each group to
+	// its step and job for the columns the capacity sweep needs, and orders the
+	// rows as sqlListReadySteps does. Binds: farm ID twice ('' = all farms),
+	// now.
+	sqlListReadyStepDemand = `
+SELECT ` + stepColsS + `,
+       j.queue_id, j.farm_id, j.priority, j.created_at, j.declared_extensions, d.cores, d.ready
+FROM (
+  SELECT t.step_id AS step_id, COALESCE(t.required_cores, 0) AS cores, COUNT(*) AS ready
+  ` + sqlLeasableReadyScope + `
+  GROUP BY t.step_id, COALESCE(t.required_cores, 0)
+) d
+JOIN steps s ON s.id = d.step_id
+JOIN jobs  j ON j.id = s.job_id
+ORDER BY j.priority DESC, j.created_at ASC, j.id ASC, s.step_order ASC, s.id ASC, d.cores ASC`
+
+	// sqlListReadyStepsScope lists the steps holding a leasable ready task, one
+	// row per step, walking the leasable jobs in the lease's order through the
+	// partial index jobs_lease_order (migration 00051) and sorting only each
+	// job's own steps, so a LIMIT stops the read at the page's end instead of
+	// after every ready task is grouped and sorted. The
+	// CROSS JOINs fix that join order on SQLite, which plans with no table
+	// statistics and otherwise drives the read from steps or tasks; on
+	// PostgreSQL a CROSS JOIN constrained in WHERE is an inner join its planner
+	// orders by cost.
+	//
+	// Each row carries the step's least and greatest declared reservation
+	// among its ready tasks and whether any is undeclared, each one seek on
+	// tasks_ready_step, from which ListReadySteps derives the step's
+	// reservations: one value when they agree, otherwise a read of the step's
+	// leasable reservations (sqlReadyStepReservations). They are read over the
+	// ready tasks, backing off or not, and only sqlLeasableTask's EXISTS test
+	// applies the backoff, so they agree exactly when every ready task, and so
+	// every leasable one, has the same reservation.
+	//
+	// Binds: farm ID twice ('' = all farms), now; then the queue IDs and the
+	// cursor (sqlListReadyStepsAfter) when given; then the limit
+	// (sqlListReadyStepsOrder).
+	sqlListReadyStepsScope = `
+SELECT ` + stepColsS + `,
+       j.queue_id, j.farm_id, j.priority, j.created_at, j.declared_extensions,
+       (SELECT MIN(r.required_cores) FROM tasks r WHERE r.step_id = s.id AND r.status = 'ready'),
+       (SELECT MAX(r.required_cores) FROM tasks r WHERE r.step_id = s.id AND r.status = 'ready'),
+       EXISTS (SELECT 1 FROM tasks r WHERE r.step_id = s.id AND r.status = 'ready' AND r.required_cores IS NULL)
+FROM   jobs j
+CROSS JOIN queues q
+CROSS JOIN steps  s
+WHERE  q.id = j.queue_id
+  AND  s.job_id = j.id
+  AND  (? = '' OR j.farm_id = ?)
+  AND  ` + sqlLeasableJob + `
+  AND  EXISTS (SELECT 1 FROM tasks t WHERE t.step_id = s.id AND ` + sqlLeasableTask + `)`
+
+	// sqlListReadyStepsQueues narrows sqlListReadyStepsScope to a queue list,
+	// followed by qmarks for the IN list. The "|| ''" keeps the test off
+	// the jobs_queue_id index: on SQLite an IN over an indexed column outranks
+	// the ordered walk of jobs_lease_order, and reading every job of the queues,
+	// terminal ones included, to sort them is the cost the walk avoids.
+	sqlListReadyStepsQueues = `
+  AND  j.queue_id || '' IN (`
+
+	// sqlListReadyStepsAfter continues after a cursor: the steps after
+	// (priority, created_at, job ID, step order, step ID) in the order
+	// priority descending, the rest ascending. The first two terms name only
+	// the job, so the walk skips a job ahead of the cursor without reading its
+	// steps, and the first is a range on jobs_lease_order's leading column.
+	// Binds: the priority; then the priority, created_at twice and the job
+	// ID; then the priority, created_at, the job ID, the step order twice and
+	// the step ID.
+	sqlListReadyStepsAfter = `
+  AND  j.priority <= ?
+  AND  (j.priority < ? OR j.created_at > ? OR (j.created_at = ? AND j.id >= ?))
+  AND  (j.priority < ? OR j.created_at > ? OR j.id > ? OR s.step_order > ? OR (s.step_order = ? AND s.id > ?))`
+
+	sqlListReadyStepsOrder = `
+ORDER BY j.priority DESC, j.created_at ASC, j.id ASC, s.step_order ASC, s.id ASC
+LIMIT ?`
+
+	// sqlReadyStepReservations lists the declared reservations (0 =
+	// undeclared) among one step's leasable ready tasks, ascending, for a step
+	// whose ready tasks do not all share one (see sqlListReadyStepsScope). The
+	// job and queue were judged by the page that listed the step. Binds: step
+	// ID, now.
+	sqlReadyStepReservations = `
+SELECT COALESCE(t.required_cores, 0)
+FROM   tasks t
+WHERE  t.step_id = ?
+  AND  t.status = 'ready'
+  AND  (t.retry_after IS NULL OR t.retry_after <= ?)
+GROUP BY COALESCE(t.required_cores, 0)
+ORDER BY 1`
+
+	// sqlListReadyTasksInStepScope pages one step's leasable ready tasks at
+	// one reservation by (created_at, id), through tasks_ready_step. The
+	// reservation is tested on the column itself, as "IS NULL" for an
+	// undeclared one (sqlReadyTasksUndeclared) and "= ?" otherwise
+	// (sqlReadyTasksDeclared), so the index answers it; then the cursor
+	// (sqlReadyTasksAfter) when there is one, and sqlListReadyTasksInStepOrder.
+	// The cursor is a row-value comparison so it is a range on the index: a
+	// page starts at the cursor instead of reading past every task before it.
+	// Binds: farm ID twice (always ''), now, step ID, [reservation,]
+	// [created_at, id,] limit.
+	sqlListReadyTasksInStepScope = `
+SELECT ` + taskColsT + `
 ` + sqlLeasableReadyScope + `
-GROUP BY j.id, t.step_id, j.queue_id, COALESCE(t.required_cores, 0)`
+  AND  t.step_id = ?`
+
+	sqlReadyTasksUndeclared = `
+  AND  t.required_cores IS NULL`
+
+	sqlReadyTasksDeclared = `
+  AND  t.required_cores = ?`
+
+	sqlReadyTasksAfter = `
+  AND  (t.created_at, t.id) > (?, ?)`
+
+	sqlListReadyTasksInStepOrder = `
+ORDER BY t.created_at ASC, t.id ASC
+LIMIT ?`
 
 	// sqlWorkerCommitments is sqlCommittedCores for every worker of a farm at
 	// once: the declared cores summed and the undeclared tasks counted, so the
@@ -683,9 +808,163 @@ func (s *Store) CountReadyTasksByQueue(ctx context.Context, farmID string, now t
 	return counts, rows.Err()
 }
 
+// readyStepRow holds the raw values of one sqlListReadyStepsScope or
+// sqlListReadyStepDemand row up to its job's extensions, in select order.
+type readyStepRow struct {
+	sr        stepRow
+	r         store.ReadyStep
+	createdAt string
+	exts      string
+}
+
+func (x *readyStepRow) dest() []any {
+	return append(x.sr.dest(), &x.r.QueueID, &x.r.FarmID, &x.r.JobPriority, &x.createdAt, &x.exts)
+}
+
+func (x *readyStepRow) decode() (store.ReadyStep, error) {
+	r := x.r
+	var err error
+	if r.Step, err = x.sr.decode(); err != nil {
+		return store.ReadyStep{}, err
+	}
+	if r.JobCreatedAt, err = textToTime(x.createdAt); err != nil {
+		return store.ReadyStep{}, err
+	}
+	var job store.Job
+	if err := decodeDeclaredExtensions(x.exts, &job); err != nil {
+		return store.ReadyStep{}, err
+	}
+	r.DeclaredExtensions, r.ExtensionsRecorded = job.DeclaredExtensions, job.ExtensionsRecorded
+	return r, nil
+}
+
+// ListReadySteps implements [store.TaskStore].
+func (s *Store) ListReadySteps(
+	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+) ([]store.ReadyStep, error) {
+	nowText := TimeText(now.UTC())
+	args := append([]any{farmID, farmID, nowText}, stringArgs(queueIDs)...)
+	if after.JobID != "" {
+		p, c := after.JobPriority, TimeText(after.JobCreatedAt)
+		args = append(args, p, p, c, c, after.JobID, p, c, after.JobID, after.StepOrder, after.StepOrder, after.StepID)
+	}
+	args = append(args, limit)
+
+	steps, err := s.readyStepsPage(ctx, readyStepsQuery(len(queueIDs), after.JobID != ""), args)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.ReadyStep, 0, len(steps))
+	for _, st := range steps {
+		cores, err := s.readyStepReservations(ctx, st, nowText)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range cores {
+			r := st.ReadyStep
+			r.RequiredCores = c
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// readyStepsQuery is the ListReadySteps page query for a list of n queue IDs
+// (0 = no queue filter), continuing after a cursor when after is set.
+func readyStepsQuery(n int, after bool) string {
+	query := sqlListReadyStepsScope
+	if n > 0 {
+		// qmarks holds only "?" marks; every queue ID is bound.
+		query += sqlListReadyStepsQueues + qmarks(n) + ")"
+	}
+	if after {
+		query += sqlListReadyStepsAfter
+	}
+	return query + sqlListReadyStepsOrder
+}
+
+// readyTasksInStepQuery is the ListReadyTasksInStep query for a declared
+// reservation (declared) or an undeclared one, continuing after a cursor when
+// after is set.
+func readyTasksInStepQuery(declared, after bool) string {
+	query := sqlListReadyTasksInStepScope + sqlReadyTasksUndeclared
+	if declared {
+		query = sqlListReadyTasksInStepScope + sqlReadyTasksDeclared
+	}
+	if after {
+		query += sqlReadyTasksAfter
+	}
+	return query + sqlListReadyTasksInStepOrder
+}
+
+// pagedStep is one sqlListReadyStepsScope row: a step with the least and
+// greatest declared reservation among its ready tasks and whether any is
+// undeclared.
+type pagedStep struct {
+	store.ReadyStep
+
+	minCores, maxCores sql.NullInt64
+	undeclared         bool
+}
+
+// readyStepsPage runs a ListReadySteps page query and reads all its rows, so
+// the rows are closed before any per-step read takes another connection.
+func (s *Store) readyStepsPage(ctx context.Context, query string, args []any) ([]pagedStep, error) {
+	rows, err := s.r.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []pagedStep
+	for rows.Next() {
+		var (
+			x          readyStepRow
+			p          pagedStep
+			undeclared dbBool
+		)
+		if err := rows.Scan(append(x.dest(), &p.minCores, &p.maxCores, &undeclared)...); err != nil {
+			return nil, mapErr(err)
+		}
+		if p.ReadyStep, err = x.decode(); err != nil {
+			return nil, err
+		}
+		p.undeclared = bool(undeclared)
+		out = append(out, p)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// readyStepReservations returns the declared reservations (0 = undeclared)
+// among st's leasable ready tasks, ascending. When every ready task of the
+// step has the same one, the page's bounds name it; otherwise the step's
+// leasable ready tasks are grouped by reservation.
+func (s *Store) readyStepReservations(ctx context.Context, st pagedStep, nowText string) ([]int, error) {
+	switch {
+	case st.undeclared && !st.minCores.Valid:
+		return []int{0}, nil
+	case !st.undeclared && st.minCores.Valid && st.minCores.Int64 == st.maxCores.Int64:
+		return []int{int(st.minCores.Int64)}, nil
+	}
+	rows, err := s.r.QueryContext(ctx, sqlReadyStepReservations, st.Step.ID, nowText)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var cores []int
+	for rows.Next() {
+		var c int
+		if err := rows.Scan(&c); err != nil {
+			return nil, mapErr(err)
+		}
+		cores = append(cores, c)
+	}
+	return cores, mapErr(rows.Err())
+}
+
 // ListReadyStepDemand implements [store.TaskStore].
 func (s *Store) ListReadyStepDemand(ctx context.Context, farmID string, now time.Time) ([]store.StepDemand, error) {
-	rows, err := s.r.QueryContext(ctx, sqlReadyStepDemand, farmID, farmID, TimeText(now.UTC()))
+	rows, err := s.r.QueryContext(ctx, sqlListReadyStepDemand, farmID, farmID, TimeText(now.UTC()))
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -693,13 +972,48 @@ func (s *Store) ListReadyStepDemand(ctx context.Context, farmID string, now time
 
 	var out []store.StepDemand
 	for rows.Next() {
-		var d store.StepDemand
-		if err := rows.Scan(&d.JobID, &d.StepID, &d.QueueID, &d.RequiredCores, &d.Ready); err != nil {
+		var (
+			x readyStepRow
+			d store.StepDemand
+		)
+		if err := rows.Scan(append(x.dest(), &x.r.RequiredCores, &d.Ready)...); err != nil {
 			return nil, mapErr(err)
+		}
+		if d.ReadyStep, err = x.decode(); err != nil {
+			return nil, err
 		}
 		out = append(out, d)
 	}
 	return out, mapErr(rows.Err())
+}
+
+// ListReadyTasksInStep implements [store.TaskStore].
+func (s *Store) ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
+	args := []any{"", "", TimeText(now.UTC()), stepID}
+	if requiredCores != 0 {
+		args = append(args, requiredCores)
+	}
+	hasCursor := !after.CreatedAt.IsZero() || after.ID != ""
+	if hasCursor {
+		args = append(args, TimeText(after.CreatedAt), after.ID)
+	}
+	args = append(args, limit)
+	query := readyTasksInStepQuery(requiredCores != 0, hasCursor)
+	rows, err := s.r.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var tasks []store.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, mapErr(rows.Err())
 }
 
 // ListWorkerCommitments implements [store.TaskStore].

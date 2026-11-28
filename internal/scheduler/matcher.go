@@ -121,18 +121,37 @@ func workerEligible(
 	pools map[string]store.UsagePool,
 	activeCounts map[string]int,
 ) (matchRejection, bool) {
+	if r, ok := stepMatchesWorker(worker, job.FarmID, job.QueueID, step); !ok {
+		return r, false
+	}
+
+	// ── 6. Usage pools ────────────────────────────────────────────────────────
+	if _, blocked := firstBlockedPool(stepPools(step), pools, activeCounts); blocked {
+		return rejectUsagePool, false
+	}
+
+	return rejectNone, true
+}
+
+// stepMatchesWorker is workerEligible's checks other than usage pools: farm,
+// queue, compute location, host amounts and attributes, in that order.
+func stepMatchesWorker(
+	worker store.Worker,
+	farmID, queueID string,
+	step store.Step,
+) (matchRejection, bool) {
 	// ── 1. Farm membership ────────────────────────────────────────────────────
 	// An empty worker FarmID means the worker is unaffiliated and accepts
 	// tasks from any farm (analogous to how an empty scheduler FarmID means
 	// "manage all farms"). A non-empty worker FarmID must match the job's farm.
-	if !worker.InFarm(job.FarmID) {
+	if !worker.InFarm(farmID) {
 		return rejectFarm, false
 	}
 
 	// ── 2. Queue affinity ─────────────────────────────────────────────────────
 	// A worker with no queue list accepts tasks from any queue in its farm.
 	// A worker with a list takes only the queues it names.
-	if !worker.ServesQueue(job.QueueID) {
+	if !worker.ServesQueue(queueID) {
 		return rejectQueue, false
 	}
 
@@ -141,15 +160,12 @@ func workerEligible(
 		return rejectComputeLocation, false
 	}
 
-	// ── 4–6. Host requirements ────────────────────────────────────────────────
+	// ── 4–5. Host requirements ────────────────────────────────────────────────
 	if step.HostRequirements != nil {
-		if r, ok := checkAmounts(step.HostRequirements.Amounts, worker, pools, activeCounts); !ok {
+		if r, ok := checkAmounts(step.HostRequirements.Amounts, worker); !ok {
 			return r, false
 		}
 		if r, ok := checkAttributes(step.HostRequirements.Attributes, worker); !ok {
-			return r, false
-		}
-		if r, ok := checkUsagePools(step.HostRequirements.UsagePools, pools, activeCounts); !ok {
 			return r, false
 		}
 	}
@@ -173,15 +189,13 @@ var workerAmountValue = map[string]func(store.Worker) int{
 // checkAmounts evaluates all amount requirements against the worker's hardware
 // values, returning the first rejection reason encountered.
 // Usage pool requirements (prefixed "amount.worker.usagepool.") are handled
-// separately by [checkUsagePools] and skipped here.
+// separately by [firstBlockedPool] and skipped here.
 func checkAmounts(
 	amts []store.StepAmountRequirement,
 	worker store.Worker,
-	_ map[string]store.UsagePool,
-	_ map[string]int,
 ) (matchRejection, bool) {
 	for _, req := range amts {
-		// Usage pool amounts are handled by checkUsagePools. Capability names are
+		// Usage pool amounts are handled by firstBlockedPool. Capability names are
 		// case-insensitive (OpenJD jobtemplate-2023-09), so match the prefix and
 		// look up the well-known name case-insensitively.
 		if hasPrefixFold(req.Name, "amount.worker.usagepool.") {
@@ -353,14 +367,16 @@ func checkAttributes(attrs []store.StepAttributeRequirement, worker store.Worker
 
 // ── Usage pool requirements ───────────────────────────────────────────────────
 
-// checkUsagePools verifies that every named usage pool has at least one
-// free slot (active claims < MaxConcurrent). A pool not found in pools is
+// firstBlockedPool returns the lowercased name of the first pool in poolNames
+// that is not configured or is at capacity, and true; or "" and false when
+// none is. A pool is at capacity when its active claim count has reached
+// MaxConcurrent, which is unlimited when <= 0; a pool not found in pools is
 // treated as having zero capacity, blocking assignment.
-func checkUsagePools(
+func firstBlockedPool(
 	poolNames []string,
 	pools map[string]store.UsagePool,
 	activeCounts map[string]int,
-) (matchRejection, bool) {
+) (string, bool) {
 	for _, name := range poolNames {
 		// pools and activeCounts are keyed by lowercased pool name (see
 		// buildUsageContext); pool names are case-insensitive per OpenJD.
@@ -368,16 +384,14 @@ func checkUsagePools(
 		pool, ok := pools[lk]
 		if !ok {
 			// Pool not configured — treat as at capacity to prevent over-subscription.
-			return rejectUsagePool, false
+			return lk, true
 		}
 		if pool.MaxConcurrent <= 0 {
-			// MaxConcurrent == 0 means unlimited; any positive active count is fine.
 			continue
 		}
-		active := activeCounts[lk]
-		if active >= pool.MaxConcurrent {
-			return rejectUsagePool, false
+		if activeCounts[lk] >= pool.MaxConcurrent {
+			return lk, true
 		}
 	}
-	return rejectNone, true
+	return "", false
 }

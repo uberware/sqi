@@ -66,7 +66,7 @@ func TestWakeQueue_WakesWildcardParkedWorkers(t *testing.T) {
 	}
 }
 
-// readBeforeCommitStore makes the first ListReadyTasks see no ready tasks, as
+// readBeforeCommitStore makes the first ListReadySteps see no ready work, as
 // a selection that read the store just before a submission committed does,
 // and then runs afterRead, standing in for that submission's wake.
 type readBeforeCommitStore struct {
@@ -76,11 +76,13 @@ type readBeforeCommitStore struct {
 	afterRead func()
 }
 
-func (s *readBeforeCommitStore) ListReadyTasks(ctx context.Context, farmID string, queueIDs []string, now time.Time, limit int) ([]store.Task, error) {
+func (s *readBeforeCommitStore) ListReadySteps(
+	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+) ([]store.ReadyStep, error) {
 	first := false
 	s.once.Do(func() { first = true })
 	if !first {
-		return s.Store.ListReadyTasks(ctx, farmID, queueIDs, now, limit)
+		return s.Store.ListReadySteps(ctx, farmID, queueIDs, now, after, limit)
 	}
 	s.afterRead()
 	return nil, nil
@@ -324,14 +326,14 @@ func TestSelectLeaseBatch_UndeclaredIsFullMachine(t *testing.T) {
 }
 
 // TestSelectLeaseBatch_PolicyStoreErrorPropagates verifies that a genuine DB
-// error from CountActiveTasksInQueue (inside policyGate) is not swallowed as a
+// error from CountActiveTasksInQueue (the queue cap check) is not swallowed as a
 // silent skip but is instead returned as an error from selectLeaseBatch.
 func TestSelectLeaseBatch_PolicyStoreErrorPropagates(t *testing.T) {
 	inner := newCheckedFake(t)
 	one := 1
 	w, _ := seedLeaseFixture(t, inner, []*int{&one})
 
-	// Seed a queue-level concurrency limit so policyGate calls CountActiveTasksInQueue.
+	// Seed a queue-level concurrency limit so the walk calls CountActiveTasksInQueue.
 	q, err := inner.GetQueue(t.Context(), "q1")
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +357,7 @@ func TestSelectLeaseBatch_PolicyStoreErrorPropagates(t *testing.T) {
 }
 
 // policyErrStore wraps a [store.Store] and injects errCountQueue on
-// CountActiveTasksInQueue calls to simulate a DB failure inside policyGate.
+// CountActiveTasksInQueue calls to simulate a DB failure in the queue cap check.
 type policyErrStore struct {
 	store.Store
 

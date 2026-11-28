@@ -17,62 +17,39 @@ package scheduler
 //
 // A limit of 0 means unlimited for both queue and farm.
 //
-// Both checks run in [Scheduler.leaseGatesPass], before the usage-pool and
-// eligibility checks.
+// The lease walk ([leaseWalk.judgeRow]) runs both checks, once per queue and
+// per farm in a walk, before the usage-pool checks. They are early filters:
+// [store.TaskStore.LeaseTask] re-checks both caps when it leases.
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/uberware/sqi/internal/store"
 )
 
-// errPolicyBlocked is returned by the policy gate when a queue or farm
-// concurrency limit prevents assignment. The task remains ready and is
-// reconsidered on a later lease request.
-var errPolicyBlocked = errors.New("assignment blocked by concurrency policy")
-
-// policyGate checks per-queue and per-farm concurrency limits for the given
-// job. It returns [errPolicyBlocked] if either limit is exceeded, or nil if
-// the task is allowed to proceed to worker matching.
-//
-// queue is the job's queue; farm is the job's farm. The caller
-// ([Scheduler.leaseGatesPass]) has already read both.
-func policyGate(
-	ctx context.Context,
-	st store.Store,
-	job store.Job,
-	queue store.Queue,
-	farm store.Farm,
-) error {
-	// ── 1. Per-queue limit ────────────────────────────────────────────────
-	if queue.MaxConcurrentTasks > 0 {
-		active, err := st.CountActiveTasksInQueue(ctx, job.QueueID)
-		if err != nil {
-			return fmt.Errorf("policy: count active tasks in queue %q: %w", job.QueueID, err)
-		}
-		if active >= queue.MaxConcurrentTasks {
-			return fmt.Errorf(
-				"policy: queue %q at capacity (%d/%d active tasks): %w",
-				queue.Name, active, queue.MaxConcurrentTasks, errPolicyBlocked,
-			)
-		}
+// queueAtCapacity reports whether queue's concurrency limit is reached. A queue
+// with no limit is never at capacity and no count is read.
+func queueAtCapacity(ctx context.Context, st store.Store, queue store.Queue) (bool, error) {
+	if queue.MaxConcurrentTasks <= 0 {
+		return false, nil
 	}
-
-	// ── 2. Per-farm limit ─────────────────────────────────────────────────
-	if farm.MaxConcurrentTasks > 0 {
-		active, err := st.CountActiveTasksInFarm(ctx, job.FarmID)
-		if err != nil {
-			return fmt.Errorf("policy: count active tasks in farm %q: %w", job.FarmID, err)
-		}
-		if active >= farm.MaxConcurrentTasks {
-			return fmt.Errorf(
-				"policy: farm %q at capacity (%d/%d active tasks): %w",
-				farm.Name, active, farm.MaxConcurrentTasks, errPolicyBlocked,
-			)
-		}
+	active, err := st.CountActiveTasksInQueue(ctx, queue.ID)
+	if err != nil {
+		return false, fmt.Errorf("policy: count active tasks in queue %q: %w", queue.ID, err)
 	}
+	return active >= queue.MaxConcurrentTasks, nil
+}
 
-	return nil
+// farmAtCapacity reports whether farm's concurrency limit is reached. A farm
+// with no limit is never at capacity and no count is read.
+func farmAtCapacity(ctx context.Context, st store.Store, farm store.Farm) (bool, error) {
+	if farm.MaxConcurrentTasks <= 0 {
+		return false, nil
+	}
+	active, err := st.CountActiveTasksInFarm(ctx, farm.ID)
+	if err != nil {
+		return false, fmt.Errorf("policy: count active tasks in farm %q: %w", farm.ID, err)
+	}
+	return active >= farm.MaxConcurrentTasks, nil
 }

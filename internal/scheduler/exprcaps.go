@@ -197,8 +197,9 @@ func exprCapShortfall(caps store.WorkerExprLimits, srv openjd.ExprLimits) string
 // parsed and registry-validated by internal/openjd at submission) the answer
 // is exact.
 //
-// It costs no extra query: the column is on jobCols, so the GetJob the lease
-// path issues for each candidate task carries it.
+// It costs no extra query: the column is on jobCols, and the lease walk takes
+// the declared extensions from the [store.ReadyStep] row, reading the job only
+// when the row records none.
 //
 // A row whose column holds the default empty string records nothing and falls back to the
 // byte scan in [jobMayUseEXPR]. A recorded empty list ('[]') means the template
@@ -241,7 +242,7 @@ func jobUsesEXPR(job store.Job) bool {
 //
 // Treating an unrecorded row as "declares nothing" instead would dispatch
 // every such EXPR job to short workers, and parsing the document per
-// candidate task per lease request costs more than the failure it prevents.
+// job per lease request costs more than the failure it prevents.
 func jobMayUseEXPR(job store.Job) bool {
 	return strings.Contains(job.RawTemplate, openjd.ExtensionEXPR) &&
 		strings.Contains(job.RawTemplate, extensionsKey)
@@ -258,14 +259,14 @@ const extensionsKey = "extensions"
 //
 // workerShortfall is [exprCapShortfall] for that worker, taken as a parameter
 // rather than recomputed because it depends only on the worker and this
-// server's configuration, constant for a whole lease batch, while this
-// function is called once per candidate task. On a misconfigured farm it
-// formats up to five sentences, so [Scheduler.selectLeaseBatch] computes it
-// once outside the candidate loop. The template scan runs only when the
-// shortfall is non-empty.
+// server's configuration, constant for a whole lease walk, while this
+// function is called once per row the walk judges. On a misconfigured farm it
+// formats up to five sentences, so [Scheduler.newLeaseWalk] computes it
+// once before the walk. The template scan runs only when the shortfall is
+// non-empty.
 //
 // It is reached through [workerCompatBlock], which both callers need:
-// [Scheduler.leaseGatesPass] withholds the task, and
+// [leaseWalk.judgeRow] withholds the task, and
 // [Scheduler.evaluateSchedulability] gives the operator the same reason,
 // written onto the task by the unschedulable sweep.
 func exprCapsBlock(workerShortfall string, job store.Job) string {

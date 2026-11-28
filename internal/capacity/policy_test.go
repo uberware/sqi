@@ -18,7 +18,7 @@ var now = time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 // names a tag the worker must carry; a worker with queue IDs runs only its
 // listed queues; declared cores must fit the machine.
 func canRun(w store.Worker, item DemandItem) bool {
-	if tag := item.Step.Name; tag != "" {
+	if tag := item.Demand.Step.Name; tag != "" {
 		if _, ok := w.Tags[tag]; !ok {
 			return false
 		}
@@ -83,9 +83,13 @@ func idle(w store.Worker, d time.Duration) Member {
 // carried by any worker that runs it.
 func item(step, queue string, cores, ready int, tag string) DemandItem {
 	return DemandItem{
-		Demand: store.StepDemand{JobID: "job-" + step, StepID: step, QueueID: queue, RequiredCores: cores, Ready: ready},
-		Job:    store.Job{ID: "job-" + step, Priority: 50, CreatedAt: now.Add(-time.Hour)},
-		Step:   store.Step{ID: step, Name: tag},
+		Demand: store.StepDemand{
+			ReadyStep: store.ReadyStep{
+				QueueID: queue, Step: store.Step{ID: step, JobID: "job-" + step, Name: tag}, RequiredCores: cores,
+			},
+			Ready: ready,
+		},
+		Job: store.Job{ID: "job-" + step, Priority: 50, CreatedAt: now.Add(-time.Hour)},
 	}
 }
 

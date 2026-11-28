@@ -117,15 +117,58 @@ type FailureSummary struct {
 	DistinctReasons int
 }
 
-// StepDemand is the leasable ready work of one step at one core reservation,
-// as [TaskStore.ListReadyStepDemand] reports it.
-type StepDemand struct {
-	JobID, StepID, QueueID string
+// ReadyStep is one step's leasable ready work at one declared core
+// reservation, as [TaskStore.ListReadySteps] pages it.
+type ReadyStep struct {
+	// QueueID and FarmID are the step's job's; Step.JobID is the job.
+	QueueID, FarmID string
+	// JobPriority and JobCreatedAt are the job's, the first two keys of the
+	// lease's order.
+	JobPriority  int
+	JobCreatedAt time.Time
+	// DeclaredExtensions and ExtensionsRecorded are the job's, as on [Job].
+	DeclaredExtensions []string
+	ExtensionsRecorded bool
+	Step               Step
 	// RequiredCores is the tasks' declared reservation; 0 means undeclared,
-	// which costs a whole machine (as the scheduler's fullMachineCost).
+	// which costs a whole machine (as the scheduler's coresCost).
 	RequiredCores int
+}
+
+// Cursor returns the position in [TaskStore.ListReadySteps]'s order just
+// after r's step, so a page that ends with r continues at the next step.
+func (r ReadyStep) Cursor() ReadyStepCursor {
+	return ReadyStepCursor{
+		JobPriority: r.JobPriority, JobCreatedAt: r.JobCreatedAt, JobID: r.Step.JobID,
+		StepOrder: r.Step.StepOrder, StepID: r.Step.ID,
+	}
+}
+
+// ReadyStepCursor is a position in [TaskStore.ListReadySteps]'s order: the
+// steps after the one it names. The zero value (no JobID) is the start.
+type ReadyStepCursor struct {
+	JobPriority  int
+	JobCreatedAt time.Time
+	JobID        string
+	StepOrder    int
+	StepID       string
+}
+
+// StepDemand is a [ReadyStep] with the number of its leasable ready tasks, as
+// [TaskStore.ListReadyStepDemand] reports it.
+type StepDemand struct {
+	ReadyStep
+
 	// Ready is the number of leasable ready tasks with this RequiredCores.
 	Ready int
+}
+
+// TaskCursor is a position in one step's ready tasks, as
+// [TaskStore.ListReadyTasksInStep] pages them: the tasks after (CreatedAt, ID).
+// The zero value is the start.
+type TaskCursor struct {
+	CreatedAt time.Time
+	ID        string
 }
 
 // WorkerCommitment is the CPU a worker holds across its assigned and running
@@ -386,13 +429,36 @@ type TaskStore interface {
 	// still backing off, or under an auto-parked job).
 	CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[string]int, error)
 
-	// ListReadyStepDemand groups the farm's leasable ready tasks by step and
-	// declared core reservation, under exactly [CountReadyTasksByQueue]'s
-	// eligibility (backoff elapsed, queue unpaused, job neither paused nor
-	// terminal), so summing Ready per QueueID reproduces that count. An empty
-	// farmID matches every farm. The rows are in no particular order. The
-	// grouping runs in the database; no task row is loaded.
+	// ListReadySteps pages the steps of a farm ("" = every farm) and, when
+	// queueIDs is non-empty, of those queues, that hold a leasable ready task
+	// under exactly [ListReadyTasks]'s eligibility (backoff elapsed, queue
+	// unpaused, job neither paused nor terminal). It returns one row per step
+	// and declared core reservation among the step's leasable ready tasks, with
+	// the step and its job's identifiers, order keys and extensions, for up to
+	// limit steps after the cursor (the zero [ReadyStepCursor] starts at the
+	// first); a step's rows are never split across pages, so a page holding
+	// fewer than limit steps is the last. The rows are in the lease's selection
+	// order: job priority descending, job submission time ascending, job ID,
+	// step order ascending, step ID, then RequiredCores ascending. The read
+	// walks the jobs in that order and stops at the page's end, so its cost
+	// follows the steps it returns and the jobs ahead of them, not the farm's
+	// ready tasks; no task row is loaded.
+	ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time, after ReadyStepCursor, limit int) ([]ReadyStep, error)
+
+	// ListReadyStepDemand counts the leasable ready tasks of a farm ("" = every
+	// farm), under [ListReadySteps]'s eligibility, by step and declared core
+	// reservation, in [ListReadySteps]'s order: one row per group, the whole
+	// farm at once. Summing Ready per QueueID reproduces
+	// [CountReadyTasksByQueue]. The grouping runs in the database; no task row
+	// is loaded, but every leasable ready task is counted, so its cost follows
+	// the farm's ready tasks.
 	ListReadyStepDemand(ctx context.Context, farmID string, now time.Time) ([]StepDemand, error)
+
+	// ListReadyTasksInStep returns up to limit leasable ready tasks of one step
+	// at one declared reservation (0 = undeclared), under [ListReadyTasks]'s
+	// eligibility, ordered by creation time then ID, starting after the cursor
+	// (the zero [TaskCursor] starts at the first task).
+	ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after TaskCursor, limit int) ([]Task, error)
 
 	// CancelJobExecution cancels a job's work in one transaction (invariant I3),
 	// in this statement order:

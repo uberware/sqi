@@ -10,13 +10,10 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/uberware/sqi/internal/store"
 )
@@ -320,20 +317,13 @@ func marshalLeaseReply(batch [][]byte) []byte {
 	return out
 }
 
-// leaseGateData holds the records fetched by leaseGatesPass for use by the
-// caller after all gates have passed.
-type leaseGateData struct {
-	job          store.Job
-	step         store.Step
-	queue        store.Queue
-	pools        map[string]store.UsagePool
-	activeCounts map[string]int
-}
-
 // selectLeaseBatch leases as many ready tasks to worker as fit its free cores,
-// in the store's priority order (first-fit, skip-and-continue). Each leased task
-// is transitioned ready->assigned, given an open attempt, and has its usage-pool
-// claims held; the returned slice holds the marshaled AssignMsg payloads.
+// at most [Config.AssignBatchSize], in the store's priority order. It walks the
+// ready steps of the worker's farm and queues ([leaseWalk]): a step the worker
+// cannot take is passed over whole, whatever its number of tasks, so work
+// behind it is still reached. Each leased task is transitioned ready->assigned,
+// given an open attempt, and has its usage-pool claims held; the returned slice
+// holds the marshaled AssignMsg payloads.
 //
 // On a store error it returns the assignments already leased together with the
 // error: those tasks are committed as assigned, so they must reach the worker.
@@ -341,7 +331,7 @@ type leaseGateData struct {
 // failure is the worker's (no root for its compute location), is leased and
 // settled as a failed attempt by [Scheduler.handleUndeliverableLease] when it
 // is the job's, and in both cases the walk continues past it; a store read
-// failure stops the walk with nothing leased.
+// failure stops the walk.
 func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) ([][]byte, error) {
 	full := worker.CPUCount
 	if full <= 0 {
@@ -356,224 +346,24 @@ func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) (
 		return nil, nil
 	}
 
-	// Scope the list to the worker's queues and farm before the batch size
-	// cuts it, or higher-priority work it cannot take fills the batch. A
-	// scheduler bound to one farm keeps that farm; the matcher refuses a worker
-	// bound to another.
+	walk := s.newLeaseWalk(worker, free)
+
+	// Scope the steps to the worker's queues and farm. A scheduler bound to one
+	// farm keeps that farm; the matcher refuses a worker bound to another.
 	farmID := s.cfg.FarmID
 	if farmID == "" {
 		farmID = worker.FarmID
 	}
-	candidates, err := s.store.ListReadyTasks(ctx, farmID, worker.QueueIDs, time.Now().UTC(), s.cfg.AssignBatchSize)
-	if err != nil {
-		return nil, fmt.Errorf("lease: list ready tasks: %w", err)
-	}
-
-	// This worker's EXPR shortfall depends only on the worker and this
-	// server's configuration, so it is computed once for the whole batch.
-	exprShortfall := s.workerExprShortfall(worker)
-
-	locs := newStorageLocations(s.store)
-	var batch [][]byte
-	for _, task := range candidates {
-		if free <= 0 {
-			break
-		}
-		payload, cost, ok, err := s.tryLeaseTask(ctx, task, worker, free, exprShortfall, locs)
-		if err != nil {
-			return batch, err
-		}
-		if !ok {
-			continue // ineligible, didn't fit, lost the race, or policy/usage blocked
-		}
-		batch = append(batch, payload)
-		free -= cost
-	}
-	return batch, nil
-}
-
-// leaseGatesPass performs capability, policy, and usage-pool gate checks for
-// a candidate task/worker pair. Returns (data, true, nil) when all gates pass;
-// (data, false, nil) when any gate blocks (skip silently); (data, false, err)
-// on unexpected store failure.
-func (s *Scheduler) leaseGatesPass(
-	ctx context.Context,
-	task store.Task,
-	worker store.Worker,
-	exprShortfall string,
-) (leaseGateData, bool, error) {
-	var d leaseGateData
-
-	job, err := s.store.GetJob(ctx, task.JobID)
-	if err != nil {
-		return d, false, fmt.Errorf("lease: get job %s: %w", task.JobID, err)
-	}
-	d.job = job
-
-	if job.Status == store.JobStatusPaused || job.Status.IsTerminal() {
-		return d, false, nil // paused/terminal job: skip (defends the ready-list→lease window)
-	}
-
-	// Cross-binary EXPR limits: an EXPR job is never handed to a worker whose
-	// advertised caps are tighter than the ones this template was accepted
-	// under. Skipping leaves the task ready for a capable worker; if none
-	// exists, the unschedulable sweep writes the same reason onto the task, but
-	// only while that sweep is enabled (Config.UnschedulableGrace > 0; with it
-	// off, such a task waits with nothing written on it). See exprcaps.go for
-	// why this is a skip and not a submit-time rejection. Worker-enforced
-	// extensions (SQI_LOG_CHECKS) are gated the same way: a job declaring one
-	// never goes to a worker that did not advertise enforcing it (extcaps.go).
-	if workerCompatBlock(exprShortfall, worker, job) != "" {
-		return d, false, nil
-	}
-
-	step, err := s.store.GetStep(ctx, task.StepID)
-	if err != nil {
-		return d, false, fmt.Errorf("lease: get step %s: %w", task.StepID, err)
-	}
-	d.step = step
-
-	queue, err := s.store.GetQueue(ctx, job.QueueID)
-	if err != nil {
-		return d, false, fmt.Errorf("lease: get queue %s: %w", job.QueueID, err)
-	}
-	d.queue = queue
-
-	farm, err := s.store.GetFarm(ctx, job.FarmID)
-	if err != nil {
-		return d, false, fmt.Errorf("lease: get farm %s: %w", job.FarmID, err)
-	}
-
-	policyErr := policyGate(ctx, s.store, job, queue, farm)
-	if policyErr != nil {
-		if errors.Is(policyErr, errPolicyBlocked) {
-			return d, false, nil // errPolicyBlocked is a skip signal, not a caller error
-		}
-		return d, false, policyErr // genuine store error → propagate
-	}
-
-	pools, activeCounts, err := s.buildUsageContext(ctx, step)
-	if err != nil {
-		return d, false, fmt.Errorf("lease: usage context: %w", err)
-	}
-	d.pools = pools
-	d.activeCounts = activeCounts
-
-	if !WorkerEligible(worker, job, step, pools, activeCounts) {
-		return d, false, nil
-	}
-	return d, true, nil
-}
-
-// tryLeaseTask attempts to lease one task to worker if it is eligible and fits
-// free cores. Returns (payload, coreCost, true, nil) on success; (nil, 0, false,
-// nil) when skipped, including when the lease transaction refuses it because a
-// parallel lease changed the picture after the gates passed; a non-nil error only
-// on an unexpected store failure.
-func (s *Scheduler) tryLeaseTask(
-	ctx context.Context,
-	task store.Task,
-	worker store.Worker,
-	free int,
-	exprShortfall string,
-	locs *storageLocations,
-) (payload []byte, cost int, ok bool, err error) {
-	// Log when a task's declared core requirement exceeds the worker's total
-	// capacity: it can never run here regardless of current load. This does
-	// not change scheduling.
-	if task.RequiredCores != nil && *task.RequiredCores > worker.CPUCount {
-		s.logger.InfoContext(ctx, "scheduler: task may be unschedulable on this worker",
-			slog.String("task_id", task.ID),
-			slog.Int("required_cores", *task.RequiredCores),
-			slog.Int("worker_cores", worker.CPUCount))
-	}
-	cost = fullMachineCost(task, worker)
-	if cost > free {
-		return nil, 0, false, nil
-	}
-
-	gd, pass, err := s.leaseGatesPass(ctx, task, worker, exprShortfall)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	if !pass {
-		return nil, 0, false, nil
-	}
-
-	// The assignment is built before the lease, so a failure commits nothing
-	// unless it is one the task should be charged for (see
-	// classifyAssignFailure).
-	msg, buildErr := buildAssignMsg(ctx, task, worker, gd.job, gd.step, gd.queue, locs)
-	if buildErr != nil {
-		switch classifyAssignFailure(buildErr) {
-		case assignSkipWorker:
-			s.logger.DebugContext(ctx, "scheduler: task's assignment cannot be built for this worker — leaving it for another",
-				slog.String("task_id", task.ID), slog.String("worker_id", worker.ID), slog.Any("error", buildErr))
-			return nil, 0, false, nil
-		case assignStoreFailure:
-			return nil, 0, false, fmt.Errorf("lease: build payload for %s: %w", task.ID, buildErr)
-		case assignFailsTask:
-			// Leased below, then failed through handleUndeliverableLease.
-		}
-	}
-
-	// The gates above are cheap early filters over values read a moment ago.
-	// This call is the decision: one transaction leases the task, re-checks the
-	// queue, farm and pool caps against their current values, and writes the
-	// attempt and its claims (invariants I3 and I5). Every outcome other than
-	// Leased writes nothing, so there is nothing to revert and the task simply
-	// stays ready (or is no longer ours) for the next lease request.
-	//
-	// A worker read online must still be online, and still exist, when the
-	// lease commits. A deregister or a deletion can land between that read and
-	// this write: a preempted worker's own shutdown reports return its tasks
-	// to ready and wake its parked request just before its deregister arrives,
-	// and the task would otherwise be assigned to a worker that has left. A
-	// worker read offline is still served (see "Known gaps" in
-	// docs/architecture.md), so a live worker the sweep wrongly took offline is
-	// refused at most once.
-	now := time.Now().UTC()
-	res, err := s.store.LeaseTask(ctx, store.LeaseRequest{
-		TaskID:        task.ID,
-		WorkerID:      worker.ID,
-		AttemptID:     uuid.NewString(),
-		Now:           now,
-		Claims:        buildUsageClaims(gd.step, gd.pools),
-		RequireOnline: worker.Status == store.WorkerStatusOnline,
-	})
-	if err != nil {
-		return nil, 0, false, fmt.Errorf("lease: lease task %s: %w", task.ID, err)
-	}
-	if res.Outcome != store.LeaseLeased {
-		s.logLeaseRefused(ctx, task.ID, res)
-		return nil, 0, false, nil // skip, do not propagate: a lost race is not an error
-	}
-	attempt := res.Attempt
-	// The scheduler already knows both fields the log-ingest path needs, so
-	// the cache is filled here and the first log chunk needs no store read.
-	s.attemptCache.put(attempt.ID, attempt.WorkerID, attempt.TaskID)
-
-	if buildErr != nil {
-		// The lease committed only so the failure has an attempt to be
-		// charged to: settle it as a failed attempt and go on to the next task.
-		if err := s.handleUndeliverableLease(ctx, attempt, task, buildErr); err != nil {
-			return nil, 0, false, fmt.Errorf("lease: fail undeliverable task %s: %w", task.ID, err)
-		}
-		return nil, 0, false, nil
-	}
-	payload, err = marshalAssignMsg(msg, attempt.ID, now)
-	if err != nil {
-		return nil, 0, false, fmt.Errorf("lease: marshal payload for %s: %w", task.ID, err)
-	}
-	return payload, cost, true, nil
+	err = walk.walk(ctx, farmID)
+	return walk.batch, err
 }
 
 // logLeaseRefused records why [store.TaskStore.LeaseTask] did not lease a task.
-// Every refusal is a skip, never an error: another lease took the task or it
-// stopped being leasable (LeaseLost), or a cap filled between the gates and the
-// lease (LeaseQueueFull, LeaseFarmFull, LeasePoolFull). Only a full usage pool is
-// logged, because a pool name is the one thing an operator can act on; the
-// policy gate and a lost race are silent.
+// No refusal is an error: another lease took the task or it stopped being
+// leasable (LeaseLost), or a cap filled between the walk's checks and the lease
+// (LeaseQueueFull, LeaseFarmFull, LeasePoolFull). Only a full usage pool is
+// logged, because a pool name is the one thing an operator can act on; a full
+// queue or farm and a lost race are silent.
 func (s *Scheduler) logLeaseRefused(ctx context.Context, taskID string, res store.LeaseResult) {
 	if res.Outcome != store.LeasePoolFull {
 		return
@@ -585,19 +375,15 @@ func (s *Scheduler) logLeaseRefused(ctx context.Context, taskID string, res stor
 	)
 }
 
-// fullMachineCost returns a task's effective CPU cost for worker: its declared
-// required_cores, or the worker's full CPUCount when undeclared.
-func fullMachineCost(task store.Task, worker store.Worker) int {
-	if task.RequiredCores != nil {
-		if *task.RequiredCores < 1 {
-			return 1
-		}
-		return *task.RequiredCores
-	}
-	if worker.CPUCount > 0 {
+// coresCost returns the CPU cores one task costs on worker: its declared
+// reservation requiredCores, or the worker's full CPUCount when it is 0
+// (undeclared). A reservation below 1, or an undeclared one on a worker
+// reporting no cores, costs 1.
+func coresCost(requiredCores int, worker store.Worker) int {
+	if requiredCores == 0 && worker.CPUCount > 0 {
 		return worker.CPUCount
 	}
-	return 1
+	return max(requiredCores, 1)
 }
 
 // NoteWorkerRevoked records that workerID's broker credential was revoked, so

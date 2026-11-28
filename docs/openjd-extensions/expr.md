@@ -748,9 +748,10 @@ the job row** (`jobUsesEXPR`, `internal/scheduler/exprcaps.go`).
 `jobs.declared_extensions` is filled at submission from the parsed and
 registry-validated declaration, so the test is exact, including for a
 declaration spelled with an escape (`"EXPR"`), which decodes to `EXPR`, is
-accepted, and is stored verbatim in the raw template. The column is on the
-same `SELECT` the lease path issues for each candidate task, so reading it
-costs no extra query.
+accepted, and is stored verbatim in the raw template. The lease
+walk reads it from the `declared_extensions` column the `ListReadySteps` query
+already returns with each step row, so it costs no extra query and no job read;
+the walk reads the job only for a row that records no extensions.
 
 The column is `TEXT NOT NULL DEFAULT ''`, and `''` (not recorded) is a
 different value from `'[]'` (recorded, declares nothing). For a row holding

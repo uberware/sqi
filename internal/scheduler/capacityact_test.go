@@ -611,8 +611,8 @@ func TestActuator_LeaseBetweenPickAndRetireKeepsMemberAwake(t *testing.T) {
 	}
 }
 
-// demandBlind reports no ready work, so a test can place a task the
-// evaluation does not see.
+// demandBlind reports no ready work to the capacity sweep, so a test can place
+// a task the evaluation does not see while a lease still finds it.
 type demandBlind struct{ store.Store }
 
 func (demandBlind) ListReadyStepDemand(context.Context, string, time.Time) ([]store.StepDemand, error) {

@@ -268,6 +268,24 @@ func paramsReferenceLocs(params map[string]string) bool {
 	return false
 }
 
+// paramsReferenceLoc reports whether any parameter value holds a loc://
+// reference to a location whose name match accepts. The references are read
+// as an assignment resolves them ([openjd.ExtractLocRefs]), so a name it
+// accepts is one the task's build looks up.
+func paramsReferenceLoc(params map[string]string, match func(name string) bool) bool {
+	for _, v := range params {
+		if !strings.Contains(v, locScheme) {
+			continue
+		}
+		for _, ref := range openjd.ExtractLocRefs(v) {
+			if match(ref.LocationName) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // rootChecker answers, for one task, which compute locations lack a root for a
 // storage location the task references, caching the answer per compute
 // location. A task that references none is never checked.

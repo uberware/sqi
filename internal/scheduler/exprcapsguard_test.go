@@ -14,16 +14,20 @@ import (
 )
 
 // TestDispatchHasOneGatedPath is the completeness guard behind exprCapsBlock.
-// The EXPR cap gate lives in leaseGatesPass, which protects exactly one path to
-// a worker: tryLeaseTask -> buildAssignMsg. A second dispatch path would hand
-// out EXPR assignments without consulting a worker's advertised caps, and every
-// test in exprcaps_test.go would still pass because they all drive the first path.
+// The EXPR cap gate lives in judgeRow, which protects exactly one path to a
+// worker: selectLeaseBatch -> leaseWalk.walk -> walkRows -> drainRow ->
+// leaseTask -> buildAssignMsg, where walkRows drains only a row judgeRow
+// passed. A second dispatch path would hand out EXPR assignments without
+// consulting a worker's advertised caps, and every test in exprcaps_test.go
+// would still pass because they all drive the first path.
 //
 // It asserts two things and fails on an empty result:
 //
 //  1. buildAssignMsg, the only production function that builds a
 //     protocol.AssignMsg, is called from exactly three production functions; and
-//  2. the one that delivers it is tryLeaseTask, which calls leaseGatesPass.
+//  2. the one that delivers it is leaseTask, reached only through drainRow from
+//     leaseWalk.walkRows, which also calls judgeRow and is itself called only by
+//     leaseWalk.walk, called only by selectLeaseBatch.
 //
 // A new dispatch path must pass the same gate, and this test is then extended to
 // name it.
@@ -37,20 +41,33 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 	// which lets the preset test harness (internal/presettest) call the
 	// production path. storageRootBlock is the unschedulable sweep's check of a
 	// worker's storage roots: it builds the message and discards it. Neither is
-	// a second dispatch path; tryLeaseTask is the only production entry.
-	want := []string{"BuildAssignPayload", "storageRootBlock", "tryLeaseTask"}
+	// a second dispatch path; leaseTask is the only production entry.
+	want := []string{"BuildAssignPayload", "leaseTask", "storageRootBlock"}
 	if !slices.Equal(slices.Sorted(slices.Values(callers)), want) {
 		t.Fatalf("buildAssignMsg is called from %v; want exactly %v.\n"+
-			"tryLeaseTask is the production dispatch path, BuildAssignPayload (seam.go) is its\n"+
+			"leaseTask is the production dispatch path, BuildAssignPayload (seam.go) is its\n"+
 			"test harness export, and storageRootBlock only reads the result. Every path that hands an assignment to a worker must first pass the EXPR "+
-			"capability gate in leaseGatesPass (exprcaps.go), or a worker whose advertised "+
+			"capability gate in judgeRow (leasewalk.go), or a worker whose advertised "+
 			"EXPR caps are below this server's is given work it cannot run", callers, want)
 	}
 
-	gates := productionCallersOf(t, "leaseGatesPass")
-	if len(gates) != 1 || gates[0] != "tryLeaseTask" {
-		t.Fatalf("leaseGatesPass is called from %v; want exactly [tryLeaseTask] — the same "+
-			"function that builds the payload, so the gate cannot be bypassed", gates)
+	if drains := productionCallersOf(t, "leaseTask"); len(drains) != 1 || drains[0] != "drainRow" {
+		t.Fatalf("leaseTask is called from %v; want exactly [drainRow], which drains "+
+			"only rows the gate passed, so the gate cannot be bypassed", drains)
+	}
+	if walks := productionCallersOf(t, "drainRow"); len(walks) != 1 || walks[0] != "walkRows" {
+		t.Fatalf("drainRow is called from %v; want exactly [walkRows], which "+
+			"drains a row only after judgeRow passed it", walks)
+	}
+	if gates := productionCallersOf(t, "judgeRow"); len(gates) != 1 || gates[0] != "walkRows" {
+		t.Fatalf("judgeRow is called from %v; want exactly [walkRows], the same "+
+			"function that drains the rows it passes, so the gate cannot be bypassed", gates)
+	}
+	if runs := productionCallersOf(t, "walkRows"); len(runs) != 1 || runs[0] != "walk" {
+		t.Fatalf("leaseWalk.walkRows is called from %v; want exactly [walk]", runs)
+	}
+	if runs := productionCallersOf(t, "walk"); len(runs) != 1 || runs[0] != "selectLeaseBatch" {
+		t.Fatalf("leaseWalk.walk is called from %v; want exactly [selectLeaseBatch]", runs)
 	}
 
 	// The unschedulable sweep must consult the same gates, or a task no worker
@@ -68,23 +85,22 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 	// check for capacity demand. It hands nothing to a worker, so it is not a
 	// dispatch path, but it must agree with the lease path on what a worker's
 	// binary can run, so it reaches the gates through the same function.
-	if blocked := productionCallersOf(t, "workerCompatBlock"); len(blocked) != 3 ||
-		!slices.Contains(blocked, "leaseGatesPass") || !slices.Contains(blocked, "evaluateSchedulabilityWith") ||
-		!slices.Contains(blocked, "couldRun") {
-		t.Fatalf("workerCompatBlock is called from %v; want exactly [leaseGatesPass "+
-			"evaluateSchedulabilityWith couldRun]: the first is the bound, the second is what the "+
-			"operator sees, the third is the capacity-demand capability check", blocked)
+	if blocked := productionCallersOf(t, "workerCompatBlock"); !slices.Equal(slices.Sorted(slices.Values(blocked)),
+		[]string{"couldRun", "evaluateSchedulabilityWith", "judgeRow"}) {
+		t.Fatalf("workerCompatBlock is called from %v; want exactly [couldRun "+
+			"evaluateSchedulabilityWith judgeRow]: judgeRow is the bound, evaluateSchedulabilityWith "+
+			"is what the operator sees, couldRun is the capacity-demand capability check", blocked)
 	}
 
 	// exprCapShortfall is the single implementation of the comparisons, reached
-	// through workerExprShortfall. selectLeaseBatch computes it once per batch and
-	// passes it down, evaluateSchedulabilityWith computes it per worker,
-	// warnOnExprCapShortfall computes it for a diagnostic warning only, and couldRun
-	// passes the result to workerCompatBlock. All four go through this accessor.
+	// through workerExprShortfall. newLeaseWalk computes it once per walk,
+	// evaluateSchedulabilityWith computes it per worker, warnOnExprCapShortfall
+	// computes it for a diagnostic warning only, and couldRun passes the result
+	// to workerCompatBlock. All four go through this accessor.
 	if short := productionCallersOf(t, "workerExprShortfall"); len(short) != 4 ||
-		!slices.Contains(short, "selectLeaseBatch") || !slices.Contains(short, "evaluateSchedulabilityWith") ||
+		!slices.Contains(short, "newLeaseWalk") || !slices.Contains(short, "evaluateSchedulabilityWith") ||
 		!slices.Contains(short, "warnOnExprCapShortfall") || !slices.Contains(short, "couldRun") {
-		t.Fatalf("workerExprShortfall is called from %v; want exactly [selectLeaseBatch "+
+		t.Fatalf("workerExprShortfall is called from %v; want exactly [newLeaseWalk "+
 			"evaluateSchedulabilityWith warnOnExprCapShortfall couldRun] -- a call site that computes its own "+
 			"comparison instead is a second implementation that can drift", short)
 	}
