@@ -158,7 +158,7 @@ are equivalent. `None` filters are omitted from the request entirely.
 
 ## Submitting jobs
 
-`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, estimated_seconds=None, paused=False) -> Job`
+`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, estimated_seconds=None, paused=False) -> Job`
 
 The template may be a `str` (sent verbatim), a `pathlib.Path` (read from disk),
 or a `dict` (serialized to JSON). The `Content-Type` is chosen automatically —
@@ -173,6 +173,8 @@ upstream completes (or canceled if one fails, is canceled, or is deleted).
 `submit_product_job` accepts the same `depends_on` keyword.
 
 `estimated_seconds` (1 to 2147483647) is an optional estimate of the job's total task run time; `submit_product_job` accepts it too.
+
+`note` is an optional note kept on the job, for keeping track of a submission; `submit_product_job` and `submit_and_wait` accept it too, and `set_job_note` changes it later. The server trims it and allows at most 1000 characters with no control characters other than newline and tab, raising `BadRequestError` (400) otherwise. `submit_job` sends it as a query parameter, so a reverse proxy with a small URL limit can refuse a long note; `submit_product_job` sends it in the body.
 
 `paused=True` creates the job `paused`, so nothing runs until `resume_job` is
 called. With `depends_on`, a paused job that is still waiting on an upstream
@@ -215,6 +217,7 @@ can show it to the artist.
 | `pause_job(job_id) -> Job` / `resume_job(job_id) -> Job` | Pause (a pending, running or blocked job) / resume; returns the updated job. A resumed job still waiting on `depends_on` comes back `blocked`, or already `pending`/`canceled` if its upstreams finished while it was paused. |
 | `set_job_priority(job_id, priority) -> Job` | Validates `priority >= 1` client-side before sending. |
 | `set_job_estimate(job_id, seconds) -> Job` | Sets the run-time estimate in seconds (1 to 2147483647); `None` clears it. Validated client-side. |
+| `set_job_note(job_id, note) -> Job` | Sets the job's note, in any job status (finished jobs included); `""` clears it. Validated by the server (400 → `BadRequestError`). |
 | `cancel_job(job_id) -> None` | POST `/jobs/{id}/cancel`; returns `None` on `204`. |
 | `retry_job(job_id) -> RetryJobResult` | POST `/jobs/{id}/retry`; revives all `failed`/`canceled` tasks; returns `RetryJobResult(job_id, retried)`. |
 | `delete_job(job_id) -> None` | DELETE; permanently deletes the job and all data (cancels active tasks first); returns `None` on `204`. |
@@ -332,7 +335,7 @@ server's catalog. Eight methods cover them:
 | `update_product(name, *, template, format, title=None, description=None, category=None, version=None) -> Product` | Full PUT replacement of a custom product. |
 | `delete_product(name) -> None` | Delete a custom product; a built-in raises `SqiAuthError` (403). |
 | `get_product_parameters(name) -> list[ProductParameter]` | The parsed job parameters — type, default, allowed values, and `user_interface` hints. 404 → `NotFoundError`; an unparseable stored template → `ValidationError` (422). |
-| `submit_product_job(name, *, farm_id, queue_id, job_name=None, owner=None, submitter=None, priority=None, project=None, parameters=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, estimated_seconds=None, paused=False) -> Job` | Submit a job from a product. |
+| `submit_product_job(name, *, farm_id, queue_id, job_name=None, owner=None, submitter=None, priority=None, project=None, note=None, parameters=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, estimated_seconds=None, paused=False) -> Job` | Submit a job from a product. |
 
 ```python
 products = sqi.list_products()
@@ -396,7 +399,7 @@ returning the final `Job`. It raises `SqiTimeoutError` if `timeout` elapses
 first. `paused` is not terminal — pass a `timeout` if a job might
 be paused indefinitely.
 
-`submit_and_wait(template, *, farm_id, queue_id, owner=None, priority=None, project=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, poll_interval=2.0, timeout=None) -> Job`
+`submit_and_wait(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, poll_interval=2.0, timeout=None) -> Job`
 composes `submit_job` + `wait_for_job` for the simplest pipeline script (a
 `depends_on`-blocked job polls through `blocked` → `pending` →
 `running` → terminal like any other):

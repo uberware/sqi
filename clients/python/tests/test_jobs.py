@@ -400,3 +400,27 @@ def test_set_job_estimate_rejects_non_integers(make_client: ClientFactory, bad: 
     with pytest.raises(ValueError, match="estimated_seconds"):
         client.set_job_estimate("j1", bad)
     assert not route.called
+
+
+@respx.mock
+def test_set_job_note_puts_the_note(make_client: ClientFactory) -> None:
+    route = respx.put(f"{_JOBS_URL}/j1/note").mock(
+        return_value=httpx.Response(200, json=_job("j1", note="approved"))
+    )
+    client = make_client()
+
+    job = client.set_job_note("j1", "approved")
+    assert json.loads(route.calls.last.request.content) == {"note": "approved"}
+    assert job.note == "approved"
+
+    client.set_job_note("j1", "")
+    assert json.loads(route.calls.last.request.content) == {"note": ""}
+
+
+@respx.mock
+def test_set_job_note_quotes_the_job_id(make_client: ClientFactory) -> None:
+    route = respx.put(f"{_JOBS_URL}/a%2Fb/note").mock(
+        return_value=httpx.Response(200, json=_job("a/b"))
+    )
+    make_client().set_job_note("a/b", "x")
+    assert route.called
