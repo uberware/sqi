@@ -631,8 +631,8 @@ expr:
 #   # Directories this worker needs, usually the mounts its jobs read and
 #   # write. Each is checked with a stat and a directory read. A stale NFS or
 #   # SMB mount hangs rather than failing, so a check that takes longer than
-#   # check_timeout counts as failed, and the path stays failed until that
-#   # check returns. Empty (the default) checks nothing.
+#   # check_timeout counts as failed, and the path stays failed until a later
+#   # check finishes within check_timeout. Empty (the default) checks nothing.
 #   # Type: []string   Env: SQI_WORKER_HEALTH_REQUIRED_PATHS (comma-separated)
 #   required_paths: [/mnt/projects, /mnt/assets]
 #

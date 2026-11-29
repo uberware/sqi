@@ -141,18 +141,92 @@ func TestMonitor_HungStatDoesNotPileUp(t *testing.T) {
 	}
 }
 
-func TestMonitor_HungStatThatReturnsClearsThePath(t *testing.T) {
-	h := newHungStat(t)
+// slowStat is a StatFunc whose first call blocks until released and returns
+// firstErr; every later call returns at once with nil.
+type slowStat struct {
+	calls    atomic.Int32
+	returned chan struct{}
+	release  chan struct{}
+	once     sync.Once
+	firstErr error
+}
+
+func (s *slowStat) unblock() { s.once.Do(func() { close(s.release) }) }
+
+func newSlowStat(t *testing.T, firstErr error) *slowStat {
+	t.Helper()
+	s := &slowStat{returned: make(chan struct{}), release: make(chan struct{}), firstErr: firstErr}
+	t.Cleanup(s.unblock)
+	return s
+}
+
+func (s *slowStat) stat(string) error {
+	if s.calls.Add(1) > 1 {
+		return nil
+	}
+	defer close(s.returned)
+	<-s.release
+	return s.firstErr
+}
+
+// awaitSettled waits for the first (late) check to return and record its
+// result.
+func (s *slowStat) awaitSettled(t *testing.T, m *Monitor) {
+	t.Helper()
+	s.unblock()
+	select {
+	case <-s.returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the late check did not return")
+	}
+	waitFor(t, 2*time.Second, "the late check to be recorded", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return !m.paths[0].inFlight
+	})
+}
+
+// TestMonitor_LateReturnDoesNotClearThePath: a check that overran
+// CheckTimeout does not clear the path when it finally returns cleanly (a
+// mount that is slow rather than hung would otherwise read healthy most of
+// each interval); the next check that finishes in time does.
+func TestMonitor_LateReturnDoesNotClearThePath(t *testing.T) {
+	s := newSlowStat(t, nil)
 	cfg := pathConfig("/mnt/projects")
 	cfg.CheckTimeout = 30 * time.Millisecond
-	m := New(cfg, h.stat, nil, nil)
+	m := New(cfg, s.stat, nil, nil)
+	want := "/mnt/projects: stat timed out after 30ms"
 
 	m.checkOnce(context.Background())
-	if !strings.Contains(m.Reason(), "timed out") {
-		t.Fatalf("Reason() = %q, want the timeout", m.Reason())
+	if got := m.Reason(); got != want {
+		t.Fatalf("Reason() = %q, want %q", got, want)
 	}
-	h.unblock()
-	waitFor(t, 2*time.Second, "the late check to clear the path", func() bool { return m.Reason() == "" })
+	s.awaitSettled(t, m)
+	if got := m.Reason(); got != want {
+		t.Fatalf("Reason() after the late clean return = %q, want still %q", got, want)
+	}
+	m.checkOnce(context.Background())
+	if got := m.Reason(); got != "" {
+		t.Fatalf("Reason() after a check that finished in time = %q, want healthy", got)
+	}
+	if n := s.calls.Load(); n != 2 {
+		t.Errorf("stat calls = %d, want 2", n)
+	}
+}
+
+// TestMonitor_LateFailureIsRecorded: a check that overran CheckTimeout and
+// then returns an error replaces the timeout with that error.
+func TestMonitor_LateFailureIsRecorded(t *testing.T) {
+	s := newSlowStat(t, errors.New("stale file handle"))
+	cfg := pathConfig("/mnt/projects")
+	cfg.CheckTimeout = 30 * time.Millisecond
+	m := New(cfg, s.stat, nil, nil)
+
+	m.checkOnce(context.Background())
+	s.awaitSettled(t, m)
+	if got, want := m.Reason(), "/mnt/projects: stale file handle"; got != want {
+		t.Fatalf("Reason() = %q, want %q", got, want)
+	}
 }
 
 func TestMonitor_Recovers(t *testing.T) {

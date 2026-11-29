@@ -103,7 +103,8 @@ type HealthConfig struct {
 
 	// CheckTimeout is how long one path check may take before the path counts
 	// as failed. A stale NFS or SMB mount hangs rather than failing; the hung
-	// check is left behind, and the path stays failed until it returns.
+	// check is left behind, and the path stays failed until a later check
+	// finishes within the timeout.
 	// Env: SQI_WORKER_HEALTH_CHECK_TIMEOUT
 	CheckTimeout time.Duration `yaml:"check_timeout"`
 

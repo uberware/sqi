@@ -54,6 +54,10 @@ type pathState struct {
 	// inFlight is true while a check goroutine has not returned, including
 	// one abandoned after its timeout.
 	inFlight bool
+	// overran is true when the in-flight check was marked timed out. Its late
+	// return can record a failure but never a pass: only a check that
+	// finishes within CheckTimeout clears the path.
+	overran bool
 	// failure is the path's reason, "" while it passes.
 	failure string
 }
@@ -61,7 +65,9 @@ type pathState struct {
 // checkOnce checks every path that has no check in flight, concurrently, and
 // waits up to CheckTimeout for them. A check still running then is marked
 // failed with the timeout and left behind; its path is not checked again
-// until it returns, and the result it eventually returns replaces the timeout.
+// until it returns. A late error replaces the timeout, but a late pass does
+// not: the path stays failed until a later check finishes in time, so a mount
+// that is slow rather than hung never reads healthy.
 func (m *Monitor) checkOnce(ctx context.Context) {
 	type started struct {
 		p    *pathState
@@ -115,7 +121,12 @@ func (m *Monitor) startCheck(p *pathState) <-chan struct{} {
 		}
 		m.mu.Lock()
 		p.inFlight = false
-		change := setFailureLocked(p, failure)
+		overran := p.overran
+		p.overran = false
+		change := pathUnchanged
+		if !overran || failure != "" {
+			change = setFailureLocked(p, failure)
+		}
 		m.mu.Unlock()
 		m.logChange(p.path, failure, change)
 	}()
@@ -128,6 +139,7 @@ func (m *Monitor) markTimedOut(p *pathState) {
 	m.mu.Lock()
 	change := pathUnchanged
 	if p.inFlight {
+		p.overran = true
 		change = setFailureLocked(p, failure)
 	}
 	m.mu.Unlock()
