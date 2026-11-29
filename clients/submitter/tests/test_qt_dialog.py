@@ -292,6 +292,34 @@ def test_submit_paused_unticked_sends_no_paused(
     assert "paused" not in body
 
 
+@respx.mock
+def test_note_sent_with_advanced_collapsed(app: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    route = _mock_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    note_edit = dialog.findChild(QtWidgets.QPlainTextEdit, "noteEdit")
+    assert note_edit is not None
+    assert not note_edit.isHidden()
+    note_edit.setPlainText("v3\nlighting approved")
+    dialog.submit_and_wait()
+    body = json.loads(route.calls.last.request.content)
+    assert body["note"] == "v3\nlighting approved"
+    assert "priority" not in body  # the Advanced group stays collapsed
+
+
+@respx.mock
+def test_blank_note_sends_no_note(app: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    route = _mock_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    note_edit = dialog.findChild(QtWidgets.QPlainTextEdit, "noteEdit")
+    assert note_edit is not None
+    note_edit.setPlainText("  \n ")
+    dialog.submit_and_wait()
+    body = json.loads(route.calls.last.request.content)
+    assert "note" not in body
+
+
 class _CapturingDialog:
     """Stands in for SubmitDialog: records constructor arguments, never builds Qt."""
 
