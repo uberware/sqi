@@ -143,6 +143,7 @@ var expectedRoutes = []routeExpectation{
 	// jobs.write
 	{method: http.MethodPost, pattern: "/api/v1/jobs", perm: policy.JobsWrite},
 	{method: http.MethodPatch, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},
+	{method: http.MethodPut, pattern: "/api/v1/jobs/{id}/note", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/cancel", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/retry", perm: policy.JobsWrite},
 	{method: http.MethodDelete, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},
@@ -409,7 +410,7 @@ func TestAuthz_RouteSweep_DisabledAuthAllowsAll(t *testing.T) {
 // assertion cannot tell the difference.
 // TestAuthz_OwnershipSweep_EnforcesOwnerScoping below seeds a real job (and
 // task) per owner and asserts a scoped `user` principal gets a non-403 on its
-// own object and a 403 on someone else's, for each of the 11 job and task
+// own object and a 403 on someone else's, for each of the 12 job and task
 // object routes that router.go wraps in requireJobAccessByJobID or
 // requireJobAccessByTaskID.
 
@@ -428,6 +429,7 @@ var ownershipGatedRoutes = []routeExpectation{
 	{method: http.MethodGet, pattern: "/api/v1/tasks/{id}/attempts", perm: policy.JobsRead},
 	// jobs.write
 	{method: http.MethodPatch, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},
+	{method: http.MethodPut, pattern: "/api/v1/jobs/{id}/note", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/cancel", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/retry", perm: policy.JobsWrite},
 	{method: http.MethodDelete, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},

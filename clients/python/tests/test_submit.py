@@ -431,3 +431,15 @@ def test_submit_paused_sends_paused_true(make_client: ClientFactory) -> None:
 
     assert route.calls.last.request.url.params.get("paused") == "true"
     assert job.status == "paused"
+
+
+@respx.mock
+def test_note_sent_as_query_param(make_client: ClientFactory) -> None:
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    client.submit_job(_DICT_TEMPLATE, farm_id="farm-1", queue_id="queue-1", note="v3 lighting")
+    assert route.calls.last.request.url.params["note"] == "v3 lighting"
+
+    client.submit_job(_DICT_TEMPLATE, farm_id="farm-1", queue_id="queue-1")
+    assert "note" not in route.calls.last.request.url.params

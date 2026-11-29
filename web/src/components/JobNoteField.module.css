@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* The editor's form, label, input, buttons and error match EstimateField's. */
+
+.block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.form {
+  composes: form from './EstimateField.module.css';
+}
+
+.label {
+  composes: label from './EstimateField.module.css';
+}
+
+.textarea {
+  composes: input from './EstimateField.module.css';
+  max-width: 40rem;
+  resize: vertical;
+}
+
+.footer {
+  width: 100%;
+  max-width: 40rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.count {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.count.over {
+  color: var(--color-error);
+}
+
+.actions {
+  composes: actions from './EstimateField.module.css';
+}
+
+.link {
+  composes: link from './EstimateField.module.css';
+}
+
+.error {
+  composes: error from './EstimateField.module.css';
+}

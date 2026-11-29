@@ -190,6 +190,14 @@ class SubmitDialog(QtWidgets.QDialog):
         self._queue_combo = QtWidgets.QComboBox(self)
         self._queue_combo.setObjectName("queueCombo")
 
+        self._note_edit = QtWidgets.QPlainTextEdit(self)
+        self._note_edit.setObjectName("noteEdit")
+        self._note_edit.setPlaceholderText("Optional, e.g. v3, lighting approved")
+        self._note_edit.setTabChangesFocus(True)
+        # About three lines tall: room for a short note without crowding the form.
+        line = self._note_edit.fontMetrics().lineSpacing()
+        self._note_edit.setFixedHeight(line * 3 + 2 * self._note_edit.frameWidth() + 8)
+
         self._submit_paused_check = QtWidgets.QCheckBox("Submit paused", self)
         self._submit_paused_check.setObjectName("submitPausedCheck")
         self._submit_paused_check.setToolTip("Nothing runs until you resume the job.")
@@ -231,6 +239,8 @@ class SubmitDialog(QtWidgets.QDialog):
         layout.addWidget(self._form_scroll, 1)
         layout.addWidget(QtWidgets.QLabel("Job name", self))
         layout.addWidget(self._job_name_edit)
+        layout.addWidget(QtWidgets.QLabel("Note", self))
+        layout.addWidget(self._note_edit)
         layout.addLayout(farm_row)
         layout.addWidget(self._submit_paused_check)
         layout.addWidget(self._save_scene_check)
@@ -638,12 +648,15 @@ class SubmitDialog(QtWidgets.QDialog):
         if widgets hold stale values from a prior expand. When checked, a
         spin box left at its ``0`` sentinel or a blank line edit maps to
         ``None`` (inherit) rather than an explicit override. "Submit paused"
-        sits outside the group and applies whether or not it is expanded.
+        and the note sit outside the group and apply whether or not it is
+        expanded; a blank note is no note.
         """
         paused = self._submit_paused_check.isChecked()
+        note = self._note_edit.toPlainText().strip() or None
         if self._advanced_group.isChecked():
             opts = JobOptions(
                 paused=paused,
+                note=note,
                 owner=(self._owner_edit.text() or None) if self.session.may_submit_as else None,
                 priority=self._priority_spin.value() or None,
                 project=self._project_edit.text() or None,
@@ -652,7 +665,7 @@ class SubmitDialog(QtWidgets.QDialog):
                 failure_limit=self._failure_limit_spin.value() or None,
             )
         else:
-            opts = JobOptions(paused=paused)
+            opts = JobOptions(paused=paused, note=note)
         return None if opts.is_empty() else opts
 
     def _ready_product(self) -> Product | None:

@@ -577,6 +577,7 @@ func TestSubmitter_Submit_Metadata(t *testing.T) {
 		Owner:     "bob",
 		Submitter: "svc-account",
 		Project:   "my_project",
+		Note:      "first pass",
 		Priority:  80,
 	})
 	if err != nil {
@@ -592,6 +593,9 @@ func TestSubmitter_Submit_Metadata(t *testing.T) {
 	}
 	if j.Project != "my_project" {
 		t.Errorf("project = %q, want my_project", j.Project)
+	}
+	if j.Note != "first pass" {
+		t.Errorf("note = %q, want first pass", j.Note)
 	}
 	if j.Priority != 80 {
 		t.Errorf("priority = %d, want 80", j.Priority)

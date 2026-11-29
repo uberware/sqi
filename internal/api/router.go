@@ -661,6 +661,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 				// Object routes: owner-enforced, so a `user` cannot cancel
 				// or modify another owner's job.
 				g.With(az.requireJobAccessByJobID()).Patch("/jobs/{id}", jobs.patchJob)
+				g.With(az.requireJobAccessByJobID()).Put("/jobs/{id}/note", jobs.putJobNote)
 				g.With(az.requireJobAccessByJobID()).Post("/jobs/{id}/cancel", jobs.cancelJob)
 				g.With(az.requireJobAccessByJobID()).Post("/jobs/{id}/retry", jobs.retryJob)
 				g.With(az.requireJobAccessByJobID()).Delete("/jobs/{id}", jobs.deleteJob)

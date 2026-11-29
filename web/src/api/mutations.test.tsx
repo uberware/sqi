@@ -27,6 +27,7 @@ import {
   usePauseJob,
   useJobActions,
   useSetJobEstimate,
+  useSetJobNote,
   fetchCreateStorageLocation,
   fetchUpdateStorageLocation,
   fetchDeleteStorageLocation,
@@ -515,6 +516,47 @@ describe('useSetJobEstimate', () => {
 
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.farms.withQueues(true) })
+  })
+})
+
+describe('useSetJobNote', () => {
+  it('writes the saved note into the job detail, then refetches it and the job lists', async () => {
+    const client = makeClient()
+    client.setQueryData(queryKeys.jobs.detail('job-1'), { id: 'job-1', note: 'old', steps: [] })
+    const spy = vi.spyOn(client, 'invalidateQueries')
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1', note: 'new' }))
+
+    const { result } = renderHook(() => useSetJobNote(), { wrapper: wrapper(client) })
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'job-1', note: 'new' })
+    })
+
+    expect(client.getQueryData(queryKeys.jobs.detail('job-1'))).toEqual({
+      id: 'job-1',
+      note: 'new',
+      steps: [],
+    })
+    // The refetch repairs a detail fetch that read the job before the save
+    // and landed after it, without waiting for the WebSocket event.
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.detail('job-1'), exact: true })
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['jobs', 'list'] })
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
+  })
+
+  it('clears the note in the job detail when the saved note is empty', async () => {
+    const client = makeClient()
+    client.setQueryData(queryKeys.jobs.detail('job-1'), { id: 'job-1', note: 'old' })
+    // The server omits an empty note.
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1' }))
+
+    const { result } = renderHook(() => useSetJobNote(), { wrapper: wrapper(client) })
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'job-1', note: '' })
+    })
+
+    expect(client.getQueryData(queryKeys.jobs.detail('job-1'))).toEqual({ id: 'job-1', note: '' })
   })
 })
 

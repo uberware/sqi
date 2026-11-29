@@ -13,6 +13,8 @@ class JobOptions:
     owner: str | None = None
     priority: int | None = None
     project: str | None = None
+    #: The job's note, for the artist to keep track of the submission.
+    note: str | None = None
     max_attempts: int | None = None
     retry_delay_seconds: int | None = None
     failure_limit: int | None = None
@@ -28,6 +30,7 @@ class JobOptions:
                 self.owner,
                 self.priority,
                 self.project,
+                self.note,
                 self.max_attempts,
                 self.retry_delay_seconds,
                 self.failure_limit,

@@ -292,6 +292,31 @@ def test_submit_paused_unticked_sends_no_paused(
     assert "paused" not in body
 
 
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [("v3\nlighting approved", "v3\nlighting approved"), ("  \n ", None)],
+    ids=["note", "blank"],
+)
+@respx.mock
+def test_note_sent_with_advanced_collapsed(
+    app: object, monkeypatch: pytest.MonkeyPatch, typed: str, expected: "str | None"
+) -> None:
+    route = _mock_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    note_edit = dialog.findChild(QtWidgets.QPlainTextEdit, "noteEdit")
+    assert note_edit is not None
+    assert not note_edit.isHidden()
+    note_edit.setPlainText(typed)
+    dialog.submit_and_wait()
+    body = json.loads(route.calls.last.request.content)
+    if expected is None:
+        assert "note" not in body  # a blank note is not sent at all
+    else:
+        assert body["note"] == expected
+    assert "priority" not in body  # the Advanced group stays collapsed
+
+
 class _CapturingDialog:
     """Stands in for SubmitDialog: records constructor arguments, never builds Qt."""
 

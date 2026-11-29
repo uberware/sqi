@@ -492,6 +492,8 @@ class Job:
     created_at: datetime
     updated_at: datetime
     project: str | None = None
+    note: str | None = None
+    """Free-text note kept on the job; ``None`` when it has none."""
     started_at: datetime | None = None
     completed_at: datetime | None = None
     steps: list[Step] | None = None
@@ -570,6 +572,7 @@ class Job:
             created_at=_as_datetime(data.get("created_at")),
             updated_at=_as_datetime(data.get("updated_at")),
             project=_opt_str(data.get("project")),
+            note=_opt_str(data.get("note")),
             started_at=_opt_datetime(data.get("started_at")),
             completed_at=_opt_datetime(data.get("completed_at")),
             steps=steps,

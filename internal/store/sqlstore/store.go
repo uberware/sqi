@@ -128,8 +128,9 @@ type Store struct {
 	stmtDeleteOfflineWorkers     *dbStmt
 
 	// ── jobs ─────────────────────────────────────────────────────────────
-	stmtGetJob    *dbStmt
-	stmtUpdateJob *dbStmt
+	stmtGetJob     *dbStmt
+	stmtUpdateJob  *dbStmt
+	stmtSetJobNote *dbStmt
 
 	// ── steps ────────────────────────────────────────────────────────────
 	stmtGetStep   *dbStmt
@@ -561,6 +562,9 @@ func (s *Store) prepareAll(ctx context.Context) error {
 		return err
 	}
 	if s.stmtUpdateJob, err = s.prepare(ctx, sqlUpdateJob); err != nil {
+		return err
+	}
+	if s.stmtSetJobNote, err = s.prepare(ctx, sqlSetJobNote); err != nil {
 		return err
 	}
 

@@ -215,6 +215,15 @@ completes (see [`docs/architecture.md`](architecture.md#job-lifecycle-data-flow)
 The same `depends_on` field is accepted in the JSON body when submitting from
 a product (below).
 
+`note` sets the job's note: free text for keeping track of a submission, shown
+in the web UI's job list and job page and editable later with
+[`PUT /jobs/{id}/note`](#edit-a-jobs-note). Line endings become newlines and
+surrounding whitespace is trimmed; the result must be at most 1000 characters
+(code points), valid UTF-8, with no control characters other than newline and
+tab, or the submission is rejected with 400. The note travels in the URL here,
+so a reverse proxy with a small URL limit can refuse a long one; the product
+route below takes it in the JSON body.
+
 `paused=true` creates the job in status `paused`, in the same write as the rest
 of the submission, so no task is leased until someone resumes it (see
 [Pause and resume a job](#pause-and-resume-a-job)). It combines with
@@ -305,8 +314,9 @@ own name is used. The optional integer `estimated_seconds` (1 to 2147483647,
 total task run time summed over all tasks, not wall-clock) is accepted here too. `farm_id` and `queue_id` are required. `parameters` is a flat
 string→string map matching the template's `parameterDefinitions`. `depends_on`
 is an optional array of upstream job IDs, same semantics as the raw-submit
-query parameter above, and `"paused": true` creates the job paused, as
-`paused=true` does there. The `/parameters` endpoint returns each parameter's
+query parameter above, `"paused": true` creates the job paused, as
+`paused=true` does there, and `note` sets the job's note under the same rules
+as the `note` query parameter. The `/parameters` endpoint returns each parameter's
 type, default, allowed values, and `user_interface` hints.
 
 ---
@@ -324,7 +334,7 @@ Filter parameters (all optional):
 | `farm_id` | UUID | Filter by farm |
 | `owner` | string | Filter by owner |
 | `project` | string | Filter by project |
-| `search` | string | Case-insensitive substring over name, id, owner, project. Whitespace-separated words are matched as independent terms, ANDed and order-independent (e.g. `night alice` matches a job named "Nightly" owned by "alice") |
+| `search` | string | Case-insensitive substring over name, id, owner, project, note. Whitespace-separated words are matched as independent terms, ANDed and order-independent (e.g. `night alice` matches a job named "Nightly" owned by "alice") |
 | `sort_by` | `created_at`, `priority`, `status`, `updated_at`, `name` | Sort field (default: `created_at`) |
 | `sort_dir` | `asc`, `desc` | Sort direction (default: `asc`) |
 | `limit` | 1–1000 | Page size (default: 50) |
@@ -488,6 +498,30 @@ not exist.
 curl -s -X DELETE "$BASE/jobs/$JOB_ID"
 # Returns 204 No Content on success
 ```
+
+---
+
+### Edit a job's note
+
+`PUT /api/v1/jobs/{id}/note`
+
+Sets or clears a job's note, in any status. Unlike `PATCH /jobs/{id}`, it
+accepts a finished job. It changes nothing else about the job, `updated_at`
+included. The body must carry `note`; an empty string clears it, and a body
+without the key, or with `null`, is rejected with 400. The note is normalized
+and checked as at [submission](#submit-a-job). It needs
+`jobs.write`, and with auth on a `user` may edit only their own jobs' notes.
+
+```sh
+curl -s -X PUT "$BASE/jobs/$JOB_ID/note" \
+  -H "Content-Type: application/json" \
+  -d '{"note":"v3, lighting approved"}'
+```
+
+The response is the job, with `note` omitted once it is cleared. Clients
+subscribed to the `jobs` WebSocket subject receive an event with
+`change: "note"`; its `status` may be stale, so refetch the job rather than
+apply it.
 
 ---
 

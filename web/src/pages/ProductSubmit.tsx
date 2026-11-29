@@ -18,6 +18,7 @@ import {
   selectWidget,
 } from '@/lib/productForm'
 import { parseOptionalInt } from '@/lib/parse'
+import { normalizeJobNote } from '@/lib/jobNote'
 import { validateAll } from '@/lib/productValidation'
 import { useAuth } from '@/auth/context'
 import { can } from '@/auth/policy'
@@ -52,6 +53,7 @@ export default function ProductSubmit() {
   const [owner, setOwner] = useState('')
   const [priority, setPriority] = useState('')
   const [project, setProject] = useState('')
+  const [note, setNote] = useState('')
   const [maxAttempts, setMaxAttempts] = useState('')
   const [retryDelaySeconds, setRetryDelaySeconds] = useState('')
   const [failureLimit, setFailureLimit] = useState('')
@@ -148,6 +150,7 @@ export default function ProductSubmit() {
     const maxAttemptsNum = parseOptionalInt(maxAttempts)
     const retryDelaySecondsNum = parseOptionalInt(retryDelaySeconds)
     const failureLimitNum = parseOptionalInt(failureLimit)
+    const normalizedNote = normalizeJobNote(note)
 
     try {
       const job = await submit.mutateAsync({
@@ -164,6 +167,7 @@ export default function ProductSubmit() {
         ...(maySubmitAs && owner.trim() !== '' ? { owner: owner.trim() } : {}),
         ...(priorityNum !== undefined ? { priority: priorityNum } : {}),
         ...(project.trim() !== '' ? { project: project.trim() } : {}),
+        ...(normalizedNote !== '' ? { note: normalizedNote } : {}),
         ...(maxAttemptsNum !== undefined ? { maxAttempts: maxAttemptsNum } : {}),
         ...(retryDelaySecondsNum !== undefined ? { retryDelaySeconds: retryDelaySecondsNum } : {}),
         ...(failureLimitNum !== undefined ? { failureLimit: failureLimitNum } : {}),
@@ -186,6 +190,17 @@ export default function ProductSubmit() {
         <div className={styles.row}>
           <label htmlFor="jobName">Job name</label>
           <input id="jobName" value={jobName} onChange={(e) => setJobName(e.target.value)} />
+        </div>
+
+        <div className={styles.row}>
+          <label htmlFor="note">Note</label>
+          <textarea
+            id="note"
+            rows={3}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional, e.g. v3, lighting approved"
+          />
         </div>
 
         <div className={styles.row}>

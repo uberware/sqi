@@ -15,6 +15,7 @@ import type {
   ComputeLocation,
   Farm,
   Job,
+  JobDetail,
   LoginRequest,
   LogoutResult,
   Principal,
@@ -65,7 +66,7 @@ export function fetchLogout(): Promise<LogoutResult> {
 /**
  * Submit a raw OpenJD template via `POST /jobs`. The body content type is set
  * from `input.format` (`application/yaml` or `application/json`); `farm_id`,
- * `queue_id`, `priority`, `project`, and the retry-policy overrides travel as
+ * `queue_id`, `priority`, `project`, `note`, and the retry-policy overrides travel as
  * query parameters. `owner` and `submitter` are server-derived from the
  * authenticated principal and only travel as query parameters when the
  * caller holds `jobs.submit_as` (`input.maySubmitAs`) — otherwise the server
@@ -80,6 +81,7 @@ export function fetchSubmitJob(input: SubmitJobInput): Promise<Job> {
   if (input.maySubmitAs && input.submitter !== undefined) qs.set('submitter', input.submitter)
   if (input.priority !== undefined) qs.set('priority', String(input.priority))
   if (input.project !== undefined) qs.set('project', input.project)
+  if (input.note !== undefined) qs.set('note', input.note)
   if (input.maxAttempts !== undefined) qs.set('max_attempts', String(input.maxAttempts))
   if (input.retryDelaySeconds !== undefined) {
     qs.set('retry_delay_seconds', String(input.retryDelaySeconds))
@@ -142,6 +144,18 @@ export function fetchSetJobEstimate(id: string, seconds: number | null): Promise
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ estimated_seconds: seconds }),
+  })
+}
+
+/**
+ * Set or clear a job's note via `PUT /jobs/{id}/note`; `''` clears it. Works
+ * in any job status.
+ */
+export function fetchSetJobNote(id: string, note: string): Promise<Job> {
+  return apiFetch<Job>(`/jobs/${encodeURIComponent(id)}/note`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note }),
   })
 }
 
@@ -295,6 +309,26 @@ export function useSetJobEstimate() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all })
       void queryClient.invalidateQueries({ queryKey: queryKeys.farms.withQueues(true) })
+    },
+  })
+}
+
+/**
+ * Set or clear a job's note. Writes the saved note into the cached job detail
+ * so it shows at once, then refetches that detail and the job lists.
+ */
+export function useSetJobNote() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, note }: { id: string; note: string }) => fetchSetJobNote(id, note),
+    onSuccess: (job) => {
+      queryClient.setQueryData<JobDetail>(queryKeys.jobs.detail(job.id), (old) =>
+        old ? { ...old, note: job.note ?? '' } : old,
+      )
+      // Refetch the detail too: a fetch that read the job before the save may
+      // land after the patch above and bring the old note back.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(job.id), exact: true })
+      void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] })
     },
   })
 }
@@ -976,6 +1010,7 @@ export function fetchSubmitProductJob(input: SubmitProductJobInput): Promise<Job
   if (input.maySubmitAs && input.owner !== undefined) body.owner = input.owner
   if (input.priority !== undefined) body.priority = input.priority
   if (input.project !== undefined) body.project = input.project
+  if (input.note !== undefined) body.note = input.note
   if (input.maxAttempts !== undefined) body.max_attempts = input.maxAttempts
   if (input.retryDelaySeconds !== undefined) body.retry_delay_seconds = input.retryDelaySeconds
   if (input.failureLimit !== undefined) body.failure_limit = input.failureLimit

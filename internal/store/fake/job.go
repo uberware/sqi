@@ -333,8 +333,27 @@ func (s *Store) UpdateJob(ctx context.Context, job store.Job) (store.Job, error)
 	job.ParkReason = existing.ParkReason
 	// The dependency hold is lifecycle state, not on sqlUpdateJob's SET list.
 	job.DependencyHold = existing.DependencyHold
+	// The note is written by SetJobNote only, not on sqlUpdateJob's SET list.
+	job.Note = existing.Note
 	job.UpdatedAt = time.Now()
 	s.jobs[job.ID] = job
+	return job, nil
+}
+
+// SetJobNote implements [store.JobStore]. Like the SQL stores it writes the
+// note alone, leaving UpdatedAt as stored.
+func (s *Store) SetJobNote(ctx context.Context, id, note string) (store.Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return store.Job{}, err
+	}
+	job, ok := s.jobs[id]
+	if !ok {
+		return store.Job{}, store.ErrNotFound
+	}
+	job.Note = note
+	s.jobs[id] = job
 	return job, nil
 }
 
@@ -621,10 +640,10 @@ func (s *Store) ResumeJob(ctx context.Context, jobID string, now time.Time) erro
 }
 
 // jobMatchesSearch reports whether every whitespace-separated term in query
-// matches (case-insensitive substring) one of j's name, id, owner, or project
-// fields. It uses the shared matcher, which the SQLite LIKE search also follows.
+// matches (case-insensitive substring) one of j's name, id, owner, project or
+// note fields. It uses the shared matcher, which the SQLite LIKE search also follows.
 func jobMatchesSearch(j store.Job, query string) bool {
-	return store.MatchesSearch(query, j.Name, j.ID, j.Owner, j.Project)
+	return store.MatchesSearch(query, j.Name, j.ID, j.Owner, j.Project, j.Note)
 }
 
 // filterJob reports whether j matches all non-zero filter fields in opts.

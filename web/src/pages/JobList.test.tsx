@@ -191,6 +191,43 @@ describe('JobList', () => {
       expect(screen.getByText('My Render Job')).toBeInTheDocument()
     })
 
+    it("shows the note's first line under the name, with the full note on hover", async () => {
+      const job = makeJob({
+        name: 'Shot 10',
+        note: 'wrong camera' + String.fromCharCode(10) + 'ignore',
+      })
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      const note = await screen.findByText('wrong camera')
+      expect(note).toHaveAttribute('title', 'wrong camera' + String.fromCharCode(10) + 'ignore')
+      expect(note.className).toMatch(/jobNote/)
+      expect(screen.queryByText(/ignore/)).not.toBeInTheDocument()
+      const nameCell = screen.getByRole('link', { name: 'Shot 10' }).closest('td')
+      expect(nameCell).toContainElement(note)
+    })
+
+    it('adds no column and no note line for a job without a note', async () => {
+      const job = makeJob({ name: 'Plain' })
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      await screen.findByText('Plain')
+      expect(screen.getAllByRole('columnheader')).toHaveLength(12)
+      const nameCell = screen.getByRole('link', { name: 'Plain' }).closest('td')
+      expect(nameCell?.textContent).toBe('Plain')
+    })
+
+    it('says the search covers notes', async () => {
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([])))
+      render(<JobList />, { wrapper: Wrapper })
+      expect(
+        await screen.findByPlaceholderText('Search by name, ID, owner, or note…'),
+      ).toBeInTheDocument()
+    })
+
     it('renders a truncated job ID', async () => {
       const job = makeJob({ id: 'abcdef1234567890' })
       fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
@@ -778,33 +815,36 @@ describe('JobList', () => {
       expect(screen.queryByLabelText('Status: Running')).not.toBeInTheDocument()
     })
 
-    it('refetches on an estimate event instead of applying its status', async () => {
-      const done = makeJob({ id: 'job-est', status: 'completed', name: 'Est Job' })
-      fetchMock.mockImplementation(() => Promise.resolve(okJson(makeListResponse([done]))))
+    it.each(['estimate', 'note'])(
+      'refetches on a %s event instead of applying its status',
+      async (change) => {
+        const done = makeJob({ id: 'job-est', status: 'completed', name: 'Est Job' })
+        fetchMock.mockImplementation(() => Promise.resolve(okJson(makeListResponse([done]))))
 
-      render(<JobList />, { wrapper: Wrapper })
-      await waitFor(() => screen.getAllByLabelText('Status: Completed'))
-      act(() => wsInstance(0).simulateOpen())
-      const before = fetchMock.mock.calls.length
+        render(<JobList />, { wrapper: Wrapper })
+        await waitFor(() => screen.getAllByLabelText('Status: Completed'))
+        act(() => wsInstance(0).simulateOpen())
+        const before = fetchMock.mock.calls.length
 
-      act(() => {
-        wsInstance(0).simulateMessage({
-          type: 'push',
-          subject: 'jobs',
-          payload: {
-            job_id: 'job-est',
-            status: 'running',
-            change: 'estimate',
-            updated_at: '2024-01-01T10:10:00Z',
-          },
-          seq: 1,
+        act(() => {
+          wsInstance(0).simulateMessage({
+            type: 'push',
+            subject: 'jobs',
+            payload: {
+              job_id: 'job-est',
+              status: 'running',
+              change,
+              updated_at: '2024-01-01T10:10:00Z',
+            },
+            seq: 1,
+          })
         })
-      })
 
-      await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
-      expect(screen.getAllByLabelText('Status: Completed').length).toBeGreaterThan(0)
-      expect(screen.queryByLabelText('Status: Running')).not.toBeInTheDocument()
-    })
+        await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
+        expect(screen.getAllByLabelText('Status: Completed').length).toBeGreaterThan(0)
+        expect(screen.queryByLabelText('Status: Running')).not.toBeInTheDocument()
+      },
+    )
 
     it('keeps refreshing the list while progress events stream', async () => {
       const job = makeJob({ id: 'job-stream', status: 'running', name: 'Stream Job' })

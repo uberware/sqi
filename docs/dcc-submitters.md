@@ -990,6 +990,18 @@ in the submit body), so nothing runs until someone resumes it from the web UI
 or the API. It starts unticked every time the dialog opens and applies whether
 or not the Advanced group is expanded. In code it is `JobOptions(paused=True)`.
 
+### Note
+
+The **Note** box under **Job name** sets the job's note (`"note"` in the
+submit body): free text for keeping track of a submission, such as
+"v3, lighting approved". The web UI shows it under the job's name in the job
+list and on the job page, where it can be edited later, and the job list's
+search finds it. Like **Submit paused** it sits outside the Advanced group and
+applies whether or not that group is expanded; a blank box sends no note. When
+several targets are submitted at once, every job gets the same note. The server
+trims it and refuses one over 1000 characters. In code it is
+`JobOptions(note="...")`.
+
 ### Owner field and `jobs.submit_as`
 
 The Owner field appears only when the session's credential holds the
@@ -2287,7 +2299,7 @@ the same server every other client uses.
 |---|---|
 | `GET /api/v1/products` | List the product catalog (name, title, description, category). |
 | `GET /api/v1/products/{name}/parameters` | Fetch the chosen product's parsed parameter schema, including `userInterface` hints, to build a form. |
-| `POST /api/v1/products/{name}/jobs` | Submit a job: body `{ "farm_id", "queue_id", "name", "parameters": { ... }, plus optional "owner", "submitter", "priority", "project", "depends_on", "max_attempts", "retry_delay_seconds", "failure_limit", "estimated_seconds", "paused" }`. |
+| `POST /api/v1/products/{name}/jobs` | Submit a job: body `{ "farm_id", "queue_id", "name", "parameters": { ... }, plus optional "owner", "submitter", "priority", "project", "note", "depends_on", "max_attempts", "retry_delay_seconds", "failure_limit", "estimated_seconds", "paused" }`. |
 
 `internal/api/openapi.yaml` is the authoritative wire contract for all three;
 where it and this doc disagree, it wins. The [parameter convention

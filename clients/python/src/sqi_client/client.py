@@ -444,6 +444,7 @@ class SqiClient:
         owner: str | None = None,
         priority: int | None = None,
         project: str | None = None,
+        note: str | None = None,
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
@@ -477,6 +478,12 @@ class SqiClient:
                 omitted the job takes its queue's priority, or 50 if the queue
                 has none.
             project: Optional project label for later filtering.
+            note: Optional note kept on the job, for tracking the submission.
+                The server trims it, allows at most 1000 characters and no
+                control characters other than newline and tab, and answers
+                400 otherwise. Sent as a query parameter, so a reverse proxy
+                with a small URL limit can refuse a long note; omitted when
+                ``None``.
             max_attempts: Per-job override for the maximum attempts per task.
                 Omitted means inherit (queue -> farm -> server default). Not to
                 be confused with the client constructor's transport-level
@@ -525,6 +532,7 @@ class SqiClient:
             "owner": owner,
             "priority": priority,
             "project": project,
+            "note": note,
             "max_attempts": max_attempts,
             "retry_delay_seconds": retry_delay_seconds,
             "failure_limit": failure_limit,
@@ -701,6 +709,23 @@ class SqiClient:
         """
         _check_estimated_seconds(seconds)
         return self._patch_job(job_id, {"estimated_seconds": seconds})
+
+    def set_job_note(self, job_id: str, note: str) -> Job:
+        """Set or clear a job's note and return its updated state.
+
+        Works in any job status, finished jobs included, and changes nothing
+        else about the job. ``""`` clears the note. The server trims it and
+        allows at most 1000 characters, with no control characters other than
+        newline and tab.
+
+        Raises:
+            BadRequestError: The server refused the note (HTTP 400).
+            NotFoundError: No job with that ID exists (HTTP 404).
+        """
+        data = self._request_json(
+            "PUT", f"/jobs/{quote(job_id, safe='')}/note", json={"note": note}
+        )
+        return Job.from_dict(data)
 
     def cancel_job(self, job_id: str) -> None:
         """Cancel a job. Returns ``None`` on success (HTTP 204).
@@ -1686,6 +1711,7 @@ class SqiClient:
         submitter: str | None = None,
         priority: int | None = None,
         project: str | None = None,
+        note: str | None = None,
         parameters: Mapping[str, str] | None = None,
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
@@ -1707,6 +1733,8 @@ class SqiClient:
                 the caller it records the caller's username instead and
                 discards this value; with auth disabled it is stored as given.
             priority, project: Optional job metadata.
+            note: Optional note kept on the job, sent in the request body;
+                see :meth:`submit_job` for the rules. Omitted when ``None``.
             parameters: Job-parameter values (name → string).
             max_attempts, retry_delay_seconds, failure_limit: Per-job retry
                 overrides; ``None`` means inherit.
@@ -1737,6 +1765,8 @@ class SqiClient:
             body["priority"] = priority
         if project is not None:
             body["project"] = project
+        if note is not None:
+            body["note"] = note
         if parameters is not None:
             body["parameters"] = dict(parameters)
         _add_retry_policy(body, max_attempts, retry_delay_seconds, failure_limit)
@@ -1870,6 +1900,7 @@ class SqiClient:
         owner: str | None = None,
         priority: int | None = None,
         project: str | None = None,
+        note: str | None = None,
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
@@ -1899,6 +1930,7 @@ class SqiClient:
             owner=owner,
             priority=priority,
             project=project,
+            note=note,
             max_attempts=max_attempts,
             retry_delay_seconds=retry_delay_seconds,
             failure_limit=failure_limit,

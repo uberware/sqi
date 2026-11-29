@@ -27,6 +27,7 @@ import { useWebSocket } from '@/ws/context'
 import { useLiveNow } from '@/hooks/useLiveNow'
 import RemainingTime from '@/components/RemainingTime'
 import EstimateField from '@/components/EstimateField'
+import JobNoteField from '@/components/JobNoteField'
 import {
   canCancelJob,
   canPauseJob,
@@ -49,13 +50,7 @@ import {
   sortTasks,
 } from '@/lib/taskSort'
 import type { TaskSort, TaskSortField, TaskStatusFilter } from '@/lib/taskSort'
-import {
-  isJobEvent,
-  isStaleEvent,
-  isTaskEvent,
-  JOB_CHANGE_ESTIMATE,
-  JOB_REMOVED_STATUS,
-} from '@/ws/events'
+import { isJobEvent, isStaleEvent, isTaskEvent, JOB_REMOVED_STATUS } from '@/ws/events'
 import { patchTaskFromEvent, isProgressOnly } from '@/ws/taskPatch'
 import type {
   JobDetail as JobDetailType,
@@ -1058,8 +1053,9 @@ function JobDetail({ jobId }: { jobId: string }) {
     // 'removed' means the job was hard-deleted; skip the optimistic patch and
     // let the query invalidation (triggered by the delete mutation) handle it.
     if (payload.status === JOB_REMOVED_STATUS) return
-    if (payload.change === JOB_CHANGE_ESTIMATE) {
-      // Only the estimate moved; its status may be stale, so refetch instead.
+    if (payload.change !== undefined) {
+      // The estimate or note changed, not the status, and the event's status
+      // may be stale, so refetch instead.
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(jobId) })
       return
     }
@@ -1253,6 +1249,12 @@ function JobDetail({ jobId }: { jobId: string }) {
       <div className={styles.jobNameArea}>
         <h2 className={styles.jobName}>{job.name}</h2>
         {canWrite && <JobActions job={job} action={jobAction} />}
+        <JobNoteField
+          jobId={job.id}
+          note={job.note}
+          editable={canWrite}
+          className={styles.jobNote}
+        />
       </div>
 
       <MetadataCard

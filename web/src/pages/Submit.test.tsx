@@ -759,6 +759,42 @@ describe('Submit page', () => {
     })
   })
 
+  describe('Note', () => {
+    async function submitWithNote(note: string): Promise<URLSearchParams> {
+      mockFarmsAndQueues()
+      mockJobSubmit(
+        new Response(JSON.stringify(makeJob({ id: 'abc-def-123' })), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      const user = userEvent.setup()
+      render(<Submit />, { wrapper: Wrapper })
+
+      await waitFor(() => screen.getByRole('option', { name: 'Default' }))
+      await user.type(screen.getByTestId('template-editor'), 'specificationVersion: test')
+      if (note !== '') await user.type(screen.getByRole('textbox', { name: 'Note' }), note)
+      await user.click(screen.getByRole('button', { name: /submit job/i }))
+
+      await waitFor(() => {
+        expect(screen.getByTestId('location')).toHaveTextContent('/jobs/abc-def-123')
+      })
+      const postCall = fetchMock.mock.calls.find(
+        (c) => (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      if (!postCall) throw new Error('expected a POST call')
+      return new URLSearchParams(String(postCall[0]).split('?')[1])
+    }
+
+    it('sends the trimmed note', async () => {
+      expect((await submitWithNote('  v3 lighting  ')).get('note')).toBe('v3 lighting')
+    })
+
+    it('omits a blank note', async () => {
+      expect((await submitWithNote('   ')).has('note')).toBe(false)
+    })
+  })
+
   describe('submit button state', () => {
     it('is disabled when template is empty', async () => {
       mockFarmsAndQueues()

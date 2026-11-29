@@ -248,3 +248,25 @@ def test_submit_forwards_paused_to_body() -> None:
     body = json.loads(route.calls.last.request.content)
     assert body["paused"] is True
     assert "priority" not in body
+
+
+def test_note_alone_is_not_an_empty_job_options() -> None:
+    assert not JobOptions(note="v3").is_empty()
+
+
+@respx.mock
+def test_submit_forwards_note_to_body() -> None:
+    route = respx.post(f"{BASE}/api/v1/products/p1/jobs").mock(
+        return_value=httpx.Response(201, json={"id": "j1", "name": "My Job"})
+    )
+    _session().submit(
+        "p1",
+        parameters={},
+        farm_id="f1",
+        queue_id="q1",
+        job_options=JobOptions(note="v3, lighting approved"),
+    )
+    import json
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["note"] == "v3, lighting approved"

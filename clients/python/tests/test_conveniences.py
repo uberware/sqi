@@ -185,3 +185,17 @@ def test_submit_and_wait_times_out(make_client: ClientFactory, fake_clock: None)
         client.submit_and_wait(
             {"name": "My Job"}, farm_id="farm-1", queue_id="queue-1", poll_interval=1.0, timeout=3.0
         )
+
+
+@respx.mock
+def test_submit_and_wait_forwards_note(make_client: ClientFactory) -> None:
+    submit_route = respx.post(_JOBS_URL).mock(
+        return_value=httpx.Response(201, json=_job("pending"))
+    )
+    respx.get(f"{_JOBS_URL}/j1").mock(return_value=httpx.Response(200, json=_job("completed")))
+    client = make_client()
+
+    client.submit_and_wait(
+        {"name": "My Job"}, farm_id="farm-1", queue_id="queue-1", note="v3", poll_interval=0.0
+    )
+    assert submit_route.calls.last.request.url.params["note"] == "v3"

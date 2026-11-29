@@ -161,6 +161,7 @@ class SubmitterSession:
                 owner=opts.owner,
                 priority=opts.priority,
                 project=opts.project,
+                note=opts.note,
                 max_attempts=opts.max_attempts,
                 retry_delay_seconds=opts.retry_delay_seconds,
                 failure_limit=opts.failure_limit,

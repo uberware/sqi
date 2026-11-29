@@ -930,3 +930,18 @@ def test_queue_timing_totals_parsed_and_default_none() -> None:
     assert bare.jobs_without_estimate is None
     assert bare.running_tasks is None
     assert bare.as_of is None
+
+
+# ── Job note ────────────────────────────────────────────────────────
+
+
+def test_job_note_parsed() -> None:
+    raw = load("job")
+    raw["note"] = "v3, lighting approved"
+    assert Job.from_dict(raw).note == "v3, lighting approved"
+
+
+def test_job_note_absent_is_none() -> None:
+    raw = load("job")
+    raw.pop("note", None)
+    assert Job.from_dict(raw).note is None

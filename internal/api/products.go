@@ -358,6 +358,7 @@ type submitProductRequest struct {
 	Submitter         string            `json:"submitter"`
 	Priority          int               `json:"priority"`
 	Project           string            `json:"project"`
+	Note              string            `json:"note"`
 	Name              string            `json:"name"`
 	Parameters        map[string]string `json:"parameters"`
 	MaxAttempts       *int              `json:"max_attempts"`
@@ -402,6 +403,12 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	note, problem := normalizeJobNote(req.Note)
+	if problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
+
 	owner, submitter, identityProblem, identityStatus := bindSubmitIdentity(ctx, h.ownerLookup, req.Owner, req.Submitter)
 	if identityStatus != 0 {
 		writeProblem(w, r, identityStatus, identityProblem)
@@ -415,6 +422,7 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		Submitter:         submitter,
 		Priority:          req.Priority,
 		Project:           req.Project,
+		Note:              note,
 		Name:              req.Name,
 		Parameters:        req.Parameters,
 		MaxAttempts:       req.MaxAttempts,

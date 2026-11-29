@@ -13,6 +13,7 @@ import { useSubmitJob } from '@/api/mutations'
 import { ApiError } from '@/api/client'
 import { detectFormat } from '@/lib/format'
 import { parseOptionalInt } from '@/lib/parse'
+import { normalizeJobNote } from '@/lib/jobNote'
 import { useAuth } from '@/auth/context'
 import { can } from '@/auth/policy'
 import type { TemplateFormat } from '@/api/types'
@@ -64,6 +65,7 @@ export default function Submit() {
   const [owner, setOwner] = useState('')
   const [priority, setPriority] = useState('')
   const [project, setProject] = useState('')
+  const [note, setNote] = useState('')
   const [maxAttempts, setMaxAttempts] = useState('')
   const [retryDelaySeconds, setRetryDelaySeconds] = useState('')
   const [failureLimit, setFailureLimit] = useState('')
@@ -104,6 +106,7 @@ export default function Submit() {
       try {
         const trimmedOwner = owner.trim()
         const trimmedProject = project.trim()
+        const normalizedNote = normalizeJobNote(note)
         const parsedPriority = parseOptionalInt(priority)
         const parsedMaxAttempts = parseOptionalInt(maxAttempts)
         const parsedRetryDelaySeconds = parseOptionalInt(retryDelaySeconds)
@@ -118,6 +121,7 @@ export default function Submit() {
           ...(maySubmitAs && trimmedOwner ? { owner: trimmedOwner } : {}),
           ...(parsedPriority !== undefined ? { priority: parsedPriority } : {}),
           ...(trimmedProject ? { project: trimmedProject } : {}),
+          ...(normalizedNote ? { note: normalizedNote } : {}),
           ...(parsedMaxAttempts !== undefined ? { maxAttempts: parsedMaxAttempts } : {}),
           ...(parsedRetryDelaySeconds !== undefined
             ? { retryDelaySeconds: parsedRetryDelaySeconds }
@@ -139,6 +143,7 @@ export default function Submit() {
       maySubmitAs,
       priority,
       project,
+      note,
       maxAttempts,
       retryDelaySeconds,
       failureLimit,
@@ -248,6 +253,20 @@ export default function Submit() {
                   value={project}
                   onChange={(e) => setProject(e.target.value)}
                   placeholder="my-project"
+                />
+              </div>
+
+              <div className={styles.field}>
+                <label htmlFor="note" className={styles.label}>
+                  Note
+                </label>
+                <textarea
+                  id="note"
+                  rows={3}
+                  className={`${styles.input} ${styles.textarea}`}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional, e.g. v3, lighting approved"
                 />
               </div>
             </section>

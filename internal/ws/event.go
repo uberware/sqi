@@ -67,15 +67,21 @@ type JobEvent struct {
 	QueueID   string
 	Status    string // store.JobStatus value
 	UpdatedAt time.Time
-	// Change is empty for a status change. JobChangeEstimate marks an event
-	// sent because only the job's estimate moved: Status is then the job's
-	// status when the event was built, not a transition, so a subscriber should
-	// refetch the job rather than apply it.
+	// Change is empty for a status change. JobChangeEstimate and
+	// JobChangeNote mark an event sent because only the job's estimate or
+	// note changed: Status is then the job's status when the event was built,
+	// not a transition, so a subscriber should refetch the job rather than
+	// apply it.
 	Change string
 }
 
 // JobChangeEstimate is the [JobEvent.Change] of an estimate-only event.
 const JobChangeEstimate = "estimate"
+
+// JobChangeNote is the [JobEvent.Change] of an event sent because only the
+// job's note changed. As with [JobChangeEstimate], Status is the status when
+// the event was built, so a subscriber should refetch the job.
+const JobChangeNote = "note"
 
 // DiagEvent is published when a diagnostic log record is ingested (from the
 // server's own logger or a worker's worker.diag stream).  The Hub fans this out

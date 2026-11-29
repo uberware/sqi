@@ -137,13 +137,20 @@ func newUnscopedJobsReq(t *testing.T, target string) *http.Request {
 // unrelated tests sharing this helper never provision the "bob"/"proxy" style
 // owners they use as real store users.
 func newJobRouter(st store.Store, sched jobCanceler) chi.Router {
+	return newJobRouterWithNotifier(st, sched, ws.NoopNotifier{})
+}
+
+// newJobRouterWithNotifier is newJobRouter with notifier receiving the job
+// events.
+func newJobRouterWithNotifier(st store.Store, sched jobCanceler, notifier ws.Notifier) chi.Router {
 	sub := openjd.NewSubmitter(st)
-	h := newJobHandler(st, sub, sched, ws.NoopNotifier{}, newTestLogger(), testRetryDefaults, false, 0)
+	h := newJobHandler(st, sub, sched, notifier, newTestLogger(), testRetryDefaults, false, 0)
 	r := chi.NewRouter()
 	r.Post("/api/v1/jobs", h.submitJob)
 	r.Get("/api/v1/jobs", h.listJobs)
 	r.Get("/api/v1/jobs/{id}", h.getJob)
 	r.Patch("/api/v1/jobs/{id}", h.patchJob)
+	r.Put("/api/v1/jobs/{id}/note", h.putJobNote)
 	r.Post("/api/v1/jobs/{id}/cancel", h.cancelJob)
 	r.Post("/api/v1/jobs/{id}/retry", h.retryJob)
 	r.Delete("/api/v1/jobs/{id}", h.deleteJob)

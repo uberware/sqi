@@ -63,6 +63,8 @@ export interface Job {
   priority: number
   status: JobStatus
   project?: string
+  /** Free-text note kept on the job; omitted when it has none. */
+  note?: string
   template_format: TemplateFormat
   task_counts?: TaskCounts
   created_at: string
@@ -759,6 +761,8 @@ export interface SubmitProductJobInput {
   maySubmitAs?: boolean
   priority?: number
   project?: string
+  /** The job's note; omitted means none. */
+  note?: string
   parameters: Record<string, string>
   /** Per-job override for the maximum attempts per task; omitted means inherit. */
   maxAttempts?: number
@@ -908,6 +912,8 @@ export interface SubmitJobInput {
   maySubmitAs?: boolean
   priority?: number
   project?: string
+  /** The job's note, sent as a query parameter; omitted means none. */
+  note?: string
   /** Per-job override for the maximum attempts per task; omitted means inherit. */
   maxAttempts?: number
   /** Per-job override for the delay (seconds) before retrying a failed task; omitted means inherit. */

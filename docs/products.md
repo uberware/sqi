@@ -36,7 +36,8 @@ A product submission accepts the same optional per-job overrides as a raw
 `POST /api/v1/jobs`: `owner`, `submitter`, `priority`, `project`, `depends_on`
 (IDs of upstream jobs in the same farm; the job starts blocked until they
 complete), `estimated_seconds`, `paused` (create the job paused, so nothing
-runs until it is resumed), and the retry policy `max_attempts`,
+runs until it is resumed), `note` (the job's note, at most 1000 characters;
+see [`docs/api.md`](api.md#submit-a-job)), and the retry policy `max_attempts`,
 `retry_delay_seconds`, `failure_limit`. An omitted retry field inherits the
 queue → farm → server default.
 `internal/api/openapi.yaml` (`SubmitProductJobRequest`) is the authoritative
