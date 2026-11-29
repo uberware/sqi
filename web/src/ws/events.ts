@@ -14,16 +14,20 @@ export interface WsJobEvent {
   queue_id?: string
   status: JobStatus | typeof JOB_REMOVED_STATUS
   /**
-   * Set when the event is not a status change. `estimate`: only the job's
-   * estimate moved, and `status` is the status the server read, which may
-   * already be stale; refetch the job instead of applying it.
+   * Set when the event is not a status change: `estimate` when only the job's
+   * estimate moved, `note` when only its note changed. `status` is then the
+   * status the server read, which may already be stale; refetch the job
+   * instead of applying it.
    */
-  change?: typeof JOB_CHANGE_ESTIMATE
+  change?: typeof JOB_CHANGE_ESTIMATE | typeof JOB_CHANGE_NOTE
   updated_at: string
 }
 
 /** {@link WsJobEvent.change} of an event sent because a job's estimate moved. */
 export const JOB_CHANGE_ESTIMATE = 'estimate'
+
+/** {@link WsJobEvent.change} of an event sent because a job's note changed. */
+export const JOB_CHANGE_NOTE = 'note'
 
 /**
  * Payload received when a task changes status. Delivered on the

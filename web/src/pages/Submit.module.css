@@ -102,6 +102,10 @@
   transition: border-color var(--transition-base);
 }
 
+.textarea {
+  resize: vertical;
+}
+
 .input:focus,
 .select:focus {
   border-color: var(--color-accent);

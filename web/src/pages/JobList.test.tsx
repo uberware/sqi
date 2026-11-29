@@ -778,33 +778,36 @@ describe('JobList', () => {
       expect(screen.queryByLabelText('Status: Running')).not.toBeInTheDocument()
     })
 
-    it('refetches on an estimate event instead of applying its status', async () => {
-      const done = makeJob({ id: 'job-est', status: 'completed', name: 'Est Job' })
-      fetchMock.mockImplementation(() => Promise.resolve(okJson(makeListResponse([done]))))
+    it.each(['estimate', 'note'])(
+      'refetches on a %s event instead of applying its status',
+      async (change) => {
+        const done = makeJob({ id: 'job-est', status: 'completed', name: 'Est Job' })
+        fetchMock.mockImplementation(() => Promise.resolve(okJson(makeListResponse([done]))))
 
-      render(<JobList />, { wrapper: Wrapper })
-      await waitFor(() => screen.getAllByLabelText('Status: Completed'))
-      act(() => wsInstance(0).simulateOpen())
-      const before = fetchMock.mock.calls.length
+        render(<JobList />, { wrapper: Wrapper })
+        await waitFor(() => screen.getAllByLabelText('Status: Completed'))
+        act(() => wsInstance(0).simulateOpen())
+        const before = fetchMock.mock.calls.length
 
-      act(() => {
-        wsInstance(0).simulateMessage({
-          type: 'push',
-          subject: 'jobs',
-          payload: {
-            job_id: 'job-est',
-            status: 'running',
-            change: 'estimate',
-            updated_at: '2024-01-01T10:10:00Z',
-          },
-          seq: 1,
+        act(() => {
+          wsInstance(0).simulateMessage({
+            type: 'push',
+            subject: 'jobs',
+            payload: {
+              job_id: 'job-est',
+              status: 'running',
+              change,
+              updated_at: '2024-01-01T10:10:00Z',
+            },
+            seq: 1,
+          })
         })
-      })
 
-      await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
-      expect(screen.getAllByLabelText('Status: Completed').length).toBeGreaterThan(0)
-      expect(screen.queryByLabelText('Status: Running')).not.toBeInTheDocument()
-    })
+        await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before))
+        expect(screen.getAllByLabelText('Status: Completed').length).toBeGreaterThan(0)
+        expect(screen.queryByLabelText('Status: Running')).not.toBeInTheDocument()
+      },
+    )
 
     it('keeps refreshing the list while progress events stream', async () => {
       const job = makeJob({ id: 'job-stream', status: 'running', name: 'Stream Job' })

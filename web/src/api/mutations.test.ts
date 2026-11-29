@@ -8,6 +8,7 @@ import {
   fetchUpdateProduct,
   fetchDeleteProduct,
   fetchSubmitProductJob,
+  fetchSetJobNote,
 } from './mutations'
 import type { ProductInput } from './mutations'
 import { apiFetch } from './client'
@@ -62,6 +63,40 @@ describe('fetchSubmitJob', () => {
     })
     const url = vi.mocked(apiFetch).mock.calls[0]?.[0] as string
     expect(url).not.toContain('paused')
+  })
+
+  it('sends note as a query parameter', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    await fetchSubmitJob({
+      farmId: 'f',
+      queueId: 'q',
+      template: '{}',
+      format: 'json',
+      note: 'v3 lighting',
+    })
+    const url = vi.mocked(apiFetch).mock.calls[0]?.[0] as string
+    expect(new URLSearchParams(url.split('?')[1]).get('note')).toBe('v3 lighting')
+  })
+
+  it('omits note when undefined', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    await fetchSubmitJob({ farmId: 'f', queueId: 'q', template: '{}', format: 'json' })
+    const url = vi.mocked(apiFetch).mock.calls[0]?.[0] as string
+    expect(url).not.toContain('note')
+  })
+})
+
+describe('fetchSetJobNote', () => {
+  beforeEach(() => vi.mocked(apiFetch).mockReset())
+
+  it('PUTs the note to the job note path', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'a/b', note: 'ok' })
+    await fetchSetJobNote('a/b', 'ok')
+    expect(apiFetch).toHaveBeenCalledWith('/jobs/a%2Fb/note', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: 'ok' }),
+    })
   })
 })
 
@@ -143,6 +178,31 @@ describe('fetchSubmitProductJob', () => {
       paused: true,
     })
     expect(productBody()).toMatchObject({ paused: true })
+  })
+
+  it('sends note in the body', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    await fetchSubmitProductJob({
+      productName: 'blender',
+      name: 'Shot010',
+      farmId: 'f1',
+      queueId: 'q1',
+      parameters: {},
+      note: 'v3',
+    })
+    expect(productBody()).toMatchObject({ note: 'v3' })
+  })
+
+  it('omits note when undefined', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    await fetchSubmitProductJob({
+      productName: 'blender',
+      name: 'Shot010',
+      farmId: 'f1',
+      queueId: 'q1',
+      parameters: {},
+    })
+    expect(productBody()).not.toHaveProperty('note')
   })
 
   it('omits paused when not paused', async () => {

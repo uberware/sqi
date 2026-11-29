@@ -1451,43 +1451,46 @@ describe('JobDetail', () => {
       )
     })
 
-    it('refetches the job on an estimate event instead of applying its status', async () => {
-      fetchMock.mockImplementation((input) =>
-        Promise.resolve(
-          String(input).includes('/tasks')
-            ? okJson(makeTaskListResponse([]))
-            : okJson(makeJob({ status: 'completed' })),
-        ),
-      )
+    it.each(['estimate', 'note'])(
+      'refetches the job on a %s event instead of applying its status',
+      async (change) => {
+        fetchMock.mockImplementation((input) =>
+          Promise.resolve(
+            String(input).includes('/tasks')
+              ? okJson(makeTaskListResponse([]))
+              : okJson(makeJob({ status: 'completed' })),
+          ),
+        )
 
-      render(<JobDetail />, { wrapper: Wrapper })
-      await waitFor(() => screen.getAllByLabelText('Status: Completed'))
-      const jobFetches = () =>
-        fetchMock.mock.calls.filter((c) => /\/jobs\/[^/]+$/.test(String(c[0]))).length
-      const before = jobFetches()
-      const completedBefore = screen.getAllByLabelText('Status: Completed').length
-      const runningBefore = screen.queryAllByLabelText('Status: Running').length
+        render(<JobDetail />, { wrapper: Wrapper })
+        await waitFor(() => screen.getAllByLabelText('Status: Completed'))
+        const jobFetches = () =>
+          fetchMock.mock.calls.filter((c) => /\/jobs\/[^/]+$/.test(String(c[0]))).length
+        const before = jobFetches()
+        const completedBefore = screen.getAllByLabelText('Status: Completed').length
+        const runningBefore = screen.queryAllByLabelText('Status: Running').length
 
-      act(() => {
-        wsInstance(0).simulateOpen()
-        wsInstance(0).simulateMessage({
-          type: 'push',
-          subject: 'jobs',
-          payload: {
-            job_id: 'job-aabbccdd-eeff',
-            status: 'running',
-            change: 'estimate',
-            updated_at: '2024-01-15T10:20:00Z',
-          },
-          seq: 1,
+        act(() => {
+          wsInstance(0).simulateOpen()
+          wsInstance(0).simulateMessage({
+            type: 'push',
+            subject: 'jobs',
+            payload: {
+              job_id: 'job-aabbccdd-eeff',
+              status: 'running',
+              change,
+              updated_at: '2024-01-15T10:20:00Z',
+            },
+            seq: 1,
+          })
         })
-      })
 
-      await waitFor(() => expect(jobFetches()).toBeGreaterThan(before))
-      // The job header keeps its status; only the refetch may change anything.
-      expect(screen.getAllByLabelText('Status: Completed')).toHaveLength(completedBefore)
-      expect(screen.queryAllByLabelText('Status: Running')).toHaveLength(runningBefore)
-    })
+        await waitFor(() => expect(jobFetches()).toBeGreaterThan(before))
+        // The job header keeps its status; only the refetch may change anything.
+        expect(screen.getAllByLabelText('Status: Completed')).toHaveLength(completedBefore)
+        expect(screen.queryAllByLabelText('Status: Running')).toHaveLength(runningBefore)
+      },
+    )
 
     it('updates the job header status badge when a JobEvent arrives', async () => {
       fetchMock.mockResolvedValueOnce(okJson(makeJob({ status: 'running' })))

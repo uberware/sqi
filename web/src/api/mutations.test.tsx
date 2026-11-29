@@ -26,6 +26,7 @@ import {
   usePauseJob,
   useJobActions,
   useSetJobEstimate,
+  useSetJobNote,
   fetchCreateStorageLocation,
   fetchUpdateStorageLocation,
   fetchDeleteStorageLocation,
@@ -475,6 +476,22 @@ describe('useSetJobEstimate', () => {
 
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.farms.withQueues(true) })
+  })
+})
+
+describe('useSetJobNote', () => {
+  it('invalidates jobs on success', async () => {
+    const client = makeClient()
+    const spy = vi.spyOn(client, 'invalidateQueries')
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1', note: 'ok' }))
+
+    const { result } = renderHook(() => useSetJobNote(), { wrapper: wrapper(client) })
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'job-1', note: 'ok' })
+    })
+
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
   })
 })
 

@@ -49,13 +49,7 @@ import {
   sortTasks,
 } from '@/lib/taskSort'
 import type { TaskSort, TaskSortField, TaskStatusFilter } from '@/lib/taskSort'
-import {
-  isJobEvent,
-  isStaleEvent,
-  isTaskEvent,
-  JOB_CHANGE_ESTIMATE,
-  JOB_REMOVED_STATUS,
-} from '@/ws/events'
+import { isJobEvent, isStaleEvent, isTaskEvent, JOB_REMOVED_STATUS } from '@/ws/events'
 import { patchTaskFromEvent, isProgressOnly } from '@/ws/taskPatch'
 import type {
   JobDetail as JobDetailType,
@@ -1058,8 +1052,9 @@ function JobDetail({ jobId }: { jobId: string }) {
     // 'removed' means the job was hard-deleted; skip the optimistic patch and
     // let the query invalidation (triggered by the delete mutation) handle it.
     if (payload.status === JOB_REMOVED_STATUS) return
-    if (payload.change === JOB_CHANGE_ESTIMATE) {
-      // Only the estimate moved; its status may be stale, so refetch instead.
+    if (payload.change !== undefined) {
+      // Not a status change (the estimate or note moved); its status may be
+      // stale, so refetch instead.
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(jobId) })
       return
     }

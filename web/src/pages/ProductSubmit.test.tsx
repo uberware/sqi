@@ -353,6 +353,30 @@ describe('ProductSubmit', () => {
       expect(arg).toMatchObject({ paused: true })
     })
 
+    it('submits the trimmed note', async () => {
+      const user = userEvent.setup()
+      renderPage()
+      fireEvent.change(screen.getByLabelText(/Scene/), { target: { value: '/proj/a.blend' } })
+      await user.type(screen.getByRole('textbox', { name: 'Note' }), '  v3  ')
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() => expect(submitMock).toHaveBeenCalled())
+      const arg = submitMock.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(arg).toMatchObject({ note: 'v3' })
+    })
+
+    it('omits a blank note', async () => {
+      const user = userEvent.setup()
+      renderPage()
+      fireEvent.change(screen.getByLabelText(/Scene/), { target: { value: '/proj/a.blend' } })
+      await user.type(screen.getByRole('textbox', { name: 'Note' }), '   ')
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() => expect(submitMock).toHaveBeenCalled())
+      const arg = submitMock.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(arg).not.toHaveProperty('note')
+    })
+
     it('omits paused when Submit paused is left unticked', async () => {
       renderPage()
       fireEvent.change(screen.getByLabelText(/Scene/), { target: { value: '/proj/a.blend' } })

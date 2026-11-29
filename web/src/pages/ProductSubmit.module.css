@@ -36,7 +36,8 @@
 
 /* Theme-aware job-name input and queue select (both light and dark). */
 .row input,
-.row select {
+.row select,
+.row textarea {
   width: 100%;
   padding: 0.375rem var(--space-3);
   border: 1px solid var(--color-border);
@@ -49,8 +50,13 @@
   transition: border-color var(--transition-base);
 }
 
+.row textarea {
+  resize: vertical;
+}
+
 .row input:focus,
-.row select:focus {
+.row select:focus,
+.row textarea:focus {
   border-color: var(--color-accent);
   box-shadow: var(--focus-ring);
 }

@@ -25,13 +25,7 @@ import type { SortDirection } from '@/hooks/useListFilters'
 import { useLiveNow } from '@/hooks/useLiveNow'
 import { countDownSeconds, formatTimespan } from '@/lib/time'
 import { useWebSocket } from '@/ws/context'
-import {
-  isJobEvent,
-  isStaleEvent,
-  isTaskEvent,
-  JOB_CHANGE_ESTIMATE,
-  JOB_REMOVED_STATUS,
-} from '@/ws/events'
+import { isJobEvent, isStaleEvent, isTaskEvent, JOB_REMOVED_STATUS } from '@/ws/events'
 import { canCancelJob, canPauseJob, canResumeJob, canRetryJob } from '@/lib/jobStatus'
 import type { JobAction } from '@/lib/jobStatus'
 import { useAuth } from '@/auth/context'
@@ -246,9 +240,10 @@ export default function JobList() {
         })
         return
       }
-      if (payload.change === JOB_CHANGE_ESTIMATE) {
-        // Only the estimate moved; the status it carries may be stale, so
-        // refetch the lists (which also recomputes remaining time).
+      if (payload.change !== undefined) {
+        // Not a status change (the estimate or note moved); the status it
+        // carries may be stale, so refetch the lists (which also recomputes
+        // remaining time).
         void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] })
         return
       }
