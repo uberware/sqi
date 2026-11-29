@@ -134,6 +134,11 @@ type Metrics struct {
 	// partitioned by queue name. Incremented by the scheduler's failure fork.
 	JobsAutoParkedTotal *prometheus.CounterVec
 
+	// WorkerExclusionsTotal counts the times a job excluded a worker after
+	// repeated failures, partitioned by the job's queue. A failed probe that
+	// excludes the worker again is not counted.
+	WorkerExclusionsTotal *prometheus.CounterVec
+
 	// ── Capacity groups ───────────────────────────────────────────────────────
 	// Set by the scheduler's capacity sweep, one series per enabled group,
 	// labeled by group name. With no enabled group none of them has a series.
@@ -392,6 +397,16 @@ func New() *Metrics {
 			[]string{"queue"},
 		),
 
+		WorkerExclusionsTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "worker_exclusions_total",
+				Help:      "Total times a job excluded a worker after repeated failures, partitioned by queue name.",
+			},
+			[]string{"queue"},
+		),
+
 		CapacityDemandCores: prometheus.NewGaugeVec(
 			prometheus.GaugeOpts{
 				Namespace: "sqi",
@@ -519,6 +534,7 @@ func New() *Metrics {
 		m.UsageActiveClaims,
 		m.TaskRetriesTotal,
 		m.JobsAutoParkedTotal,
+		m.WorkerExclusionsTotal,
 		m.CapacityDemandCores,
 		m.CapacityDesiredMachines,
 		m.CapacityMembers,

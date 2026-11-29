@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -170,6 +171,10 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	if err != nil {
 		return unread
 	}
+	excluded, err := s.jobExclusions(ctx, job.ID)
+	if err != nil {
+		return unread
+	}
 	step, err := s.store.GetStep(ctx, task.StepID)
 	if err != nil {
 		return unread
@@ -191,7 +196,44 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	}
 
 	roots := newRootChecker(task, job, step, locs)
-	var lastReason string
+	found, lastReason, nextProbe := s.firstEligibleWorker(ctx, workers, job, step, pools, activeCounts, roots, excluded)
+	switch {
+	case found:
+		return "" // at least one eligible worker — schedulable
+	case !nextProbe.IsZero():
+		return wait(fmt.Sprintf("every eligible worker is excluded after repeated failures (next probe %s UTC)",
+			nextProbe.UTC().Format("15:04")))
+	default:
+		return wait("no eligible online worker: " + lastReason)
+	}
+}
+
+// jobExclusions returns when each worker jobID excludes stops being excluded,
+// by worker ID, leaving out the rows whose exclusion has ended (a worker
+// probing the job may lease it).
+func (s *Scheduler) jobExclusions(ctx context.Context, jobID string) (map[string]time.Time, error) {
+	rows, err := s.store.ListWorkerJobExclusions(ctx, jobID, "")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := map[string]time.Time{}
+	for _, r := range rows {
+		if r.ExcludedUntil != nil && r.ExcludedUntil.After(now) {
+			out[r.WorkerID] = *r.ExcludedUntil
+		}
+	}
+	return out, nil
+}
+
+// firstEligibleWorker reports whether one of workers may run the task, and
+// otherwise the reason the last worker tested may not and the earliest time a
+// worker otherwise eligible but excluded from the job (excluded) may probe it,
+// zero when there is none.
+func (s *Scheduler) firstEligibleWorker(
+	ctx context.Context, workers []store.Worker, job store.Job, step store.Step,
+	pools map[string]store.UsagePool, activeCounts map[string]int, roots *rootChecker, excluded map[string]time.Time,
+) (found bool, lastReason string, nextProbe time.Time) {
 	for _, w := range workers {
 		// Both tests must run: the lease gate withholds a job from a worker
 		// that fails workerCompatBlock (EXPR caps below this server's, or a
@@ -221,9 +263,17 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 			lastReason = rootReason
 			continue
 		}
-		return "" // at least one eligible worker — schedulable
+		// A worker the job excludes is otherwise eligible: the task waits for
+		// its probe. A task's avoidance of one worker is not judged here.
+		if until, ok := excluded[w.ID]; ok {
+			if nextProbe.IsZero() || until.Before(nextProbe) {
+				nextProbe = until
+			}
+			continue
+		}
+		return true, "", time.Time{}
 	}
-	return wait("no eligible online worker: " + lastReason)
+	return false, lastReason, nextProbe
 }
 
 // onlineWorkers returns every online worker the scheduler's farm can dispatch

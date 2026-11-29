@@ -84,24 +84,29 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 	// couldRun (couldrun.go) is the third caller: a load-independent capability
 	// check for capacity demand. It hands nothing to a worker, so it is not a
 	// dispatch path, but it must agree with the lease path on what a worker's
-	// binary can run, so it reaches the gates through the same function.
+	// binary can run, so it reaches the gates through the same function. The
+	// sweep tests its workers in firstEligibleWorker, which only
+	// evaluateSchedulabilityWith calls.
 	if blocked := productionCallersOf(t, "workerCompatBlock"); !slices.Equal(slices.Sorted(slices.Values(blocked)),
-		[]string{"couldRun", "evaluateSchedulabilityWith", "judgeRow"}) {
+		[]string{"couldRun", "firstEligibleWorker", "judgeRow"}) {
 		t.Fatalf("workerCompatBlock is called from %v; want exactly [couldRun "+
-			"evaluateSchedulabilityWith judgeRow]: judgeRow is the bound, evaluateSchedulabilityWith "+
+			"firstEligibleWorker judgeRow]: judgeRow is the bound, firstEligibleWorker "+
 			"is what the operator sees, couldRun is the capacity-demand capability check", blocked)
+	}
+	if sweep := productionCallersOf(t, "firstEligibleWorker"); !slices.Equal(sweep, []string{"evaluateSchedulabilityWith"}) {
+		t.Fatalf("firstEligibleWorker is called from %v; want exactly [evaluateSchedulabilityWith]", sweep)
 	}
 
 	// exprCapShortfall is the single implementation of the comparisons, reached
 	// through workerExprShortfall. newLeaseWalk computes it once per walk,
-	// evaluateSchedulabilityWith computes it per worker, warnOnExprCapShortfall
+	// firstEligibleWorker computes it per worker, warnOnExprCapShortfall
 	// computes it for a diagnostic warning only, and couldRun passes the result
 	// to workerCompatBlock. All four go through this accessor.
 	if short := productionCallersOf(t, "workerExprShortfall"); len(short) != 4 ||
-		!slices.Contains(short, "newLeaseWalk") || !slices.Contains(short, "evaluateSchedulabilityWith") ||
+		!slices.Contains(short, "newLeaseWalk") || !slices.Contains(short, "firstEligibleWorker") ||
 		!slices.Contains(short, "warnOnExprCapShortfall") || !slices.Contains(short, "couldRun") {
 		t.Fatalf("workerExprShortfall is called from %v; want exactly [newLeaseWalk "+
-			"evaluateSchedulabilityWith warnOnExprCapShortfall couldRun] -- a call site that computes its own "+
+			"firstEligibleWorker warnOnExprCapShortfall couldRun] -- a call site that computes its own "+
 			"comparison instead is a second implementation that can drift", short)
 	}
 	if raw := productionCallersOf(t, "exprCapShortfall"); len(raw) != 1 ||
