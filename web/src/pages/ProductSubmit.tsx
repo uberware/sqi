@@ -150,6 +150,7 @@ export default function ProductSubmit() {
     const maxAttemptsNum = parseOptionalInt(maxAttempts)
     const retryDelaySecondsNum = parseOptionalInt(retryDelaySeconds)
     const failureLimitNum = parseOptionalInt(failureLimit)
+    const normalizedNote = normalizeJobNote(note)
 
     try {
       const job = await submit.mutateAsync({
@@ -166,7 +167,7 @@ export default function ProductSubmit() {
         ...(maySubmitAs && owner.trim() !== '' ? { owner: owner.trim() } : {}),
         ...(priorityNum !== undefined ? { priority: priorityNum } : {}),
         ...(project.trim() !== '' ? { project: project.trim() } : {}),
-        ...(normalizeJobNote(note) !== '' ? { note: normalizeJobNote(note) } : {}),
+        ...(normalizedNote !== '' ? { note: normalizedNote } : {}),
         ...(maxAttemptsNum !== undefined ? { maxAttempts: maxAttemptsNum } : {}),
         ...(retryDelaySecondsNum !== undefined ? { retryDelaySeconds: retryDelaySecondsNum } : {}),
         ...(failureLimitNum !== undefined ? { failureLimit: failureLimitNum } : {}),

@@ -13,6 +13,10 @@ import (
 // normalization.
 const maxJobNoteLen = 1000
 
+// lineEndings turns CRLF and a lone CR into LF. A Replacer tries its pairs in
+// order at each position, so CRLF becomes one LF, not two.
+var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
 // normalizeJobNote returns the note every write path stores for raw: line
 // endings turned into "\n" and surrounding whitespace trimmed, so an empty
 // result means no note. problem is empty on success; otherwise it is the 400
@@ -25,9 +29,7 @@ func normalizeJobNote(raw string) (note, problem string) {
 	if !utf8.ValidString(raw) {
 		return "", "note must be valid UTF-8"
 	}
-	note = strings.ReplaceAll(raw, "\r\n", "\n")
-	note = strings.ReplaceAll(note, "\r", "\n")
-	note = strings.TrimSpace(note)
+	note = strings.TrimSpace(lineEndings.Replace(raw))
 	for _, r := range note {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return "", "note must not contain control characters other than newline and tab"

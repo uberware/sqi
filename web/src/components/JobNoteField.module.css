@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
+/* The editor's form, label, input, buttons and error match EstimateField's. */
+
 .block {
   display: flex;
   flex-direction: column;
@@ -16,32 +18,17 @@
 }
 
 .form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+  composes: form from './EstimateField.module.css';
 }
 
 .label {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
+  composes: label from './EstimateField.module.css';
 }
 
 .textarea {
-  width: 100%;
+  composes: input from './EstimateField.module.css';
   max-width: 40rem;
-  box-sizing: border-box;
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-text-primary);
-  font-size: var(--font-size-sm);
-  font-family: inherit;
   resize: vertical;
-}
-
-.textarea[aria-invalid='true'] {
-  border-color: var(--color-error);
 }
 
 .footer {
@@ -58,37 +45,18 @@
   color: var(--color-text-secondary);
 }
 
-.countOver {
-  font-size: var(--font-size-xs);
+.count.over {
   color: var(--color-error);
 }
 
 .actions {
-  display: inline-flex;
-  gap: var(--space-3);
+  composes: actions from './EstimateField.module.css';
 }
 
 .link {
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--color-accent);
-  font-size: var(--font-size-sm);
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.link:hover:not(:disabled) {
-  color: var(--color-accent-hover);
-  text-decoration: underline;
-}
-
-.link:disabled {
-  cursor: default;
-  opacity: 0.6;
+  composes: link from './EstimateField.module.css';
 }
 
 .error {
-  font-size: var(--font-size-xs);
-  color: var(--color-error);
+  composes: error from './EstimateField.module.css';
 }

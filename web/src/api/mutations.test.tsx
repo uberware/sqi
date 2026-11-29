@@ -520,18 +520,40 @@ describe('useSetJobEstimate', () => {
 })
 
 describe('useSetJobNote', () => {
-  it('invalidates jobs on success', async () => {
+  it('writes the saved note into the job detail and refetches only job lists', async () => {
     const client = makeClient()
+    client.setQueryData(queryKeys.jobs.detail('job-1'), { id: 'job-1', note: 'old', steps: [] })
     const spy = vi.spyOn(client, 'invalidateQueries')
-    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1', note: 'ok' }))
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1', note: 'new' }))
 
     const { result } = renderHook(() => useSetJobNote(), { wrapper: wrapper(client) })
 
     await act(async () => {
-      await result.current.mutateAsync({ id: 'job-1', note: 'ok' })
+      await result.current.mutateAsync({ id: 'job-1', note: 'new' })
     })
 
-    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
+    expect(client.getQueryData(queryKeys.jobs.detail('job-1'))).toEqual({
+      id: 'job-1',
+      note: 'new',
+      steps: [],
+    })
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['jobs', 'list'] })
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
+  })
+
+  it('clears the note in the job detail when the saved note is empty', async () => {
+    const client = makeClient()
+    client.setQueryData(queryKeys.jobs.detail('job-1'), { id: 'job-1', note: 'old' })
+    // The server omits an empty note.
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1' }))
+
+    const { result } = renderHook(() => useSetJobNote(), { wrapper: wrapper(client) })
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'job-1', note: '' })
+    })
+
+    expect(client.getQueryData(queryKeys.jobs.detail('job-1'))).toEqual({ id: 'job-1', note: '' })
   })
 })
 

@@ -7,10 +7,6 @@ import { useSetJobNote } from '@/api/mutations'
 import { JOB_NOTE_MAX, jobNoteLength } from '@/lib/jobNote'
 import styles from './JobNoteField.module.css'
 
-function cx(...names: (string | undefined)[]): string {
-  return names.filter((n) => n !== undefined && n !== '').join(' ')
-}
-
 interface JobNoteFieldProps {
   jobId: string
   note: string | undefined
@@ -45,7 +41,7 @@ export default function JobNoteField({ jobId, note, editable, className }: JobNo
   if (!editing) {
     if (!hasNote && !editable) return null
     return (
-      <section className={cx(styles.block, className)} aria-label="Note">
+      <section className={[styles.block, className].filter(Boolean).join(' ')} aria-label="Note">
         {hasNote && (
           <p className={styles.text} data-testid="job-note-text">
             {note}
@@ -84,7 +80,7 @@ export default function JobNoteField({ jobId, note, editable, className }: JobNo
       : 'Could not save the note.'
 
   return (
-    <form className={cx(styles.form, className)} onSubmit={save}>
+    <form className={[styles.form, className].filter(Boolean).join(' ')} onSubmit={save}>
       <label htmlFor={inputId} className={styles.label}>
         Note
       </label>
@@ -99,7 +95,7 @@ export default function JobNoteField({ jobId, note, editable, className }: JobNo
         onChange={(e) => setText(e.target.value)}
       />
       <span className={styles.footer}>
-        <span id={countId} className={tooLong ? styles.countOver : styles.count}>
+        <span id={countId} className={tooLong ? `${styles.count} ${styles.over}` : styles.count}>
           {length} / {JOB_NOTE_MAX}
         </span>
         <span className={styles.actions}>

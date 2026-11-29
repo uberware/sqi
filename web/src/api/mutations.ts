@@ -15,6 +15,7 @@ import type {
   ComputeLocation,
   Farm,
   Job,
+  JobDetail,
   LoginRequest,
   LogoutResult,
   Principal,
@@ -312,13 +313,19 @@ export function useSetJobEstimate() {
   })
 }
 
-/** Set or clear a job's note. Invalidates all job queries. */
+/**
+ * Set or clear a job's note. Writes the saved note into the cached job detail,
+ * since nothing else on it changes, and refetches job lists.
+ */
 export function useSetJobNote() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ id, note }: { id: string; note: string }) => fetchSetJobNote(id, note),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all })
+    onSuccess: (job) => {
+      queryClient.setQueryData<JobDetail>(queryKeys.jobs.detail(job.id), (old) =>
+        old ? { ...old, note: job.note ?? '' } : old,
+      )
+      void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] })
     },
   })
 }

@@ -19,15 +19,9 @@ export interface WsJobEvent {
    * status the server read, which may already be stale; refetch the job
    * instead of applying it.
    */
-  change?: typeof JOB_CHANGE_ESTIMATE | typeof JOB_CHANGE_NOTE
+  change?: 'estimate' | 'note'
   updated_at: string
 }
-
-/** {@link WsJobEvent.change} of an event sent because a job's estimate moved. */
-export const JOB_CHANGE_ESTIMATE = 'estimate'
-
-/** {@link WsJobEvent.change} of an event sent because a job's note changed. */
-export const JOB_CHANGE_NOTE = 'note'
 
 /**
  * Payload received when a task changes status. Delivered on the

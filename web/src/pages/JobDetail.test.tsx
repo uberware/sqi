@@ -355,7 +355,7 @@ describe('JobDetail', () => {
   })
 
   describe('note', () => {
-    it('shows the note under the job name with an edit button', async () => {
+    it('shows the note in the job name area with an edit button', async () => {
       fetchMock.mockResolvedValueOnce(okJson(makeJob({ note: 'v3\nlighting approved' })))
       fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
 
@@ -363,18 +363,9 @@ describe('JobDetail', () => {
 
       const note = await screen.findByTestId('job-note-text')
       expect(note.textContent).toBe('v3\nlighting approved')
-      expect(screen.getByRole('button', { name: 'Edit note' })).toBeInTheDocument()
-    })
-
-    it('shows the note in the job name area, under the name', async () => {
-      fetchMock.mockResolvedValueOnce(okJson(makeJob({ note: 'approved' })))
-      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
-
-      render(<JobDetail />, { wrapper: Wrapper })
-
-      const note = await screen.findByTestId('job-note-text')
       const nameArea = screen.getByRole('heading', { name: 'Test Render Job' }).parentElement
       expect(nameArea).toContainElement(note)
+      expect(screen.getByRole('button', { name: 'Edit note' })).toBeInTheDocument()
     })
 
     it('offers editing on a finished job', async () => {
