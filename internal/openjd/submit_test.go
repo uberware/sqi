@@ -120,6 +120,108 @@ func TestSubmitter_Submit_PriorityDefault(t *testing.T) {
 	}
 }
 
+// ── A queue's priority is the default for a job submitted without one ────────
+
+func TestSubmitter_Submit_PriorityDefaultsToQueuePriority(t *testing.T) {
+	tests := []struct {
+		name          string
+		queuePriority int
+		jobPriority   int
+		want          int
+	}{
+		{"queue priority applies when the job names none", 90, 0, 90},
+		{"a negative job priority counts as none", 90, -1, 90},
+		{"an explicit job priority beats the queue's", 90, 30, 30},
+		{"a queue priority of 0 is unset and falls back to 50", 0, 0, 50},
+		{"a negative queue priority is unset and falls back to 50", -5, 0, 50},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := fake.New()
+			farmID, queueID := seedSubmitPrereqs(t, st)
+			q, err := st.GetQueue(t.Context(), queueID)
+			if err != nil {
+				t.Fatalf("GetQueue: %v", err)
+			}
+			q.Priority = tc.queuePriority
+			if _, err := st.UpdateQueue(t.Context(), q); err != nil {
+				t.Fatalf("UpdateQueue: %v", err)
+			}
+			sub := openjd.NewSubmitter(st)
+
+			result, err := sub.Submit(t.Context(), minimalJSON("QueuePriorityJob"), store.TemplateFormatJSON,
+				openjd.SubmitOptions{FarmID: farmID, QueueID: queueID, Priority: tc.jobPriority})
+			if err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			if result.Job.Priority != tc.want {
+				t.Errorf("priority = %d, want %d", result.Job.Priority, tc.want)
+			}
+		})
+	}
+}
+
+// getQueueFailStore wraps a store whose GetQueue fails with err.
+type getQueueFailStore struct {
+	store.Store
+
+	err error
+}
+
+func (s getQueueFailStore) GetQueue(context.Context, string) (store.Queue, error) {
+	return store.Queue{}, s.err
+}
+
+// A queue the store does not know falls back to 50, leaving the create write to
+// refuse it; any other lookup failure is returned.
+func TestSubmitter_Submit_PriorityQueueLookup(t *testing.T) {
+	t.Run("unknown queue gets the default and is left to the create write", func(t *testing.T) {
+		st := fake.New()
+		farmID, _ := seedSubmitPrereqs(t, st)
+		sub := openjd.NewSubmitter(st)
+
+		// The fake does not enforce the queue foreign key the real stores do,
+		// so the submission lands; what matters is that the lookup miss is not
+		// itself an error.
+		result, err := sub.Submit(t.Context(), minimalJSON("NoSuchQueueJob"), store.TemplateFormatJSON,
+			openjd.SubmitOptions{FarmID: farmID, QueueID: uuid.NewString()})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		if result.Job.Priority != 50 {
+			t.Errorf("priority = %d, want 50", result.Job.Priority)
+		}
+	})
+
+	t.Run("a lookup failure is returned", func(t *testing.T) {
+		st := fake.New()
+		farmID, queueID := seedSubmitPrereqs(t, st)
+		boom := errors.New("store down")
+		sub := openjd.NewSubmitter(getQueueFailStore{Store: st, err: boom})
+
+		_, err := sub.Submit(t.Context(), minimalJSON("LookupFailJob"), store.TemplateFormatJSON,
+			openjd.SubmitOptions{FarmID: farmID, QueueID: queueID})
+		if !errors.Is(err, boom) {
+			t.Errorf("error = %v, want it to wrap %v", err, boom)
+		}
+	})
+
+	t.Run("an explicit priority never reads the queue", func(t *testing.T) {
+		st := fake.New()
+		farmID, queueID := seedSubmitPrereqs(t, st)
+		sub := openjd.NewSubmitter(getQueueFailStore{Store: st, err: errors.New("must not be called")})
+
+		result, err := sub.Submit(t.Context(), minimalJSON("ExplicitPriorityJob"), store.TemplateFormatJSON,
+			openjd.SubmitOptions{FarmID: farmID, QueueID: queueID, Priority: 7})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		if result.Job.Priority != 7 {
+			t.Errorf("priority = %d, want 7", result.Job.Priority)
+		}
+	})
+}
+
 // ── Explicit priority is preserved ───────────────────────────────────────────
 
 func TestSubmitter_Submit_ExplicitPriority(t *testing.T) {

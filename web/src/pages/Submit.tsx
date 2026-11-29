@@ -231,7 +231,7 @@ export default function Submit() {
                   className={styles.input}
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
-                  placeholder="50"
+                  placeholder="Queue default"
                   min={0}
                   max={100}
                 />
