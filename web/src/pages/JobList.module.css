@@ -107,23 +107,6 @@
 
 /* ── Sortable headers ────────────────────────────────────────────────────────── */
 
-.sortableHeader {
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.sortableHeader:hover {
-  color: var(--color-text-primary);
-}
-
-.sortIcon {
-  display: inline-flex;
-  align-items: center;
-  opacity: 0.6;
-}
-
 /* ── Row action buttons (visible on hover) ───────────────────────────────────── */
 
 .pauseBtn {

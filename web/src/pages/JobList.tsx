@@ -7,20 +7,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import PageHeader from '@/components/PageHeader'
 import IconButton from '@/components/IconButton'
 import FilterToolbar from '@/components/FilterToolbar'
+import SortableHeader from '@/components/SortableHeader'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import TaskProgressBar from '@/components/TaskProgressBar'
 import RemainingTime from '@/components/RemainingTime'
-import {
-  ChevronDown,
-  ChevronUp,
-  ChevronUpDown,
-  Pause,
-  Play,
-  Rotate,
-  Trash,
-  X,
-} from '@/components/icons'
+import { Pause, Play, Rotate, Trash, X } from '@/components/icons'
 import ErrorBanner from '@/components/ErrorBanner'
 import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
@@ -31,6 +23,7 @@ import { useActionRunner } from '@/hooks/useActionRunner'
 import { useListFilters } from '@/hooks/useListFilters'
 import type { SortDirection } from '@/hooks/useListFilters'
 import { useLiveNow } from '@/hooks/useLiveNow'
+import { ariaSort } from '@/lib/ariaSort'
 import { countDownSeconds, formatTimespan } from '@/lib/time'
 import { useWebSocket } from '@/ws/context'
 import {
@@ -78,63 +71,6 @@ function formatTime(iso: string | undefined): string {
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
-
-/**
- * Renders a sortable column header button. The parent `<th>` must supply
- * `aria-sort` — this component exposes `ariaSortValue` for that purpose.
- */
-function SortableHeader({
-  field,
-  label,
-  sortField,
-  sortDir,
-  onSort,
-}: {
-  field: JobSortField
-  label: string
-  sortField: JobSortField
-  sortDir: SortDirection
-  onSort: (field: JobSortField, dir: SortDirection) => void
-}) {
-  const active = sortField === field
-  const nextDir: SortDirection = active && sortDir === 'asc' ? 'desc' : 'asc'
-  return (
-    <span
-      className={styles.sortableHeader}
-      onClick={() => onSort(field, nextDir)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onSort(field, nextDir)
-        }
-      }}
-    >
-      {label}
-      <span className={styles.sortIcon} aria-hidden="true">
-        {active ? (
-          sortDir === 'asc' ? (
-            <ChevronUp size={12} />
-          ) : (
-            <ChevronDown size={12} />
-          )
-        ) : (
-          <ChevronUpDown size={12} />
-        )}
-      </span>
-    </span>
-  )
-}
-
-function sortAriaValue(
-  field: JobSortField,
-  activeField: JobSortField,
-  dir: SortDirection,
-): 'ascending' | 'descending' | 'none' {
-  if (field !== activeField) return 'none'
-  return dir === 'asc' ? 'ascending' : 'descending'
-}
 
 function ProgressCell({ job }: { job: Job }) {
   const counts = job.task_counts
@@ -413,11 +349,15 @@ export default function JobList() {
 
   const { setSortFieldAndDir } = filters
   const handleSort = useCallback(
-    (field: JobSortField, dir: SortDirection) => {
+    (field: JobSortField) => {
+      const dir: SortDirection =
+        filters.sortField === field && filters.sortDir === 'asc' ? 'desc' : 'asc'
       setSortFieldAndDir(field, dir)
     },
-    [setSortFieldAndDir],
+    [filters.sortField, filters.sortDir, setSortFieldAndDir],
   )
+  const sortDirFor = (field: JobSortField): SortDirection | undefined =>
+    filters.sortField === field ? filters.sortDir : undefined
 
   const allSelectableSelected =
     selectableJobs.length > 0 && selectableJobs.every((j) => selectedIds.has(j.id))
@@ -470,45 +410,37 @@ export default function JobList() {
                   disabled={selectableJobs.length === 0}
                 />
               </th>
-              <th aria-sort={sortAriaValue('name', filters.sortField, filters.sortDir)}>
+              <th aria-sort={ariaSort(sortDirFor('name'))}>
                 <SortableHeader
-                  field="name"
                   label="Name"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
+                  direction={sortDirFor('name')}
+                  onSort={() => handleSort('name')}
                 />
               </th>
               <th>ID</th>
               <th>Owner</th>
               <th>Queue</th>
-              <th aria-sort={sortAriaValue('status', filters.sortField, filters.sortDir)}>
+              <th aria-sort={ariaSort(sortDirFor('status'))}>
                 <SortableHeader
-                  field="status"
                   label="Status"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
+                  direction={sortDirFor('status')}
+                  onSort={() => handleSort('status')}
                 />
               </th>
-              <th aria-sort={sortAriaValue('priority', filters.sortField, filters.sortDir)}>
+              <th aria-sort={ariaSort(sortDirFor('priority'))}>
                 <SortableHeader
-                  field="priority"
                   label="Priority"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
+                  direction={sortDirFor('priority')}
+                  onSort={() => handleSort('priority')}
                 />
               </th>
               <th>Progress</th>
               <th>Remaining</th>
-              <th aria-sort={sortAriaValue('created_at', filters.sortField, filters.sortDir)}>
+              <th aria-sort={ariaSort(sortDirFor('created_at'))}>
                 <SortableHeader
-                  field="created_at"
                   label="Submitted"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
+                  direction={sortDirFor('created_at')}
+                  onSort={() => handleSort('created_at')}
                 />
               </th>
               <th>Elapsed</th>
