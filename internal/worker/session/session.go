@@ -568,11 +568,11 @@ func closeCredential(ctx context.Context, cred *isolation.Credential, sessionID 
 // needs to chdir through sessionsDir.
 func (m *Manager) prepareSessionsDir(sessionID string, isolated bool) (string, error) {
 	if err := os.MkdirAll(m.sessionRoot, m.sessionRootMode); err != nil {
-		return "", fmt.Errorf("session %s: create session root %q: %w", sessionID, m.sessionRoot, err)
+		return "", fault.Worker(fmt.Errorf("session %s: create session root %q: %w", sessionID, m.sessionRoot, err))
 	}
 	if isolated {
 		if err := isolation.ValidateTraversable(m.sessionRoot); err != nil {
-			return "", fmt.Errorf("session %s: %w", sessionID, err)
+			return "", fault.Worker(fmt.Errorf("session %s: %w", sessionID, err))
 		}
 	}
 	return m.sessionRoot, nil
@@ -603,7 +603,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 	// the path and failing with "no such file or directory".
 	workDir, err := filepath.Abs(filepath.Join(sessionsDir, sessionID))
 	if err != nil {
-		return nil, fmt.Errorf("session %s: resolve absolute working directory: %w", sessionID, err)
+		return nil, fault.Worker(fmt.Errorf("session %s: resolve absolute working directory: %w", sessionID, err))
 	}
 	// A workDir that will run job code under a different OS identity is
 	// created 0700 (owner-only). Unlike sessionsDir, this directory belongs to
@@ -614,7 +614,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 		workDirMode = 0o700
 	}
 	if err := os.MkdirAll(workDir, workDirMode); err != nil {
-		return nil, fmt.Errorf("session %s: create working directory %q: %w", sessionID, workDir, err)
+		return nil, fault.Worker(fmt.Errorf("session %s: create working directory %q: %w", sessionID, workDir, err))
 	}
 
 	// Resolve the OS identity before any job-supplied code runs. onEnter is
@@ -688,7 +688,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 					slog.Any("error", rmErr),
 				)
 			}
-			return nil, fmt.Errorf("session %s: write path-mapping file: %w", sessionID, err)
+			return nil, fault.Worker(fmt.Errorf("session %s: write path-mapping file: %w", sessionID, err))
 		}
 	}
 
