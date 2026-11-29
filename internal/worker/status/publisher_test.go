@@ -191,7 +191,7 @@ var errTimeout = errors.New("nats: timeout")
 
 func succeeded(p *status.Publisher, attemptID string) {
 	code := 0
-	p.Terminal(assign(attemptID), "sess-1", "succeeded", &code, "", nil, time.Now())
+	p.Terminal(assign(attemptID), "sess-1", "succeeded", &code, "", "", nil, time.Now())
 }
 
 // ── Message contents ──────────────────────────────────────────────────────────
@@ -231,7 +231,7 @@ func TestPublisher_TerminalFields(t *testing.T) {
 	code, progress := 2, 75
 	endedAt := time.Now()
 
-	p.Terminal(assign("a1"), "sess-1", "failed", &code, "render crashed", &progress, endedAt)
+	p.Terminal(assign("a1"), "sess-1", "failed", &code, "render crashed", "", &progress, endedAt)
 
 	m := tr.snapshot()[0].msg
 	if m.Status != "failed" || m.Message != "render crashed" || m.WorkerID != testWorker {
@@ -256,7 +256,7 @@ func TestPublisher_WireOffsetMovesOnlyAt(t *testing.T) {
 
 	p.Running(assign("a1"), "", now)
 	code := 0
-	p.Terminal(assign("a1"), "", "succeeded", &code, "", nil, now.Add(-time.Second))
+	p.Terminal(assign("a1"), "", "succeeded", &code, "", "", nil, now.Add(-time.Second))
 
 	calls := tr.snapshot()
 	if got := calls[0].msg.At; !got.Equal(now.Add(offset).Round(0)) {
@@ -369,7 +369,7 @@ func TestPublisher_ZeroEndedAtIsNow(t *testing.T) {
 	before := time.Now()
 
 	code := -1
-	p.Terminal(assign("a1"), "", "failed", &code, "boom", nil, time.Time{})
+	p.Terminal(assign("a1"), "", "failed", &code, "boom", "", nil, time.Time{})
 
 	m := tr.snapshot()[0].msg
 	if m.EndedAgoMs != 0 {
@@ -390,13 +390,13 @@ func TestPublisher_MsgIDPerKind(t *testing.T) {
 		{"running", func(p *status.Publisher) { p.Running(assign("a1"), "", time.Now()) }, "a1:running"},
 		{"succeeded", func(p *status.Publisher) { succeeded(p, "a1") }, "a1:succeeded"},
 		{"failed", func(p *status.Publisher) {
-			p.Terminal(assign("a1"), "", "failed", &code, "boom", nil, time.Now())
+			p.Terminal(assign("a1"), "", "failed", &code, "boom", "", nil, time.Now())
 		}, "a1:failed"},
 		{"canceled", func(p *status.Publisher) {
-			p.Terminal(assign("a1"), "", "canceled", nil, "", nil, time.Now())
+			p.Terminal(assign("a1"), "", "canceled", nil, "", "", nil, time.Now())
 		}, "a1:canceled"},
 		{"shutdown", func(p *status.Publisher) {
-			p.Terminal(assign("a1"), "", "failed", nil, protocol.MessageWorkerShutdown, nil, time.Now())
+			p.Terminal(assign("a1"), "", "failed", nil, protocol.MessageWorkerShutdown, "", nil, time.Now())
 		}, "a1:shutdown"},
 	}
 	for _, tc := range tests {
@@ -445,8 +445,8 @@ func TestPublisher_RunTerminalAndShutdownBothSent(t *testing.T) {
 	p, _ := newPub(tr)
 	code := 1
 
-	p.Terminal(assign("a1"), "", "failed", &code, "boom", nil, time.Now())
-	p.Terminal(assign("a1"), "", "failed", nil, protocol.MessageWorkerShutdown, nil, time.Now())
+	p.Terminal(assign("a1"), "", "failed", &code, "boom", "", nil, time.Now())
+	p.Terminal(assign("a1"), "", "failed", nil, protocol.MessageWorkerShutdown, "", nil, time.Now())
 
 	if tr.countID("a1:failed") != 1 || tr.countID("a1:shutdown") != 1 {
 		t.Errorf("calls = %+v, want one a1:failed and one a1:shutdown", tr.snapshot())
@@ -568,9 +568,9 @@ func TestPublisher_PendingAttemptIDsSortedAndDeduplicated(t *testing.T) {
 	code := 1
 
 	for _, id := range []string{"c", "a", "b"} {
-		p.Terminal(assign(id), "", "failed", &code, "boom", nil, time.Now())
+		p.Terminal(assign(id), "", "failed", &code, "boom", "", nil, time.Now())
 	}
-	p.Terminal(assign("a"), "", "failed", nil, protocol.MessageWorkerShutdown, nil, time.Now())
+	p.Terminal(assign("a"), "", "failed", nil, protocol.MessageWorkerShutdown, "", nil, time.Now())
 
 	if ids := p.PendingAttemptIDs(); !slices.Equal(ids, []string{"a", "b", "c"}) {
 		t.Errorf("PendingAttemptIDs = %v, want [a b c]", ids)
@@ -676,4 +676,16 @@ func (b *blockingTransport) PublishAcked(ctx context.Context, subj string, data 
 		return err
 	}
 	return ctx.Err()
+}
+
+func TestPublisher_TerminalCarriesFault(t *testing.T) {
+	tr := &stubTransport{}
+	p, _ := newPub(tr)
+	code := -1
+
+	p.Terminal(assign("a1"), "sess-1", "failed", &code, "no account", protocol.FaultWorker, nil, time.Now())
+
+	if got := tr.snapshot()[0].msg.Fault; got != protocol.FaultWorker {
+		t.Errorf("Fault = %q, want %q", got, protocol.FaultWorker)
+	}
 }

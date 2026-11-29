@@ -67,6 +67,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/commands"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 	"github.com/uberware/sqi/internal/worker/envutil"
+	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/openjd"
@@ -498,8 +499,8 @@ func (m *Manager) resolveCredential(ctx context.Context, msg *protocol.AssignMsg
 			m.logger.WarnContext(ctx, "session: cleanup after credential failure",
 				slog.String("session_id", sessionID), slog.Any("error", rmErr))
 		}
-		return nil, fmt.Errorf("session %s: resolve run-as-user %q: %w",
-			sessionID, msg.Isolation.User, err)
+		return nil, fault.Worker(fmt.Errorf("session %s: resolve run-as-user %q: %w",
+			sessionID, msg.Isolation.User, err))
 	}
 	if err := isolation.SecureWorkDir(workDir, cred); err != nil {
 		// Every path that obtains a credential either returns it for the
@@ -510,7 +511,7 @@ func (m *Manager) resolveCredential(ctx context.Context, msg *protocol.AssignMsg
 			m.logger.WarnContext(ctx, "session: cleanup after secure-workdir failure",
 				slog.String("session_id", sessionID), slog.Any("error", rmErr))
 		}
-		return nil, fmt.Errorf("session %s: secure working directory: %w", sessionID, err)
+		return nil, fault.Worker(fmt.Errorf("session %s: secure working directory: %w", sessionID, err))
 	}
 	return cred, nil
 }
@@ -1338,7 +1339,7 @@ func startContainedAction(action *protocol.Action, workDir string, env []string,
 	// This is job-supplied code (an OpenJD environment onEnter/onExit action)
 	// and must run under the session's credential, not the daemon's.
 	if err := applyCredential(cmd, cred); err != nil {
-		return nil, nil, fmt.Errorf("apply run-as-user credential: %w", err)
+		return nil, nil, fault.Worker(fmt.Errorf("apply run-as-user credential: %w", err))
 	}
 	cmd.Env = proctree.MarkEnv(env)
 
@@ -1347,7 +1348,7 @@ func startContainedAction(action *protocol.Action, workDir string, env []string,
 	// in the background.
 	out, err := procout.Start(cmd)
 	if err != nil {
-		return nil, nil, fmt.Errorf("start %q: %w", action.Command, err)
+		return nil, nil, fault.Worker(fmt.Errorf("start %q: %w", action.Command, err))
 	}
 	tree, err := proctree.Supervise(cmd)
 	if err != nil {
@@ -1357,7 +1358,7 @@ func startContainedAction(action *protocol.Action, workDir string, env []string,
 			logger.WarnContext(context.Background(), "session: kill environment action after supervise failure",
 				slog.String("command", action.Command), slog.Any("error", killErr))
 		}
-		return nil, nil, fmt.Errorf("supervise %q process tree: %w", action.Command, err)
+		return nil, nil, fault.Worker(fmt.Errorf("supervise %q process tree: %w", action.Command, err))
 	}
 	label := proctree.Label{Kind: "environment-action", SessionID: sessionID, Command: action.Command}
 	if err := tree.Track(ledger, label); err != nil {
@@ -1592,7 +1593,7 @@ func writeEmbeddedFile(workDir string, f protocol.EmbeddedFile, cred *isolation.
 
 	path := filepath.Join(workDir, name)
 	if err := isolation.WriteFileFchown(path, data, perm, cred); err != nil {
-		return fmt.Errorf("write %q: %w", path, err)
+		return fault.Worker(fmt.Errorf("write %q: %w", path, err))
 	}
 	return nil
 }

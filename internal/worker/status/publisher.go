@@ -210,7 +210,8 @@ func (p *Publisher) Running(msg *protocol.AssignMsg, sessionID string, at time.T
 // exitCode should be nil where no exit code is meaningful (a canceled or
 // never-started process). failureReason becomes the message's Message; a
 // "failed" whose reason is [protocol.MessageWorkerShutdown] is the worker
-// giving the attempt back. lastProgress is the most-recently seen
+// giving the attempt back. fault is [protocol.FaultWorker] when the failure is
+// certainly the worker's own, and empty otherwise. lastProgress is the most-recently seen
 // openjd_progress value, or nil. endedAt is when the task ended; it must keep
 // its monotonic clock reading (do not pass it through UTC, Round or JSON),
 // since ended_ago_ms is measured from it on every try. A zero endedAt is
@@ -219,7 +220,7 @@ func (p *Publisher) Terminal(
 	msg *protocol.AssignMsg,
 	sessionID, status string,
 	exitCode *int,
-	failureReason string,
+	failureReason, fault string,
 	lastProgress *int,
 	endedAt time.Time,
 ) {
@@ -232,6 +233,7 @@ func (p *Publisher) Terminal(
 	}
 	e := p.newEntry(msg, sessionID, status, kind, endedAt)
 	e.msg.Message = failureReason
+	e.msg.Fault = fault
 	e.msg.ExitCode = exitCode
 	e.msg.LastProgress = lastProgress
 	e.endedAt = endedAt

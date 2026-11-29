@@ -44,7 +44,7 @@ func TestJetStreamTransport_ClosedConnectionIsPermanent(t *testing.T) {
 
 	p := status.New(tr, status.Config{WorkerID: "w1"}, slog.New(slog.DiscardHandler))
 	code := 0
-	p.Terminal(assign("a1"), "", "succeeded", &code, "", nil, time.Now())
+	p.Terminal(assign("a1"), "", "succeeded", &code, "", "", nil, time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := time.Now()

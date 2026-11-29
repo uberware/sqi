@@ -197,6 +197,20 @@ type Config struct {
 	// can never isolate. See staging.WithIsolationCapable's doc for why this is
 	// a per-worker, not per-assignment, decision.
 	StagingIsolationCapable bool
+
+	// FaultObserver, when non-nil, is told the outcome of every attempt that
+	// ends "failed" or "succeeded", so a health monitor can tell the worker's
+	// own failures from the job's. A cancel and a shutdown reclaim are not
+	// reported.
+	FaultObserver FaultObserver
+}
+
+// FaultObserver receives the outcome of each finished attempt. workerFault is
+// true when the failure was certainly the worker's own, and reason is the
+// failure text ("" for a success). It is called on the goroutine that publishes
+// the outcome and must not block.
+type FaultObserver interface {
+	ObserveOutcome(workerFault bool, reason string)
 }
 
 // ── Internal types ────────────────────────────────────────────────────────────
@@ -428,7 +442,7 @@ func (e *Executor) refuseStopping(ctx context.Context, msg *protocol.AssignMsg) 
 		slog.String("task_id", msg.TaskID),
 		slog.String("attempt_id", msg.AttemptID),
 	)
-	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown)
+	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown, "")
 	// Released only after the status is published, as failSetup does.
 	e.release(msg.AttemptID)
 	return err
