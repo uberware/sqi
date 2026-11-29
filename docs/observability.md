@@ -538,6 +538,34 @@ it started has no series.
 
 ---
 
+## Database pool metrics
+
+`sqi-server` exports the state of its database connection pools, read on every
+scrape. The `pool` label is `write`, `read`, or `lease` (the leader-lease pool
+an [HA](operations.md#running-more-than-one-server-high-availability) server
+opens). A SQLite server with an in-memory database has a `write` pool only.
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `sqi_store_pool_max_connections` | gauge | `pool` | The pool's size limit. |
+| `sqi_store_pool_open_connections` | gauge | `pool` | Connections now open, in use or idle. |
+| `sqi_store_pool_in_use_connections` | gauge | `pool` | Connections now checked out. |
+| `sqi_store_pool_wait_total` | counter | `pool` | Times a caller waited for a connection. |
+| `sqi_store_pool_wait_seconds_total` | counter | `pool` | Total time callers spent waiting for a connection. |
+
+Some waiting is normal on a busy farm, so a wait count above zero is not by
+itself a problem. The signal is the average wait,
+`rate(sqi_store_pool_wait_seconds_total[5m]) / rate(sqi_store_pool_wait_total[5m])`:
+tens of milliseconds on the `read` pool means REST reads and leases are queuing
+for a connection, and raising
+[`store.postgres.read_max_conns`](configuration.md#storepostgresread_max_conns)
+shortens it (a 300-worker farm averaged 34 ms at 4 connections and 11 ms at
+16). A `read` pool whose `sqi_store_pool_in_use_connections` stays at
+`sqi_store_pool_max_connections` is saturated. On the `write` pool, waits are
+normal while writers contend for the same rows.
+
+---
+
 ## Server metrics declared but not recorded
 
 `GET /metrics` on `sqi-server` registers five metric families that nothing in

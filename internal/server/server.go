@@ -96,11 +96,12 @@ type Config struct {
 	// sqlite.
 	StoreDriver string
 
-	// PostgresDSN and PostgresMaxConns configure the PostgreSQL store. They
-	// are used only when StoreDriver is "postgres", in which case SQLitePath
-	// and CheckpointInterval are not.
-	PostgresDSN      string
-	PostgresMaxConns int // default 16
+	// PostgresDSN, PostgresMaxConns and PostgresReadMaxConns configure the
+	// PostgreSQL store. They are used only when StoreDriver is "postgres", in
+	// which case SQLitePath and CheckpointInterval are not.
+	PostgresDSN          string
+	PostgresMaxConns     int // write pool; default 16
+	PostgresReadMaxConns int // read pool; default 16
 
 	// Scheduler holds tuning parameters for the assignment loop, worker
 	// registry, and heartbeat sweep. Zero values use scheduler.DefaultConfig().
@@ -226,6 +227,7 @@ func DefaultConfig() Config {
 		CheckpointInterval:    5 * time.Minute,
 		StoreDriver:           backend.DriverSQLite,
 		PostgresMaxConns:      16,
+		PostgresReadMaxConns:  16,
 		Scheduler:             scheduler.DefaultConfig(),
 		DiscoveryEnabled:      true,
 		DiscoveryInstanceName: "sqi-server",
@@ -664,7 +666,7 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) openStore(ctx context.Context) error {
 	o := backend.Options{
 		Driver: s.cfg.StoreDriver, SQLitePath: s.cfg.SQLitePath,
-		PostgresDSN: s.cfg.PostgresDSN, MaxConns: s.cfg.PostgresMaxConns,
+		PostgresDSN: s.cfg.PostgresDSN, MaxConns: s.cfg.PostgresMaxConns, ReadMaxConns: s.cfg.PostgresReadMaxConns,
 		AutoMigrate: true, ServerLock: true, Logger: s.logger,
 	}
 	driver := backend.Name(s.cfg.StoreDriver)
@@ -700,6 +702,17 @@ func (s *Server) openStore(ctx context.Context) error {
 	// Register the store as a readiness dependency under its driver's name, so
 	// /readyz reports it as "sqlite" or "postgres".
 	s.health.Register(driver, health.CheckerFunc(st.Ping))
+
+	if pp, ok := st.(store.PoolStatsProvider); ok {
+		s.metrics.RegisterStorePools(func() []metrics.PoolSample {
+			stats := pp.PoolStats()
+			out := make([]metrics.PoolSample, len(stats))
+			for i, p := range stats {
+				out[i] = metrics.PoolSample(p)
+			}
+			return out
+		})
+	}
 
 	// SQLite only: start the background WAL checkpointer. It exits when ctx is
 	// canceled, running one final checkpoint before returning so the WAL is

@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,9 @@ func TestDefaultConfig_StoreIsSQLite(t *testing.T) {
 	}
 	if cfg.PostgresMaxConns != 16 {
 		t.Errorf("DefaultConfig().PostgresMaxConns = %d, want 16", cfg.PostgresMaxConns)
+	}
+	if cfg.PostgresReadMaxConns != 16 {
+		t.Errorf("DefaultConfig().PostgresReadMaxConns = %d, want 16", cfg.PostgresReadMaxConns)
 	}
 }
 
@@ -81,6 +86,20 @@ func TestServer_ReadyzNamesTheStoreDriver(t *testing.T) {
 			}
 			if _, ok := body.Checks[tc.wantNot]; ok {
 				t.Errorf("/readyz reports a %q check on the %s driver (checks: %v)", tc.wantNot, tc.name, body.Checks)
+			}
+
+			// The store's connection pools are scraped on either driver.
+			mresp, err := get(t, &http.Client{Timeout: 5 * time.Second}, base+"/metrics")
+			if err != nil {
+				t.Fatalf("GET /metrics: %v", err)
+			}
+			defer func() { _ = mresp.Body.Close() }()
+			mbody, err := io.ReadAll(mresp.Body)
+			if err != nil {
+				t.Fatalf("read /metrics: %v", err)
+			}
+			if !strings.Contains(string(mbody), `sqi_store_pool_max_connections{pool="write"}`) {
+				t.Errorf("/metrics has no sqi_store_pool_max_connections for the write pool on the %s driver", tc.name)
 			}
 		})
 	}

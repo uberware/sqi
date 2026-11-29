@@ -252,7 +252,7 @@ export default function ProductSubmit() {
                 type="number"
                 min={0}
                 max={100}
-                placeholder="50"
+                placeholder="Queue default"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value)}
               />

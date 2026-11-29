@@ -4,10 +4,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.bar {
   padding: var(--space-3) var(--space-8);
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border-subtle);
-  flex-wrap: wrap;
 }
 
 .filterBar {

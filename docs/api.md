@@ -201,7 +201,7 @@ The body is a raw OpenJD template in YAML or JSON. Required query parameters:
 | `farm_id` | UUID of the target farm |
 | `queue_id` | UUID of the target queue |
 
-Optional query parameters: `owner`, `submitter`, `priority` (default 50, higher = sooner),
+Optional query parameters: `owner`, `submitter`, `priority` (higher = sooner; when omitted, the queue's priority, or 50 if the queue sets none),
 `project`, and `estimated_seconds` (integer 1 to 2147483647: the job's total
 task run time summed over all tasks, not wall-clock; it feeds `remaining_seconds`,
 see [`docs/observability.md`](observability.md#remaining-time-and-eta)). Also the per-job retry-policy overrides `max_attempts` (≥ 1),

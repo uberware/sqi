@@ -1423,9 +1423,12 @@ server reports `sqlite`.
 **Connections.** The [advisory lock](#postgresql-the-advisory-lock) holds one
 connection of the write pool for the server's life, so
 `store.postgres.max_conns` (default 16) leaves `max_conns - 1` for writes. The
-server also opens a read pool of 4, so it can use up to `max_conns + 4`
-connections. Each `migrate`, `backup`, `restore`, `store copy` or `worker`
-command opens a few more while it runs.
+server also opens a read pool of `store.postgres.read_max_conns` (default
+16), so it can use up to `max_conns + read_max_conns` connections, plus 2 for
+the leader lease with
+[high availability](#running-more-than-one-server-high-availability) on; each
+server in a group holds that many. Each `migrate`, `backup`, `restore`,
+`store copy` or `worker` command opens a few more while it runs.
 
 ---
 

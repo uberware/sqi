@@ -142,7 +142,7 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
 
         <div className={styles.field}>
           <label htmlFor="priority" className={styles.label}>
-            Priority
+            Default job priority (0 = 50)
           </label>
           <input
             id="priority"

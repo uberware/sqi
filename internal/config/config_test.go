@@ -2535,8 +2535,9 @@ func TestValidate_NATSAuthJoinTokenTTL(t *testing.T) {
 
 func TestDefaultConfig_StoreDriver(t *testing.T) {
 	cfg := config.DefaultConfig()
-	if cfg.Store.Driver != config.StoreDriverSQLite || cfg.Store.Postgres.MaxConns != 16 {
-		t.Fatalf("driver %q, max_conns %d; want sqlite, 16", cfg.Store.Driver, cfg.Store.Postgres.MaxConns)
+	if cfg.Store.Driver != config.StoreDriverSQLite || cfg.Store.Postgres.MaxConns != 16 || cfg.Store.Postgres.ReadMaxConns != 16 {
+		t.Fatalf("driver %q, max_conns %d, read_max_conns %d; want sqlite, 16, 16",
+			cfg.Store.Driver, cfg.Store.Postgres.MaxConns, cfg.Store.Postgres.ReadMaxConns)
 	}
 }
 
@@ -2545,11 +2546,13 @@ func TestLoad_StorePostgresFromEnv(t *testing.T) {
 	t.Setenv("SQI_STORE_DRIVER", "postgres")
 	t.Setenv("SQI_STORE_POSTGRES_DSN", "postgres://sqi:pw@db/sqi")
 	t.Setenv("SQI_STORE_POSTGRES_MAX_CONNS", "32")
+	t.Setenv("SQI_STORE_POSTGRES_READ_MAX_CONNS", "24")
 	cfg, err := config.Load("", config.FlagOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Store.Driver != "postgres" || cfg.Store.Postgres.DSN != "postgres://sqi:pw@db/sqi" || cfg.Store.Postgres.MaxConns != 32 {
+	if cfg.Store.Driver != "postgres" || cfg.Store.Postgres.DSN != "postgres://sqi:pw@db/sqi" ||
+		cfg.Store.Postgres.MaxConns != 32 || cfg.Store.Postgres.ReadMaxConns != 24 {
 		t.Fatalf("store = %+v", cfg.Store)
 	}
 }
@@ -2562,6 +2565,14 @@ func TestLoad_StorePostgresMaxConnsNotANumber(t *testing.T) {
 	}
 }
 
+func TestLoad_StorePostgresReadMaxConnsNotANumber(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SQI_STORE_POSTGRES_READ_MAX_CONNS", "lots")
+	if _, err := config.Load("", config.FlagOverrides{}); err == nil {
+		t.Fatal("Load accepted a non-numeric SQI_STORE_POSTGRES_READ_MAX_CONNS")
+	}
+}
+
 func TestLoad_StorePostgresFromFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	f := filepath.Join(t.TempDir(), "sqi-server.yaml")
@@ -2571,6 +2582,7 @@ store:
   postgres:
     dsn: "postgres://sqi:pw@db/sqi"
     max_conns: 24
+    read_max_conns: 12
 `
 	if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -2579,7 +2591,8 @@ store:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Store.Driver != "postgres" || cfg.Store.Postgres.DSN != "postgres://sqi:pw@db/sqi" || cfg.Store.Postgres.MaxConns != 24 {
+	if cfg.Store.Driver != "postgres" || cfg.Store.Postgres.DSN != "postgres://sqi:pw@db/sqi" ||
+		cfg.Store.Postgres.MaxConns != 24 || cfg.Store.Postgres.ReadMaxConns != 12 {
 		t.Fatalf("store = %+v", cfg.Store)
 	}
 	// The sqlite keys keep their defaults: setting the driver changes nothing else.
@@ -2667,6 +2680,12 @@ func TestValidate_StoreDriver(t *testing.T) {
 		{"max_conns too large", func(c *config.Config) {
 			c.Store.Driver, c.Store.Postgres.DSN, c.Store.Postgres.MaxConns = "postgres", "postgres://x/y", 1001
 		}, "store.postgres.max_conns"},
+		{"read_max_conns too small", func(c *config.Config) {
+			c.Store.Driver, c.Store.Postgres.DSN, c.Store.Postgres.ReadMaxConns = "postgres", "postgres://x/y", 0
+		}, "store.postgres.read_max_conns"},
+		{"read_max_conns too large", func(c *config.Config) {
+			c.Store.Driver, c.Store.Postgres.DSN, c.Store.Postgres.ReadMaxConns = "postgres", "postgres://x/y", 1001
+		}, "store.postgres.read_max_conns"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2697,7 +2716,7 @@ func TestValidate_StoreDriver(t *testing.T) {
 
 	// A sqlite store needs no postgres settings, whatever they hold.
 	cfg = config.DefaultConfig()
-	cfg.Store.Postgres.DSN, cfg.Store.Postgres.MaxConns = "", 0
+	cfg.Store.Postgres.DSN, cfg.Store.Postgres.MaxConns, cfg.Store.Postgres.ReadMaxConns = "", 0, 0
 	if errs := config.Validate(cfg); len(errs) != 0 {
 		t.Fatalf("a sqlite store was refused for its postgres settings: %v", errs)
 	}
@@ -2708,6 +2727,14 @@ func TestValidate_StoreDriver(t *testing.T) {
 		cfg.Store.Driver, cfg.Store.Postgres.DSN, cfg.Store.Postgres.MaxConns = "postgres", "postgres://x/y", n
 		if errs := config.Validate(cfg); len(errs) != 0 {
 			t.Errorf("max_conns %d refused: %v", n, errs)
+		}
+	}
+
+	for _, n := range []int{1, 1000} {
+		cfg = config.DefaultConfig()
+		cfg.Store.Driver, cfg.Store.Postgres.DSN, cfg.Store.Postgres.ReadMaxConns = "postgres", "postgres://x/y", n
+		if errs := config.Validate(cfg); len(errs) != 0 {
+			t.Errorf("read_max_conns %d refused: %v", n, errs)
 		}
 	}
 
@@ -2747,6 +2774,7 @@ func TestMarshalYAML_StorePostgresFieldsSurviveRedaction(t *testing.T) {
 	cfg.Store.Driver = "postgres"
 	cfg.Store.Postgres.DSN = "postgres://sqi:hunter2@db:5432/sqi?sslmode=require"
 	cfg.Store.Postgres.MaxConns = 37
+	cfg.Store.Postgres.ReadMaxConns = 21
 	out, err := yaml.Marshal(&cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -2755,15 +2783,16 @@ func TestMarshalYAML_StorePostgresFieldsSurviveRedaction(t *testing.T) {
 		Store struct {
 			Driver   string `yaml:"driver"`
 			Postgres struct {
-				DSN      string `yaml:"dsn"`
-				MaxConns int    `yaml:"max_conns"`
+				DSN          string `yaml:"dsn"`
+				MaxConns     int    `yaml:"max_conns"`
+				ReadMaxConns int    `yaml:"read_max_conns"`
 			} `yaml:"postgres"`
 		} `yaml:"store"`
 	}
 	if err := yaml.Unmarshal(out, &back); err != nil {
 		t.Fatalf("unmarshal: %v\n%s", err, out)
 	}
-	if back.Store.Driver != "postgres" || back.Store.Postgres.MaxConns != 37 ||
+	if back.Store.Driver != "postgres" || back.Store.Postgres.MaxConns != 37 || back.Store.Postgres.ReadMaxConns != 21 ||
 		back.Store.Postgres.DSN != "postgres://sqi:redacted@db:5432/sqi?sslmode=require" {
 		t.Fatalf("store block = %+v\n%s", back.Store, out)
 	}

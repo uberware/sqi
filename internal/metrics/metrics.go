@@ -30,6 +30,8 @@ type Metrics struct {
 
 	haOnce sync.Once // registers the HA families once
 
+	storePoolsOnce sync.Once // registers the store pool families once
+
 	// ── HTTP ──────────────────────────────────────────────────────────────────
 
 	// HTTPRequestsTotal counts completed HTTP requests, labeled by HTTP

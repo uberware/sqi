@@ -959,6 +959,36 @@ Each comes from a single run on one laptop.
   costs the harness about 0.1 to 0.3 cores. Its cost at 10,000 workers per
   generator is unmeasured.
 
+### PostgreSQL read pool size
+
+Every `SELECT` runs on the PostgreSQL store's read pool, including the
+scheduler's lease-path lookups, so a small pool makes REST reads queue behind
+them at `ci-medium` (300 workers). The runs below are `ci-medium` on
+PostgreSQL 18.6 (Docker, same WSL host as the baselines above, commit
+`3684f41d`, 2026-11-28), one run per size, with the pool size the only
+difference. The pool wait counters are the server's own, read from the
+`sqi_store_pool_*` metrics.
+
+| `store.postgres.read_max_conns` | `GET /jobs` p50 / p95 | Job detail p50 | Submit→first lease p50 / p95 | Terminal ingest p50 | Drain after submissions | Read pool waits (count, average) |
+|---|---|---|---|---|---|---|
+| 4 | 3.25 s / 4.35 s | 200 ms | 3.35 s / 3m10s | 10.9 s | 6m56s (`server-fell-behind`) | 8.98 million, 34 ms |
+| 16 | 54 ms / 619 ms | 3.4 ms | 469 ms / 2.7 s | 0.93 s | within the limit | 8.88 million, 10.9 ms |
+| 48 | 52 ms / 334 ms | 3.7 ms | 740 ms / 10.4 s | 2.6 s | within the limit | 10.36 million, 6.6 ms |
+
+The count of waits barely moves with pool size: the lease path issues a read
+for every parked worker on every wake, so at 300 workers some request waits
+for a connection even at 48. What a larger pool changes is how long each wait
+lasts, which falls from 34 ms to 10.9 ms at 16, and that is what the REST
+latencies follow. Going on to 48 shortens the average wait further but reads
+no faster, and its first lease and terminal ingest are no better. Each size is
+one run, and single runs vary (the same scenario at size 4 gave a first-lease
+p50 of 320 ms in one run and 3.35 s in another), so sizes above 16 are not
+ruled out as better, only not shown to be. Sixteen is the default.
+
+The write pool (16 connections) waited 414,000 times, 69,000 s in all, in the
+16 run, an average of 167 ms: with the read pool no longer the limit, it is the
+next place a run on PostgreSQL queues.
+
 ### Task progress snapshots
 
 `progress-heavy` measures what a running task's progress snapshots cost the
@@ -1084,7 +1114,7 @@ Status column gives what the baselines show.
 | 2 | What do parked lease goroutines and timers cost at 10,000 workers across queues, and what does `WakeQueue` waking every waiter on a busy queue cost? | `workers-ramp`; `server.goroutines`, `server.rss_bytes`, `first_lease`. | Unmeasured. |
 | 3 | `sweepUnschedulable` considers at most 1,000 online workers. Above 1,000 workers, are tasks wrongly flagged unschedulable? | `workers-ramp`, `mixed-medium` (1,800 workers); watch for tasks flagged unschedulable that the fleet could run. | Unmeasured. |
 | 4 | Per-worker `sync.Map` entries are never pruned. Does churn grow server memory without bound in a soak? | `soak-steady` or `workers-churn` as a soak; `rss-growth`, `goroutine-growth`. | Unmeasured. The 15 minute `ci-medium` run is too short for the growth rules, which need 30 minutes of steady samples. In the 17-minute baseline runs RSS rises at about 2 GiB/h (r² 0.97 to 0.99). |
-| 5 | `GET /api/v1/jobs` issues two count queries per job on the page. How does read latency grow with job count? | `jobs-flood`; the `rest.jobs-list` histogram. | Unmeasured as job count grows. At `ci-medium` the baseline has `GET /jobs` (50 per page) at p50 2.79 s on PostgreSQL against 8.6 ms on SQLite, so the cost is visible on PostgreSQL at a modest job count. |
+| 5 | `GET /api/v1/jobs` issues two count queries per job on the page. How does read latency grow with job count? | `jobs-flood`; the `rest.jobs-list` histogram. | Unmeasured as job count grows. At `ci-medium` the baseline has `GET /jobs` (50 per page) at p50 2.79 s on PostgreSQL against 8.6 ms on SQLite. The gap comes from read-pool queuing, not the count queries: with the default 16-connection read pool the same request has a p50 of 54 ms (see [PostgreSQL read pool size](#postgresql-read-pool-size)). How the cost grows with job count is still unmeasured. |
 | 6 | WebSocket clients silently drop pushes when their 64-message buffer is full. At what fan-out does `ui-heavy` start dropping? | `ui-heavy` swept over `clients.websocket.count`; the `ws-drops` finding and `ws.drops`. | Unmeasured at fan-out. The drop counting itself is tested. |
 | 7 | SQLite serializes writes behind a large submission (1,000,000 tasks takes about 1 min 20 s). What happens to heartbeats and status ingest meanwhile? | `tasks-wide` on SQLite and on PostgreSQL; `submit_latency`, `workers-converge`, `workers.online`. | Unmeasured. |
 | 8 | How does `SQI_LOGS` growth toward `max_store_mb` (1024 by default) and eviction behave, and does log ingest keep up with `logs-heavy`? | `logs-heavy`; `stream-at-cap`, `js.bytes{SQI_LOGS}`, the `logs` invariant. | Unmeasured. |

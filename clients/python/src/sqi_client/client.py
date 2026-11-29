@@ -473,8 +473,9 @@ class SqiClient:
                 ``jobs.submit_as`` permission and raises
                 :class:`SqiAuthError` (403) without it. When the server has auth
                 disabled this is a free-form label.
-            priority: Optional scheduling priority (higher runs sooner); the
-                server defaults to 50 when omitted.
+            priority: Optional scheduling priority (higher runs sooner). When
+                omitted the job takes its queue's priority, or 50 if the queue
+                has none.
             project: Optional project label for later filtering.
             max_attempts: Per-job override for the maximum attempts per task.
                 Omitted means inherit (queue -> farm -> server default). Not to
@@ -1275,7 +1276,8 @@ class SqiClient:
             farm_id: The farm to create the queue in (required).
             name: Queue name.
             description: Optional description.
-            priority: Scheduling priority within the farm (higher runs sooner).
+            priority: Default priority for jobs submitted to this queue without
+                one (higher runs sooner); ``0`` means unset, so those jobs get 50.
             max_concurrent_tasks: Cap on concurrent tasks; ``0`` means unlimited.
             paused: Whether the queue starts paused.
             max_attempts: Queue-level max-attempts retry-policy override.

@@ -1422,7 +1422,10 @@ components:
           type: string
         priority:
           type: integer
-          description: Higher value = higher scheduling priority within the farm.
+          description: |
+            The priority a job gets when it is submitted without one. Zero (or
+            less) means unset, so the job gets 50. It does not reorder jobs
+            already in the queue; changing it affects later submissions only.
         max_concurrent_tasks:
           type: integer
           minimum: 0
@@ -1898,8 +1901,9 @@ components:
         priority:
           type: integer
           minimum: 1
-          default: 50
-          description: Job scheduling priority (higher = sooner).
+          description: |
+            Job scheduling priority (higher = sooner). When omitted, the job
+            takes its queue's priority, or 50 if the queue has none.
         project:
           type: string
           description: Arbitrary project label for filtering.
@@ -2878,8 +2882,9 @@ paths:
           schema:
             type: integer
             minimum: 1
-            default: 50
-          description: Job scheduling priority (higher = sooner).
+          description: |
+            Job scheduling priority (higher = sooner). When omitted, the job
+            takes its queue's priority, or 50 if the queue has none.
         - name: project
           in: query
           schema:

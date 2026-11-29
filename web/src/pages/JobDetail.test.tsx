@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { useState } from 'react'
@@ -1920,8 +1920,206 @@ describe('JobDetail', () => {
       const input = await screen.findByLabelText('Search tasks')
       fireEvent.change(input, { target: { value: 'frame-001' } })
 
+      // The search box is debounced.
+      await waitFor(() =>
+        expect(screen.queryByLabelText('View logs for task frame-099')).not.toBeInTheDocument(),
+      )
       expect(screen.getByLabelText('View logs for task frame-001')).toBeInTheDocument()
-      expect(screen.queryByLabelText('View logs for task frame-099')).not.toBeInTheDocument()
+    })
+  })
+
+  // ── Task status filter and sort ──────────────────────────────────────────
+
+  describe('task status filter and sort', () => {
+    /** Tasks of one step's table, in row order, by name. */
+    function rowNames(stepName: string): string[] {
+      const table = screen.getByRole('table', { name: `Tasks for step ${stepName}` })
+      return within(table)
+        .getAllByRole('link', { name: /^View logs for task / })
+        .map((l) => (l.getAttribute('aria-label') ?? '').replace('View logs for task ', ''))
+    }
+
+    function load(tasks: Task[]) {
+      fetchMock.mockResolvedValueOnce(okJson(makeJob()))
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse(tasks)))
+      fetchMock.mockResolvedValue(okJson(makeTaskListResponse(tasks)))
+      render(<JobDetail />, { wrapper: Wrapper })
+    }
+
+    const mixed = () => [
+      makeTask({ id: 't-s', name: 'done', step_id: 'step-1', status: 'succeeded' }),
+      makeTask({ id: 't-r', name: 'busy', step_id: 'step-1', status: 'running' }),
+      makeTask({ id: 't-a', name: 'leased', step_id: 'step-1', status: 'assigned' }),
+      makeTask({ id: 't-f', name: 'broke', step_id: 'step-1', status: 'failed' }),
+      makeTask({ id: 't-p', name: 'compose', step_id: 'step-2', status: 'pending' }),
+    ]
+
+    it('shows a pill per status group with its count', async () => {
+      load(mixed())
+      expect(await screen.findByRole('button', { name: 'All (5)' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Running (2)' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Waiting (1)' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Failed (1)' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Succeeded (1)' })).toBeInTheDocument()
+    })
+
+    it('shows only the filtered tasks and hides steps left empty', async () => {
+      load(mixed())
+      fireEvent.click(await screen.findByRole('button', { name: 'Failed (1)' }))
+
+      expect(rowNames('RenderFrames')).toEqual(['broke'])
+      expect(screen.queryByRole('region', { name: 'Step: ComposeVideo' })).not.toBeInTheDocument()
+    })
+
+    it("keeps counting all of a step's tasks in its header while filtered", async () => {
+      load(mixed())
+      fireEvent.click(await screen.findByRole('button', { name: 'Failed (1)' }))
+
+      const step = screen.getByRole('region', { name: 'Step: RenderFrames' })
+      expect(within(step).getByText('total').closest('span')).toHaveTextContent('4 total')
+      expect(within(step).getByText('succeeded').closest('span')).toHaveTextContent('1 succeeded')
+    })
+
+    it('applies the filter to a step whose name matches the search', async () => {
+      load(mixed())
+      fireEvent.change(await screen.findByLabelText('Search tasks'), {
+        target: { value: 'RenderFrames' },
+      })
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('region', { name: 'Step: ComposeVideo' }),
+        ).not.toBeInTheDocument(),
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Running (2)' }))
+      expect(rowNames('RenderFrames')).toEqual(['busy', 'leased'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Waiting (1)' }))
+      expect(screen.queryByRole('region', { name: 'Step: RenderFrames' })).not.toBeInTheDocument()
+    })
+
+    it('says so when the filter hides every step', async () => {
+      load(mixed())
+      fireEvent.click(await screen.findByRole('button', { name: 'Canceled (0)' }))
+      expect(screen.getByText('No tasks match the filter.')).toBeInTheDocument()
+    })
+
+    it('sorts a step by status, then reverses, then restores the default order', async () => {
+      load(mixed())
+      const table = await screen.findByRole('table', { name: 'Tasks for step RenderFrames' })
+      expect(rowNames('RenderFrames')).toEqual(['done', 'busy', 'leased', 'broke'])
+
+      const header = within(table).getByRole('button', { name: 'Status' })
+      const th = header.closest('th')
+
+      fireEvent.click(header)
+      expect(rowNames('RenderFrames')).toEqual(['busy', 'leased', 'broke', 'done'])
+      expect(th).toHaveAttribute('aria-sort', 'ascending')
+
+      fireEvent.click(header)
+      expect(rowNames('RenderFrames')).toEqual(['done', 'broke', 'leased', 'busy'])
+      expect(th).toHaveAttribute('aria-sort', 'descending')
+
+      fireEvent.click(header)
+      expect(rowNames('RenderFrames')).toEqual(['done', 'busy', 'leased', 'broke'])
+      expect(th).toHaveAttribute('aria-sort', 'none')
+    })
+
+    it('sorts each step on its own', async () => {
+      load([
+        ...mixed(),
+        makeTask({ id: 't-p2', name: 'compose-done', step_id: 'step-2', status: 'succeeded' }),
+        makeTask({ id: 't-r2', name: 'compose-busy', step_id: 'step-2', status: 'running' }),
+      ])
+      const table = await screen.findByRole('table', { name: 'Tasks for step RenderFrames' })
+      fireEvent.click(within(table).getByRole('button', { name: 'Status' }))
+
+      expect(rowNames('RenderFrames')).toEqual(['busy', 'leased', 'broke', 'done'])
+      expect(rowNames('ComposeVideo')).toEqual(['compose', 'compose-done', 'compose-busy'])
+    })
+
+    it("keeps a step's sort while a filter hides the step", async () => {
+      load([
+        ...mixed(),
+        makeTask({ id: 't-p2', name: 'compose-done', step_id: 'step-2', status: 'succeeded' }),
+        makeTask({ id: 't-r2', name: 'compose-busy', step_id: 'step-2', status: 'running' }),
+      ])
+      const table = await screen.findByRole('table', { name: 'Tasks for step ComposeVideo' })
+      fireEvent.click(within(table).getByRole('button', { name: 'Status' }))
+      expect(rowNames('ComposeVideo')).toEqual(['compose-busy', 'compose', 'compose-done'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Failed (1)' }))
+      expect(screen.queryByRole('region', { name: 'Step: ComposeVideo' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'All (7)' }))
+
+      expect(rowNames('ComposeVideo')).toEqual(['compose-busy', 'compose', 'compose-done'])
+    })
+
+    it('re-sorts a Duration sort as running tasks age', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const now = Date.now()
+        const iso = (ms: number) => new Date(now + ms).toISOString()
+        const tasks = [
+          makeTask({
+            id: 't-done',
+            name: 'done',
+            step_id: 'step-1',
+            status: 'succeeded',
+            assigned_at: iso(-60_000),
+            updated_at: iso(-50_000),
+          }),
+          makeTask({
+            id: 't-run',
+            name: 'busy',
+            step_id: 'step-1',
+            status: 'running',
+            assigned_at: iso(-5_000),
+          }),
+        ]
+        fetchMock.mockImplementation((url) => {
+          const u = String(url)
+          if (u.includes('/workers')) return Promise.resolve(okJson(makeWorkerListResponse([])))
+          if (u.includes('/tasks')) return Promise.resolve(okJson(makeTaskListResponse(tasks)))
+          return Promise.resolve(okJson(makeJob()))
+        })
+        render(<JobDetail />, { wrapper: Wrapper })
+
+        const table = await screen.findByRole('table', { name: 'Tasks for step RenderFrames' })
+        fireEvent.click(within(table).getByRole('button', { name: 'Duration' }))
+        // busy has run 5s, done ran 10s.
+        expect(rowNames('RenderFrames')).toEqual(['busy', 'done'])
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000)
+        })
+        expect(rowNames('RenderFrames')).toEqual(['done', 'busy'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('drops a task from the Running filter when an event finishes it', async () => {
+      load(mixed())
+      fireEvent.click(await screen.findByRole('button', { name: 'Running (2)' }))
+      expect(rowNames('RenderFrames')).toEqual(['busy', 'leased'])
+
+      act(() => {
+        wsInstance(0).simulateOpen()
+        wsInstance(0).simulateMessage({
+          type: 'push',
+          subject: 'jobs/job-aabbccdd-eeff/tasks',
+          payload: {
+            job_id: 'job-aabbccdd-eeff',
+            task_id: 't-r',
+            status: 'succeeded',
+            updated_at: '2024-01-15T10:10:00Z',
+          },
+          seq: 1,
+        })
+      })
+
+      await waitFor(() => expect(rowNames('RenderFrames')).toEqual(['leased']))
+      expect(screen.getByRole('button', { name: 'Running (1)' })).toBeInTheDocument()
     })
   })
 

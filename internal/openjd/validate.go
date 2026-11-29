@@ -2269,10 +2269,13 @@ func validateJobParams(params []JobParameter, exprDeclared bool) ValidationError
 
 		switch p.Type {
 		case JobParamTypeInt:
+			errs = append(errs, validateBaseParamKeys(p, ptr)...)
 			errs = append(errs, validateIntParamConstraints(p, ptr)...)
 		case JobParamTypeFloat:
+			errs = append(errs, validateBaseParamKeys(p, ptr)...)
 			errs = append(errs, validateFloatParamConstraints(p, ptr)...)
 		case JobParamTypeString, JobParamTypePath:
+			errs = append(errs, validateBaseParamKeys(p, ptr)...)
 			errs = append(errs, validateStringParamConstraints(p, ptr)...)
 		case JobParamTypeBool, JobParamTypeRangeExpr,
 			JobParamTypeListString, JobParamTypeListPath, JobParamTypeListInt,

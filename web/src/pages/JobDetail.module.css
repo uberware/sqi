@@ -136,6 +136,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+  flex-wrap: wrap;
 }
 
 .sectionTitle {
@@ -559,10 +560,4 @@
 
 .bulkRetryBtn {
   composes: toneBtn warning from '../styles/toneButton.module.css';
-}
-
-/* ── Task search ──────────────────────────────────────────────────────────────── */
-
-.taskSearch {
-  margin: 0;
 }

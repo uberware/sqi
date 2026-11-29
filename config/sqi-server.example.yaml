@@ -252,11 +252,19 @@ store:
   #   dsn: "postgres://sqi@db.example.com:5432/sqi?sslmode=verify-full"
   #
   #   # Size of the write connection pool, 2-1000. One connection is held for
-  #   # the server's life by its single-server lock, and a read pool of 4 more
-  #   # is opened beside it, so the server uses up to max_conns + 4.
+  #   # the server's life by its single-server lock, and a read pool is opened
+  #   # beside it, so the server uses up to max_conns + read_max_conns (plus 2
+  #   # with ha.enabled).
   #   # Default: 16
   #   # Type: int   Env: SQI_STORE_POSTGRES_MAX_CONNS
   #   max_conns: 16
+  #
+  #   # Size of the read connection pool, 1-1000. Every SELECT runs on it,
+  #   # including the scheduler's lease-path reads; a pool that is too small
+  #   # makes REST reads and first leases queue for a connection.
+  #   # Default: 16
+  #   # Type: int   Env: SQI_STORE_POSTGRES_READ_MAX_CONNS
+  #   read_max_conns: 16
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 log:
