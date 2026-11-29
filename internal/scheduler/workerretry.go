@@ -52,6 +52,12 @@ type WorkerRetryResult struct {
 	ResumedJobs int
 	// Skipped lists the jobs the caller may not act on, ordered by job ID.
 	Skipped []SkippedJob
+	// FailedJobs lists the jobs whose retry or resume hit an error, ordered
+	// by job ID. A job's tasks that its retry write revived before the error
+	// are still counted in Tasks and Jobs; a repeat call retries only the
+	// tasks still failed. Revived tasks left waiting by the error are
+	// released at the next server start.
+	FailedJobs []string
 }
 
 // workerRetryPlan is one job's share of a worker's failures.
@@ -65,11 +71,13 @@ type workerRetryPlan struct {
 // RetryWorkerFailures retries every task workerID failed since opts.Since
 // whose latest attempt is still that failure, and resumes each job the worker
 // parked: one paused by the failure limit where the worker holds more than
-// half of the failures since opts.Since. Each job is its own store write, and a
-// job's failure is logged and returned after the rest are processed, joined,
-// alongside the result of what was done. A call can be repeated: it selects
-// only tasks that are still failed. An unknown worker returns
-// [store.ErrNotFound].
+// half of the failures since opts.Since. Retrying a job's tasks also revives
+// the tasks of that job a failed upstream step cascade-canceled, which are
+// not counted. Each job is its own store write; a job whose retry or resume
+// errors is logged and listed in FailedJobs, and the rest are still
+// processed, so the error return is only for a failure before any job is
+// touched. A call can be repeated: it selects only tasks that are still
+// failed. An unknown worker returns [store.ErrNotFound].
 func (s *Scheduler) RetryWorkerFailures(ctx context.Context, workerID string, opts WorkerRetryOptions) (WorkerRetryResult, error) {
 	if _, err := s.store.GetWorker(ctx, workerID); err != nil {
 		return WorkerRetryResult{}, fmt.Errorf("scheduler: get worker %s: %w", workerID, err)
@@ -90,10 +98,7 @@ func (s *Scheduler) RetryWorkerFailures(ctx context.Context, workerID string, op
 	}
 	slices.Sort(jobIDs)
 
-	var (
-		res  WorkerRetryResult
-		errs []error
-	)
+	var res WorkerRetryResult
 	for _, id := range jobIDs {
 		err := s.applyWorkerRetry(ctx, id, plans[id], opts, &res)
 		if errors.Is(err, store.ErrNotFound) {
@@ -102,7 +107,7 @@ func (s *Scheduler) RetryWorkerFailures(ctx context.Context, workerID string, op
 		if err != nil {
 			s.logger.WarnContext(ctx, "scheduler: retry worker failures: job failed",
 				slog.String("worker_id", workerID), slog.String("job_id", id), slog.Any("error", err))
-			errs = append(errs, err)
+			res.FailedJobs = append(res.FailedJobs, id)
 		}
 	}
 
@@ -114,10 +119,11 @@ func (s *Scheduler) RetryWorkerFailures(ctx context.Context, workerID string, op
 		slog.Int("jobs", res.Jobs),
 		slog.Int("resumed_jobs", res.ResumedJobs),
 		slog.Int("skipped_jobs", len(res.Skipped)),
+		slog.Int("failed_jobs", len(res.FailedJobs)),
 		slog.String("caller", opts.Caller),
 		slog.Bool("dry_run", opts.DryRun),
 	)
-	return res, errors.Join(errs...)
+	return res, nil
 }
 
 // listAllFailedOnWorker reads every page of the worker's failed tasks, so
@@ -192,9 +198,38 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 	if len(p.taskIDs) == 0 {
 		return nil
 	}
-	n, err := s.retry(ctx, jobID, p.taskIDs) // wakes the queue when it revives a task
-	res.addTasks(n)
+	revived, err := s.reviveAndRegate(ctx, jobID, func(now time.Time) ([]store.Task, error) {
+		return s.store.RetryTasksAndDependents(ctx, jobID, p.taskIDs, now)
+	})
+	if errors.Is(err, store.ErrJobCanceled) {
+		// Canceled after the read above: the write revived nothing.
+		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: skipCanceled})
+		return nil
+	}
+	res.addTasks(countNamed(revived, p.taskIDs))
+	if err != nil {
+		// The revive write may have committed before the error, and the
+		// wake that follows a successful retry was not sent; without this
+		// the revived tasks wait for a held lease request to time out.
+		s.WakeQueue(job.QueueID)
+	}
 	return err
+}
+
+// countNamed counts the revived tasks that are among ids, leaving out the
+// cascade-canceled tasks revived alongside them.
+func countNamed(revived []store.Task, ids []string) int {
+	named := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		named[id] = struct{}{}
+	}
+	n := 0
+	for _, t := range revived {
+		if _, ok := named[t.ID]; ok {
+			n++
+		}
+	}
+	return n
 }
 
 // addTasks counts n retried tasks in one job; zero counts nothing.

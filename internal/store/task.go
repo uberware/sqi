@@ -557,6 +557,19 @@ type TaskStore interface {
 	// failed/canceled task between the read and the write.
 	RetryTasks(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]Task, error)
 
+	// RetryTasksAndDependents is [TaskStore.RetryTasks] for the given task
+	// IDs that, when at least one of them was revived, also revives in the
+	// same transaction every task of jobID that is [TaskStatusCanceled] with
+	// [FailureReasonUpstreamFailed]: the tasks a failed upstream step
+	// cascade-canceled, which RetryTasks leaves canceled unless they are
+	// named. Their steps are reset like the named tasks' steps. The returned
+	// tasks are both sets; a caller counting only the named tasks matches the
+	// returned IDs against taskIDs. A nil or empty taskIDs revives nothing.
+	// Unlike RetryTasks it reads the job under its anchor first and, when the
+	// job is [JobStatusCanceled], revives nothing and returns
+	// [ErrJobCanceled].
+	RetryTasksAndDependents(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]Task, error)
+
 	// CountTasksByJob returns the number of tasks for the given job keyed by
 	// status. Statuses with zero tasks are omitted from the returned map.
 	// Used by the REST layer to include aggregate task counts in job responses.

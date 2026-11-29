@@ -980,6 +980,18 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"RetryTasksAndDependents": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := seedGraph(t, st, graphOpts{jobStatus: store.JobStatusRunning},
+			stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{store.TaskStatusFailed, store.TaskStatusRunning}})
+		ids := []string{g.Tasks["a"][0].ID}
+		return func(ctx context.Context) error {
+			revived, err := st.RetryTasksAndDependents(ctx, g.Job.ID, ids, time.Now().UTC())
+			if err == nil && len(revived) != 1 {
+				return fmt.Errorf("RetryTasksAndDependents revived %d tasks, want 1", len(revived))
+			}
+			return err
+		}
+	},
 	"RevokeAPIKey": func(t *testing.T, st store.Store) func(context.Context) error {
 		u := fenceUser(t, st, "viewer")
 		k, err := st.CreateAPIKey(t.Context(), mkAPIKey(u.ID, "hash-"+uuid.NewString()))

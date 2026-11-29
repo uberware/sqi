@@ -281,6 +281,7 @@ def test_retry_worker_failed_tasks_posts_since_and_dry_run(make_client: ClientFa
                 "jobs": 2,
                 "resumed_jobs": 1,
                 "skipped_jobs": [{"id": "job-9", "reason": "job is canceled"}],
+                "failed_jobs": ["job-4"],
             },
         )
     )
@@ -300,7 +301,25 @@ def test_retry_worker_failed_tasks_posts_since_and_dry_run(make_client: ClientFa
         jobs=2,
         resumed_jobs=1,
         skipped_jobs=[SkippedJob(id="job-9", reason="job is canceled")],
+        failed_jobs=["job-4"],
     )
+
+
+@respx.mock
+def test_retry_worker_failed_tasks_mistyped_failed_jobs_is_empty(
+    make_client: ClientFactory,
+) -> None:
+    respx.post(f"{_WORKERS_URL}/w1/retry-failed-tasks").mock(
+        return_value=httpx.Response(
+            200,
+            json={"tasks": 0, "jobs": 0, "resumed_jobs": 0, "failed_jobs": "job-1"},
+        )
+    )
+    client = make_client()
+
+    result = client.retry_worker_failed_tasks("w1", datetime(2026, 11, 28, tzinfo=timezone.utc))
+
+    assert result.failed_jobs == []
 
 
 @respx.mock
@@ -315,6 +334,7 @@ def test_retry_worker_failed_tasks_missing_skipped_jobs_is_empty(
     result = client.retry_worker_failed_tasks("w1", datetime(2026, 11, 28, tzinfo=timezone.utc))
 
     assert result.skipped_jobs == []
+    assert result.failed_jobs == []
 
 
 @respx.mock

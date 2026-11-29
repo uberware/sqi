@@ -54,6 +54,7 @@ describe('RetryWorkerFailuresDialog', () => {
           { id: 'b', reason: 'no access' },
           { id: 'c', reason: 'parked: most failures were on other workers' },
         ],
+        failed_jobs: [],
       }),
     )
     open()
@@ -70,7 +71,9 @@ describe('RetryWorkerFailuresDialog', () => {
   })
 
   it('uses singular nouns for a count of one', async () => {
-    fetchMock.mockResolvedValue(json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [] }))
+    fetchMock.mockResolvedValue(
+      json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+    )
     open()
     fireEvent.click(screen.getByLabelText('Last 24 hours'))
     expect(await screen.findByText('1 task in 1 job')).toBeVisible()
@@ -78,8 +81,12 @@ describe('RetryWorkerFailuresDialog', () => {
 
   it('confirms with dry_run false and the same since, then shows real counts', async () => {
     fetchMock
-      .mockResolvedValueOnce(json({ tasks: 3, jobs: 2, resumed_jobs: 0, skipped_jobs: [] }))
-      .mockResolvedValueOnce(json({ tasks: 2, jobs: 2, resumed_jobs: 0, skipped_jobs: [] }))
+      .mockResolvedValueOnce(
+        json({ tasks: 3, jobs: 2, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+      )
+      .mockResolvedValueOnce(
+        json({ tasks: 2, jobs: 2, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+      )
     open()
     fireEvent.click(screen.getByLabelText('Last hour'))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry 3 tasks' }))
@@ -88,10 +95,48 @@ describe('RetryWorkerFailuresDialog', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
   })
 
+  it('says how many jobs hit an error after a real run', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({ tasks: 3, jobs: 3, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+      )
+      .mockResolvedValueOnce(
+        json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: ['j2', 'j3'] }),
+      )
+    open()
+    fireEvent.click(screen.getByLabelText('Last hour'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry 3 tasks' }))
+    expect(await screen.findByText('Retried 1 task in 1 job')).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '2 jobs hit an error and may be only partly retried. Run it again to retry what is still failed.',
+    )
+  })
+
+  it('uses the singular for one job that hit an error', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+      )
+      .mockResolvedValueOnce(
+        json({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [], failed_jobs: ['j1'] }),
+      )
+    open()
+    fireEvent.click(screen.getByLabelText('Last hour'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry 1 task' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '1 job hit an error and may be only partly retried. Run it again to retry what is still failed.',
+    )
+  })
+
   it('words the result in the past tense when parked jobs resumed', async () => {
     fetchMock
-      .mockResolvedValueOnce(json({ tasks: 3, jobs: 2, resumed_jobs: 1, skipped_jobs: [] }))
-      .mockResolvedValueOnce(json({ tasks: 3, jobs: 2, resumed_jobs: 1, skipped_jobs: [] }))
+      .mockResolvedValueOnce(
+        json({ tasks: 3, jobs: 2, resumed_jobs: 1, skipped_jobs: [], failed_jobs: [] }),
+      )
+      .mockResolvedValueOnce(
+        json({ tasks: 3, jobs: 2, resumed_jobs: 1, skipped_jobs: [], failed_jobs: [] }),
+      )
     open()
     fireEvent.click(screen.getByLabelText('Last hour'))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry 3 tasks' }))
@@ -99,21 +144,27 @@ describe('RetryWorkerFailuresDialog', () => {
   })
 
   it('words a resume-only run as a resume', async () => {
-    fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 2, skipped_jobs: [] }))
+    fetchMock.mockResolvedValue(
+      json({ tasks: 0, jobs: 0, resumed_jobs: 2, skipped_jobs: [], failed_jobs: [] }),
+    )
     open()
     fireEvent.click(screen.getByLabelText('Last hour'))
     expect(await screen.findByRole('button', { name: 'Resume 2 parked jobs' })).toBeEnabled()
   })
 
   it('uses the singular for one parked job to resume', async () => {
-    fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 1, skipped_jobs: [] }))
+    fetchMock.mockResolvedValue(
+      json({ tasks: 0, jobs: 0, resumed_jobs: 1, skipped_jobs: [], failed_jobs: [] }),
+    )
     open()
     fireEvent.click(screen.getByLabelText('Last hour'))
     expect(await screen.findByRole('button', { name: 'Resume 1 parked job' })).toBeEnabled()
   })
 
   it('disables confirm when there is nothing to retry', async () => {
-    fetchMock.mockResolvedValue(json({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [] }))
+    fetchMock.mockResolvedValue(
+      json({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+    )
     open()
     fireEvent.click(screen.getByLabelText('Last hour'))
     expect(await screen.findByText('0 tasks in 0 jobs')).toBeVisible()
@@ -130,7 +181,9 @@ describe('RetryWorkerFailuresDialog', () => {
   })
 
   it('converts a custom local time to ISO and waits for a value', async () => {
-    fetchMock.mockResolvedValue(json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [] }))
+    fetchMock.mockResolvedValue(
+      json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+    )
     open()
     fireEvent.click(screen.getByLabelText('Custom'))
     expect(fetchMock).not.toHaveBeenCalled()
@@ -145,7 +198,9 @@ describe('RetryWorkerFailuresDialog', () => {
   })
 
   it('counts a custom time once the user stops typing', async () => {
-    fetchMock.mockResolvedValue(json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [] }))
+    fetchMock.mockResolvedValue(
+      json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+    )
     open()
     fireEvent.click(screen.getByLabelText('Custom'))
     const input = screen.getByLabelText('Failed since', { selector: 'input[type=datetime-local]' })
@@ -160,12 +215,14 @@ describe('RetryWorkerFailuresDialog', () => {
     let resolveFirst: (r: Response) => void = () => {}
     fetchMock
       .mockReturnValueOnce(new Promise<Response>((r) => (resolveFirst = r)))
-      .mockResolvedValueOnce(json({ tasks: 5, jobs: 5, resumed_jobs: 0, skipped_jobs: [] }))
+      .mockResolvedValueOnce(
+        json({ tasks: 5, jobs: 5, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+      )
     open()
     fireEvent.click(screen.getByLabelText('Last hour'))
     fireEvent.click(screen.getByLabelText('Last 24 hours'))
     expect(await screen.findByText('5 tasks in 5 jobs')).toBeVisible()
-    resolveFirst(json({ tasks: 9, jobs: 9, resumed_jobs: 0, skipped_jobs: [] }))
+    resolveFirst(json({ tasks: 9, jobs: 9, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }))
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.getByText('5 tasks in 5 jobs')).toBeVisible()
     expect(screen.queryByText('9 tasks in 9 jobs')).not.toBeInTheDocument()

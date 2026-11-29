@@ -773,16 +773,25 @@ changes nothing):
   "resumed_jobs": 1,
   "skipped_jobs": [
     {"id": "…", "reason": "parked: most failures were on other workers"}
-  ]
+  ],
+  "failed_jobs": []
 }
 ```
 
-`skipped_jobs` is always an array.
+`skipped_jobs` and `failed_jobs` are always arrays. `tasks` counts the tasks
+this worker failed that were retried, the same in the preview and the real
+run.
 
 - **Tasks selected.** A task with status `failed` (not `canceled`) whose
   latest attempt failed on this worker and ended at or after `since`. A task
   whose latest failure was on another worker is left alone. Each task is
   retried as `POST /tasks/{id}/retry` does.
+- **Downstream steps.** When the worker's failure failed a step, the steps
+  that depend on it were canceled. Retrying a job's tasks also revives that
+  job's tasks canceled because an upstream step failed
+  (`canceled: upstream step failed`), so the downstream steps run once the
+  upstream succeeds. They are not counted in `tasks`. If their upstream is
+  still failed for another reason, they are canceled again.
 - **Parked jobs.** A job parked automatically by its failure limit (not paused
   by hand) is resumed when this worker's failed attempts are more than half of
   the job's failed attempts that ended at or after `since`. Resuming clears
@@ -794,17 +803,23 @@ changes nothing):
   `parked: most failures were on other workers`. A canceled job is skipped whole
   with reason `job is canceled`, so a retry never revives it. A job the
   caller cannot write is skipped with reason `no access`, which takes
-  precedence over both. With the built-in roles every holder of
-  `workers.manage` can reach every job, so `no access` is a safeguard for
-  custom grants.
+  precedence over both. That skip is defense in depth: no built-in role that
+  holds `workers.manage` lacks write access to a job today, so it is not
+  expected.
+- **Failed jobs.** `failed_jobs` lists the IDs of the jobs whose retry or
+  resume hit an error, and the other jobs are still processed: the response
+  is `200` and its counts say what was done. Tasks such a job's retry had
+  already revived are counted in `tasks`; repeating the call retries the
+  tasks still failed. Revived tasks left waiting by the error are released at
+  the next server start.
 - **Every matching task** is selected, with no page limit, before anything is
   written. The call is safe to repeat. It does not refund attempts on tasks
   that are still retrying.
 
 Errors are problem JSON: `400` (`since is required (RFC 3339)`, `since must not
 be in the future`, or `invalid JSON body` for bad JSON or an unknown field),
-`403`, `404` (`worker not found`), `500` (`failed to retry some of the
-worker's tasks`: a partial failure, and the rest still ran) and `503`
+`403`, `404` (`worker not found`), `500` (`failed to retry the worker's
+tasks`: the call failed before any job was touched) and `503`
 (`scheduler unavailable`).
 
 ---

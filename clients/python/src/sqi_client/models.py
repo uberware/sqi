@@ -969,17 +969,28 @@ class WorkerRetryResult:
     With ``dry_run`` the counts are what a real call would change; nothing was
     changed.
 
+    A job whose retry or resume hit an error on the server is listed in
+    ``failed_jobs`` while the others are still retried.
+
     Attributes:
-        tasks: Tasks retried.
+        tasks: Tasks this worker failed that were retried. Tasks of the same
+            jobs that a failed upstream step had canceled are revived too and
+            are not counted.
         jobs: Jobs those tasks belong to.
         resumed_jobs: Jobs resumed because the failures had parked them.
         skipped_jobs: Jobs left alone, each with the reason.
+        failed_jobs: IDs of the jobs whose retry or resume hit an error.
+            Tasks such a job's retry had already revived are counted in
+            ``tasks``; repeating the call retries the tasks still failed.
+            Revived tasks left waiting by the error are released at the next
+            server start.
     """
 
     tasks: int
     jobs: int
     resumed_jobs: int
     skipped_jobs: list[SkippedJob]
+    failed_jobs: list[str]
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> WorkerRetryResult:
@@ -996,6 +1007,7 @@ class WorkerRetryResult:
             jobs=_as_int(data.get("jobs")),
             resumed_jobs=_as_int(data.get("resumed_jobs")),
             skipped_jobs=[SkippedJob.from_dict(_as_mapping(item)) for item in items],
+            failed_jobs=_str_list(data.get("failed_jobs")),
         )
 
 

@@ -2160,6 +2160,10 @@ The rules:
 - Tasks with status `failed` (not `canceled`) whose latest attempt failed on
   this worker at or after `since` are retried, as `POST /tasks/{id}/retry`
   does. A task whose latest failure was on another worker is left alone.
+- The job's tasks canceled because an upstream step failed are revived too,
+  so a downstream step (an assemble or concat step, say) runs once the
+  retried upstream succeeds. They are not counted in the preview or the
+  result.
 - A job parked by its failure limit is resumed when this worker's failed
   attempts are more than half of the job's failed attempts since `since`;
   resuming clears the park reason and the failure count. A parked job where
@@ -2169,14 +2173,22 @@ The rules:
 - A canceled job is skipped whole as `job is canceled`, so a retry never
   revives it.
 - Jobs the caller cannot write are skipped as `no access`, which takes
-  precedence. With the built-in roles every holder of `workers.manage` can
-  reach every job, so this is a safeguard for custom grants.
+  precedence. This is defense in depth: no built-in role that holds
+  `workers.manage` lacks write access to a job today, so this skip is not
+  expected.
+- A job whose retry or resume hits an error is reported (the page says how
+  many; the API and SDK list their IDs in `failed_jobs`) while the other jobs
+  are still retried, and each error is logged at WARN with the job. Tasks
+  such a job's retry had already revived are counted in `tasks`; repeating
+  the call retries the tasks still failed. Revived tasks left waiting by the
+  error are released at the next server start.
 - No attempts are refunded on tasks that are still retrying. The call is safe
   to repeat.
 
 Each call logs `scheduler: retried a worker's failed tasks` at INFO with
 `worker_id`, `since`, `tasks`, `jobs`, `resumed_jobs`, `skipped_jobs`,
-`caller` and `dry_run`; a dry run logs the same line with `dry_run=true`.
+`failed_jobs`, `caller` and `dry_run`; a dry run logs the same line with
+`dry_run=true`.
 
 ## Worker broker credentials
 

@@ -347,7 +347,7 @@ describe('useRetryWorkerFailedTasks', () => {
     const client = makeClient()
     const spy = vi.spyOn(client, 'invalidateQueries')
     fetchMock.mockResolvedValueOnce(
-      makeOkResponse({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [] }),
+      makeOkResponse({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
     )
     const { result } = renderHook(() => useRetryWorkerFailedTasks('w1'), {
       wrapper: wrapper(client),

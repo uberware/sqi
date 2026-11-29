@@ -246,48 +246,40 @@ func (s *Store) activeTasksLocked(inScope func(store.Job) bool) int {
 // pending) and resets their terminal steps and the terminal job. See
 // [store.TaskStore.RetryTasks].
 func (s *Store) RetryTasks(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]store.Task, error) {
+	return s.retryTasks(ctx, jobID, taskIDs, false, now)
+}
+
+// RetryTasksAndDependents is RetryTasks for the named tasks that also revives
+// the job's upstream-failed cascade-canceled tasks. See
+// [store.TaskStore.RetryTasksAndDependents].
+func (s *Store) RetryTasksAndDependents(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]store.Task, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	return s.retryTasks(ctx, jobID, taskIDs, true, now)
+}
+
+// retryTasks revives the job's failed/canceled tasks (every one when taskIDs
+// is nil, else the named ones) and, when dependents is set, refuses a
+// canceled job and, once a named task revived, revives its upstream-failed
+// cascade-canceled tasks; then it resets their steps and the job.
+func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, dependents bool, now time.Time) ([]store.Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
 		return nil, err
 	}
-
-	var only map[string]struct{}
-	if taskIDs != nil {
-		only = make(map[string]struct{}, len(taskIDs))
-		for _, id := range taskIDs {
-			only[id] = struct{}{}
-		}
+	if job, ok := s.jobs[jobID]; dependents && ok && job.Status == store.JobStatusCanceled {
+		return nil, store.ErrJobCanceled
 	}
 
-	var revived []store.Task
 	affectedSteps := make(map[string]struct{})
-	for id, t := range s.tasks {
-		if t.JobID != jobID {
-			continue
-		}
-		if t.Status != store.TaskStatusFailed && t.Status != store.TaskStatusCanceled {
-			continue
-		}
-		if only != nil {
-			if _, ok := only[id]; !ok {
-				continue
-			}
-		}
-		t.Status = s.revivedStatusLocked(t.StepID)
-		t.UnschedulableReason = ""
-		t.FailedAttempts = 0
-		t.RetryAfter = nil
-		t.FailureReason = ""
-		t.UpdatedAt = now
-		s.tasks[id] = t
-		affectedSteps[t.StepID] = struct{}{}
-
-		out := t
-		out.Parameters = copyMap(t.Parameters)
-		revived = append(revived, out)
+	revived := s.reviveLocked(retrySelector(jobID, taskIDs), affectedSteps, now)
+	if dependents && len(revived) > 0 {
+		revived = append(revived, s.reviveLocked(func(t store.Task) bool {
+			return t.JobID == jobID && t.Status == store.TaskStatusCanceled && t.FailureReason == store.FailureReasonUpstreamFailed
+		}, affectedSteps, now)...)
 	}
-
 	if len(revived) == 0 {
 		return nil, nil
 	}
@@ -309,6 +301,53 @@ func (s *Store) RetryTasks(ctx context.Context, jobID string, taskIDs []string, 
 	s.retryResetJobLocked(jobID, now)
 
 	return revived, nil
+}
+
+// reviveLocked revives every task match selects, adding each one's step to
+// steps, and returns copies of the revived rows. Caller must hold s.mu.
+func (s *Store) reviveLocked(match func(store.Task) bool, steps map[string]struct{}, now time.Time) []store.Task {
+	var revived []store.Task
+	for id, t := range s.tasks {
+		if !match(t) {
+			continue
+		}
+		t.Status = s.revivedStatusLocked(t.StepID)
+		t.UnschedulableReason = ""
+		t.FailedAttempts = 0
+		t.RetryAfter = nil
+		t.FailureReason = ""
+		t.UpdatedAt = now
+		s.tasks[id] = t
+		steps[t.StepID] = struct{}{}
+
+		out := t
+		out.Parameters = copyMap(t.Parameters)
+		revived = append(revived, out)
+	}
+	return revived
+}
+
+// retrySelector reports whether a retry of jobID revives a task: a failed or
+// canceled task of the job that is named in taskIDs, or any such task when
+// taskIDs is nil.
+func retrySelector(jobID string, taskIDs []string) func(store.Task) bool {
+	var only map[string]struct{}
+	if taskIDs != nil {
+		only = make(map[string]struct{}, len(taskIDs))
+		for _, id := range taskIDs {
+			only[id] = struct{}{}
+		}
+	}
+	return func(t store.Task) bool {
+		if t.JobID != jobID || (t.Status != store.TaskStatusFailed && t.Status != store.TaskStatusCanceled) {
+			return false
+		}
+		if only == nil {
+			return true
+		}
+		_, named := only[t.ID]
+		return named
+	}
 }
 
 // revivedStatusLocked is the status a retried task of stepID is revived into:

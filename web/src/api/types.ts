@@ -388,10 +388,18 @@ export interface SkippedJob {
 
 /** Wire shape returned by POST /api/v1/workers/{id}/retry-failed-tasks. */
 export interface RetryWorkerFailedTasksResponse {
+  /** Tasks this worker failed that were retried; revived cascade-canceled tasks are not counted. */
   tasks: number
   jobs: number
   resumed_jobs: number
   skipped_jobs: SkippedJob[]
+  /**
+   * IDs of the jobs whose retry or resume hit an error. Tasks such a job's
+   * retry had already revived are counted in `tasks`; repeating the call
+   * retries the tasks still failed. Revived tasks left waiting by the error
+   * are released at the next server start.
+   */
+  failed_jobs: string[]
 }
 
 // ── Farm ──────────────────────────────────────────────────────────────────────

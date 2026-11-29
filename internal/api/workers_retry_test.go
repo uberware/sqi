@@ -65,7 +65,7 @@ func TestRetryFailedTasks(t *testing.T) {
 				if f.id != "w1" || !f.opts.Since.Equal(since) || f.opts.DryRun || f.opts.Caller != "anonymous" {
 					t.Fatalf("opts = %+v id=%q", f.opts, f.id)
 				}
-				want := `{"tasks":3,"jobs":2,"resumed_jobs":1,"skipped_jobs":[{"id":"j9","reason":"no access"}]}`
+				want := `{"tasks":3,"jobs":2,"resumed_jobs":1,"skipped_jobs":[{"id":"j9","reason":"no access"}],"failed_jobs":[]}`
 				if got := strings.TrimSpace(rec.Body.String()); got != want {
 					t.Fatalf("body = %s, want %s", got, want)
 				}
@@ -76,7 +76,7 @@ func TestRetryFailedTasks(t *testing.T) {
 			fake: &fakeRetrier{},
 			check: func(t *testing.T, _ *fakeRetrier, rec *httptest.ResponseRecorder) {
 				t.Helper()
-				if !strings.Contains(rec.Body.String(), `"skipped_jobs":[]`) {
+				if !strings.Contains(rec.Body.String(), `"skipped_jobs":[]`) || !strings.Contains(rec.Body.String(), `"failed_jobs":[]`) {
 					t.Fatalf("body = %s", rec.Body.String())
 				}
 			},
@@ -100,8 +100,19 @@ func TestRetryFailedTasks(t *testing.T) {
 			fake: &fakeRetrier{err: store.ErrNotFound},
 		},
 		{
-			name: "partial failure", body: body(since, false), wantCode: 500, wantMsg: "failed to retry some of the worker's tasks", wantCall: true,
-			fake: &fakeRetrier{result: scheduler.WorkerRetryResult{Tasks: 1}, err: context.DeadlineExceeded},
+			name: "partial failure reports what was done", body: body(since, false), wantCode: 200, wantCall: true,
+			fake: &fakeRetrier{result: scheduler.WorkerRetryResult{Tasks: 1, Jobs: 1, FailedJobs: []string{"j2", "j5"}}},
+			check: func(t *testing.T, _ *fakeRetrier, rec *httptest.ResponseRecorder) {
+				t.Helper()
+				want := `{"tasks":1,"jobs":1,"resumed_jobs":0,"skipped_jobs":[],"failed_jobs":["j2","j5"]}`
+				if got := strings.TrimSpace(rec.Body.String()); got != want {
+					t.Fatalf("body = %s, want %s", got, want)
+				}
+			},
+		},
+		{
+			name: "failure before any job", body: body(since, false), wantCode: 500, wantMsg: "failed to retry the worker's tasks", wantCall: true,
+			fake: &fakeRetrier{err: context.DeadlineExceeded},
 		},
 		{name: "no scheduler", body: body(since, false), nilRetry: true, wantCode: 503, wantMsg: "scheduler unavailable", fake: &fakeRetrier{}},
 		{

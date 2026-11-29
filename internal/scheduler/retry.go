@@ -43,19 +43,40 @@ func (s *Scheduler) RetryTask(ctx context.Context, taskID string) error {
 // retry is the shared revival path. taskIDs == nil revives all eligible tasks in
 // the job; otherwise only the given IDs.
 func (s *Scheduler) retry(ctx context.Context, jobID string, taskIDs []string) (int, error) {
+	revived, err := s.reviveAndRegate(ctx, jobID, func(now time.Time) ([]store.Task, error) {
+		return s.store.RetryTasks(ctx, jobID, taskIDs, now)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return len(revived), nil
+}
+
+// reviveAndRegate runs the revive write, then re-gates, finalizes and
+// notifies the job as [Scheduler.retry] describes. The revived tasks are
+// returned even when a step after the write errors, since the write has
+// committed.
+func (s *Scheduler) reviveAndRegate(
+	ctx context.Context, jobID string, revive func(now time.Time) ([]store.Task, error),
+) ([]store.Task, error) {
 	now := time.Now().UTC()
 
-	revived, err := s.store.RetryTasks(ctx, jobID, taskIDs, now)
+	revived, err := revive(now)
 	if err != nil {
-		return 0, fmt.Errorf("scheduler: retry tasks for job %s: %w", jobID, err)
+		return nil, fmt.Errorf("scheduler: retry tasks for job %s: %w", jobID, err)
 	}
 	if len(revived) == 0 {
-		return 0, nil
+		return nil, nil
 	}
+	return revived, s.regateRetried(ctx, jobID, revived, now)
+}
 
+// regateRetried re-gates the job's revived tasks in dependency order,
+// finalizes the job when nothing is left to run, and fans the changes out.
+func (s *Scheduler) regateRetried(ctx context.Context, jobID string, revived []store.Task, now time.Time) error {
 	// Re-gate pending tasks: promote steps whose dependencies are satisfied.
 	if _, err := openjd.ResolveDependencies(ctx, s.store, jobID); err != nil {
-		return 0, fmt.Errorf("scheduler: resolve dependencies for job %s: %w", jobID, err)
+		return fmt.Errorf("scheduler: resolve dependencies for job %s: %w", jobID, err)
 	}
 
 	// Re-cancel tasks whose step is still blocked on a failed/canceled upstream.
@@ -64,12 +85,12 @@ func (s *Scheduler) retry(ctx context.Context, jobID string, taskIDs []string) (
 	// pending forever (ListReadyTasks ignores pending, checkJobCompletion never fires).
 	_, canceledTasks, err := openjd.CancelDependents(ctx, s.store, jobID)
 	if err != nil {
-		return 0, fmt.Errorf("scheduler: cancel dependents for job %s: %w", jobID, err)
+		return fmt.Errorf("scheduler: cancel dependents for job %s: %w", jobID, err)
 	}
 
 	// Finalize the job if every task has now reached a terminal state.
 	if err := s.checkJobCompletion(ctx, jobID); err != nil {
-		return 0, fmt.Errorf("scheduler: check job completion for job %s: %w", jobID, err)
+		return fmt.Errorf("scheduler: check job completion for job %s: %w", jobID, err)
 	}
 
 	// Build a set of revived task IDs so we can deduplicate notifications below.
@@ -132,5 +153,5 @@ func (s *Scheduler) retry(ctx context.Context, jobID string, taskIDs []string) (
 
 	s.logger.InfoContext(ctx, "scheduler: retry complete",
 		slog.String("job_id", jobID), slog.Int("tasks_revived", len(revived)))
-	return len(revived), nil
+	return nil
 }

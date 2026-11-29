@@ -591,6 +591,11 @@ type workerRetryResponse struct {
 	Jobs        int                  `json:"jobs"`
 	ResumedJobs int                  `json:"resumed_jobs"`
 	SkippedJobs []skippedJobResponse `json:"skipped_jobs"`
+	// FailedJobs are the jobs whose retry or resume hit an error. Tasks such a
+	// job's retry had already revived are counted in Tasks; a repeat call
+	// retries the tasks still failed. Revived tasks left waiting by the error
+	// are released at the next server start.
+	FailedJobs []string `json:"failed_jobs"`
 }
 
 // decodeWorkerRetryRequest reads and validates the body. problem is a 400
@@ -614,7 +619,8 @@ func decodeWorkerRetryRequest(r *http.Request) (since time.Time, dryRun bool, pr
 
 // retryFailedTasks retries every task the worker failed since the given time
 // and resumes the jobs that failures on this worker parked. Jobs the caller
-// cannot access are skipped, never failed.
+// cannot access are skipped, never failed. A job whose retry errors is listed
+// in failed_jobs of a 200; only a failure before any job is touched is a 500.
 func (h *workerHandler) retryFailedTasks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if h.retrier == nil {
@@ -649,13 +655,14 @@ func (h *workerHandler) retryFailedTasks(w http.ResponseWriter, r *http.Request)
 		h.logger.ErrorContext(ctx, "workers: retry of failed tasks failed",
 			slog.String("id", id),
 			slog.Any("error", err))
-		writeProblem(w, r, http.StatusInternalServerError, "failed to retry some of the worker's tasks")
+		writeProblem(w, r, http.StatusInternalServerError, "failed to retry the worker's tasks")
 		return
 	}
 
 	out := workerRetryResponse{
 		Tasks: res.Tasks, Jobs: res.Jobs, ResumedJobs: res.ResumedJobs,
 		SkippedJobs: make([]skippedJobResponse, 0, len(res.Skipped)),
+		FailedJobs:  append(make([]string, 0, len(res.FailedJobs)), res.FailedJobs...),
 	}
 	for _, sk := range res.Skipped {
 		out.SkippedJobs = append(out.SkippedJobs, skippedJobResponse{ID: sk.ID, Reason: sk.Reason})

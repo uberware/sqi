@@ -5,6 +5,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"testing"
 
 	"github.com/uberware/sqi/internal/store"
 )
@@ -113,4 +114,12 @@ func (s *Store) StmtCount() int { return len(s.stmts) }
 // SelectExpiredJobs runs the retention eligibility SELECT inside tx.
 func SelectExpiredJobs(ctx context.Context, tx *DBTx, query string, args []any) ([]store.DeletedJob, error) {
 	return selectExpiredJobs(ctx, &tx.dbConn, query, args)
+}
+
+// SetRetryChunkSize makes the retry methods bind at most n task IDs per
+// statement until t ends. Tests that call it must not run in parallel.
+func SetRetryChunkSize(t testing.TB, n int) {
+	old := retryChunkSize
+	retryChunkSize = n
+	t.Cleanup(func() { retryChunkSize = old })
 }

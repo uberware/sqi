@@ -36,6 +36,16 @@ function summary(r: RetryWorkerFailedTasksResponse, done: boolean): string {
   return `${base}, ${plural(r.resumed_jobs, 'parked job', 'parked jobs')} ${done ? 'resumed' : 'will resume'}`
 }
 
+/**
+ * After a real run, how many jobs hit an error. Such a job may have been
+ * partly retried, and a repeat run retries only what is still failed.
+ */
+function failedLine(r: RetryWorkerFailedTasksResponse): string | null {
+  const n = r.failed_jobs.length
+  if (n === 0) return null
+  return `${plural(n, 'job', 'jobs')} hit an error and may be only partly retried. Run it again to retry what is still failed.`
+}
+
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : 'Unknown error'
 }
@@ -137,6 +147,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
   }
 
   const shown = done ?? preview
+  const failed = done === null ? null : failedLine(done)
   const resumeOnly = preview !== null && preview.tasks === 0 && preview.resumed_jobs > 0
   const nothing = preview !== null && preview.tasks === 0 && preview.resumed_jobs === 0
   const name = worker.name || worker.hostname
@@ -183,6 +194,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
         )}
 
         {error !== null && <ErrorBanner>{error}</ErrorBanner>}
+        {failed !== null && <ErrorBanner variant="warning">{failed}</ErrorBanner>}
 
         <div aria-live="polite">
           {loading && done === null && <p className={styles.preview}>Counting…</p>}

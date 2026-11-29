@@ -1112,11 +1112,18 @@ class SqiClient:
 
         A job parked by its failure limit is resumed only when this worker
         accounts for more than half of the job's failures since ``since``; a
-        manually paused job is never resumed. Jobs left alone are listed in
-        ``skipped_jobs`` with a reason: ``no access`` (the caller may not write
-        the job), ``job is canceled``, or ``parked: most failures were on
-        other workers``. With ``dry_run`` the server counts what it would
-        change and changes nothing.
+        manually paused job is never resumed. Retrying a job's tasks also
+        revives the tasks of that job that a failed upstream step canceled;
+        they are not counted. Jobs left alone are listed in ``skipped_jobs``
+        with a reason: ``no access`` (the caller may not write the job; no
+        built-in role holding ``workers.manage`` lacks that today, so this is
+        not expected), ``job is canceled``, or ``parked: most failures were on
+        other workers``. ``failed_jobs`` lists the IDs of the jobs whose retry
+        or resume hit an error; the rest are still retried. Tasks such a job's
+        retry had already revived are counted in ``tasks``; repeating the call
+        retries the tasks still failed. Revived tasks left waiting by the error
+        are released at the next server start. With ``dry_run`` the server
+        counts what it would change and changes nothing.
 
         Args:
             worker_id: The worker whose failed tasks to retry.
@@ -1125,7 +1132,8 @@ class SqiClient:
             dry_run: Count without changing anything.
 
         Returns:
-            A :class:`WorkerRetryResult` with the counts and any skipped jobs.
+            A :class:`WorkerRetryResult` with the counts and any skipped or
+            failed jobs.
 
         Raises:
             ValueError: ``since`` is a naive datetime.

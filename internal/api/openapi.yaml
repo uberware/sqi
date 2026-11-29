@@ -1067,11 +1067,13 @@ components:
 
     WorkerRetryFailedTasksResponse:
       type: object
-      required: [tasks, jobs, resumed_jobs, skipped_jobs]
+      required: [tasks, jobs, resumed_jobs, skipped_jobs, failed_jobs]
       properties:
         tasks:
           type: integer
-          description: Tasks retried.
+          description: >-
+            Tasks this worker failed that were retried. Upstream-failed
+            cascade-canceled tasks revived alongside them are not counted.
         jobs:
           type: integer
           description: Jobs those tasks belong to.
@@ -1089,6 +1091,16 @@ components:
               reason:
                 type: string
                 description: "`no access`, `job is canceled`, or `parked: most failures were on other workers`."
+        failed_jobs:
+          type: array
+          description: >-
+            IDs of the jobs whose retry or resume hit an error; empty when none
+            did. Tasks such a job's retry had already revived are counted in
+            `tasks`; repeating the call retries the tasks still failed.
+            Revived tasks left waiting by the error are released at the next
+            server start.
+          items:
+            type: string
 
     # ── Worker enrollment & broker credentials ───────────────────────────────
     WorkerEnrollRequest:
@@ -3607,14 +3619,26 @@ paths:
         `since`. With `dry_run` nothing is changed and the response counts
         what would be.
 
+        Retrying a job's tasks also revives the tasks of that job that were
+        canceled because an upstream step failed, so a downstream step runs
+        once its upstream succeeds; they are not counted in `tasks`.
+
         Jobs the caller cannot access are skipped with the reason `no access`
-        and listed in `skipped_jobs`; with the built-in roles every holder of
-        `workers.manage` can reach every job, so this is a safeguard for
-        custom grants. A canceled job is skipped with `job is canceled`, so a
-        retry never revives it. A parked job whose failures were mostly on
-        other workers is skipped with
-        `parked: most failures were on other workers`. A partial failure answers `500`; the call
-        can be repeated, because it selects only tasks that are still failed.
+        and listed in `skipped_jobs`. This is defense in depth: no built-in
+        role that holds `workers.manage` lacks write access to a job today,
+        so this skip is not expected. A canceled job is skipped with
+        `job is canceled`, so a retry never revives it. A parked job whose
+        failures were mostly on other workers is skipped with
+        `parked: most failures were on other workers`.
+
+        A job whose retry or resume hits an error is listed in `failed_jobs`
+        and the rest are still processed; the response is `200` and its
+        counts say what was done. Tasks such a job's retry had already
+        revived are counted in `tasks`; repeating the call retries the tasks
+        still failed, because it selects only tasks that are still failed.
+        Revived tasks left waiting by the error are released at the next
+        server start. A `500` means the call failed before any job was
+        touched.
       requestBody:
         required: true
         content:
