@@ -2054,6 +2054,50 @@ describe('JobDetail', () => {
       expect(rowNames('ComposeVideo')).toEqual(['compose-busy', 'compose', 'compose-done'])
     })
 
+    it('re-sorts a Duration sort as running tasks age', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const now = Date.now()
+        const iso = (ms: number) => new Date(now + ms).toISOString()
+        const tasks = [
+          makeTask({
+            id: 't-done',
+            name: 'done',
+            step_id: 'step-1',
+            status: 'succeeded',
+            assigned_at: iso(-60_000),
+            updated_at: iso(-50_000),
+          }),
+          makeTask({
+            id: 't-run',
+            name: 'busy',
+            step_id: 'step-1',
+            status: 'running',
+            assigned_at: iso(-5_000),
+          }),
+        ]
+        fetchMock.mockImplementation((url) => {
+          const u = String(url)
+          if (u.includes('/workers')) return Promise.resolve(okJson(makeWorkerListResponse([])))
+          if (u.includes('/tasks')) return Promise.resolve(okJson(makeTaskListResponse(tasks)))
+          return Promise.resolve(okJson(makeJob()))
+        })
+        render(<JobDetail />, { wrapper: Wrapper })
+
+        const table = await screen.findByRole('table', { name: 'Tasks for step RenderFrames' })
+        fireEvent.click(within(table).getByRole('button', { name: 'Duration' }))
+        // busy has run 5s, done ran 10s.
+        expect(rowNames('RenderFrames')).toEqual(['busy', 'done'])
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000)
+        })
+        expect(rowNames('RenderFrames')).toEqual(['done', 'busy'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('drops a task from the Running filter when an event finishes it', async () => {
       load(mixed())
       fireEvent.click(await screen.findByRole('button', { name: 'Running (2)' }))

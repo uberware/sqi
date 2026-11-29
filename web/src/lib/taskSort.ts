@@ -92,8 +92,11 @@ function sortKey(
         : ctx.workerName(task.assigned_worker_id)
     case 'start':
       return task.assigned_at === undefined ? undefined : Date.parse(task.assigned_at)
-    case 'duration':
-      return timespanMs(task.assigned_at, taskEndTime(task), ctx.now)
+    case 'duration': {
+      // A negative span (browser clock behind the server's) shows no value, so sorts last.
+      const ms = timespanMs(task.assigned_at, taskEndTime(task), ctx.now)
+      return ms === undefined || ms < 0 ? undefined : ms
+    }
   }
 }
 

@@ -133,6 +133,17 @@ describe('sortTasks', () => {
     ])
   })
 
+  it('sorts a negative duration (clock skew) last, as the column shows no value', () => {
+    const tasks = [
+      task({ id: 'ahead', status: 'running', assigned_at: new Date(NOW + 5_000).toISOString() }),
+      task({ id: 'started', status: 'running', assigned_at: new Date(NOW - 5_000).toISOString() }),
+    ]
+    expect(ids(sortTasks(tasks, { field: 'duration', dir: 'asc' }, ctx))).toEqual([
+      'started',
+      'ahead',
+    ])
+  })
+
   it('returns the input unchanged when no sort is chosen', () => {
     const tasks = [task({ id: 'b', status: 'succeeded' }), task({ id: 'a', status: 'running' })]
     expect(sortTasks(tasks, undefined, ctx)).toBe(tasks)
