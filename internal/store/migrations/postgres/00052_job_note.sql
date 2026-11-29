@@ -3,7 +3,7 @@
 -- +goose Up
 
 -- A job's note; see the SQLite migration of the same number.
-ALTER TABLE jobs ADD COLUMN note TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN note TEXT COLLATE "C" NOT NULL DEFAULT '';
 
 -- +goose Down
 
