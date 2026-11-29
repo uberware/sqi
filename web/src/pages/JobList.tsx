@@ -7,20 +7,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import PageHeader from '@/components/PageHeader'
 import IconButton from '@/components/IconButton'
 import FilterToolbar from '@/components/FilterToolbar'
+import SortableHeader from '@/components/SortableHeader'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import TaskProgressBar from '@/components/TaskProgressBar'
 import RemainingTime from '@/components/RemainingTime'
-import {
-  ChevronDown,
-  ChevronUp,
-  ChevronUpDown,
-  Pause,
-  Play,
-  Rotate,
-  Trash,
-  X,
-} from '@/components/icons'
+import { Pause, Play, Rotate, Trash, X } from '@/components/icons'
 import ErrorBanner from '@/components/ErrorBanner'
 import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
@@ -78,63 +70,6 @@ function formatTime(iso: string | undefined): string {
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
-
-/**
- * Renders a sortable column header button. The parent `<th>` must supply
- * `aria-sort` — this component exposes `ariaSortValue` for that purpose.
- */
-function SortableHeader({
-  field,
-  label,
-  sortField,
-  sortDir,
-  onSort,
-}: {
-  field: JobSortField
-  label: string
-  sortField: JobSortField
-  sortDir: SortDirection
-  onSort: (field: JobSortField, dir: SortDirection) => void
-}) {
-  const active = sortField === field
-  const nextDir: SortDirection = active && sortDir === 'asc' ? 'desc' : 'asc'
-  return (
-    <span
-      className={styles.sortableHeader}
-      onClick={() => onSort(field, nextDir)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onSort(field, nextDir)
-        }
-      }}
-    >
-      {label}
-      <span className={styles.sortIcon} aria-hidden="true">
-        {active ? (
-          sortDir === 'asc' ? (
-            <ChevronUp size={12} />
-          ) : (
-            <ChevronDown size={12} />
-          )
-        ) : (
-          <ChevronUpDown size={12} />
-        )}
-      </span>
-    </span>
-  )
-}
-
-function sortAriaValue(
-  field: JobSortField,
-  activeField: JobSortField,
-  dir: SortDirection,
-): 'ascending' | 'descending' | 'none' {
-  if (field !== activeField) return 'none'
-  return dir === 'asc' ? 'ascending' : 'descending'
-}
 
 function ProgressCell({ job }: { job: Job }) {
   const counts = job.task_counts
@@ -411,13 +346,8 @@ export default function JobList() {
 
   // ── Sort handler ──────────────────────────────────────────────────────────
 
-  const { setSortFieldAndDir } = filters
-  const handleSort = useCallback(
-    (field: JobSortField, dir: SortDirection) => {
-      setSortFieldAndDir(field, dir)
-    },
-    [setSortFieldAndDir],
-  )
+  const sortDirFor = (field: JobSortField): SortDirection | undefined =>
+    filters.sortField === field ? filters.sortDir : undefined
 
   const allSelectableSelected =
     selectableJobs.length > 0 && selectableJobs.every((j) => selectedIds.has(j.id))
@@ -470,47 +400,31 @@ export default function JobList() {
                   disabled={selectableJobs.length === 0}
                 />
               </th>
-              <th aria-sort={sortAriaValue('name', filters.sortField, filters.sortDir)}>
-                <SortableHeader
-                  field="name"
-                  label="Name"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
-                />
-              </th>
+              <SortableHeader
+                label="Name"
+                direction={sortDirFor('name')}
+                onSort={() => filters.toggleSort('name')}
+              />
               <th>ID</th>
               <th>Owner</th>
               <th>Queue</th>
-              <th aria-sort={sortAriaValue('status', filters.sortField, filters.sortDir)}>
-                <SortableHeader
-                  field="status"
-                  label="Status"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
-                />
-              </th>
-              <th aria-sort={sortAriaValue('priority', filters.sortField, filters.sortDir)}>
-                <SortableHeader
-                  field="priority"
-                  label="Priority"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
-                />
-              </th>
+              <SortableHeader
+                label="Status"
+                direction={sortDirFor('status')}
+                onSort={() => filters.toggleSort('status')}
+              />
+              <SortableHeader
+                label="Priority"
+                direction={sortDirFor('priority')}
+                onSort={() => filters.toggleSort('priority')}
+              />
               <th>Progress</th>
               <th>Remaining</th>
-              <th aria-sort={sortAriaValue('created_at', filters.sortField, filters.sortDir)}>
-                <SortableHeader
-                  field="created_at"
-                  label="Submitted"
-                  sortField={filters.sortField}
-                  sortDir={filters.sortDir}
-                  onSort={handleSort}
-                />
-              </th>
+              <SortableHeader
+                label="Submitted"
+                direction={sortDirFor('created_at')}
+                onSort={() => filters.toggleSort('created_at')}
+              />
               <th>Elapsed</th>
               <th aria-label="Actions" className={styles.actionsCell} />
             </tr>

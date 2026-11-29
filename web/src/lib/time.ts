@@ -14,19 +14,30 @@ export function formatDuration(ms: number): string {
 }
 
 /**
- * Duration between two ISO timestamps. When `endIso` is undefined the span runs
- * from `startIso` to `now` (epoch ms). Returns "—" when there is no start
- * timestamp or the computed duration is negative.
+ * Milliseconds between two ISO timestamps. When `endIso` is undefined the span
+ * runs from `startIso` to `now` (epoch ms). Undefined when there is no start.
+ */
+export function timespanMs(
+  startIso: string | undefined,
+  endIso: string | undefined,
+  now: number,
+): number | undefined {
+  if (!startIso) return undefined
+  const end = endIso ? new Date(endIso).getTime() : now
+  return end - new Date(startIso).getTime()
+}
+
+/**
+ * Duration between two ISO timestamps, as `timespanMs` measures it. Returns "—"
+ * when there is no start timestamp or the computed duration is negative.
  */
 export function formatTimespan(
   startIso: string | undefined,
   endIso: string | undefined,
   now: number,
 ): string {
-  if (!startIso) return '—'
-  const start = new Date(startIso).getTime()
-  const end = endIso ? new Date(endIso).getTime() : now
-  return formatDuration(end - start)
+  const ms = timespanMs(startIso, endIso, now)
+  return ms === undefined ? '—' : formatDuration(ms)
 }
 
 /**

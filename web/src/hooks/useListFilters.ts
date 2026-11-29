@@ -34,6 +34,8 @@ export interface UseListFiltersResult<S extends string, F extends string> {
   setStatus: (status: S | '') => void
   setSearch: (search: string) => void
   setSortFieldAndDir: (field: F, dir: SortDirection) => void
+  /** Sorts by `field`: ascending, or the other direction when it is already the sort. */
+  toggleSort: (field: F) => void
   setPage: (page: number) => void
   setPageSize: (size: number) => void
 }
@@ -104,6 +106,12 @@ export function useListFilters<S extends string, F extends string>(
     [mutate],
   )
 
+  const toggleSort = useCallback(
+    (field: F) =>
+      setSortFieldAndDir(field, field === sortField && sortDir === 'asc' ? 'desc' : 'asc'),
+    [setSortFieldAndDir, sortField, sortDir],
+  )
+
   const setPage = useCallback(
     (value: number) => mutate((next) => next.set(PAGE_PARAM, String(Math.max(1, value)))),
     [mutate],
@@ -128,6 +136,7 @@ export function useListFilters<S extends string, F extends string>(
     setStatus,
     setSearch,
     setSortFieldAndDir,
+    toggleSort,
     setPage,
     setPageSize,
   }

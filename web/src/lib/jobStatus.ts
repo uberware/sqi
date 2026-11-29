@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { Job, JobStatus, TaskCounts, TaskStatus } from '@/api/types'
+import type { Job, JobStatus, Task, TaskCounts, TaskStatus } from '@/api/types'
 
 /** Job statuses that are final: the job will not run again. */
 export const TERMINAL_JOB_STATUSES: ReadonlySet<string> = new Set([
@@ -42,6 +42,18 @@ export const RESUMABLE_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(['paused']
  * or a single task (`POST /tasks/{id}/retry`).
  */
 export const RETRYABLE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set(['failed', 'canceled'])
+
+/** Task statuses that are final: the task will not run again unless retried. */
+export const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set([
+  'succeeded',
+  'failed',
+  'canceled',
+])
+
+/** When a task's run ended: its last update once it is final, else undefined (still going). */
+export function taskEndTime(task: Pick<Task, 'status' | 'updated_at'>): string | undefined {
+  return TERMINAL_TASK_STATUSES.has(task.status) ? task.updated_at : undefined
+}
 
 /** Number of a job's tasks a retry would re-queue. */
 export function retryableTaskCount(counts: TaskCounts | undefined): number {
