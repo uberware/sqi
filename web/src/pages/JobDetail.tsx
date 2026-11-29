@@ -1054,8 +1054,8 @@ function JobDetail({ jobId }: { jobId: string }) {
     // let the query invalidation (triggered by the delete mutation) handle it.
     if (payload.status === JOB_REMOVED_STATUS) return
     if (payload.change !== undefined) {
-      // Not a status change (the estimate or note moved); its status may be
-      // stale, so refetch instead.
+      // The estimate or note changed, not the status, and the event's status
+      // may be stale, so refetch instead.
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(jobId) })
       return
     }

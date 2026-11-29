@@ -505,11 +505,11 @@ curl -s -X DELETE "$BASE/jobs/$JOB_ID"
 
 `PUT /api/v1/jobs/{id}/note`
 
-Sets or clears a job's note, in any status: unlike `PATCH /jobs/{id}`, it works
-on a finished job too, and it changes nothing else (not even `updated_at`).
-The body must carry `note`; an empty string clears it, while a body without
-the key, or with `null`, is rejected with 400 rather than read as a clear. The
-note is normalized and checked as at [submission](#submit-a-job). It needs
+Sets or clears a job's note, in any status. Unlike `PATCH /jobs/{id}`, it
+accepts a finished job. It changes nothing else about the job, `updated_at`
+included. The body must carry `note`; an empty string clears it, and a body
+without the key, or with `null`, is rejected with 400. The note is normalized
+and checked as at [submission](#submit-a-job). It needs
 `jobs.write`, and with auth on a `user` may edit only their own jobs' notes.
 
 ```sh

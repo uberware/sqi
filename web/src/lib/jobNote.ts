@@ -13,8 +13,8 @@ export function normalizeJobNote(text: string): string {
 
 /**
  * Length of `text` as the server counts it: code points of the normalized
- * note, not UTF-16 units, so an emoji counts once and the counter agrees with
- * the server's 400 right at {@link JOB_NOTE_MAX}.
+ * note, not UTF-16 units, so the count passes {@link JOB_NOTE_MAX} exactly
+ * when the server would reject the note with a 400.
  */
 export function jobNoteLength(text: string): number {
   return Array.from(normalizeJobNote(text)).length

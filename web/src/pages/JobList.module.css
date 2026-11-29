@@ -35,8 +35,9 @@
 
 /* ── Job note ────────────────────────────────────────────────────────────────── */
 
-/* The note's first line under the job name. Capped and cut with an ellipsis so
-   a long note never widens the Name column past this; the title holds it all. */
+/* The note's first line under the job name, capped and cut with an ellipsis so
+   a long note cannot widen the Name column; the title attribute holds the full
+   note. */
 .jobNote {
   display: block;
   max-width: 16rem;

@@ -14,7 +14,7 @@ import (
 const maxJobNoteLen = 1000
 
 // lineEndings turns CRLF and a lone CR into LF. A Replacer tries its pairs in
-// order at each position, so CRLF becomes one LF, not two.
+// order at each position, so CRLF becomes a single LF.
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // normalizeJobNote returns the note every write path stores for raw: line

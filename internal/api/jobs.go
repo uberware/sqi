@@ -799,13 +799,12 @@ func (h *jobHandler) patchJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
-// notifyJobChanged tells other sessions something other than a job's status
-// changed (its estimate, so remaining-time figures are refetched, or its
-// note), so they refetch the job. It is marked with change
-// ([ws.JobChangeEstimate] or [ws.JobChangeNote]) because its status is only
-// the job's status when the handler read it: the scheduler may finish the job
-// before the event goes out, and a subscriber applying that status would move
-// a finished job back. The event carries no estimate or note itself.
+// notifyJobChanged tells other sessions that a job's estimate or note changed,
+// so they refetch the job. change ([ws.JobChangeEstimate] or
+// [ws.JobChangeNote]) marks the event as not a status change: its status is
+// the one the handler read, the scheduler may finish the job before the event
+// goes out, and a subscriber applying that status would move a finished job
+// back. The event carries neither the estimate nor the note.
 func (h *jobHandler) notifyJobChanged(job store.Job, change string) {
 	if h.notifier == nil {
 		return
@@ -824,7 +823,8 @@ func (h *jobHandler) notifyJobChanged(job store.Job, change string) {
 // ── PUT /api/v1/jobs/{id}/note ────────────────────────────────────────────────
 
 // putJobNoteRequest is the body accepted by PUT /api/v1/jobs/{id}/note. Note
-// is a pointer so a body without it is refused rather than read as a clear.
+// is a pointer so that a body without it is refused instead of clearing the
+// note.
 type putJobNoteRequest struct {
 	Note *string `json:"note"`
 }

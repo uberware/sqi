@@ -550,8 +550,8 @@ components:
           type: string
           maxLength: 1000
           description: >-
-            The new note; an empty string clears it. A body without this key
-            (or with null) is a 400, never a clear.
+            The new note; an empty string clears it. A body without this key,
+            or with null, is a 400.
     PatchJobRequest:
       type: object
       properties:

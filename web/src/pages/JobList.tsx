@@ -242,9 +242,9 @@ export default function JobList() {
         return
       }
       if (payload.change !== undefined) {
-        // Not a status change (the estimate or note moved); the status it
-        // carries may be stale, so refetch the lists (which also recomputes
-        // remaining time).
+        // The estimate or note changed, not the status, and the status the
+        // event carries may be stale, so refetch the lists (which also
+        // recomputes remaining time).
         void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] })
         return
       }
