@@ -118,9 +118,11 @@ type jobResponse struct {
 	// MaxAttempts, RetryDelaySeconds, and FailureLimit are the configured
 	// per-job retry-policy overrides. Nil means inherit (queue -> farm ->
 	// server default).
-	MaxAttempts       *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit      *int `json:"failure_limit,omitempty"`
+	MaxAttempts                  *int `json:"max_attempts,omitempty"`
+	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
+	FailureLimit                 *int `json:"failure_limit,omitempty"`
+	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
+	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// EstimatedSeconds is the submitter's estimate of total task run time (not
 	// wall-clock). ProductName and ProductVersion name the product the job was
 	// submitted from.
@@ -181,6 +183,11 @@ type effectiveRetryResponse struct {
 	MaxAttempts       int `json:"max_attempts"`
 	RetryDelaySeconds int `json:"retry_delay_seconds"`
 	FailureLimit      int `json:"failure_limit"`
+
+	// WorkerFailureLimit is how many failures one worker may cause on the job
+	// before it is excluded from it; 0 means exclusion is off.
+	WorkerFailureLimit           int `json:"worker_failure_limit"`
+	WorkerFailureCooldownSeconds int `json:"worker_failure_cooldown_seconds"`
 }
 
 // failureSummaryResponse is the JSON representation of [store.FailureSummary],
@@ -275,9 +282,11 @@ type patchJobRequest struct {
 	Action string `json:"action,omitempty"`
 	// MaxAttempts, RetryDelaySeconds, and FailureLimit update the job's retry
 	// policy overrides when non-nil.
-	MaxAttempts       *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit      *int `json:"failure_limit,omitempty"`
+	MaxAttempts                  *int `json:"max_attempts,omitempty"`
+	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
+	FailureLimit                 *int `json:"failure_limit,omitempty"`
+	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
+	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// EstimatedSeconds sets the run-time estimate; null clears it, omitting the
 	// key leaves it unchanged.
 	EstimatedSeconds optionalInt `json:"estimated_seconds,omitzero"`
@@ -361,6 +370,12 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	workerFailureLimit, workerFailureCooldown, problem := parseWorkerFailureQuery(r.URL.Query())
+	if problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
+
 	estimatedSeconds, problem := parseEstimatedSecondsQuery(r.URL.Query())
 	if problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
@@ -399,10 +414,14 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		MaxAttempts:       maxAttempts,
 		RetryDelaySeconds: retryDelaySeconds,
 		FailureLimit:      failureLimit,
-		EstimatedSeconds:  estimatedSeconds,
-		DependsOn:         r.URL.Query()["depends_on"],
-		Paused:            paused,
-		Deadline:          exprDeadlineAt(h.exprDeadline),
+
+		WorkerFailureLimit:           workerFailureLimit,
+		WorkerFailureCooldownSeconds: workerFailureCooldown,
+
+		EstimatedSeconds: estimatedSeconds,
+		DependsOn:        r.URL.Query()["depends_on"],
+		Paused:           paused,
+		Deadline:         exprDeadlineAt(h.exprDeadline),
 	}
 
 	result, err := h.submitter.Submit(ctx, string(body), storeFormat, opts)
@@ -710,6 +729,9 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 			MaxAttempts:       policy.MaxAttempts,
 			RetryDelaySeconds: int(policy.RetryDelay / time.Second),
 			FailureLimit:      policy.FailureLimit,
+
+			WorkerFailureLimit:           policy.WorkerFailureLimit,
+			WorkerFailureCooldownSeconds: int(policy.WorkerFailureCooldown / time.Second),
 		}
 	}
 
@@ -898,7 +920,8 @@ func (h *jobHandler) validateQueueMove(w http.ResponseWriter, r *http.Request, q
 // override fields and applies the present ones to job. On an out-of-range
 // value it writes the 400 response and reports false.
 func applyRetryOverridePatch(w http.ResponseWriter, r *http.Request, req *patchJobRequest, job *store.Job) bool {
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit); problem != "" {
+	if problem := firstProblem(validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit),
+		validateWorkerFailureOverrides(req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds)); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return false
 	}
@@ -910,6 +933,12 @@ func applyRetryOverridePatch(w http.ResponseWriter, r *http.Request, req *patchJ
 	}
 	if req.FailureLimit != nil {
 		job.FailureLimit = req.FailureLimit
+	}
+	if req.WorkerFailureLimit != nil {
+		job.WorkerFailureLimit = req.WorkerFailureLimit
+	}
+	if req.WorkerFailureCooldownSeconds != nil {
+		job.WorkerFailureCooldownSeconds = req.WorkerFailureCooldownSeconds
 	}
 	if !req.EstimatedSeconds.Set {
 		return true
@@ -1250,9 +1279,12 @@ func toJobResponse(j store.Job) jobResponse {
 		MaxAttempts:       j.MaxAttempts,
 		RetryDelaySeconds: j.RetryDelaySeconds,
 		FailureLimit:      j.FailureLimit,
-		EstimatedSeconds:  j.EstimatedSeconds,
-		ProductName:       j.ProductName,
-		ProductVersion:    j.ProductVersion,
+
+		WorkerFailureLimit:           j.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
+		EstimatedSeconds:             j.EstimatedSeconds,
+		ProductName:                  j.ProductName,
+		ProductVersion:               j.ProductVersion,
 	}
 }
 

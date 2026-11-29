@@ -234,6 +234,80 @@ func TestCreateQueue_PersistsRetryPolicy(t *testing.T) {
 	}
 }
 
+// TestQueueWorkerFailurePolicy round-trips the worker-failure overrides
+// through create and update and rejects out-of-range values.
+func TestQueueWorkerFailurePolicy(t *testing.T) {
+	st := fake.New()
+	defer st.Close()
+	farm, _ := seedFarmAndQueue(t, st)
+	r := newQueueRouter(st)
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodPost, "/api/v1/queues", jsonBody(t, map[string]any{
+		"farm_id": farm.ID, "name": "wf-queue", "worker_failure_limit": 0, "worker_failure_cooldown_seconds": 300,
+	})))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["worker_failure_limit"] != float64(0) || resp["worker_failure_cooldown_seconds"] != float64(300) {
+		t.Errorf("create response = %v", resp)
+	}
+	id, ok := resp["id"].(string)
+	if !ok {
+		t.Fatalf("id not a string: %v", resp["id"])
+	}
+	stored, err := st.GetQueue(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetQueue: %v", err)
+	}
+	if stored.WorkerFailureLimit == nil || *stored.WorkerFailureLimit != 0 ||
+		stored.WorkerFailureCooldownSeconds == nil || *stored.WorkerFailureCooldownSeconds != 300 {
+		t.Errorf("stored = %v / %v", stored.WorkerFailureLimit, stored.WorkerFailureCooldownSeconds)
+	}
+
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodPut, "/api/v1/queues/"+id, jsonBody(t, map[string]any{
+		"farm_id": farm.ID, "name": "wf-queue", "worker_failure_limit": 3, "worker_failure_cooldown_seconds": 7200,
+	})))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", rr.Code, rr.Body)
+	}
+	stored, err = st.GetQueue(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetQueue: %v", err)
+	}
+	if stored.WorkerFailureLimit == nil || *stored.WorkerFailureLimit != 3 ||
+		stored.WorkerFailureCooldownSeconds == nil || *stored.WorkerFailureCooldownSeconds != 7200 {
+		t.Errorf("updated = %v / %v", stored.WorkerFailureLimit, stored.WorkerFailureCooldownSeconds)
+	}
+
+	for _, tt := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"name": "b1", "worker_failure_limit": -1}, "worker_failure_limit must be >= 0 (0 turns exclusion off)"},
+		{map[string]any{"name": "b2", "worker_failure_cooldown_seconds": 59}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
+		{map[string]any{"name": "b3", "worker_failure_cooldown_seconds": 86401}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
+	} {
+		tt.body["farm_id"] = farm.ID
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			url := "/api/v1/queues"
+			if method == http.MethodPut {
+				url += "/" + id
+			}
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, method, url, jsonBody(t, tt.body)))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), tt.want) {
+				t.Errorf("%s %v: code %d body %q, want 400 containing %q", method, tt.body, rr.Code, rr.Body, tt.want)
+			}
+		}
+	}
+}
+
 // TestUpdateQueue_PersistsRetryPolicy verifies that PUT updates the retry
 // policy overrides and echoes them in the response.
 func TestUpdateQueue_PersistsRetryPolicy(t *testing.T) {

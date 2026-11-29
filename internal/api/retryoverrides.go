@@ -25,6 +25,62 @@ func validateRetryOverrides(maxAttempts, retryDelaySeconds, failureLimit *int) s
 	return ""
 }
 
+// Bounds of worker_failure_cooldown_seconds, mirroring the scheduler's clamp
+// and the server's scheduler.default_worker_failure_cooldown range.
+const (
+	minWorkerFailureCooldownSeconds = 60
+	maxWorkerFailureCooldownSeconds = 86400
+)
+
+// validateWorkerFailureOverrides checks the optional worker-failure override
+// fields shared by farm/queue/job writes and job submission. Nil means
+// "inherit"; an explicit limit of 0 turns exclusion off. Returns "" when
+// valid, else the problem detail for a 400 response.
+func validateWorkerFailureOverrides(limit, cooldownSeconds *int) string {
+	switch {
+	case limit != nil && *limit < 0:
+		return "worker_failure_limit must be >= 0 (0 turns exclusion off)"
+	case cooldownSeconds != nil &&
+		(*cooldownSeconds < minWorkerFailureCooldownSeconds || *cooldownSeconds > maxWorkerFailureCooldownSeconds):
+		return "worker_failure_cooldown_seconds must be between 60 and 86400"
+	}
+	return ""
+}
+
+// firstProblem returns the first non-empty problem detail, or "".
+func firstProblem(problems ...string) string {
+	for _, p := range problems {
+		if p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// parseWorkerFailureQuery parses and validates the optional worker-failure
+// override query parameters of POST /api/v1/jobs, with the same strictness
+// as [parseRetryOverridesQuery].
+func parseWorkerFailureQuery(q url.Values) (limit, cooldownSeconds *int, problem string) {
+	for _, p := range []struct {
+		name string
+		dst  **int
+	}{
+		{"worker_failure_limit", &limit},
+		{"worker_failure_cooldown_seconds", &cooldownSeconds},
+	} {
+		raw := q.Get(p.name)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, nil, p.name + " must be an integer"
+		}
+		*p.dst = &n
+	}
+	return limit, cooldownSeconds, validateWorkerFailureOverrides(limit, cooldownSeconds)
+}
+
 // parseRetryOverridesQuery parses and validates the three optional
 // retry-policy override query parameters used by POST /api/v1/jobs. Absent
 // parameters mean "inherit" (nil); a present but non-integer or out-of-range

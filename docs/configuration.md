@@ -1467,6 +1467,22 @@ scheduler:
   default_failure_limit: 0
 ```
 
+### Worker-failure exclusion and quarantine
+
+| Key | Type | Default | Range | Env var |
+|---|---|---|---|---|
+| `scheduler.default_worker_failure_limit` | `int` | `2` | `>= 0` (`0` = off) | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT` |
+| `scheduler.default_worker_failure_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN` |
+| `scheduler.worker_failure_max_cooldown` | duration | `4h` | cooldown–`24h` | `SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN` |
+| `scheduler.worker_quarantine.jobs` | `int` | `3` | `>= 0` (`0` = off) | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` |
+| `scheduler.worker_quarantine.window` | duration | `30m` | `1m`–`24h` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` |
+| `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `(0, 1]` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` |
+
+The first two cascade Server → Farm → Queue → Job like the retry policy: a
+farm, queue or job sets `worker_failure_limit` and
+`worker_failure_cooldown_seconds` (60–86400), and an explicit `0` limit on a
+job turns exclusion off for it. The quarantine keys are server-level only.
+
 ### Precedence: Server → Farm → Queue → Job
 
 The effective value for each of the three knobs above is resolved
@@ -2846,6 +2862,12 @@ for the detector schema reference.
 | `scheduler.default_max_attempts` | int | `3` | `SQI_SCHEDULER_DEFAULT_MAX_ATTEMPTS` | — |
 | `scheduler.retry_delay` | duration | `30s` | `SQI_SCHEDULER_RETRY_DELAY` | — |
 | `scheduler.default_failure_limit` | int | `0` | `SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT` | — |
+| `scheduler.default_worker_failure_limit` | int | `2` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT` | — |
+| `scheduler.default_worker_failure_cooldown` | duration | `10m` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN` | — |
+| `scheduler.worker_failure_max_cooldown` | duration | `4h` | `SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN` | — |
+| `scheduler.worker_quarantine.jobs` | int | `3` | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` | — |
+| `scheduler.worker_quarantine.window` | duration | `30m` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` | — |
+| `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` | — |
 | `discovery.enabled` | bool | `true` | `SQI_DISCOVERY_ENABLED` | — |
 | `discovery.instance_name` | string | `sqi-server` | `SQI_DISCOVERY_INSTANCE_NAME` | — |
 | `openjd.enforce_limits` | bool | `true` | `SQI_OPENJD_ENFORCE_LIMITS` | `--openjd-enforce-limits` |

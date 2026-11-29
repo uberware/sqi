@@ -646,3 +646,27 @@ func TestSweepStaleWorkers_AnnouncesOnlyWorkersTakenOffline(t *testing.T) {
 		t.Errorf("worker event = %+v, want an offline event for w-dead carrying its hostname and farm", e)
 	}
 }
+
+func TestNew_WorkerFailureDefaults(t *testing.T) {
+	d := DefaultConfig()
+	if d.DefaultWorkerFailureLimit != 2 || d.DefaultWorkerFailureCooldown != 10*time.Minute ||
+		d.WorkerFailureMaxCooldown != 4*time.Hour || d.QuarantineJobs != 3 ||
+		d.QuarantineWindow != 30*time.Minute || d.QuarantineMaxFraction != 0.2 {
+		t.Fatalf("DefaultConfig = %+v", d)
+	}
+	st := newCheckedFake(t)
+	s := New(Config{DefaultWorkerFailureLimit: -1}, st, &recordBus{}, metrics.New(), slog.New(slog.DiscardHandler), nil, nil)
+	if s.cfg.DefaultWorkerFailureLimit != 2 {
+		t.Errorf("negative limit not coerced: %d", s.cfg.DefaultWorkerFailureLimit)
+	}
+	if s.cfg.DefaultWorkerFailureCooldown != 10*time.Minute || s.cfg.WorkerFailureMaxCooldown != 4*time.Hour {
+		t.Errorf("cooldowns not coerced: %v %v", s.cfg.DefaultWorkerFailureCooldown, s.cfg.WorkerFailureMaxCooldown)
+	}
+	if s.cfg.QuarantineWindow != 30*time.Minute || s.cfg.QuarantineMaxFraction != 0.2 || s.cfg.QuarantineJobs != 0 {
+		t.Errorf("quarantine not normalised: %+v", s.cfg)
+	}
+	s = New(Config{DefaultWorkerFailureLimit: 0, QuarantineJobs: 5}, st, &recordBus{}, metrics.New(), slog.New(slog.DiscardHandler), nil, nil)
+	if s.cfg.DefaultWorkerFailureLimit != 0 || s.cfg.QuarantineJobs != 5 {
+		t.Errorf("zero limit (off) must be kept: %+v", s.cfg)
+	}
+}

@@ -134,3 +134,20 @@ func TestStringSlice(t *testing.T) {
 		})
 	}
 }
+
+func TestFloat64(t *testing.T) {
+	t.Setenv("SQI_TEST_FLOAT", "0.25")
+	f := 1.0
+	if err := envvar.Float64(&f, "SQI_TEST_FLOAT"); err != nil || f != 0.25 {
+		t.Fatalf("got %v, %v", f, err)
+	}
+	t.Setenv("SQI_TEST_FLOAT", "lots")
+	if err := envvar.Float64(&f, "SQI_TEST_FLOAT"); err == nil || !strings.Contains(err.Error(), "SQI_TEST_FLOAT") {
+		t.Fatalf("want error naming the variable, got %v", err)
+	}
+	t.Setenv("SQI_TEST_FLOAT", "")
+	f = 3
+	if err := envvar.Float64(&f, "SQI_TEST_FLOAT"); err != nil || f != 3 {
+		t.Fatalf("unset must leave dst: %v, %v", f, err)
+	}
+}

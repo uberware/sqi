@@ -116,6 +116,9 @@ var testRetryDefaults = scheduler.RetryPolicy{
 	MaxAttempts:  3,
 	RetryDelay:   30 * time.Second,
 	FailureLimit: 0,
+
+	WorkerFailureLimit:    2,
+	WorkerFailureCooldown: 10 * time.Minute,
 }
 
 // newUnscopedJobsReq builds a GET request against target (an /api/v1/jobs
@@ -1726,7 +1729,7 @@ func TestGetJob_EffectiveRetry(t *testing.T) {
 		if resp.EffectiveRetry == nil {
 			t.Fatal("effective_retry missing from job detail")
 		}
-		want := effectiveRetryResponse{MaxAttempts: 3, RetryDelaySeconds: 30, FailureLimit: 0}
+		want := effectiveRetryResponse{MaxAttempts: 3, RetryDelaySeconds: 30, FailureLimit: 0, WorkerFailureLimit: 2, WorkerFailureCooldownSeconds: 600}
 		if *resp.EffectiveRetry != want {
 			t.Errorf("effective_retry = %+v, want server defaults %+v", *resp.EffectiveRetry, want)
 		}
@@ -1764,11 +1767,177 @@ func TestGetJob_EffectiveRetry(t *testing.T) {
 		if resp.EffectiveRetry == nil {
 			t.Fatal("effective_retry missing from job detail")
 		}
-		want := effectiveRetryResponse{MaxAttempts: 5, RetryDelaySeconds: 60, FailureLimit: 0}
+		want := effectiveRetryResponse{MaxAttempts: 5, RetryDelaySeconds: 60, FailureLimit: 0, WorkerFailureLimit: 2, WorkerFailureCooldownSeconds: 600}
 		if *resp.EffectiveRetry != want {
 			t.Errorf("effective_retry = %+v, want %+v", *resp.EffectiveRetry, want)
 		}
 	})
+}
+
+// TestGetJob_EffectiveWorkerFailure asserts the job detail reports the
+// resolved worker-failure policy: an explicit 0 on the job beats the farm's 2.
+func TestGetJob_EffectiveWorkerFailure(t *testing.T) {
+	st := fake.New()
+	r := newJobRouter(st, &fakeScheduler{})
+	ctx := t.Context()
+	j := seedJob(t, st, store.JobStatusPending)
+
+	farm, err := st.GetFarm(ctx, j.FarmID)
+	if err != nil {
+		t.Fatalf("GetFarm: %v", err)
+	}
+	farmLimit, farmCool := 4, 900
+	farm.WorkerFailureLimit, farm.WorkerFailureCooldownSeconds = &farmLimit, &farmCool
+	if _, err := st.UpdateFarm(ctx, farm); err != nil {
+		t.Fatalf("UpdateFarm: %v", err)
+	}
+	zero := 0
+	j.WorkerFailureLimit = &zero
+	if _, err := st.UpdateJob(ctx, j); err != nil {
+		t.Fatalf("UpdateJob: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/jobs/"+j.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d — body: %s", rr.Code, rr.Body)
+	}
+	var resp jobDetailResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.EffectiveRetry == nil {
+		t.Fatal("effective_retry missing")
+	}
+	if resp.EffectiveRetry.WorkerFailureLimit != 0 || resp.EffectiveRetry.WorkerFailureCooldownSeconds != 900 {
+		t.Errorf("effective_retry = %+v, want limit 0 cooldown 900", *resp.EffectiveRetry)
+	}
+	if resp.WorkerFailureLimit == nil || *resp.WorkerFailureLimit != 0 {
+		t.Errorf("worker_failure_limit = %v, want configured 0", resp.WorkerFailureLimit)
+	}
+}
+
+// TestSubmitJob_PersistsWorkerFailurePolicy checks the submit query
+// parameters reach the stored job and the response.
+func TestSubmitJob_PersistsWorkerFailurePolicy(t *testing.T) {
+	st := fake.New()
+	ctx := t.Context()
+	if _, err := st.CreateFarm(ctx, store.Farm{ID: "farm-1", Name: "farm-one"}); err != nil {
+		t.Fatalf("create farm: %v", err)
+	}
+	if _, err := st.CreateQueue(ctx, store.Queue{ID: "queue-1", FarmID: "farm-1", Name: "render"}); err != nil {
+		t.Fatalf("create queue: %v", err)
+	}
+	r := newJobRouter(st, &fakeScheduler{})
+	req := newReq(t, http.MethodPost,
+		"/api/v1/jobs?farm_id=farm-1&queue_id=queue-1&worker_failure_limit=0&worker_failure_cooldown_seconds=120",
+		strings.NewReader(minimalOpenJDJSON("WorkerFailurePolicy")))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d — body: %s", rr.Code, rr.Body)
+	}
+	var resp jobResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.WorkerFailureLimit == nil || *resp.WorkerFailureLimit != 0 ||
+		resp.WorkerFailureCooldownSeconds == nil || *resp.WorkerFailureCooldownSeconds != 120 {
+		t.Errorf("response = %v / %v, want 0 / 120", resp.WorkerFailureLimit, resp.WorkerFailureCooldownSeconds)
+	}
+	stored, err := st.GetJob(ctx, resp.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if stored.WorkerFailureLimit == nil || *stored.WorkerFailureLimit != 0 ||
+		stored.WorkerFailureCooldownSeconds == nil || *stored.WorkerFailureCooldownSeconds != 120 {
+		t.Errorf("stored = %v / %v, want 0 / 120", stored.WorkerFailureLimit, stored.WorkerFailureCooldownSeconds)
+	}
+}
+
+// TestSubmitJob_WorkerFailureQueryValidation covers the submit endpoint's
+// rejection of malformed or out-of-range worker-failure query parameters.
+func TestSubmitJob_WorkerFailureQueryValidation(t *testing.T) {
+	st := fake.New()
+	ctx := t.Context()
+	if _, err := st.CreateFarm(ctx, store.Farm{ID: "farm-1", Name: "farm-one"}); err != nil {
+		t.Fatalf("create farm: %v", err)
+	}
+	if _, err := st.CreateQueue(ctx, store.Queue{ID: "queue-1", FarmID: "farm-1", Name: "render"}); err != nil {
+		t.Fatalf("create queue: %v", err)
+	}
+	r := newJobRouter(st, &fakeScheduler{})
+	tests := []struct {
+		name, query, want string
+		code              int
+	}{
+		{"non-integer limit", "worker_failure_limit=x", "worker_failure_limit must be an integer", http.StatusBadRequest},
+		{"negative limit", "worker_failure_limit=-1", "worker_failure_limit must be >= 0 (0 turns exclusion off)", http.StatusBadRequest},
+		{"non-integer cooldown", "worker_failure_cooldown_seconds=x", "worker_failure_cooldown_seconds must be an integer", http.StatusBadRequest},
+		{"cooldown too small", "worker_failure_cooldown_seconds=59", "worker_failure_cooldown_seconds must be between 60 and 86400", http.StatusBadRequest},
+		{"cooldown too large", "worker_failure_cooldown_seconds=86401", "worker_failure_cooldown_seconds must be between 60 and 86400", http.StatusBadRequest},
+		{"cooldown bounds ok", "worker_failure_cooldown_seconds=86400", "", http.StatusCreated},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := newReq(t, http.MethodPost, "/api/v1/jobs?farm_id=farm-1&queue_id=queue-1&"+tt.query,
+				strings.NewReader(minimalOpenJDJSON("WFQuery-"+tt.name)))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
+			if rr.Code != tt.code {
+				t.Fatalf("code = %d, want %d — body: %s", rr.Code, tt.code, rr.Body)
+			}
+			if tt.want != "" && !strings.Contains(rr.Body.String(), tt.want) {
+				t.Errorf("body %q does not contain %q", rr.Body.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestPatchJob_WorkerFailurePolicy checks PATCH validation and persistence.
+func TestPatchJob_WorkerFailurePolicy(t *testing.T) {
+	st := fake.New()
+	r := newJobRouter(st, &fakeScheduler{})
+	j := seedJob(t, st, store.JobStatusPending)
+
+	neg, low := -1, 30
+	for _, tt := range []struct {
+		name string
+		req  patchJobRequest
+		want string
+	}{
+		{"negative limit", patchJobRequest{WorkerFailureLimit: &neg}, "worker_failure_limit must be >= 0 (0 turns exclusion off)"},
+		{"low cooldown", patchJobRequest{WorkerFailureCooldownSeconds: &low}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, jsonBody(t, tt.req))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), tt.want) {
+				t.Fatalf("code = %d body %q, want 400 containing %q", rr.Code, rr.Body, tt.want)
+			}
+		})
+	}
+
+	limit, cool := 5, 600
+	req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, jsonBody(t, patchJobRequest{WorkerFailureLimit: &limit, WorkerFailureCooldownSeconds: &cool}))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d — body: %s", rr.Code, rr.Body)
+	}
+	stored, err := st.GetJob(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if stored.WorkerFailureLimit == nil || *stored.WorkerFailureLimit != 5 ||
+		stored.WorkerFailureCooldownSeconds == nil || *stored.WorkerFailureCooldownSeconds != 600 {
+		t.Errorf("stored = %v / %v", stored.WorkerFailureLimit, stored.WorkerFailureCooldownSeconds)
+	}
 }
 
 // ── progress_percent ──────────────────────────────────────────────────────────

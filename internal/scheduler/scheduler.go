@@ -116,7 +116,15 @@ func DefaultConfig() Config {
 		DefaultMaxAttempts:        3,
 		RetryDelay:                30 * time.Second,
 		DefaultFailureLimit:       0,
-		ExprLimits:                openjd.DefaultExprLimits(),
+
+		DefaultWorkerFailureLimit:    2,
+		DefaultWorkerFailureCooldown: 10 * time.Minute,
+		WorkerFailureMaxCooldown:     4 * time.Hour,
+		QuarantineJobs:               3,
+		QuarantineWindow:             30 * time.Minute,
+		QuarantineMaxFraction:        0.2,
+
+		ExprLimits: openjd.DefaultExprLimits(),
 	}
 }
 
@@ -253,6 +261,35 @@ type Config struct {
 	// failure ceiling. 0 = off (no auto-park) and is a legitimate setting —
 	// like UnschedulableGrace, it is not coerced up in [New]. Default: 0.
 	DefaultFailureLimit int
+
+	// DefaultWorkerFailureLimit is the server-level fallback for how many
+	// times one worker may fail a job's tasks before it is excluded from that
+	// job. 0 = off and is kept as given; a negative value is coerced up to
+	// the [DefaultConfig] value in [New]. Default: 2.
+	DefaultWorkerFailureLimit int
+
+	// DefaultWorkerFailureCooldown is the server-level fallback for how long
+	// an excluded worker stays excluded. A value below one minute is coerced
+	// up to the [DefaultConfig] value in [New]. Default: 10 m.
+	DefaultWorkerFailureCooldown time.Duration
+
+	// WorkerFailureMaxCooldown caps the cooldown as repeat exclusions
+	// lengthen it. Coerced in [New] to be at least the default cooldown.
+	// Default: 4 h.
+	WorkerFailureMaxCooldown time.Duration
+
+	// QuarantineJobs is the number of distinct jobs a worker must be
+	// excluded from, within QuarantineWindow, to be disabled. 0 = off and is
+	// kept as given. Default: 3.
+	QuarantineJobs int
+
+	// QuarantineWindow is the span over which exclusions are counted;
+	// coerced up to the default when not positive. Default: 30 m.
+	QuarantineWindow time.Duration
+
+	// QuarantineMaxFraction caps the share of the farm's workers quarantine
+	// may disable; coerced to the default when outside (0, 1]. Default: 0.2.
+	QuarantineMaxFraction float64
 
 	// ExprLimits are the OpenJD EXPR limits this server enforces when it
 	// accepts a template (internal/config's openjd.expr_* keys). The scheduler
@@ -564,6 +601,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 	if cfg.RetryDelay < 0 {
 		cfg.RetryDelay = DefaultConfig().RetryDelay
 	}
+	normalizeWorkerFailure(&cfg)
 	// Normalized here so exprCapShortfall compares against the values a
 	// submission is metered under. An unset field left at 0 would report "no
 	// shortfall" in that dimension for every worker.

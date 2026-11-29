@@ -364,8 +364,12 @@ type submitProductRequest struct {
 	MaxAttempts       *int              `json:"max_attempts"`
 	RetryDelaySeconds *int              `json:"retry_delay_seconds"`
 	FailureLimit      *int              `json:"failure_limit"`
-	EstimatedSeconds  *int              `json:"estimated_seconds"`
-	DependsOn         []string          `json:"depends_on"`
+
+	WorkerFailureLimit           *int `json:"worker_failure_limit"`
+	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds"`
+
+	EstimatedSeconds *int     `json:"estimated_seconds"`
+	DependsOn        []string `json:"depends_on"`
 	// Paused creates the job paused, so nothing runs until it is resumed.
 	Paused bool `json:"paused"`
 }
@@ -393,7 +397,8 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusBadRequest, "farm_id and queue_id are required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit); problem != "" {
+	if problem := firstProblem(validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit),
+		validateWorkerFailureOverrides(req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds)); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -428,12 +433,15 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		MaxAttempts:       req.MaxAttempts,
 		RetryDelaySeconds: req.RetryDelaySeconds,
 		FailureLimit:      req.FailureLimit,
-		EstimatedSeconds:  req.EstimatedSeconds,
-		ProductName:       p.Name,
-		ProductVersion:    p.Version,
-		DependsOn:         req.DependsOn,
-		Paused:            req.Paused,
-		Deadline:          exprDeadlineAt(h.exprDeadline),
+
+		WorkerFailureLimit:           req.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		EstimatedSeconds:             req.EstimatedSeconds,
+		ProductName:                  p.Name,
+		ProductVersion:               p.Version,
+		DependsOn:                    req.DependsOn,
+		Paused:                       req.Paused,
+		Deadline:                     exprDeadlineAt(h.exprDeadline),
 	})
 	if err != nil {
 		// The wall-clock deadline is checked first and answers 503; see

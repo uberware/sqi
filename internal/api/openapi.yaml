@@ -380,6 +380,22 @@ components:
           description: >-
             Per-job override for the number of task failures that auto-parks
             the job. Null means inherit (queue -> farm -> server default).
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Per-job override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (queue -> farm -> server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Per-job override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (queue -> farm -> server default).
         estimated_seconds:
           type: integer
           minimum: 1
@@ -493,7 +509,7 @@ components:
 
     EffectiveRetryPolicy:
       type: object
-      required: [max_attempts, retry_delay_seconds, failure_limit]
+      required: [max_attempts, retry_delay_seconds, failure_limit, worker_failure_limit, worker_failure_cooldown_seconds]
       properties:
         max_attempts:
           type: integer
@@ -509,6 +525,17 @@ components:
           description: >-
             Resolved job-level failure ceiling before auto-park; 0 means the
             limit is off.
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          description: >-
+            Resolved number of failures one worker may cause on the job before
+            it is excluded from it; 0 means worker exclusion is off.
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          description: Resolved time an excluded worker stays excluded.
 
     FailureSummary:
       type: object
@@ -598,6 +625,22 @@ components:
             Update the per-job failure-limit retry-policy override. Omitted or
             null leaves the current value unchanged — a job-level override
             cannot be cleared back to "inherit" via this endpoint.
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Per-job override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (queue -> farm -> server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Per-job override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (queue -> farm -> server default).
         estimated_seconds:
           type: integer
           minimum: 1
@@ -1359,6 +1402,22 @@ components:
           description: >-
             Farm-level override for the number of task failures that
             auto-parks a job. Null means inherit (server default).
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Farm-level override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Farm-level override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (server default).
 
     CreateFarmRequest:
       type: object
@@ -1387,6 +1446,22 @@ components:
           minimum: 0
           nullable: true
           description: Farm-level failure-limit retry-policy override. Null means inherit.
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Farm-level override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Farm-level override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (server default).
 
     UpdateFarmRequest:
       type: object
@@ -1415,6 +1490,22 @@ components:
           minimum: 0
           nullable: true
           description: Farm-level failure-limit retry-policy override. Null means inherit.
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Farm-level override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Farm-level override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (server default).
 
     # ── Queues ────────────────────────────────────────────────────────────────
     Queue:
@@ -1473,6 +1564,22 @@ components:
           description: >-
             Queue-level override for the number of task failures that
             auto-parks a job. Null means inherit (farm -> server default).
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Queue-level override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (farm -> server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Queue-level override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1526,6 +1633,22 @@ components:
           description: >-
             Queue-level failure-limit retry-policy override. Null means
             inherit.
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Queue-level override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (farm -> server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Queue-level override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1581,6 +1704,22 @@ components:
           description: >-
             Queue-level failure-limit retry-policy override. Null means
             inherit.
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >-
+            Queue-level override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (farm -> server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          nullable: true
+          description: >-
+            Queue-level override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1954,6 +2093,20 @@ components:
           description: >-
             Per-job override for the task-failure count that auto-parks the job.
             Omitted means inherit (queue -> farm -> server default).
+        worker_failure_limit:
+          type: integer
+          minimum: 0
+          description: >-
+            Per-job override for how many failures one worker may cause on a job
+            before it is excluded from it (0 turns exclusion off). Omitted or
+            null means inherit (queue -> farm -> server default).
+        worker_failure_cooldown_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          description: >-
+            Per-job override for how long an excluded worker stays excluded
+            from a job, in seconds. Omitted or null means inherit (queue -> farm -> server default).
         estimated_seconds:
           type: integer
           minimum: 1
@@ -2957,6 +3110,27 @@ paths:
             the job (0 disables an inherited limit). Omitted means inherit
             (queue -> farm -> server default); a non-integer or out-of-range
             value is rejected with 400.
+        - name: worker_failure_limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+          description: >-
+            Per-job override for how many failures one worker may cause on the
+            job before it is excluded from it (0 turns exclusion off). Omitted
+            means inherit (queue -> farm -> server default); a non-integer or
+            out-of-range value is rejected with 400.
+        - name: worker_failure_cooldown_seconds
+          in: query
+          schema:
+            type: integer
+            minimum: 60
+            maximum: 86400
+          description: >-
+            Per-job override for how long an excluded worker stays excluded
+            from the job, in seconds. Omitted means inherit (queue -> farm ->
+            server default); a non-integer or out-of-range value is rejected
+            with 400.
         - name: estimated_seconds
           in: query
           schema:
@@ -3160,7 +3334,8 @@ paths:
           it still waits on a `depends_on` upstream; resuming an auto-parked
           job also clears `park_reason` and resets `failed_attempts`.
         - Set the per-job retry-policy overrides (`max_attempts`,
-          `retry_delay_seconds`, `failure_limit`).
+          `retry_delay_seconds`, `failure_limit`, `worker_failure_limit`,
+          `worker_failure_cooldown_seconds`).
         - Set or clear `estimated_seconds`.
 
         Only non-null fields in the request body are applied — an explicit
