@@ -16,13 +16,15 @@ import (
 const taskCols = `
 	id, job_id, step_id, name, parameters, status,
 	assigned_worker_id, assigned_at, created_at, updated_at, required_cores,
-	unschedulable_reason, failed_attempts, retry_after, failure_reason`
+	unschedulable_reason, failed_attempts, retry_after, failure_reason,
+	avoid_worker_id, avoid_worker_until`
 
 // taskColsT is taskCols qualified by the alias t, for queries that join tasks.
 const taskColsT = `
 	t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
 	t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
-	t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason`
+	t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason,
+	t.avoid_worker_id, t.avoid_worker_until`
 
 // taskInsertColumns is how many values one task's insert binds: the "?" count
 // of [sqlTaskRowPlaceholders].
@@ -519,12 +521,13 @@ func scanTask(row scanner) (store.Task, error) {
 	var assignedWorkerID, assignedAt sql.NullString
 	var createdAt, updatedAt string
 	var reqCores sql.NullInt64
-	var retryAfter sql.NullString
+	var retryAfter, avoidUntil sql.NullString
 
 	if err := row.Scan(
 		&t.ID, &t.JobID, &t.StepID, &t.Name, &paramsJSON, &status,
 		&assignedWorkerID, &assignedAt, &createdAt, &updatedAt, &reqCores,
 		&t.UnschedulableReason, &t.FailedAttempts, &retryAfter, &t.FailureReason,
+		&t.AvoidWorkerID, &avoidUntil,
 	); err != nil {
 		return store.Task{}, err
 	}
@@ -535,6 +538,7 @@ func scanTask(row scanner) (store.Task, error) {
 	t.CreatedAt = mustTime(createdAt)
 	t.UpdatedAt = mustTime(updatedAt)
 	t.RetryAfter = nullTextToTime(retryAfter)
+	t.AvoidWorkerUntil = nullTextToTime(avoidUntil)
 	if reqCores.Valid {
 		v := int(reqCores.Int64)
 		t.RequiredCores = &v

@@ -101,6 +101,12 @@ type Task struct {
 	// RetryAfter, when non-nil and in the future, holds the task in the ready
 	// queue until the backoff delay elapses. Nil means immediately eligible.
 	RetryAfter *time.Time
+
+	// AvoidWorkerID and AvoidWorkerUntil keep a retried task off the worker
+	// whose fault failed it until the instant passes. Empty and nil when the
+	// task avoids no worker.
+	AvoidWorkerID    string
+	AvoidWorkerUntil *time.Time
 }
 
 // FailureSummary aggregates a job's failed tasks by [Task.FailureReason],

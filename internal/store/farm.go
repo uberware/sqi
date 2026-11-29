@@ -20,8 +20,18 @@ type Farm struct {
 	MaxAttempts       *int
 	RetryDelaySeconds *int
 	FailureLimit      *int
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// WorkerFailureLimit and WorkerFailureCooldownSeconds are the farm-level
+	// overrides for excluding a worker from a job after its failures there.
+	// Nil means "inherit".
+	WorkerFailureLimit           *int
+	WorkerFailureCooldownSeconds *int
+	// FailureAlertReason is why the farm's workers are failing across the
+	// board, empty when they are not; FailureAlertAt is when it was raised,
+	// nil when there is none.
+	FailureAlertReason string
+	FailureAlertAt     *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // FarmStore is the persistence interface for [Farm] records.

@@ -24,6 +24,8 @@ func (s *Store) CreateFarm(ctx context.Context, farm store.Farm) (store.Farm, er
 		}
 	}
 
+	// The alert columns are not written by a create, as in the SQL stores.
+	farm.FailureAlertReason, farm.FailureAlertAt = "", nil
 	farm.CreatedAt = s.stampLocked()
 	farm.UpdatedAt = farm.CreatedAt
 	s.farms[farm.ID] = farm
@@ -90,6 +92,8 @@ func (s *Store) UpdateFarm(ctx context.Context, farm store.Farm) (store.Farm, er
 		}
 	}
 
+	// An update leaves the alert as stored, as in the SQL stores.
+	farm.FailureAlertReason, farm.FailureAlertAt = existing.FailureAlertReason, existing.FailureAlertAt
 	farm.CreatedAt = existing.CreatedAt
 	farm.UpdatedAt = s.stampLocked()
 	s.farms[farm.ID] = farm

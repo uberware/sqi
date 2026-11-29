@@ -45,6 +45,11 @@ type Queue struct {
 	MaxAttempts       *int
 	RetryDelaySeconds *int
 	FailureLimit      *int
+	// WorkerFailureLimit and WorkerFailureCooldownSeconds are the queue-level
+	// overrides for excluding a worker from a job after its failures there.
+	// Nil means "inherit".
+	WorkerFailureLimit           *int
+	WorkerFailureCooldownSeconds *int
 	// RunAsUser and RunAsGroup are the OS identity that tasks in this queue
 	// execute as. Nil RunAsUser means no isolation: tasks run as the worker's
 	// own user. Nil RunAsGroup means the target user's primary group.

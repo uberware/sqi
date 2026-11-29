@@ -49,7 +49,9 @@ func (s *Store) RegisterWorker(ctx context.Context, worker store.Worker) (store.
 		reg.WokeFrom, reg.WokeFromAt = store.RegistrationWake(existing.PowerState, at)
 	}
 	worker = cloneWorker(worker)
-	worker.Disabled = existing.Disabled                   // false for a new worker
+	worker.Disabled = existing.Disabled // false for a new worker
+	worker.DisabledReason, worker.DisabledAuto, worker.DisabledAt = existing.DisabledReason, existing.DisabledAuto, existing.DisabledAt
+	worker.HealthReason = existing.HealthReason
 	worker.CapacityGroupID = existing.CapacityGroupID     // empty for a new worker
 	worker.Ephemeral = existing.Ephemeral                 // false for a new worker
 	worker.HeartbeatBrokerAt = existing.HeartbeatBrokerAt // nil for a new worker

@@ -25,7 +25,8 @@ const jobCols = `
 	id, farm_id, queue_id, name, owner, submitter, priority, status, project,
 	raw_template, template_format, parameters, created_at, updated_at, started_at, completed_at,
 	failed_attempts, max_attempts, retry_delay_seconds, failure_limit, park_reason,
-	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note`
+	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note,
+	worker_failure_limit, worker_failure_cooldown_seconds`
 
 const (
 	sqlInsertJob = `
@@ -33,8 +34,9 @@ INSERT INTO jobs (
 	id, farm_id, queue_id, name, owner, submitter, priority, status, project,
 	raw_template, template_format, parameters, created_at, updated_at, started_at, completed_at,
 	failed_attempts, max_attempts, retry_delay_seconds, failure_limit, park_reason,
-	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note,
+	worker_failure_limit, worker_failure_cooldown_seconds)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING ` + jobCols
 
 	sqlGetJob = `SELECT ` + jobCols + ` FROM jobs WHERE id = ?`
@@ -61,6 +63,7 @@ UPDATE jobs
 SET farm_id = ?, queue_id = ?, name = ?, owner = ?, submitter = ?, priority = ?,
 	project = ?, raw_template = ?, template_format = ?,
 	max_attempts = ?, retry_delay_seconds = ?, failure_limit = ?,
+	worker_failure_limit = ?, worker_failure_cooldown_seconds = ?,
 	estimated_seconds = ?,
 	updated_at = ?
 WHERE id = ?
@@ -237,7 +240,7 @@ func scanJob(row scanner) (store.Job, error) {
 	var startedAt, completedAt sql.NullString
 	var maxAtt, delay, failLim sql.NullInt64
 	var declaredExts string
-	var estSecs sql.NullInt64
+	var estSecs, workerLim, workerCool sql.NullInt64
 	var productName, productVersion sql.NullString
 	var dependencyHold dbBool
 
@@ -248,6 +251,7 @@ func scanJob(row scanner) (store.Job, error) {
 		&createdAt, &updatedAt, &startedAt, &completedAt,
 		&j.FailedAttempts, &maxAtt, &delay, &failLim, &j.ParkReason,
 		&declaredExts, &estSecs, &productName, &productVersion, &dependencyHold, &j.Note,
+		&workerLim, &workerCool,
 	); err != nil {
 		return store.Job{}, err
 	}
@@ -266,6 +270,7 @@ func scanJob(row scanner) (store.Job, error) {
 	j.StartedAt = nullTextToTime(startedAt)
 	j.CompletedAt = nullTextToTime(completedAt)
 	j.MaxAttempts, j.RetryDelaySeconds, j.FailureLimit = intPtr(maxAtt), intPtr(delay), intPtr(failLim)
+	j.WorkerFailureLimit, j.WorkerFailureCooldownSeconds = intPtr(workerLim), intPtr(workerCool)
 
 	params, err := unmarshalJSON(paramsJSON, map[string]string{})
 	if err != nil {
@@ -398,7 +403,8 @@ func insertJobTx(ctx context.Context, tx *dbTx, job store.Job, now string) (stor
 		job.FailedAttempts, nullInt(job.MaxAttempts), nullInt(job.RetryDelaySeconds), nullInt(job.FailureLimit),
 		job.ParkReason, declaredExts,
 		nullInt(job.EstimatedSeconds), nullString(job.ProductName), nullString(job.ProductVersion),
-		holdsDependencies(job), job.Note)
+		holdsDependencies(job), job.Note,
+		nullInt(job.WorkerFailureLimit), nullInt(job.WorkerFailureCooldownSeconds))
 	out, err := scanJob(row)
 	return out, mapErr(err)
 }
@@ -757,6 +763,7 @@ func (s *Store) UpdateJob(ctx context.Context, job store.Job) (store.Job, error)
 		job.FarmID, job.QueueID, job.Name, job.Owner, job.Submitter, job.Priority,
 		job.Project, job.RawTemplate, string(job.TemplateFormat),
 		nullInt(job.MaxAttempts), nullInt(job.RetryDelaySeconds), nullInt(job.FailureLimit),
+		nullInt(job.WorkerFailureLimit), nullInt(job.WorkerFailureCooldownSeconds),
 		nullInt(job.EstimatedSeconds), now, job.ID)
 	return out, mapErr(err)
 }

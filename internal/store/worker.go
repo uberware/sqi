@@ -165,6 +165,16 @@ type Worker struct {
 	// independent of Status: a disabled worker still goes online and offline,
 	// and stays disabled through both.
 	Disabled bool
+	// DisabledReason says why the worker is disabled, empty when it is not or
+	// no reason was recorded. DisabledAuto is true when the server disabled
+	// it (quarantine) rather than an operator; DisabledAt is when, nil when
+	// it is not disabled.
+	DisabledReason string
+	DisabledAuto   bool
+	DisabledAt     *time.Time
+	// HealthReason is what the worker itself reports as wrong, empty while it
+	// reports itself healthy.
+	HealthReason string
 	// CapacityGroupID is the capacity group the worker belongs to, or empty
 	// for none. Only [WorkerStore.SetWorkerCapacityGroup] and
 	// [WorkerStore.DeleteEphemeralWorker] write it; a registration never does.

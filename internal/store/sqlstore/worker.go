@@ -17,7 +17,8 @@ const workerCols = `
 	os, os_version, arch, version, cpu_count, ram_mb, gpu_info, tags, expr_limits, extensions, status,
 	last_heartbeat_at, registered_at, updated_at, instance_id, disabled, registration_broker_at,
 	heartbeat_broker_at, capacity_group_id, ephemeral,
-	power_state, power_state_at, power_reason, interfaces, cloud_instance_id, started_at`
+	power_state, power_state_at, power_reason, interfaces, cloud_instance_id, started_at,
+	health_reason, disabled_reason, disabled_auto, disabled_at`
 
 // sqlWorkerHasWorkInFlight is true when the worker row's id holds an assigned
 // or running task. It is a fragment for a WHERE clause over workers.
@@ -223,7 +224,8 @@ func scanWorker(row scanner) (store.Worker, error) {
 	var farmID, lastHeartbeat, registrationBroker, heartbeatBroker, capacityGroupID, powerAt, startedAt sql.NullString
 	var queueJSON, gpuJSON, tagsJSON, exprJSON, extJSON, ifaceJSON, status, powerState string
 	var registeredAt, updatedAt string
-	var disabled, ephemeral dbBool
+	var disabled, ephemeral, disabledAuto dbBool
+	var disabledAt sql.NullString
 
 	if err := row.Scan(
 		&w.ID, &farmID, &queueJSON, &w.Name, &w.Hostname, &w.IPAddress, &w.ComputeLocation,
@@ -231,6 +233,7 @@ func scanWorker(row scanner) (store.Worker, error) {
 		&lastHeartbeat, &registeredAt, &updatedAt, &w.InstanceID, &disabled, &registrationBroker,
 		&heartbeatBroker, &capacityGroupID, &ephemeral,
 		&powerState, &powerAt, &w.PowerReason, &ifaceJSON, &w.CloudInstanceID, &startedAt,
+		&w.HealthReason, &w.DisabledReason, &disabledAuto, &disabledAt,
 	); err != nil {
 		return store.Worker{}, err
 	}
@@ -248,6 +251,8 @@ func scanWorker(row scanner) (store.Worker, error) {
 	w.PowerState = store.PowerState(powerState)
 	w.PowerStateAt = nullTextToTime(powerAt)
 	w.StartedAt = nullTextToTime(startedAt)
+	w.DisabledAuto = bool(disabledAuto)
+	w.DisabledAt = nullTextToTime(disabledAt)
 
 	gpu, err := unmarshalJSON(gpuJSON, store.GPUInfo{})
 	if err != nil {
