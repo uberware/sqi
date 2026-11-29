@@ -68,6 +68,7 @@ type Job struct {
 	Priority       int    // higher = more urgent; default: the queue's priority, else 50
 	Status         JobStatus
 	Project        string
+	Note           string // free text kept on the job; written at submission and by SetJobNote, never UpdateJob
 	RawTemplate    string // verbatim OpenJD YAML or JSON as submitted
 	TemplateFormat TemplateFormat
 	// Parameters holds the fully-bound job-parameter values produced by
@@ -241,11 +242,18 @@ type JobStore interface {
 	//
 	// status, started_at, completed_at, failed_attempts, and park_reason are
 	// lifecycle columns and are excluded; use [CancelJobStatus],
-	// [FinalizeJob], or the scheduler's failure-limit sweep for those. The
-	// returned Job reflects the current DB state of all columns.
+	// [FinalizeJob], or the scheduler's failure-limit sweep for those. note
+	// is excluded too; use [SetJobNote]. The returned Job reflects the
+	// current DB state of all columns.
 	//
 	// Returns [ErrNotFound] if the job does not exist.
 	UpdateJob(ctx context.Context, job Job) (Job, error)
+
+	// SetJobNote replaces a job's note, in any job status, and writes nothing
+	// else (updated_at included). An empty note clears it. The note is
+	// stored as given; callers normalize and validate it. Returns the job as
+	// stored, or [ErrNotFound] if it does not exist.
+	SetJobNote(ctx context.Context, id, note string) (Job, error)
 
 	// CancelJobStatus transitions a job to [JobStatusCanceled] only when the
 	// job is not already in a terminal state, preventing a race where a

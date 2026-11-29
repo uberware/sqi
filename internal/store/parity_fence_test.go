@@ -1104,6 +1104,13 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"SetJobNote": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusReady)
+		return func(ctx context.Context) error {
+			_, err := st.SetJobNote(ctx, g.Job.ID, "fenced")
+			return err
+		}
+	},
 	"UpdateProduct": func(t *testing.T, st store.Store) func(context.Context) error {
 		p := mustCreateProduct(t, st, uuid.NewString())
 		p.Description = "fenced"

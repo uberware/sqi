@@ -2574,7 +2574,7 @@ The primary tables are:
 |---|---|
 | `farms` | Top-level organizational unit; holds default scheduling policy |
 | `queues` | Belongs to a farm; jobs are submitted to a queue |
-| `jobs` | One row per submitted job; holds verbatim OpenJD template |
+| `jobs` | One row per submitted job; holds verbatim OpenJD template and the job's `note` (written at submission and by `SetJobNote` only, never by `UpdateJob`) |
 | `job_dependencies` | Cross-job `depends_on` edges; gates dependents in `blocked` |
 | `steps` | One row per step in a job; tracks dependency graph |
 | `tasks` | Atomic work unit; one per expanded parameter combination |

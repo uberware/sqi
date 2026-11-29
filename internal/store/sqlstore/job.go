@@ -25,7 +25,7 @@ const jobCols = `
 	id, farm_id, queue_id, name, owner, submitter, priority, status, project,
 	raw_template, template_format, parameters, created_at, updated_at, started_at, completed_at,
 	failed_attempts, max_attempts, retry_delay_seconds, failure_limit, park_reason,
-	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold`
+	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note`
 
 const (
 	sqlInsertJob = `
@@ -33,8 +33,8 @@ INSERT INTO jobs (
 	id, farm_id, queue_id, name, owner, submitter, priority, status, project,
 	raw_template, template_format, parameters, created_at, updated_at, started_at, completed_at,
 	failed_attempts, max_attempts, retry_delay_seconds, failure_limit, park_reason,
-	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING ` + jobCols
 
 	sqlGetJob = `SELECT ` + jobCols + ` FROM jobs WHERE id = ?`
@@ -65,6 +65,10 @@ SET farm_id = ?, queue_id = ?, name = ?, owner = ?, submitter = ?, priority = ?,
 	updated_at = ?
 WHERE id = ?
 RETURNING ` + jobCols
+
+	// sqlSetJobNote writes a job's note and nothing else, updated_at included:
+	// a note annotates the job rather than changing it.
+	sqlSetJobNote = `UPDATE jobs SET note = ? WHERE id = ? RETURNING ` + jobCols
 
 	// sqlCancelJobStatus transitions a job to 'canceled' only when it is not
 	// already in a terminal state.  Zero rows affected means the job was either
@@ -243,7 +247,7 @@ func scanJob(row scanner) (store.Job, error) {
 		&j.RawTemplate, &templateFormat, &paramsJSON,
 		&createdAt, &updatedAt, &startedAt, &completedAt,
 		&j.FailedAttempts, &maxAtt, &delay, &failLim, &j.ParkReason,
-		&declaredExts, &estSecs, &productName, &productVersion, &dependencyHold,
+		&declaredExts, &estSecs, &productName, &productVersion, &dependencyHold, &j.Note,
 	); err != nil {
 		return store.Job{}, err
 	}
@@ -394,7 +398,7 @@ func insertJobTx(ctx context.Context, tx *dbTx, job store.Job, now string) (stor
 		job.FailedAttempts, nullInt(job.MaxAttempts), nullInt(job.RetryDelaySeconds), nullInt(job.FailureLimit),
 		job.ParkReason, declaredExts,
 		nullInt(job.EstimatedSeconds), nullString(job.ProductName), nullString(job.ProductVersion),
-		holdsDependencies(job))
+		holdsDependencies(job), job.Note)
 	out, err := scanJob(row)
 	return out, mapErr(err)
 }
@@ -690,7 +694,7 @@ func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store
 		where += ` AND project = ?`
 		args = append(args, opts.Project)
 	}
-	if frag, sargs := searchClause(s.d, []string{"name", "id", "owner", "project"}, opts.Search); frag != "" {
+	if frag, sargs := searchClause(s.d, []string{"name", "id", "owner", "project", "note"}, opts.Search); frag != "" {
 		where += frag
 		args = append(args, sargs...)
 	}
@@ -754,6 +758,12 @@ func (s *Store) UpdateJob(ctx context.Context, job store.Job) (store.Job, error)
 		job.Project, job.RawTemplate, string(job.TemplateFormat),
 		nullInt(job.MaxAttempts), nullInt(job.RetryDelaySeconds), nullInt(job.FailureLimit),
 		nullInt(job.EstimatedSeconds), now, job.ID)
+	return out, mapErr(err)
+}
+
+// SetJobNote implements [store.JobStore].
+func (s *Store) SetJobNote(ctx context.Context, id, note string) (store.Job, error) {
+	out, err := writeRow(ctx, s, "set job note", scanJob, s.stmtSetJobNote, note, id)
 	return out, mapErr(err)
 }
 
