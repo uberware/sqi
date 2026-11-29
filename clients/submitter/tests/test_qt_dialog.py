@@ -310,7 +310,10 @@ def test_note_sent_with_advanced_collapsed(
     note_edit.setPlainText(typed)
     dialog.submit_and_wait()
     body = json.loads(route.calls.last.request.content)
-    assert body.get("note") == expected  # a blank note is not sent at all
+    if expected is None:
+        assert "note" not in body  # a blank note is not sent at all
+    else:
+        assert body["note"] == expected
     assert "priority" not in body  # the Advanced group stays collapsed
 
 

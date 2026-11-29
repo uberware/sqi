@@ -520,7 +520,7 @@ describe('useSetJobEstimate', () => {
 })
 
 describe('useSetJobNote', () => {
-  it('writes the saved note into the job detail and refetches only job lists', async () => {
+  it('writes the saved note into the job detail, then refetches it and the job lists', async () => {
     const client = makeClient()
     client.setQueryData(queryKeys.jobs.detail('job-1'), { id: 'job-1', note: 'old', steps: [] })
     const spy = vi.spyOn(client, 'invalidateQueries')
@@ -537,6 +537,9 @@ describe('useSetJobNote', () => {
       note: 'new',
       steps: [],
     })
+    // The refetch repairs a detail fetch that read the job before the save
+    // and landed after it, without waiting for the WebSocket event.
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.detail('job-1'), exact: true })
     expect(spy).toHaveBeenCalledWith({ queryKey: ['jobs', 'list'] })
     expect(spy).not.toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
   })

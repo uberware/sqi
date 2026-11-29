@@ -314,8 +314,8 @@ export function useSetJobEstimate() {
 }
 
 /**
- * Set or clear a job's note. Writes the saved note into the cached job detail,
- * since nothing else on it changes, and refetches job lists.
+ * Set or clear a job's note. Writes the saved note into the cached job detail
+ * so it shows at once, then refetches that detail and the job lists.
  */
 export function useSetJobNote() {
   const queryClient = useQueryClient()
@@ -325,6 +325,9 @@ export function useSetJobNote() {
       queryClient.setQueryData<JobDetail>(queryKeys.jobs.detail(job.id), (old) =>
         old ? { ...old, note: job.note ?? '' } : old,
       )
+      // Refetch the detail too: a fetch that read the job before the save may
+      // land after the patch above and bring the old note back.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(job.id), exact: true })
       void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] })
     },
   })
