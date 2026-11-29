@@ -105,6 +105,38 @@ func TestPing(t *testing.T) {
 	}
 }
 
+// TestOpen_PoolSizes: the write pool is MaxConns, the read pool ReadMaxConns
+// (DefaultReadMaxConns when zero), and PoolStats reports both.
+func TestOpen_PoolSizes(t *testing.T) {
+	tests := []struct {
+		name                   string
+		maxConns, readMaxConns int
+		wantWrite, wantRead    int
+	}{
+		{"defaults", 0, 0, 16, postgres.DefaultReadMaxConns},
+		{"explicit", 5, 9, 5, 9},
+		{"read pool alone", 0, 3, 16, 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn := storetest.PostgresDSN(t)
+			st, err := postgres.Open(t.Context(), dsn, postgres.Options{MaxConns: tc.maxConns, ReadMaxConns: tc.readMaxConns})
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+
+			got := map[string]int{}
+			for _, p := range st.PoolStats() {
+				got[p.Pool] = p.MaxOpen
+			}
+			if got["write"] != tc.wantWrite || got["read"] != tc.wantRead {
+				t.Errorf("pool sizes = %v, want write %d, read %d", got, tc.wantWrite, tc.wantRead)
+			}
+		})
+	}
+}
+
 // TestPostgres_PingWhileLargeSubmission: readiness answers within the health
 // budget while a 50,000-task submission holds a write connection.
 func TestPostgres_PingWhileLargeSubmission(t *testing.T) {

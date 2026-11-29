@@ -1043,16 +1043,49 @@ The size of the server's write connection pool, from 2 to 1000; a value
 outside that range fails validation. One of these connections is held for the
 server's whole life by its [single-server
 lock](operations.md#one-server-per-database), so the default leaves 15 for
-writes. The server also opens a read pool of 4 connections, so it can hold up
-to `max_conns + 4` connections in all: keep that within the PostgreSQL
-server's `max_connections`, alongside everything else that connects to it.
-Unused when `store.driver` is `sqlite`, whose write pool is always a single
-connection.
+writes. The server also opens a [read pool](#storepostgresread_max_conns), so
+it can hold up to `max_conns + read_max_conns` connections in all, plus 2 more
+for the leader lease when [high availability](operations.md#running-more-than-one-server-high-availability)
+is on: keep the total, for every server on the database, within the PostgreSQL
+server's `max_connections`, alongside everything else that connects to it. Unused when `store.driver` is `sqlite`, whose write pool
+is always a single connection.
 
 ```yaml
 store:
   postgres:
     max_conns: 32
+```
+
+---
+
+### `store.postgres.read_max_conns`
+
+| | |
+|---|---|
+| **Type** | `int` |
+| **Default** | `16` |
+| **Env var** | `SQI_STORE_POSTGRES_READ_MAX_CONNS` |
+| **Since** | v0.5.0 |
+
+The size of the server's read connection pool, from 1 to 1000; a value
+outside that range fails validation. Every `SELECT` runs on this pool: the REST
+and WebSocket reads, and the scheduler's lease-path lookups, which are the bulk
+of the traffic on a farm with hundreds of workers. A pool that is too small
+makes those queue for a connection, which shows as slow `GET /api/v1/jobs`
+and slow first leases. Some waiting is normal at 300 workers; what to watch is
+how long a wait lasts: `rate(sqi_store_pool_wait_seconds_total{pool="read"})`
+divided by `rate(sqi_store_pool_wait_total{pool="read"})`, on the
+[metrics](observability.md#database-pool-metrics). An average wait of tens of
+milliseconds means the pool is too small; at 16 connections a 300-worker farm
+averaged 11 ms. Raise the setting within the PostgreSQL server's
+`max_connections` (see [`store.postgres.max_conns`](#storepostgresmax_conns)).
+Unused when `store.driver` is `sqlite`, whose read pool is always 4
+connections.
+
+```yaml
+store:
+  postgres:
+    read_max_conns: 32
 ```
 
 ---
@@ -2796,6 +2829,7 @@ for the detector schema reference.
 | `store.checkpoint_interval` | duration | `5m` | `SQI_STORE_CHECKPOINT_INTERVAL` | — |
 | `store.postgres.dsn` | string | `""` | `SQI_STORE_POSTGRES_DSN` | — |
 | `store.postgres.max_conns` | int | `16` | `SQI_STORE_POSTGRES_MAX_CONNS` | — |
+| `store.postgres.read_max_conns` | int | `16` | `SQI_STORE_POSTGRES_READ_MAX_CONNS` | — |
 | `log.level` | string | `info` | `SQI_LOG_LEVEL` | `--log-level` |
 | `log.format` | string | `json` | `SQI_LOG_FORMAT` | `--log-format` |
 | `log.file` | string | `""` | `SQI_LOG_FILE` | — |

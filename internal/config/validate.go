@@ -229,6 +229,12 @@ func validatePostgresStore(cfg PostgresStoreConfig) []ValidationError {
 			Message: fmt.Sprintf("must be between 2 and 1000, got %d; set SQI_STORE_POSTGRES_MAX_CONNS or store.postgres.max_conns", cfg.MaxConns),
 		})
 	}
+	if cfg.ReadMaxConns < 1 || cfg.ReadMaxConns > 1000 {
+		errs = append(errs, ValidationError{
+			Field:   "store.postgres.read_max_conns",
+			Message: fmt.Sprintf("must be between 1 and 1000, got %d; set SQI_STORE_POSTGRES_READ_MAX_CONNS or store.postgres.read_max_conns", cfg.ReadMaxConns),
+		})
+	}
 	return errs
 }
 

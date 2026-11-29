@@ -252,7 +252,8 @@ farm (those columns are in a unique index, and an `UPDATE` that changes a
 uniquely indexed column locks the row `FOR UPDATE`). An update that leaves
 those columns unchanged does not wait.
 
-`Ping` uses a separate four-connection read pool, as on SQLite, so readiness
+Every `SELECT` runs on a separate read pool (`store.postgres.read_max_conns`,
+16 by default; four on SQLite), and `Ping` uses it, so readiness
 answers during a large submission (`TestPostgres_PingWhileLargeSubmission`
 submits 50,000 tasks). A PostgreSQL submission inserts its tasks 500 rows per
 statement; SQLite inserts one row per statement.
@@ -1125,7 +1126,8 @@ case-insensitive matching (`CIEqual`, `CILike`). Two packages open a database an
   migrations), takes the single-server lock file, runs WAL checkpointing, and
   backs up with `VACUUM INTO`.
 - `internal/store/postgres` opens PostgreSQL (a write pool of
-  `store.postgres.max_conns` connections and a read pool of four, both over
+  `store.postgres.max_conns` connections and a read pool of
+  `store.postgres.read_max_conns`, both over
   `pgx`, with READ COMMITTED pinned on every connection), takes the
   single-server advisory lock, migrates, and backs up with `pg_dump`.
 
