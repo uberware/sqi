@@ -387,14 +387,26 @@ func newTestExecutorHandler(
 	t *testing.T, oh executor.OutputHandler, lim fmtres.ExprLimits,
 ) (*executor.Executor, *stubNATS, string) {
 	t.Helper()
+	return buildTestExecutor(t, oh, lim, executor.Config{})
+}
+
+// newTestExecutorConfig is newTestExecutor with cfg's optional collaborators
+// (health gate, fault observer) configured.
+func newTestExecutorConfig(t *testing.T, cfg executor.Config) (*executor.Executor, *stubNATS, string) {
+	t.Helper()
+	return buildTestExecutor(t, nil, fmtres.ExprLimits{}, cfg)
+}
+
+func buildTestExecutor(
+	t *testing.T, oh executor.OutputHandler, lim fmtres.ExprLimits, cfg executor.Config,
+) (*executor.Executor, *stubNATS, string) {
+	t.Helper()
 	tmpDir := t.TempDir()
 	nc := &stubNATS{}
 	m := metrics.New()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	mgr := session.NewManager(filepath.Join(tmpDir, "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, lim, logger)
-	cfg := executor.Config{
-		KillGracePeriod: 500 * time.Millisecond,
-	}
+	cfg.KillGracePeriod = 500 * time.Millisecond
 	statusPub := status.New(nc, status.Config{WorkerID: "test-worker"}, logger)
 	exec := executor.New(statusPub, mgr, m, oh, cfg, logger)
 	return exec, nc, tmpDir

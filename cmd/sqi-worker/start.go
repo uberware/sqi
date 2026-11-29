@@ -42,6 +42,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/registration"
 	"github.com/uberware/sqi/internal/worker/session"
 	"github.com/uberware/sqi/internal/worker/status"
+	"github.com/uberware/sqi/internal/worker/workerhealth"
 )
 
 // startFlags holds values for flags specific to the start subcommand.
@@ -260,8 +261,18 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 		return err
 	}
 
+	// ── Health monitor ───────────────────────────────────────────
+	//
+	// The monitor checks health.required_paths and counts the worker's own
+	// faults. Its verdict holds the lease loop back, makes the executor hand
+	// back an assignment that arrives anyway, and rides on the heartbeat. It
+	// starts here so its first check has returned before the lease loop asks
+	// for work; until then no required path counts as healthy.
+	mon := workerhealth.New(cfg.Health, workerhealth.DefaultStat, time.Now, logger)
+	go mon.Run(ctx)
+
 	// ── Session manager, and the task executor with its publishers ──
-	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, logger)
+	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, logger)
 	if err != nil {
 		return err
 	}
@@ -287,7 +298,8 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	// The heartbeat Publisher ticks on cfg.Worker.HeartbeatInterval and
 	// publishes liveness + runtime-state messages to worker.heartbeat.<worker>.
 	// The executor is wired in as the StateSource so each heartbeat carries
-	// the current active-task count, active task IDs, and last-assignment time.
+	// the current active-task count, active task IDs, and last-assignment time,
+	// and the health monitor alongside it so it carries the unhealthy reason.
 	//
 	// The Publisher also runs an internal watchdog goroutine that polls NATS
 	// connection status and triggers re-registration when a reconnect is
@@ -297,7 +309,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 		workerID,
 		caps.CPUCount,
 		cfg.Worker.HeartbeatInterval,
-		exec, // executor implements heartbeat.StateSource
+		heartbeatState{Executor: exec, health: mon},
 		reg,
 		logger,
 	)
@@ -320,7 +332,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	leaseLoop := lease.New(
 		lease.NATSTransport{NC: nc},
 		exec, // *executor.Executor implements lease.Dispatcher
-		leaseConfig(cfg.Worker.QueueIDs, workerID, reg.InstanceID()),
+		leaseConfig(cfg.Worker.QueueIDs, workerID, reg.InstanceID(), mon),
 		logger,
 	)
 	go leaseLoop.Run(ctx)
@@ -579,11 +591,13 @@ func shutdownSequence(
 // newExecutor builds the task executor, its session manager (see
 // newSessionManager) and the publishers it reports through: the log chunk
 // publisher, the OpenJD interceptor in front of it, and the task status
-// publisher. It returns the flusher the shutdown sequence waits on (the status
+// publisher. mon is told each attempt's outcome and gates dispatch. It
+// returns the flusher the shutdown sequence waits on (the status
 // publisher, then the log chunk publisher) and the session root for the
 // start-up log.
 func newExecutor(
-	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, m *workmetrics.Metrics, logger *slog.Logger,
+	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, m *workmetrics.Metrics,
+	mon *workerhealth.Monitor, logger *slog.Logger,
 ) (exec *executor.Executor, reports reportFlusher, sessionRoot string, err error) {
 	// ── Isolation provider, session root and session manager ──────
 	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, ledger, logger)
@@ -647,6 +661,8 @@ func newExecutor(
 			StagingSyncCommand:      cfg.Staging.SyncCommand,
 			StagingDefaults:         cfg.Staging.Defaults,
 			StagingIsolationCapable: stagingIsolationCapable,
+			FaultObserver:           mon,
+			HealthGate:              mon,
 		},
 		logger,
 	)
@@ -949,14 +965,27 @@ func withDiagnosticSink(
 // leaseConfig builds the lease loop's configuration. Every lease request
 // carries the same instance ID as this process's registration, so the server
 // can tell a request from a process whose registration it has not applied
-// yet.
-func leaseConfig(queueIDs []string, workerID, instanceID string) lease.Config {
+// yet. gate (the health monitor) holds the loop back while the worker is
+// unhealthy; nil never does.
+func leaseConfig(queueIDs []string, workerID, instanceID string, gate lease.Gate) lease.Config {
 	return lease.Config{
 		QueueIDs:   lease.QueueIDs(queueIDs),
 		WorkerID:   workerID,
 		InstanceID: instanceID,
+		Gate:       gate,
 	}
 }
+
+// heartbeatState is the heartbeat's state source: the executor's task and
+// attempt state, plus the health monitor's verdict.
+type heartbeatState struct {
+	*executor.Executor
+
+	health *workerhealth.Monitor
+}
+
+// HealthReason implements [heartbeat.HealthSource].
+func (s heartbeatState) HealthReason() string { return s.health.HealthReason() }
 
 // flagOverrides returns a [workerconfig.FlagOverrides] populated only from
 // flags the user explicitly set on the command line.

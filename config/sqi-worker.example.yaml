@@ -619,3 +619,37 @@ expr:
   # Type: int   Range: 1000000-100000000
   # Env: SQI_WORKER_EXPR_LET_RETAINED_BYTES
   let_retained_bytes: 10000000
+
+# ── Worker health ─────────────────────────────────────────────────────────────
+# While a required path is missing or unreachable, or after fault_limit failures
+# in a row that are the worker's own (a missing account, a session directory it
+# cannot create, a program it cannot start), the worker asks for no work, hands
+# back any assignment that arrives anyway, and reports itself unhealthy with the
+# reason on its heartbeat. It finishes the tasks it already holds, and recovers
+# by itself: when every path passes again, or when fault_cooldown has passed.
+# health:
+#   # Directories this worker needs, usually the mounts its jobs read and
+#   # write. Each is checked with a stat and a directory read. A stale NFS or
+#   # SMB mount hangs rather than failing, so a check that takes longer than
+#   # check_timeout counts as failed, and the path stays failed until that
+#   # check returns. Empty (the default) checks nothing.
+#   # Type: []string   Env: SQI_WORKER_HEALTH_REQUIRED_PATHS (comma-separated)
+#   required_paths: [/mnt/projects, /mnt/assets]
+#
+#   # How often every required path is checked.
+#   # Type: duration   Range: 5s-10m   Env: SQI_WORKER_HEALTH_CHECK_INTERVAL
+#   check_interval: 30s
+#
+#   # How long one path check may take before the path counts as failed.
+#   # Type: duration   Range: 1s-check_interval
+#   # Env: SQI_WORKER_HEALTH_CHECK_TIMEOUT
+#   check_timeout: 5s
+#
+#   # Failures in a row that are the worker's own before it stops taking work
+#   # for fault_cooldown. Any other outcome resets the count. 0 turns it off.
+#   # Type: int   Range: 0 or more   Env: SQI_WORKER_HEALTH_FAULT_LIMIT
+#   fault_limit: 3
+#
+#   # How long the worker stays unhealthy after fault_limit faults in a row.
+#   # Type: duration   Range: 1m-24h   Env: SQI_WORKER_HEALTH_FAULT_COOLDOWN
+#   fault_cooldown: 10m

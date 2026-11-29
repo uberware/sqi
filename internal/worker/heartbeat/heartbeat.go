@@ -83,6 +83,13 @@ type AttemptSource interface {
 	ActiveAttemptIDs() []string
 }
 
+// HealthSource is implemented by a StateSource that reports the worker's
+// health (the worker's health monitor). HealthReason is "" while the worker is
+// healthy; a source without it leaves unhealthy unset.
+type HealthSource interface {
+	HealthReason() string
+}
+
 // NoopStateSource is a [StateSource] that always reports zero active tasks.
 type NoopStateSource struct{}
 
@@ -232,6 +239,9 @@ func (p *Publisher) publish(ctx context.Context) {
 	if as, ok := p.state.(AttemptSource); ok {
 		msg.AttemptsReported = true
 		msg.ActiveAttemptIDs = as.ActiveAttemptIDs()
+	}
+	if hs, ok := p.state.(HealthSource); ok {
+		msg.Unhealthy = hs.HealthReason()
 	}
 
 	data, err := json.Marshal(msg)
