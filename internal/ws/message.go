@@ -121,9 +121,12 @@ type Envelope struct {
 
 	// Seq is the monotonically increasing sequence number.
 	//
-	//   TypePush (server → client): a per-subject hub-level counter assigned by
-	//   [Hub]. Starts at 1 and increases globally (not per-connection) so
-	//   clients can pass the last received Seq as since_seq when reconnecting.
+	//   TypePush (server → client): the next value of one hub-wide counter
+	//   assigned by [Hub], shared by every subject and connection. It strictly
+	//   increases on each subject but is not consecutive, and starts at the
+	//   server clock in Unix microseconds so it keeps increasing across a
+	//   restart. Clients pass the last received Seq as since_seq when
+	//   reconnecting.
 	//
 	//   TypeAck (server → client): 0; the acknowledged client seq is carried in
 	//   [AckPayload.ClientSeq] instead.
@@ -147,7 +150,7 @@ type SubscribePayload struct {
 	// SinceSeq instructs the server to replay any buffered push messages with
 	// seq strictly greater than SinceSeq before streaming live events.
 	// A value of 0 (the default) replays all buffered messages for the subject
-	// (hub sequences start at 1, so every buffered entry satisfies seq > 0).
+	// (the hub never assigns seq 0, so every buffered entry satisfies seq > 0).
 	// Pass the last received Seq to resume without replay.
 	SinceSeq uint64 `json:"since_seq,omitempty"`
 }

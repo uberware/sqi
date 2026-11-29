@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -60,6 +61,66 @@ func drainAll(ch chan Envelope) {
 			return
 		}
 	}
+}
+
+// fakeClock is a settable clock for hubs built with newHub.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func newClockedHub(clk *fakeClock) *Hub {
+	return newHub(slog.New(slog.DiscardHandler), HubOptions{}, clk.now)
+}
+
+// replaySeqs subscribes a fresh client to subject with since_seq 0 and returns
+// the Seq of every envelope replayed to it, oldest first.
+func replaySeqs(t *testing.T, h *Hub, clientID, subject string) []uint64 {
+	t.Helper()
+	ch := h.Register(clientID, Scope{All: true})
+	if err := h.Subscribe(clientID, subject, 0); err != nil {
+		t.Fatalf("subscribe %s: %v", subject, err)
+	}
+	var seqs []uint64
+	for {
+		select {
+		case env := <-ch:
+			seqs = append(seqs, env.Seq)
+			continue
+		default:
+		}
+		return seqs
+	}
+}
+
+// ringSeqs returns the Seq of every envelope buffered for subject, oldest
+// first, or nil when the subject has no ring. It reads the ring directly
+// because a client's send buffer (clientSendBuf) holds fewer envelopes than a
+// ring.
+func ringSeqs(h *Hub, subject string) []uint64 {
+	h.mu.RLock()
+	r := h.rings[subject]
+	h.mu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	var seqs []uint64
+	for _, env := range r.since(0) {
+		seqs = append(seqs, env.Seq)
+	}
+	return seqs
 }
 
 // ── registration ──────────────────────────────────────────────────────────────
@@ -627,15 +688,20 @@ func TestHub_RingBuffer_ReplaySinceSeq(t *testing.T) {
 		t.Fatalf("trash subscribe: %v", err)
 	}
 
-	// Push 3 events so the ring contains Seq 1, 2, 3.
+	// Push 3 events; the first one's Seq is the resume cursor.
 	for i := range 3 {
 		h.NotifyJob(JobEvent{JobID: fmt.Sprintf("j%d", i), Status: "pending"})
 	}
+	first, ok := drainOrTimeout(trashCh, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("trash subscriber received nothing")
+	}
 	drainAll(trashCh)
 
-	// New client connects and requests replay since Seq 1 (should receive 2 and 3).
+	// New client connects and requests replay since the first push (should
+	// receive the second and third).
 	ch := h.Register("c1", Scope{All: true})
-	if err := h.Subscribe("c1", SubjectJobs, 1); err != nil {
+	if err := h.Subscribe("c1", SubjectJobs, first.Seq); err != nil {
 		t.Fatalf("subscribe c1: %v", err)
 	}
 
@@ -650,11 +716,11 @@ func TestHub_RingBuffer_ReplaySinceSeq(t *testing.T) {
 	}
 done:
 	if len(replayed) != 2 {
-		t.Fatalf("expected 2 replayed envelopes (Seq 2,3), got %d", len(replayed))
+		t.Fatalf("expected 2 replayed envelopes (the second and third), got %d", len(replayed))
 	}
 	for _, env := range replayed {
-		if env.Seq <= 1 {
-			t.Errorf("replay returned envelope with Seq=%d, want > 1", env.Seq)
+		if env.Seq <= first.Seq {
+			t.Errorf("replay returned envelope with Seq=%d, want > %d", env.Seq, first.Seq)
 		}
 	}
 }
@@ -766,8 +832,9 @@ func TestSubjectRing_Since_EmptyRing(t *testing.T) {
 
 func TestSubjectRing_Since_SinceSeqZeroReturnsAll(t *testing.T) {
 	r := &subjectRing{}
+	var seq atomic.Uint64
 	for range 5 {
-		r.add(Envelope{Type: TypePush, Subject: SubjectJobs})
+		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, &seq, time.Time{})
 	}
 	// since(0) should return all 5 entries: hub assigns seq 1-5, all > 0.
 	got := r.since(0)
@@ -783,8 +850,9 @@ func TestSubjectRing_Since_SinceSeqZeroReturnsAll(t *testing.T) {
 
 func TestSubjectRing_Since_ReturnsCorrectSlice(t *testing.T) {
 	r := &subjectRing{}
+	var seq atomic.Uint64
 	for range 5 {
-		r.add(Envelope{Type: TypePush, Subject: SubjectJobs})
+		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, &seq, time.Time{})
 	}
 	// Seq values are 1–5 (assigned by add).
 	got := r.since(3)
@@ -800,9 +868,10 @@ func TestSubjectRing_Since_ReturnsCorrectSlice(t *testing.T) {
 
 func TestSubjectRing_Add_AssignsIncreasingSeq(t *testing.T) {
 	r := &subjectRing{}
+	var seq atomic.Uint64
 	prev := uint64(0)
 	for i := range 5 {
-		seq := r.add(Envelope{Type: TypePush})
+		seq := r.add(Envelope{Type: TypePush}, &seq, time.Time{})
 		if seq == 0 {
 			t.Fatalf("add[%d]: assigned seq 0, which is reserved for ping/pong", i)
 		}
@@ -972,6 +1041,96 @@ func TestNotifyTask_CarriesProgress(t *testing.T) {
 		}
 		if strings.Contains(string(env.Payload), "progress") || strings.Contains(string(env.Payload), "status_text") {
 			t.Errorf("%s payload = %s, want neither key", name, env.Payload)
+		}
+	}
+}
+
+// ── hub-wide sequence counter ─────────────────────────────────────────────────
+
+// seedTime is a fixed wall-clock time for hubs built with a fake clock:
+// 1.8e15 microseconds since the epoch.
+var seedTime = time.UnixMicro(1_800_000_000_000_000)
+
+func TestHub_SeqSeededFromClock(t *testing.T) {
+	h := newClockedHub(&fakeClock{t: seedTime})
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("no push received")
+	}
+	if want := uint64(1_800_000_000_000_001); env.Seq != want {
+		t.Fatalf("first push Seq = %d, want %d (clock seed in microseconds + 1)", env.Seq, want)
+	}
+}
+
+func TestHub_SeqExceedsPreviousHubAfterRestart(t *testing.T) {
+	const subject = "tasks/t1/logs"
+	before := newClockedHub(&fakeClock{t: seedTime})
+	for i := range 100 {
+		before.NotifyLog(LogEvent{TaskID: "t1", SeqNum: int64(i + 1), Stream: "stdout", Data: "x"})
+	}
+	old := ringSeqs(before, subject)
+	if len(old) != 100 {
+		t.Fatalf("first hub buffered %d pushes, want 100", len(old))
+	}
+
+	after := newClockedHub(&fakeClock{t: seedTime.Add(time.Millisecond)})
+	after.NotifyLog(LogEvent{TaskID: "t1", SeqNum: 1, Stream: "stdout", Data: "y"})
+	got := ringSeqs(after, subject)
+	if len(got) != 1 {
+		t.Fatalf("restarted hub buffered %d pushes, want 1", len(got))
+	}
+	if got[0] <= old[len(old)-1] {
+		t.Fatalf("restarted hub's first Seq %d does not exceed the previous hub's last %d: "+
+			"a client resuming with its old cursor would skip it", got[0], old[len(old)-1])
+	}
+}
+
+func TestHub_SeqIsHubWide(t *testing.T) {
+	h := newClockedHub(&fakeClock{t: seedTime})
+	h.NotifyLog(LogEvent{TaskID: "a", SeqNum: 1, Stream: "stdout", Data: "a"})
+	h.NotifyLog(LogEvent{TaskID: "b", SeqNum: 1, Stream: "stdout", Data: "b"})
+
+	a := replaySeqs(t, h, "c1", "tasks/a/logs")
+	b := replaySeqs(t, h, "c2", "tasks/b/logs")
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("got %d and %d buffered pushes, want 1 each", len(a), len(b))
+	}
+	if b[0] != a[0]+1 {
+		t.Fatalf("pushes on two subjects got Seq %d and %d, want consecutive values from one counter", a[0], b[0])
+	}
+}
+
+func TestHub_ConcurrentPushesOneSubject_ReplayInSeqOrder(t *testing.T) {
+	const (
+		goroutines = 8
+		perG       = 30 // 240 in all, under ringBufSize so nothing is overwritten
+	)
+	h := newClockedHub(&fakeClock{t: seedTime})
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perG {
+				h.NotifyLog(LogEvent{TaskID: "t1", SeqNum: int64(g*perG + i + 1), Stream: "stdout", Data: "x"})
+			}
+		}()
+	}
+	wg.Wait()
+
+	seqs := ringSeqs(h, "tasks/t1/logs")
+	if len(seqs) != goroutines*perG {
+		t.Fatalf("replayed %d pushes, want %d", len(seqs), goroutines*perG)
+	}
+	for i := 1; i < len(seqs); i++ {
+		if seqs[i] <= seqs[i-1] {
+			t.Fatalf("replay out of seq order at %d: %d after %d", i, seqs[i], seqs[i-1])
 		}
 	}
 }

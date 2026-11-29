@@ -19,7 +19,7 @@
 //  3. When the scheduler processes a NATS message it calls one of the
 //     Notify* methods ([Notifier] implementation):
 //       a. Build a TypePush [Envelope] with the subject-specific payload.
-//       b. Assign a monotonically increasing hub-level sequence number.
+//       b. Assign the next hub-wide sequence number.
 //       c. Store the envelope in the subject's ring buffer.
 //       d. Fan out to every client subscribed to that subject; if the client's
 //          send buffer is full the message is dropped (per-client backpressure).
@@ -29,10 +29,12 @@
 //
 // # Sequence numbers
 //
-// Hub assigns a monotonically increasing per-subject sequence number to every
-// TypePush envelope.  This sequence is global (not per-connection) so clients
-// can pass the Seq of the last received push as a SinceSeq cursor when
-// reconnecting and receive any missed events from the ring buffer.
+// Hub assigns every TypePush envelope the next value of one hub-wide counter,
+// shared by all subjects and connections, so a subject's seqs strictly
+// increase but are not consecutive. The counter starts at the server clock in
+// Unix microseconds, so seqs keep increasing across a server restart. Clients
+// pass the Seq of the last received push as a SinceSeq cursor when
+// reconnecting and receive any missed events still in the ring buffer.
 //
 // # Subjects
 //
@@ -53,6 +55,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -161,35 +164,38 @@ type hubClient struct {
 // ── subjectRing ───────────────────────────────────────────────────────────────
 
 // subjectRing is a bounded circular buffer of recent TypePush envelopes for a
-// single subscription subject.  It assigns hub-level monotonic sequence numbers
-// so clients can request replay of missed events on reconnect.
+// single subscription subject, kept so clients can request replay of missed
+// events on reconnect. Seqs come from the hub's counter, not the ring's.
 type subjectRing struct {
-	mu      sync.Mutex
-	buf     [ringBufSize]Envelope
-	pos     int    // next write slot (0-based, wraps at ringBufSize)
-	count   int    // number of valid entries (0..ringBufSize)
-	nextSeq uint64 // hub-level seq to assign to the next entry; starts at 1
+	mu        sync.Mutex
+	buf       [ringBufSize]Envelope
+	pos       int       // next write slot (0-based, wraps at ringBufSize)
+	count     int       // number of valid entries (0..ringBufSize)
+	lastSeq   uint64    // seq of the newest entry; 0 when the ring is empty
+	lastWrite time.Time // when the newest entry was added
 }
 
-// add stores env in the ring, assigns the next hub seq (writing it into
-// env.Seq), and returns the assigned seq.
-func (r *subjectRing) add(env Envelope) uint64 {
+// add takes the next seq from the hub counter seq, writes it into env.Seq,
+// stores env in the ring and returns the seq. at is the write time.
+//
+// The counter is advanced under the ring's mutex so that, within one subject,
+// ring order is seq order: two concurrent pushes cannot take seqs in one order
+// and land in the ring in the other.
+func (r *subjectRing) add(env Envelope, seq *atomic.Uint64, at time.Time) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.nextSeq == 0 {
-		r.nextSeq = 1 // seq 0 is reserved for ping/pong
-	}
-	seq := r.nextSeq
-	r.nextSeq++
-	env.Seq = seq
+	s := seq.Add(1)
+	env.Seq = s
+	r.lastSeq = s
+	r.lastWrite = at
 
 	r.buf[r.pos] = env
 	r.pos = (r.pos + 1) % ringBufSize
 	if r.count < ringBufSize {
 		r.count++
 	}
-	return seq
+	return s
 }
 
 // headSeq returns the highest seq assigned so far, or 0 when the ring is
@@ -197,16 +203,13 @@ func (r *subjectRing) add(env Envelope) uint64 {
 func (r *subjectRing) headSeq() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.nextSeq == 0 {
-		return 0
-	}
-	return r.nextSeq - 1
+	return r.lastSeq
 }
 
 // since returns all buffered envelopes with Seq strictly greater than
 // sinceSeq, in chronological (oldest-first) order.  Returns nil when the ring
-// is empty.  Callers pass 0 to replay all buffered messages (since all hub
-// seqs start at 1, every buffered entry satisfies seq > 0).
+// is empty.  Callers pass 0 to replay all buffered messages (the hub never
+// assigns seq 0, so every buffered entry satisfies seq > 0).
 func (r *subjectRing) since(sinceSeq uint64) []Envelope {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -254,6 +257,13 @@ type Hub struct {
 	// inferred from owners.lookup != nil because "clients may be scoped" and
 	// "ownership is resolvable" are different questions.
 	ownerScoping bool
+
+	// now is the hub's clock. It seeds seq and stamps ring writes.
+	now func() time.Time
+
+	// seq holds the last push seq assigned, hub-wide, across every subject.
+	// It is seeded from the clock in microseconds (see newHub).
+	seq atomic.Uint64
 }
 
 // HubOptions configures optional Hub behavior. The zero value is the auth-off
@@ -275,14 +285,30 @@ type HubOptions struct {
 
 // NewHub creates a Hub ready for use.
 func NewHub(logger *slog.Logger, opts HubOptions) *Hub {
-	return &Hub{
+	return newHub(logger, opts, time.Now)
+}
+
+// newHub is NewHub with an injectable clock.
+//
+// The seq counter starts at the clock's Unix time in microseconds (about
+// 1.8e15 in 2027, well under 2^53, so JavaScript clients read every seq
+// exactly). A restarted server, or a newly elected HA leader, therefore hands
+// out seqs above any its predecessor gave a client, as long as the
+// predecessor averaged under one push per microsecond and the clock has not
+// stepped back further than that margin, so a client resuming with its last
+// seq as since_seq skips nothing.
+func newHub(logger *slog.Logger, opts HubOptions, now func() time.Time) *Hub {
+	h := &Hub{
 		logger:       logger,
 		clients:      make(map[string]*hubClient),
 		subs:         make(map[string]map[string]*hubClient),
 		rings:        make(map[string]*subjectRing),
 		owners:       newOwnerCache(opts.JobOwner),
 		ownerScoping: opts.OwnerScoping,
+		now:          now,
 	}
+	h.seq.Store(uint64(max(now().UnixMicro(), 0)))
+	return h
 }
 
 // Register creates a hubClient for clientID and returns its send channel.
@@ -611,7 +637,7 @@ func (h *Hub) hasSubscribers(subject string) bool {
 func (h *Hub) fanout(subject string, env Envelope) {
 	ring := h.getOrCreateRing(subject)
 	// add assigns env.Seq and stores the envelope; returns the assigned seq.
-	seq := ring.add(env)
+	seq := ring.add(env, &h.seq, h.now())
 	env.Seq = seq
 
 	h.mu.RLock()

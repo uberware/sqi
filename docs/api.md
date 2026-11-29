@@ -1001,8 +1001,10 @@ Message types by direction:
 | `error` | server → client | Protocol-level error (payload = `{code, message}`) |
 | `pong` | server → client | Reply to a client `ping` |
 
-`seq` on a server `push` is a per-subject, hub-assigned counter (starts at 1,
-increases globally across connections); store the last value you received and
+`seq` on a server `push` comes from one counter the hub shares across every
+subject and connection, so a subject's values strictly increase but are not
+consecutive. It starts at the server clock in Unix microseconds, so it keeps
+increasing across a server restart. Store the last value you received and
 pass it as `since_seq` when reconnecting. On client messages `seq` is a
 client-chosen value the server echoes back in the `ack`'s `client_seq` so you
 can correlate replies.

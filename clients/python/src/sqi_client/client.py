@@ -1827,9 +1827,10 @@ class SqiClient:
         Args:
             task_id: The task whose logs to tail.
             from_seq: Resume cursor — replay buffered events with ``seq`` greater
-                than this before streaming live ones. ``0`` (the default) streams
-                only new events going forward; pass the last seen ``seq`` to
-                resume without missing chunks.
+                than this before streaming live ones. ``0`` (the default)
+                replays every chunk the server still buffers for the task, then
+                streams live; pass the last seen ``seq`` to resume without
+                missing chunks.
 
         Yields:
             Each :class:`LogChunk` pushed for the task. These come from the
