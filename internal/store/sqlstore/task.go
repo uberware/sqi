@@ -1111,7 +1111,7 @@ func (s *Store) ListWorkerCommitments(ctx context.Context, farmID string) (map[s
 }
 
 // retryChunkSize is how many task IDs one revive statement binds. A job's
-// retry can name every task of a job (up to H1's million), far past the bind
+// retry can name every task of a job (up to the million-task cap), far past the bind
 // limit of either database, so the IDs are revived a chunk at a time inside
 // the one transaction.
 var retryChunkSize = 1000
@@ -1144,8 +1144,8 @@ func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, 
 
 	return inTxValue(ctx, s, "retry tasks", func(tx *dbTx) ([]store.Task, txOutcome, error) {
 		// The anchor is the job row, taken first. Each revive UPDATE ... RETURNING
-		// is part of the returned set (I2), so there is no SELECT for a
-		// concurrent writer to slip in behind.
+		// yields the returned set itself, so no separate SELECT can miss a
+		// concurrent writer.
 		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
 			return nil, txRollback, err
 		}

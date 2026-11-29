@@ -804,7 +804,7 @@ run.
   with reason `job is canceled`, so a retry never revives it. A job the
   caller cannot write is skipped with reason `no access`, which takes
   precedence over both. That skip is defense in depth: no built-in role that
-  holds `workers.manage` lacks write access to a job today, so it is not
+  holds `workers.manage` lacks write access to a job, so it is not
   expected.
 - **Failed jobs.** `failed_jobs` lists the IDs of the jobs whose retry or
   resume hit an error, and the other jobs are still processed: the response

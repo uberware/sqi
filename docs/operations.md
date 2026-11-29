@@ -2174,7 +2174,7 @@ The rules:
   revives it.
 - Jobs the caller cannot write are skipped as `no access`, which takes
   precedence. This is defense in depth: no built-in role that holds
-  `workers.manage` lacks write access to a job today, so this skip is not
+  `workers.manage` lacks write access to a job, so this skip is not
   expected.
 - A job whose retry or resume hits an error is reported (the page says how
   many; the API and SDK list their IDs in `failed_jobs`) while the other jobs

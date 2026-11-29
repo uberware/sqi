@@ -3625,8 +3625,8 @@ paths:
 
         Jobs the caller cannot access are skipped with the reason `no access`
         and listed in `skipped_jobs`. This is defense in depth: no built-in
-        role that holds `workers.manage` lacks write access to a job today,
-        so this skip is not expected. A canceled job is skipped with
+        role that holds `workers.manage` lacks write access to a job, so
+        this skip is not expected. A canceled job is skipped with
         `job is canceled`, so a retry never revives it. A parked job whose
         failures were mostly on other workers is skipped with
         `parked: most failures were on other workers`.

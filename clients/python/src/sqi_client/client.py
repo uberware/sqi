@@ -1116,8 +1116,8 @@ class SqiClient:
         revives the tasks of that job that a failed upstream step canceled;
         they are not counted. Jobs left alone are listed in ``skipped_jobs``
         with a reason: ``no access`` (the caller may not write the job; no
-        built-in role holding ``workers.manage`` lacks that today, so this is
-        not expected), ``job is canceled``, or ``parked: most failures were on
+        built-in role holding ``workers.manage`` lacks that, so this is not
+        expected), ``job is canceled``, or ``parked: most failures were on
         other workers``. ``failed_jobs`` lists the IDs of the jobs whose retry
         or resume hit an error; the rest are still retried. Tasks such a job's
         retry had already revived are counted in ``tasks``; repeating the call
