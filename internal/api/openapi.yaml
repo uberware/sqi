@@ -1052,6 +1052,56 @@ components:
           type: string
           enum: [online, offline, disabled]
 
+    WorkerRetryFailedTasksRequest:
+      type: object
+      additionalProperties: false
+      required: [since]
+      properties:
+        since:
+          type: string
+          format: date-time
+          description: Retry tasks that failed on the worker at or after this time. Must not be in the future.
+        dry_run:
+          type: boolean
+          default: false
+
+    WorkerRetryFailedTasksResponse:
+      type: object
+      required: [tasks, jobs, resumed_jobs, skipped_jobs, failed_jobs]
+      properties:
+        tasks:
+          type: integer
+          description: >-
+            Tasks this worker failed that were retried. Upstream-failed
+            cascade-canceled tasks revived alongside them are not counted.
+        jobs:
+          type: integer
+          description: Jobs those tasks belong to.
+        resumed_jobs:
+          type: integer
+          description: Parked jobs resumed.
+        skipped_jobs:
+          type: array
+          items:
+            type: object
+            required: [id, reason]
+            properties:
+              id:
+                type: string
+              reason:
+                type: string
+                description: "`no access`, `job is canceled`, or `parked: most failures were on other workers`."
+        failed_jobs:
+          type: array
+          description: >-
+            IDs of the jobs whose retry or resume hit an error; empty when none
+            did. Tasks such a job's retry had already revived are counted in
+            `tasks`; repeating the call retries the tasks still failed.
+            Revived tasks left waiting by the error are released at the next
+            server start.
+          items:
+            type: string
+
     # ── Worker enrollment & broker credentials ───────────────────────────────
     WorkerEnrollRequest:
       type: object
@@ -3557,6 +3607,66 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /workers/{id}/retry-failed-tasks:
+    parameters:
+      - $ref: "#/components/parameters/id"
+
+    post:
+      operationId: retryWorkerFailedTasks
+      summary: Retry the tasks a worker failed
+      tags: [workers]
+      description: |
+        Retries every task whose latest attempt failed on this worker at or
+        after `since`, and resumes the jobs that failures on this worker
+        parked (never a manually paused job). A job is resumed only when this
+        worker accounts for more than half of the job's failures since
+        `since`. With `dry_run` nothing is changed and the response counts
+        what would be.
+
+        Retrying a job's tasks also revives the tasks of that job that were
+        canceled because an upstream step failed, so a downstream step runs
+        once its upstream succeeds; they are not counted in `tasks`.
+
+        Jobs the caller cannot access are skipped with the reason `no access`
+        and listed in `skipped_jobs`. This is defense in depth: no built-in
+        role that holds `workers.manage` lacks write access to a job, so
+        this skip is not expected. A canceled job is skipped with
+        `job is canceled`, so a retry never revives it. A parked job whose
+        failures were mostly on other workers is skipped with
+        `parked: most failures were on other workers`.
+
+        A job whose retry or resume hits an error is listed in `failed_jobs`
+        and the rest are still processed; the response is `200` and its
+        counts say what was done. Tasks such a job's retry had already
+        revived are counted in `tasks`; repeating the call retries the tasks
+        still failed, because it selects only tasks that are still failed.
+        Revived tasks left waiting by the error are released at the next
+        server start. A `500` means the call failed before any job was
+        touched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkerRetryFailedTasksRequest"
+      responses:
+        "200":
+          description: What was retried (or would be, for a dry run).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkerRetryFailedTasksResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /workers/enroll:
     post:

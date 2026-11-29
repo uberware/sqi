@@ -21,6 +21,7 @@ import {
   useDisableWorker,
   useEnableWorker,
   useRemoveWorker,
+  useRetryWorkerFailedTasks,
   useDeleteJob,
   useResumeJob,
   usePauseJob,
@@ -316,6 +317,45 @@ describe('useSubmitJob', () => {
     })
 
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
+  })
+})
+
+describe('useRetryWorkerFailedTasks', () => {
+  const since = '2026-01-01T00:00:00Z'
+
+  it('invalidates tasks, jobs and workers after a real run that failed partway', async () => {
+    const client = makeClient()
+    const spy = vi.spyOn(client, 'invalidateQueries')
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ title: 'failed' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/problem+json' },
+      }),
+    )
+    const { result } = renderHook(() => useRetryWorkerFailedTasks('w1'), {
+      wrapper: wrapper(client),
+    })
+    await act(async () => {
+      await result.current.mutateAsync({ since, dry_run: false }).catch(() => undefined)
+    })
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.tasks.all })
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs.all })
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.workers.all })
+  })
+
+  it('invalidates nothing for a dry run', async () => {
+    const client = makeClient()
+    const spy = vi.spyOn(client, 'invalidateQueries')
+    fetchMock.mockResolvedValueOnce(
+      makeOkResponse({ tasks: 0, jobs: 0, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }),
+    )
+    const { result } = renderHook(() => useRetryWorkerFailedTasks('w1'), {
+      wrapper: wrapper(client),
+    })
+    await act(async () => {
+      await result.current.mutateAsync({ since, dry_run: true })
+    })
+    expect(spy).not.toHaveBeenCalled()
   })
 })
 

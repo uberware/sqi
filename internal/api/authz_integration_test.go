@@ -155,6 +155,7 @@ var expectedRoutes = []routeExpectation{
 	{method: http.MethodGet, pattern: "/api/v1/workers/{id}", perm: policy.WorkersRead},
 	{method: http.MethodPost, pattern: "/api/v1/workers/{id}/disable", perm: policy.WorkersManage},
 	{method: http.MethodPost, pattern: "/api/v1/workers/{id}/enable", perm: policy.WorkersManage},
+	{method: http.MethodPost, pattern: "/api/v1/workers/{id}/retry-failed-tasks", perm: policy.WorkersManage},
 	{method: http.MethodDelete, pattern: "/api/v1/workers/{id}", perm: policy.WorkersManage},
 
 	// workers.enroll. POST /api/v1/workers/enroll is not listed here: it is

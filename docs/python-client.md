@@ -277,14 +277,26 @@ for chunk in sqi.tail_task_logs(task_id, follow=True):
 | `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks`. |
 | `disable_worker(worker_id) -> WorkerAction \| None` | Drain and stop new assignments. |
 | `enable_worker(worker_id) -> WorkerAction \| None` | Re-enable a disabled worker. |
+| `retry_worker_failed_tasks(worker_id, since, *, dry_run=False) -> WorkerRetryResult` | Retry every task the worker failed since `since` (timezone-aware, else `ValueError`). `dry_run=True` previews. Jobs whose retry hit an error are in `failed_jobs`; repeating the call retries what is still failed. Needs `workers.manage`. |
 | `remove_worker(worker_id) -> None` | Hard-delete a worker record; `204` → `None`. Only offline workers, disabled or not, are removable; an online worker raises `ConflictError`. |
 
 ```python
+from datetime import datetime, timedelta, timezone
+
 for worker in sqi.iter_workers(status="online"):
     print(worker.hostname, worker.status)
 
 action = sqi.disable_worker(worker_id)   # WorkerAction(id=..., status=DISABLED)
 sqi.enable_worker(worker_id)
+
+since = datetime.now(timezone.utc) - timedelta(hours=1)
+preview = sqi.retry_worker_failed_tasks(worker_id, since, dry_run=True)
+result = sqi.retry_worker_failed_tasks(worker_id, since)
+print(result.tasks, result.jobs, result.resumed_jobs)
+for skipped in result.skipped_jobs:     # SkippedJob(id, reason)
+    print(skipped.id, skipped.reason)
+if result.failed_jobs:                  # job IDs whose retry hit an error on the server
+    result = sqi.retry_worker_failed_tasks(worker_id, since)  # retries what is still failed
 ```
 
 `disable_worker`/`enable_worker` return a lightweight `WorkerAction` (`id`,

@@ -145,6 +145,12 @@ func (j Job) DeclaresExtension(name string) (declared, recorded bool) {
 	return slices.Contains(j.DeclaredExtensions, name), true
 }
 
+// AutoParked reports whether the failure limit paused the job: it is paused
+// and carries a park reason. A job paused by hand has no park reason.
+func (j Job) AutoParked() bool {
+	return j.Status == JobStatusPaused && j.ParkReason != ""
+}
+
 // JobSortField is a column by which [JobStore.ListJobs] results can be ordered.
 type JobSortField string
 

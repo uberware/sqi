@@ -509,8 +509,8 @@ var fenceReadOnly = []string{
 	"GetUserByExternalID", "GetUserByUsername", "GetWorker", "GetWorkerJoinTokenByHash",
 	"ListAPIKeysForUser", "ListActiveWorkerCredentials", "ListBlockedJobs", "ListComputeLocations",
 	"ListDependents", "ListFarms", "ListJobDependencyIDs", "ListJobIDsWithAllStepsTerminal", "ListJobIDsWithPendingSteps", "ListJobs",
-	"LatestAttemptProgress", "ListOpenAttempts", "ListProducts", "ListQueues", "ListReadyTasks", "ListStaleWorkers", "ListSteps",
-	"ListStorageLocations", "ListStuckSteps", "ListTaskAttempts", "ListTaskLogs", "ListTasks",
+	"LatestAttemptProgress", "ListOpenAttempts", "ListParkedJobsFailedOnWorker", "ListProducts", "ListQueues", "ListReadyTasks", "ListStaleWorkers", "ListSteps",
+	"ListStorageLocations", "ListStuckSteps", "ListTaskAttempts", "ListTaskLogs", "ListTasks", "ListTasksFailedOnWorker",
 	"ListUsagePoolUtilization", "ListUsagePools", "ListUsers", "ListWorkers",
 	"RunningProgressByJob",
 	"RunningProgressByJobs",
@@ -976,6 +976,18 @@ var fenceMutators = map[string]fenceMutator{
 			revived, err := st.RetryTasks(ctx, g.Job.ID, ids, time.Now().UTC())
 			if err == nil && len(revived) != 1 {
 				return fmt.Errorf("RetryTasks revived %d tasks, want 1", len(revived))
+			}
+			return err
+		}
+	},
+	"RetryTasksAndDependents": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := seedGraph(t, st, graphOpts{jobStatus: store.JobStatusRunning},
+			stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{store.TaskStatusFailed, store.TaskStatusRunning}})
+		ids := []string{g.Tasks["a"][0].ID}
+		return func(ctx context.Context) error {
+			revived, err := st.RetryTasksAndDependents(ctx, g.Job.ID, ids, time.Now().UTC())
+			if err == nil && len(revived) != 1 {
+				return fmt.Errorf("RetryTasksAndDependents revived %d tasks, want 1", len(revived))
 			}
 			return err
 		}
