@@ -1114,13 +1114,11 @@ func TestHub_ConcurrentPushesOneSubject_ReplayInSeqOrder(t *testing.T) {
 	h := newClockedHub(&fakeClock{t: seedTime})
 	var wg sync.WaitGroup
 	for g := range goroutines {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range perG {
 				h.NotifyLog(LogEvent{TaskID: "t1", SeqNum: int64(g*perG + i + 1), Stream: "stdout", Data: "x"})
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -1132,5 +1130,194 @@ func TestHub_ConcurrentPushesOneSubject_ReplayInSeqOrder(t *testing.T) {
 		if seqs[i] <= seqs[i-1] {
 			t.Fatalf("replay out of seq order at %d: %d after %d", i, seqs[i], seqs[i-1])
 		}
+	}
+}
+
+// ── idle ring eviction ────────────────────────────────────────────────────────
+
+// hasRing reports whether subject currently has a ring.
+func hasRing(h *Hub, subject string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.rings[subject]
+	return ok
+}
+
+func logEvent(taskID string, n int64) LogEvent {
+	return LogEvent{TaskID: taskID, SeqNum: n, Stream: "stdout", Data: "x"}
+}
+
+func TestHub_SweepEvictsIdleUnsubscribedRing(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(ringIdleTTL + time.Second)
+	h.NotifyLog(logEvent("b", 1)) // the push that runs the sweep
+
+	if hasRing(h, "tasks/a/logs") {
+		t.Fatal("ring idle past ringIdleTTL with no subscribers was not evicted")
+	}
+	if !hasRing(h, "tasks/b/logs") {
+		t.Fatal("ring just written was evicted")
+	}
+}
+
+func TestHub_SweepKeepsSubscribedRing(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", "tasks/a/logs", 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(time.Hour)
+	h.NotifyLog(logEvent("b", 1))
+
+	if !hasRing(h, "tasks/a/logs") {
+		t.Fatal("ring with a subscriber was evicted")
+	}
+}
+
+func TestHub_SweepKeepsRecentRing(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	clk.advance(ringSweepEvery) // the first sweep is due
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(ringIdleTTL - time.Second)
+	h.NotifyLog(logEvent("b", 1))
+
+	if !hasRing(h, "tasks/a/logs") {
+		t.Fatal("ring written less than ringIdleTTL ago was evicted")
+	}
+	if got := replaySeqs(t, h, "c1", "tasks/a/logs"); len(got) != 1 {
+		t.Fatalf("late subscriber replayed %d chunks, want the 1 buffered", len(got))
+	}
+}
+
+func TestHub_SweepThrottled(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(ringIdleTTL + time.Second)
+	h.lastSweep.Store(clk.now().Add(-30 * time.Second).UnixNano())
+	h.NotifyLog(logEvent("b", 1))
+	if !hasRing(h, "tasks/a/logs") {
+		t.Fatal("sweep ran less than ringSweepEvery after the previous one")
+	}
+
+	clk.advance(31 * time.Second)
+	h.NotifyLog(logEvent("b", 2))
+	if hasRing(h, "tasks/a/logs") {
+		t.Fatal("sweep due after ringSweepEvery did not evict the idle ring")
+	}
+}
+
+func TestHub_ResumeAfterEviction_ReplaysNewEvents(t *testing.T) {
+	const subject = "tasks/a/logs"
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", subject, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyLog(logEvent("a", 1))
+	seen, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("no live push")
+	}
+	h.Unsubscribe("c1", subject)
+
+	clk.advance(ringIdleTTL + time.Second)
+	h.NotifyLog(logEvent("b", 1)) // evicts a's ring
+	if hasRing(h, subject) {
+		t.Fatal("precondition: a's ring should have been evicted")
+	}
+	h.NotifyLog(logEvent("a", 2)) // a new ring for a
+
+	if err := h.Subscribe("c1", subject, seen.Seq); err != nil {
+		t.Fatalf("resubscribe: %v", err)
+	}
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatalf("resuming with since_seq %d after an eviction replayed nothing", seen.Seq)
+	}
+	if env.Seq <= seen.Seq {
+		t.Fatalf("replayed Seq %d does not exceed the cursor %d", env.Seq, seen.Seq)
+	}
+}
+
+func TestHub_SweepRacingFanout_NoOrphanedEvent(t *testing.T) {
+	const subject = "tasks/a/logs"
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.NotifyLog(logEvent("a", 1))
+	clk.advance(ringIdleTTL + time.Second) // a's ring is now evictable
+
+	done := make(chan int, 1)
+	h.testAfterRingLookup = func() {
+		h.testAfterRingLookup = nil
+		go func() { done <- h.sweepRings(clk.now()) }()
+		select {
+		case <-done:
+			done <- 0 // put it back for the read below
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	h.NotifyLog(logEvent("a", 2))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fanout never ran testAfterRingLookup, or the sweep never finished")
+	}
+
+	if !hasRing(h, subject) {
+		t.Fatal("a sweep racing a push deleted the ring the push wrote to: the event is lost to replay")
+	}
+	if got := replaySeqs(t, h, "c1", subject); len(got) != 2 {
+		t.Fatalf("replayed %d chunks, want 2", len(got))
+	}
+}
+
+func TestHub_ConcurrentSubscribeAndPush_ExactlyOnce(t *testing.T) {
+	h := newTestHub()
+	for round := range 500 {
+		taskID := fmt.Sprintf("t%d", round)
+		subject := fmt.Sprintf(SubjectTaskLogsFmt, taskID)
+		id := fmt.Sprintf("c%d", round)
+		ch := h.Register(id, Scope{All: true})
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			h.NotifyLog(logEvent(taskID, 1))
+		})
+		wg.Go(func() {
+			// The handleSubscribe pattern: register without replay, then replay.
+			if err := h.Subscribe(id, subject, ^uint64(0)); err != nil {
+				t.Errorf("subscribe (register): %v", err)
+			}
+			if err := h.Subscribe(id, subject, 0); err != nil {
+				t.Errorf("subscribe (replay): %v", err)
+			}
+		})
+		wg.Wait()
+
+		n := 0
+		for {
+			select {
+			case <-ch:
+				n++
+				continue
+			default:
+			}
+			break
+		}
+		if n != 1 {
+			t.Fatalf("round %d: one push reached a subscribing client %d times, want exactly 1", round, n)
+		}
+		h.Deregister(id)
 	}
 }

@@ -20,7 +20,10 @@
 //     Notify* methods ([Notifier] implementation):
 //       a. Build a TypePush [Envelope] with the subject-specific payload.
 //       b. Assign the next hub-wide sequence number.
-//       c. Store the envelope in the subject's ring buffer.
+//       c. Store the envelope in the subject's ring buffer, creating the ring
+//          on the subject's first push. A ring with no subscribers and no
+//          write for ringIdleTTL is evicted by a sweep that fanout runs at
+//          most once per ringSweepEvery.
 //       d. Fan out to every client subscribed to that subject; if the client's
 //          send buffer is full the message is dropped (per-client backpressure).
 //
@@ -62,6 +65,19 @@ import (
 // ringBufSize is the maximum number of push envelopes retained per subject
 // for SinceSeq replay on reconnect.
 const ringBufSize = 256
+
+const (
+	// ringIdleTTL is how long a ring with no subscribers is kept after its
+	// last write. It covers the web log viewer's gap between fetching a
+	// task's logs over REST and subscribing, and the Python SDK's reconnect
+	// backoff (about two minutes at worst), so both still replay what they
+	// missed. Without eviction every subject ever published keeps its ring
+	// for the life of the process: one per task's logs.
+	ringIdleTTL = 5 * time.Minute
+
+	// ringSweepEvery is the minimum time between two sweeps for idle rings.
+	ringSweepEvery = 1 * time.Minute
+)
 
 // clientSendBuf is the send channel buffer size per client.  If this many
 // envelopes are queued and the client has not drained them, new pushes are
@@ -264,6 +280,16 @@ type Hub struct {
 	// seq holds the last push seq assigned, hub-wide, across every subject.
 	// It is seeded from the clock in microseconds (see newHub).
 	seq atomic.Uint64
+
+	// lastSweep is when sweepRings last ran (Unix nanoseconds). fanout runs
+	// the sweep at most once per ringSweepEvery, so the hub needs no
+	// goroutine of its own.
+	lastSweep atomic.Int64
+
+	// testAfterRingLookup, when set by a test, runs in fanout after an
+	// existing ring is found and before the push is added to it, with h.mu
+	// read-locked. Always nil in production.
+	testAfterRingLookup func()
 }
 
 // HubOptions configures optional Hub behavior. The zero value is the auth-off
@@ -307,7 +333,9 @@ func newHub(logger *slog.Logger, opts HubOptions, now func() time.Time) *Hub {
 		ownerScoping: opts.OwnerScoping,
 		now:          now,
 	}
-	h.seq.Store(uint64(max(now().UnixMicro(), 0)))
+	start := now()
+	h.seq.Store(uint64(max(start.UnixMicro(), 0)))
+	h.lastSweep.Store(start.UnixNano())
 	return h
 }
 
@@ -634,20 +662,17 @@ func (h *Hub) hasSubscribers(subject string) bool {
 // buffer, and delivers a copy to each subscribed client.  When a client's
 // send buffer is full the message is dropped for it, with a warning logged,
 // rather than blocking fanout.
+//
+// The ring write and the copy of the subscriber set happen under one hold of
+// h.mu, which closes two windows. A sweep (which takes h.mu for writing)
+// cannot delete the ring between finding it and writing to it, which would
+// lose the push to replay. And a client subscribing (also under h.mu) sees
+// the push either as already buffered, below its replay ceiling, or as live,
+// never both.
 func (h *Hub) fanout(subject string, env Envelope) {
-	ring := h.getOrCreateRing(subject)
-	// add assigns env.Seq and stores the envelope; returns the assigned seq.
-	seq := ring.add(env, &h.seq, h.now())
+	now := h.now()
+	seq, clients := h.addToRing(subject, env, now)
 	env.Seq = seq
-
-	h.mu.RLock()
-	members := h.subs[subject]
-	// Copy pointers so we can release the read lock before sending.
-	clients := make([]*hubClient, 0, len(members))
-	for _, c := range members {
-		clients = append(clients, c)
-	}
-	h.mu.RUnlock()
 
 	for _, c := range clients {
 		if !c.scope.allows(env) {
@@ -665,21 +690,87 @@ func (h *Hub) fanout(subject string, env Envelope) {
 			)
 		}
 	}
+	h.maybeSweep(now)
 }
 
-// getOrCreateRing returns the ring buffer for subject, creating one if needed.
-// Safe for concurrent callers.
-func (h *Hub) getOrCreateRing(subject string) *subjectRing {
+// addToRing stores env in subject's ring (creating the ring if needed) and
+// returns the assigned seq and a snapshot of subject's subscribers, both taken
+// under one hold of h.mu (see fanout).
+func (h *Hub) addToRing(subject string, env Envelope, at time.Time) (uint64, []*hubClient) {
 	h.mu.RLock()
-	ring := h.rings[subject]
-	h.mu.RUnlock()
-	if ring != nil {
-		return ring
+	if ring := h.rings[subject]; ring != nil {
+		if h.testAfterRingLookup != nil {
+			h.testAfterRingLookup()
+		}
+		seq := ring.add(env, &h.seq, at)
+		clients := h.subscribersLocked(subject)
+		h.mu.RUnlock()
+		return seq, clients
 	}
+	h.mu.RUnlock()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.ensureRingLocked(subject)
+	seq := h.ensureRingLocked(subject).add(env, &h.seq, at)
+	return seq, h.subscribersLocked(subject)
+}
+
+// subscribersLocked copies subject's subscribers so they can be sent to after
+// h.mu is released. Caller must hold h.mu.
+func (h *Hub) subscribersLocked(subject string) []*hubClient {
+	members := h.subs[subject]
+	clients := make([]*hubClient, 0, len(members))
+	for _, c := range members {
+		clients = append(clients, c)
+	}
+	return clients
+}
+
+// maybeSweep runs sweepRings when ringSweepEvery has passed since the last
+// sweep. Concurrent callers race on a compare-and-swap, so one sweeps.
+func (h *Hub) maybeSweep(now time.Time) {
+	last := h.lastSweep.Load()
+	if now.UnixNano()-last < int64(ringSweepEvery) {
+		return
+	}
+	if !h.lastSweep.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	h.sweepRings(now)
+}
+
+// sweepRings deletes every ring that has no subscribers and has not been
+// written for ringIdleTTL, and returns how many it deleted. A later push to
+// the subject creates a fresh ring; seqs come from the hub counter, so they
+// still exceed any cursor a client holds from before.
+func (h *Hub) sweepRings(now time.Time) int {
+	cutoff := now.Add(-ringIdleTTL)
+	h.mu.Lock()
+	deleted := 0
+	for subject, ring := range h.rings {
+		if len(h.subs[subject]) > 0 {
+			continue
+		}
+		ring.mu.Lock()
+		idle := ring.lastWrite.Before(cutoff)
+		ring.mu.Unlock()
+		if idle {
+			delete(h.rings, subject)
+			deleted++
+		}
+	}
+	remaining := len(h.rings)
+	h.mu.Unlock()
+
+	if deleted > 0 {
+		h.logger.DebugContext(
+			context.Background(),
+			"ws: hub: evicted idle replay rings",
+			slog.Int("evicted", deleted),
+			slog.Int("remaining", remaining),
+		)
+	}
+	return deleted
 }
 
 // ensureRingLocked returns (creating if absent) the ring for subject.
