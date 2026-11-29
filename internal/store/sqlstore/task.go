@@ -104,15 +104,20 @@ ORDER BY t.job_id, t.id
 LIMIT ?`
 
 	// sqlListParkedJobsFailedOnWorker groups the failed attempts since a cutoff
-	// of each auto-parked job (binds: worker, since, worker).
+	// of each auto-parked job the worker failed in since then, so a large
+	// parked job the worker never touched is not aggregated (binds: worker,
+	// since, worker, since).
 	sqlListParkedJobsFailedOnWorker = `
 SELECT j.id, SUM(CASE WHEN a.worker_id = ? THEN 1 ELSE 0 END), COUNT(*)
 FROM jobs j
 JOIN tasks t ON t.job_id = j.id
 JOIN task_attempts a ON a.task_id = t.id
 WHERE j.status = 'paused' AND j.park_reason <> '' AND a.status = 'failed' AND a.ended_at >= ?
+  AND j.id IN (
+    SELECT t2.job_id FROM tasks t2
+    JOIN task_attempts a2 ON a2.task_id = t2.id
+    WHERE a2.worker_id = ? AND a2.status = 'failed' AND a2.ended_at >= ?)
 GROUP BY j.id
-HAVING SUM(CASE WHEN a.worker_id = ? THEN 1 ELSE 0 END) > 0
 ORDER BY j.id`
 
 	sqlListReadyTasksOrder = `
@@ -819,7 +824,7 @@ func (s *Store) ListTasksFailedOnWorker(ctx context.Context, workerID string, si
 
 // ListParkedJobsFailedOnWorker implements [store.TaskStore].
 func (s *Store) ListParkedJobsFailedOnWorker(ctx context.Context, workerID string, since time.Time) ([]store.ParkedJobFailureShare, error) {
-	rows, err := s.r.QueryContext(ctx, sqlListParkedJobsFailedOnWorker, workerID, TimeText(since), workerID)
+	rows, err := s.r.QueryContext(ctx, sqlListParkedJobsFailedOnWorker, workerID, TimeText(since), workerID, TimeText(since))
 	if err != nil {
 		return nil, mapErr(err)
 	}

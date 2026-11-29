@@ -107,12 +107,14 @@ func TestRetryWorkerFailures(t *testing.T) {
 	const parked = "failure limit reached (3)"
 	cases := []struct {
 		name string
-		opts func(since time.Time) WorkerRetryOptions
+		// opts is the call's options; the loop fills in Since.
+		opts WorkerRetryOptions
 		// seed returns the wanted result and a check run afterwards.
 		seed func(f *workerRetryFixture) (want WorkerRetryResult, check func())
 	}{
 		{
-			"retries and counts", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"retries and counts",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 2)
 				b := f.job("jb", 1)
@@ -129,7 +131,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"dry run changes nothing", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s, DryRun: true} },
+			"dry run changes nothing",
+			WorkerRetryOptions{DryRun: true},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 2)
 				b := f.job("jb", 1)
@@ -150,7 +153,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"majority parked job", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"majority parked job",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 3)
 				f.fail(a[0], "w1")
@@ -166,7 +170,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"minority parked job", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"minority parked job",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 3)
 				f.fail(a[0], "w1")
@@ -184,7 +189,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"exactly half", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"exactly half",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 2)
 				f.fail(a[0], "w1")
@@ -201,7 +207,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"manual pause", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"manual pause",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 2)
 				f.fail(a[0], "w1")
@@ -215,7 +222,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"parked job with no failed tasks", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"parked job with no failed tasks",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 1)
 				storetest.FailAndRequeue(f.t, f.st, store.LeaseRequest{TaskID: a[0], WorkerID: "w1"}, time.Now().UTC())
@@ -228,9 +236,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"allow denies", func(s time.Time) WorkerRetryOptions {
-				return WorkerRetryOptions{Since: s, Allow: func(j store.Job) bool { return j.ID != "jb" }}
-			},
+			"allow denies",
+			WorkerRetryOptions{Allow: func(j store.Job) bool { return j.ID != "jb" }},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 1)
 				b := f.job("jb", 1)
@@ -247,9 +254,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"no access wins over parked elsewhere", func(s time.Time) WorkerRetryOptions {
-				return WorkerRetryOptions{Since: s, Allow: func(store.Job) bool { return false }}
-			},
+			"no access wins over parked elsewhere",
+			WorkerRetryOptions{Allow: func(store.Job) bool { return false }},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 3)
 				f.fail(a[0], "w1")
@@ -260,7 +266,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"canceled job skipped", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"canceled job skipped",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 2)
 				f.fail(a[0], "w1")
@@ -277,7 +284,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"canceled job skipped on a dry run", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s, DryRun: true} },
+			"canceled job skipped on a dry run",
+			WorkerRetryOptions{DryRun: true},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 1)
 				f.fail(a[0], "w1")
@@ -286,9 +294,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"no access wins over canceled", func(s time.Time) WorkerRetryOptions {
-				return WorkerRetryOptions{Since: s, Allow: func(store.Job) bool { return false }}
-			},
+			"no access wins over canceled",
+			WorkerRetryOptions{Allow: func(store.Job) bool { return false }},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 1)
 				f.fail(a[0], "w1")
@@ -297,7 +304,8 @@ func TestRetryWorkerFailures(t *testing.T) {
 			},
 		},
 		{
-			"canceled wins over parked elsewhere", func(s time.Time) WorkerRetryOptions { return WorkerRetryOptions{Since: s} },
+			"canceled wins over parked elsewhere",
+			WorkerRetryOptions{},
 			func(f *workerRetryFixture) (WorkerRetryResult, func()) {
 				a := f.job("ja", 3)
 				f.fail(a[0], "w1")
@@ -315,7 +323,9 @@ func TestRetryWorkerFailures(t *testing.T) {
 			s, _ := newTestSchedulerWithNotifier(t, f.st)
 			since := time.Now().UTC().Add(-time.Minute)
 			want, check := tc.seed(f)
-			got, err := s.RetryWorkerFailures(t.Context(), "w1", tc.opts(since))
+			opts := tc.opts
+			opts.Since = since
+			got, err := s.RetryWorkerFailures(t.Context(), "w1", opts)
 			if err != nil {
 				t.Fatalf("RetryWorkerFailures: %v", err)
 			}

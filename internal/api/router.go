@@ -371,26 +371,19 @@ func mountObservability(r chi.Router, cfg Config, logger *slog.Logger, m *metric
 	}
 }
 
-// schedulerWakes is what the worker and queue handlers wake the scheduler with.
-type schedulerWakes interface {
+// schedulerHooks is what the worker and queue handlers call the scheduler
+// with.
+type schedulerHooks interface {
 	workerWaker
+	workerRetrier
 	queueWaker
 }
 
-// schedulerWaker returns sched as the handlers' waker, or nil when no
-// scheduler is wired. A typed-nil *scheduler.Scheduler stored in the interface
-// is not itself nil, so the handler's nil check would pass and the call would
-// panic.
-func schedulerWaker(sched *scheduler.Scheduler) schedulerWakes {
-	if sched == nil {
-		return nil
-	}
-	return sched
-}
-
-// schedulerRetrier returns sched as the worker handler's retrier, or nil when
-// no scheduler is wired (same typed-nil guard as [schedulerWaker]).
-func schedulerRetrier(sched *scheduler.Scheduler) workerRetrier {
+// schedulerHooksOf returns sched as the handlers' scheduler hooks, or nil when
+// no scheduler is wired. A typed-nil *scheduler.Scheduler stored in the
+// interface is not itself nil, so the handler's nil check would pass and the
+// call would panic.
+func schedulerHooksOf(sched *scheduler.Scheduler) schedulerHooks {
 	if sched == nil {
 		return nil
 	}
@@ -492,10 +485,10 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	jobs := newJobHandler(deps.Store, deps.Submitter, deps.Scheduler, notifier, logger, retryDefaults,
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
 	tasks := newTaskHandler(deps.Store, deps.Scheduler, logger)
-	wakes := schedulerWaker(deps.Scheduler)
-	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, wakes, schedulerRetrier(deps.Scheduler), logger)
+	hooks := schedulerHooksOf(deps.Scheduler)
+	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, logger)
 	farms := newFarmHandler(deps.Store, logger)
-	queues := newQueueHandler(deps.Store, wakes, logger)
+	queues := newQueueHandler(deps.Store, hooks, logger)
 	storageLocs := newStorageLocationHandler(deps.Store, logger)
 	computeLocs := newComputeLocationHandler(deps.Store, logger)
 	usagePools := newUsagePoolHandler(deps.Store, logger)

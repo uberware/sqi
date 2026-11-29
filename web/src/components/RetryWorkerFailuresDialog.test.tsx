@@ -144,6 +144,18 @@ describe('RetryWorkerFailuresDialog', () => {
     expect(bodyOf(0).since).toBe(new Date('2026-11-01T08:30').toISOString())
   })
 
+  it('counts a custom time once the user stops typing', async () => {
+    fetchMock.mockResolvedValue(json({ tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [] }))
+    open()
+    fireEvent.click(screen.getByLabelText('Custom'))
+    const input = screen.getByLabelText('Failed since', { selector: 'input[type=datetime-local]' })
+    fireEvent.change(input, { target: { value: '2026-11-01T08:00' } })
+    fireEvent.change(input, { target: { value: '2026-11-01T08:30' } })
+    expect(await screen.findByText('1 task in 1 job')).toBeVisible()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(bodyOf(0).since).toBe(new Date('2026-11-01T08:30').toISOString())
+  })
+
   it('ignores a stale preview that arrives after a newer one', async () => {
     let resolveFirst: (r: Response) => void = () => {}
     fetchMock

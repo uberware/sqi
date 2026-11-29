@@ -17,20 +17,27 @@ function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`
 }
 
-/** "3 tasks in 2 jobs, 1 parked job will resume" */
-function summary(r: RetryWorkerFailedTasksResponse): string {
-  const base = `${plural(r.tasks, 'task', 'tasks')} in ${plural(r.jobs, 'job', 'jobs')}`
-  return r.resumed_jobs > 0
-    ? `${base}, ${plural(r.resumed_jobs, 'parked job', 'parked jobs')} will resume`
-    : base
+/** Wait after the last edit of the custom time before counting. */
+const CUSTOM_PREVIEW_DELAY_MS = 400
+
+const PRESETS: { id: Preset; label: string }[] = [
+  { id: 'hour', label: 'Last hour' },
+  { id: 'day', label: 'Last 24 hours' },
+  { id: 'custom', label: 'Custom' },
+]
+
+/**
+ * A preview reads "3 tasks in 2 jobs, 1 parked job will resume"; a finished
+ * run reads "Retried 3 tasks in 2 jobs, 1 parked job resumed".
+ */
+function summary(r: RetryWorkerFailedTasksResponse, done: boolean): string {
+  const base = `${done ? 'Retried ' : ''}${plural(r.tasks, 'task', 'tasks')} in ${plural(r.jobs, 'job', 'jobs')}`
+  if (r.resumed_jobs === 0) return base
+  return `${base}, ${plural(r.resumed_jobs, 'parked job', 'parked jobs')} ${done ? 'resumed' : 'will resume'}`
 }
 
-/** "Retried 3 tasks in 2 jobs, 1 parked job resumed" */
-function doneSummary(r: RetryWorkerFailedTasksResponse): string {
-  const base = `Retried ${plural(r.tasks, 'task', 'tasks')} in ${plural(r.jobs, 'job', 'jobs')}`
-  return r.resumed_jobs > 0
-    ? `${base}, ${plural(r.resumed_jobs, 'parked job', 'parked jobs')} resumed`
-    : base
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : 'Unknown error'
 }
 
 /** One line per distinct skip reason, in first-seen order. */
@@ -61,10 +68,12 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
   const [done, setDone] = useState<RetryWorkerFailedTasksResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const seq = useRef(0)
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const firstRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     firstRef.current?.focus()
+    return () => clearTimeout(pending.current)
   }, [])
 
   useEffect(() => {
@@ -75,7 +84,9 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
     return () => document.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const runPreview = (p: Preset, c: string) => {
+  /** Count what a retry would do; delayMs holds the request back while the user is still typing. */
+  const runPreview = (p: Preset, c: string, delayMs = 0) => {
+    clearTimeout(pending.current)
     const mine = ++seq.current
     const s = sinceFor(p, c)
     setSince(s)
@@ -86,18 +97,21 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
       return
     }
     setLoading(true)
-    mutation.mutateAsync({ since: s, dry_run: true }).then(
-      (r) => {
-        if (seq.current !== mine) return
-        setPreview(r)
-        setLoading(false)
-      },
-      (e: unknown) => {
-        if (seq.current !== mine) return
-        setError(e instanceof Error ? e.message : 'Unknown error')
-        setLoading(false)
-      },
-    )
+    const request = () =>
+      mutation.mutateAsync({ since: s, dry_run: true }).then(
+        (r) => {
+          if (seq.current !== mine) return
+          setPreview(r)
+          setLoading(false)
+        },
+        (e: unknown) => {
+          if (seq.current !== mine) return
+          setError(errorMessage(e))
+          setLoading(false)
+        },
+      )
+    if (delayMs > 0) pending.current = setTimeout(request, delayMs)
+    else void request()
   }
 
   const choose = (p: Preset) => {
@@ -116,21 +130,16 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
         setLoading(false)
       },
       (e: unknown) => {
-        setError(e instanceof Error ? e.message : 'Unknown error')
+        setError(errorMessage(e))
         setLoading(false)
       },
     )
   }
 
   const shown = done ?? preview
+  const resumeOnly = preview !== null && preview.tasks === 0 && preview.resumed_jobs > 0
   const nothing = preview !== null && preview.tasks === 0 && preview.resumed_jobs === 0
   const name = worker.name || worker.hostname
-
-  const presets: { id: Preset; label: string }[] = [
-    { id: 'hour', label: 'Last hour' },
-    { id: 'day', label: 'Last 24 hours' },
-    { id: 'custom', label: 'Custom' },
-  ]
 
   return (
     <div className={styles.backdrop} role="presentation" onClick={onClose}>
@@ -147,7 +156,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
         {done === null && (
           <fieldset className={styles.fieldset}>
             <legend className={styles.legend}>Failed since</legend>
-            {presets.map((p, i) => (
+            {PRESETS.map((p, i) => (
               <label key={p.id} className={styles.option}>
                 <input
                   ref={i === 0 ? firstRef : undefined}
@@ -166,7 +175,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
                 value={custom}
                 onChange={(e) => {
                   setCustom(e.target.value)
-                  runPreview('custom', e.target.value)
+                  runPreview('custom', e.target.value, CUSTOM_PREVIEW_DELAY_MS)
                 }}
               />
             )}
@@ -179,7 +188,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
           {loading && done === null && <p className={styles.preview}>Counting…</p>}
           {shown !== null && !loading && (
             <>
-              <p className={styles.preview}>{done !== null ? doneSummary(done) : summary(shown)}</p>
+              <p className={styles.preview}>{summary(shown, done !== null)}</p>
               <ul className={styles.skipped}>
                 {skippedLines(shown).map((l) => (
                   <li key={l}>{l}</li>
@@ -205,7 +214,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
                 disabled={loading || preview === null || nothing}
                 onClick={confirm}
               >
-                {preview !== null && preview.tasks === 0 && preview.resumed_jobs > 0
+                {resumeOnly
                   ? `Resume ${plural(preview.resumed_jobs, 'parked job', 'parked jobs')}`
                   : `Retry ${plural(preview?.tasks ?? 0, 'task', 'tasks')}`}
               </button>

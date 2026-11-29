@@ -19,13 +19,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/uberware/sqi/internal/auth"
-	"github.com/uberware/sqi/internal/auth/policy"
 	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/ws"
@@ -577,8 +575,8 @@ const workerRetryBodyLimit = 4 << 10
 
 // workerRetryRequest is the body of POST /api/v1/workers/{id}/retry-failed-tasks.
 type workerRetryRequest struct {
-	Since  *time.Time `json:"since"`
-	DryRun bool       `json:"dry_run"`
+	Since  string `json:"since"`
+	DryRun bool   `json:"dry_run"`
 }
 
 // skippedJobResponse names a job the retry left alone and why.
@@ -602,18 +600,16 @@ func decodeWorkerRetryRequest(r *http.Request) (since time.Time, dryRun bool, pr
 	dec := json.NewDecoder(io.LimitReader(r.Body, workerRetryBodyLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		if strings.Contains(err.Error(), "parsing time") {
-			return time.Time{}, false, "since is required (RFC 3339)"
-		}
 		return time.Time{}, false, "invalid JSON body"
 	}
-	if req.Since == nil || req.Since.IsZero() {
+	since, err := time.Parse(time.RFC3339, req.Since)
+	if err != nil || since.IsZero() {
 		return time.Time{}, false, "since is required (RFC 3339)"
 	}
-	if req.Since.After(time.Now()) {
+	if since.After(time.Now()) {
 		return time.Time{}, false, "since must not be in the future"
 	}
-	return *req.Since, req.DryRun, ""
+	return since, req.DryRun, ""
 }
 
 // retryFailedTasks retries every task the worker failed since the given time
@@ -636,15 +632,7 @@ func (h *workerHandler) retryFailedTasks(w http.ResponseWriter, r *http.Request)
 	if p, ok := auth.FromContext(ctx); ok && p.Username != "" {
 		caller = p.Username
 	}
-	opts := scheduler.WorkerRetryOptions{Since: since, DryRun: dryRun, Caller: caller}
-	principal, _ := auth.FromContext(ctx)
-	canWrite := policy.Can(principal, policy.JobsWrite)
-	owner, scoped := scopeFilter(ctx)
-	if scoped || !canWrite {
-		opts.Allow = func(j store.Job) bool {
-			return canWrite && (!scoped || ownerMatches(j.Owner, owner))
-		}
-	}
+	opts := scheduler.WorkerRetryOptions{Since: since, DryRun: dryRun, Caller: caller, Allow: jobWriteFilter(ctx)}
 
 	// A real run finishes even if the client leaves: stopping partway would
 	// leave some jobs retried and the caller unable to tell which.

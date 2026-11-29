@@ -333,7 +333,7 @@ func (s *Store) retryResetJobLocked(jobID string, now time.Time) {
 		return
 	}
 	terminal := job.Status == store.JobStatusFailed || job.Status == store.JobStatusCanceled
-	autoParked := job.Status == store.JobStatusPaused && job.ParkReason != ""
+	autoParked := job.AutoParked()
 	if !terminal && !autoParked {
 		return
 	}
@@ -799,7 +799,7 @@ func (s *Store) ListParkedJobsFailedOnWorker(_ context.Context, workerID string,
 		}
 		jobID := s.tasks[a.TaskID].JobID
 		j, ok := s.jobs[jobID]
-		if !ok || j.Status != store.JobStatusPaused || j.ParkReason == "" {
+		if !ok || !j.AutoParked() {
 			continue
 		}
 		p := shares[jobID]

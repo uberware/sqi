@@ -95,7 +95,11 @@ func (s *Scheduler) RetryWorkerFailures(ctx context.Context, workerID string, op
 		errs []error
 	)
 	for _, id := range jobIDs {
-		if err := s.applyWorkerRetry(ctx, id, plans[id], opts, &res); err != nil {
+		err := s.applyWorkerRetry(ctx, id, plans[id], opts, &res)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // deleted since it was listed
+		}
+		if err != nil {
 			s.logger.WarnContext(ctx, "scheduler: retry worker failures: job failed",
 				slog.String("worker_id", workerID), slog.String("job_id", id), slog.Any("error", err))
 			errs = append(errs, err)
@@ -160,11 +164,10 @@ func planWorkerRetry(failed []store.FailedOnWorker, shares []store.ParkedJobFail
 }
 
 // applyWorkerRetry resumes and retries one job and adds what it did to res.
+// A job deleted since it was listed returns an error wrapping
+// [store.ErrNotFound].
 func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *workerRetryPlan, opts WorkerRetryOptions, res *WorkerRetryResult) error {
 	job, err := s.store.GetJob(ctx, jobID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil // deleted since it was listed
-	}
 	if err != nil {
 		return fmt.Errorf("scheduler: get job %s: %w", jobID, err)
 	}
@@ -172,55 +175,48 @@ func (s *Scheduler) applyWorkerRetry(ctx context.Context, jobID string, p *worke
 		res.Skipped = append(res.Skipped, SkippedJob{ID: jobID, Reason: reason})
 		return nil
 	}
-	resume := job.Status == store.JobStatusPaused && job.ParkReason != "" && p.resume
+	resume := job.AutoParked() && p.resume
 	if opts.DryRun {
 		if resume {
 			res.ResumedJobs++
 		}
-		if len(p.taskIDs) > 0 {
-			res.Tasks += len(p.taskIDs)
-			res.Jobs++
-		}
+		res.addTasks(len(p.taskIDs))
 		return nil
 	}
 
 	if resume {
-		if gone, err := s.resumeParkedJob(ctx, jobID, res); gone || err != nil {
+		if err := s.resumeParkedJob(ctx, job, res); err != nil {
 			return err
 		}
 	}
-	var retryErr error
-	if len(p.taskIDs) > 0 {
-		n, err := s.retry(ctx, jobID, p.taskIDs)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil // deleted since it was listed
-		}
-		retryErr = err
-		if n > 0 {
-			res.Tasks += n
-			res.Jobs++
-		}
+	if len(p.taskIDs) == 0 {
+		return nil
 	}
-	s.WakeQueue(job.QueueID)
-	return retryErr
+	n, err := s.retry(ctx, jobID, p.taskIDs) // wakes the queue when it revives a task
+	res.addTasks(n)
+	return err
 }
 
-// resumeParkedJob resumes a parked job and counts it. gone reports a job
-// deleted since it was listed.
-func (s *Scheduler) resumeParkedJob(ctx context.Context, jobID string, res *WorkerRetryResult) (gone bool, err error) {
-	err = s.store.ResumeJob(ctx, jobID, time.Now().UTC())
-	if errors.Is(err, store.ErrNotFound) {
-		return true, nil
+// addTasks counts n retried tasks in one job; zero counts nothing.
+func (r *WorkerRetryResult) addTasks(n int) {
+	if n > 0 {
+		r.Tasks += n
+		r.Jobs++
 	}
-	if err != nil {
-		return false, fmt.Errorf("scheduler: resume job %s: %w", jobID, err)
+}
+
+// resumeParkedJob resumes a parked job, counts it, and wakes its queue.
+func (s *Scheduler) resumeParkedJob(ctx context.Context, job store.Job, res *WorkerRetryResult) error {
+	if err := s.store.ResumeJob(ctx, job.ID, time.Now().UTC()); err != nil {
+		return fmt.Errorf("scheduler: resume job %s: %w", job.ID, err)
 	}
 	res.ResumedJobs++
-	if err := s.ReconcileBlockedJob(ctx, jobID); err != nil {
+	if err := s.ReconcileBlockedJob(ctx, job.ID); err != nil {
 		s.logger.WarnContext(ctx, "scheduler: retry worker failures: reconcile after resume failed",
-			slog.String("job_id", jobID), slog.Any("error", err))
+			slog.String("job_id", job.ID), slog.Any("error", err))
 	}
-	return false, nil
+	s.WakeQueue(job.QueueID)
+	return nil
 }
 
 // workerRetrySkipReason says why the fresh read of a job rules it out, or "".
@@ -231,7 +227,7 @@ func workerRetrySkipReason(job store.Job, p *workerRetryPlan, opts WorkerRetryOp
 		return skipNoAccess
 	case job.Status == store.JobStatusCanceled:
 		return skipCanceled
-	case job.Status == store.JobStatusPaused && job.ParkReason != "" && !p.resume:
+	case job.AutoParked() && !p.resume:
 		return skipParkedElsewhere
 	}
 	return ""
