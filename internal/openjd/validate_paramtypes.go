@@ -536,6 +536,26 @@ func validateItemConstraintLegality(
 	return errs
 }
 
+// validateBaseParamKeys rejects a constraint key that the four base-spec
+// parameter types do not define, matching each type's §2 schema object: INT and
+// FLOAT take minValue and maxValue; STRING and PATH take minLength and
+// maxLength; none takes item, which belongs to the EXPR list types. objectType
+// and dataFlow are checked by validatePathOnlyFields.
+//
+// The unknown-key table accepts the union of every type's keys, so it cannot
+// catch these.
+func validateBaseParamKeys(p JobParameter, ptr string) ValidationErrors {
+	numeric := p.Type == JobParamTypeInt || p.Type == JobParamTypeFloat
+	return rejectFields(
+		ptr, fmt.Sprintf("a parameter of type %s", p.Type),
+		field{p.MinValue != nil && !numeric, "minValue"},
+		field{p.MaxValue != nil && !numeric, "maxValue"},
+		field{p.MinLength != nil && numeric, "minLength"},
+		field{p.MaxLength != nil && numeric, "maxLength"},
+		field{p.Item != nil, "item"},
+	)
+}
+
 // field pairs "this key was declared" with the key's name, for rejectFields.
 type field struct {
 	set  bool
