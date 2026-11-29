@@ -163,7 +163,7 @@ const (
 func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
 	var after store.ReadyStepCursor
 	for limit := firstReadyStepPage; ; limit = min(2*limit, maxReadyStepPage) {
-		rows, err := w.s.store.ListReadySteps(ctx, farmID, w.worker.QueueIDs, w.now, after, limit)
+		rows, err := w.s.store.ListReadySteps(ctx, farmID, w.worker.QueueIDs, "", w.now, after, limit)
 		if err != nil {
 			return fmt.Errorf("lease: list ready steps: %w", err)
 		}
@@ -420,7 +420,7 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		// reads. A page is fetched only after a full one: a short page is the end
 		// of the row.
 		limit = max(room, min(2*limit, maxReadyTaskPage))
-		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.now, after, limit)
+		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, "", w.now, after, limit)
 		if err != nil {
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}

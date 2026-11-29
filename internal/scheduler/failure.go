@@ -169,7 +169,7 @@ func (s *Scheduler) retryTaskAfterFailure(
 	// worker reported.
 	now := time.Now().UTC()
 	retryAfter := now.Add(policy.RetryDelay)
-	requeued, err := s.store.RequeueTaskForRetry(ctx, m.TaskID, m.AttemptID, retryAfter, now)
+	requeued, err := s.store.RequeueTaskForRetry(ctx, m.TaskID, m.AttemptID, retryAfter, time.Time{}, now)
 	if err != nil {
 		return err
 	}

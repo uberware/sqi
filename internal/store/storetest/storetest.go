@@ -160,7 +160,7 @@ func FailAndRequeue(t testing.TB, st store.Store, req store.LeaseRequest, retryA
 	if _, _, first, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", now); err != nil || !first {
 		t.Fatalf("RecordTaskFailure %s = (first %v, %v), want the first close", a.ID, first, err)
 	}
-	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, retryAfter, now); err != nil || !ok {
+	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, retryAfter, time.Time{}, now); err != nil || !ok {
 		t.Fatalf("RequeueTaskForRetry %s = (%v, %v), want requeued", a.TaskID, ok, err)
 	}
 	return a

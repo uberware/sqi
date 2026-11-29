@@ -60,7 +60,7 @@ func readySteps(t *testing.T, st store.Store, farmID string, queueIDs []string, 
 		if pages > 100 {
 			t.Fatal("paging did not terminate")
 		}
-		page, err := st.ListReadySteps(t.Context(), farmID, queueIDs, now, after, limit)
+		page, err := st.ListReadySteps(t.Context(), farmID, queueIDs, "", now, after, limit)
 		if err != nil {
 			t.Fatalf("ListReadySteps: %v", err)
 		}
@@ -148,25 +148,25 @@ func TestListReadySteps_Pages(t *testing.T) {
 
 			// A limit counts steps, not rows: the mixed step's three rows are
 			// one step's, so a page of one holds them all.
-			page, err := st.ListReadySteps(t.Context(), farm.ID, nil, now, store.ReadyStepCursor{}, 1)
+			page, err := st.ListReadySteps(t.Context(), farm.ID, nil, "", now, store.ReadyStepCursor{}, 1)
 			if err != nil {
 				t.Fatalf("ListReadySteps: %v", err)
 			}
 			if ids := stepIDsOf(page); !slices.Equal(ids, []string{mixed, mixed, mixed}) {
 				t.Fatalf("first page = %v, want the mixed step's three rows", ids)
 			}
-			next, err := st.ListReadySteps(t.Context(), farm.ID, nil, now, page[len(page)-1].Cursor(), 1)
+			next, err := st.ListReadySteps(t.Context(), farm.ID, nil, "", now, page[len(page)-1].Cursor(), 1)
 			if err != nil {
 				t.Fatalf("ListReadySteps: %v", err)
 			}
 			if ids := stepIDsOf(next); !slices.Equal(ids, []string{plain}) {
 				t.Fatalf("second page = %v, want %s", ids, plain)
 			}
-			last, err := st.ListReadySteps(t.Context(), farm.ID, nil, now, next[0].Cursor(), 1)
+			last, err := st.ListReadySteps(t.Context(), farm.ID, nil, "", now, next[0].Cursor(), 1)
 			if err != nil || len(last) != 0 {
 				t.Fatalf("after the last step = %v, %v; want none", stepIDsOf(last), err)
 			}
-			if none, err := st.ListReadySteps(t.Context(), farm.ID, nil, now, store.ReadyStepCursor{}, 0); err != nil || len(none) != 0 {
+			if none, err := st.ListReadySteps(t.Context(), farm.ID, nil, "", now, store.ReadyStepCursor{}, 0); err != nil || len(none) != 0 {
 				t.Fatalf("limit 0 = %v, %v; want none", stepIDsOf(none), err)
 			}
 		})
@@ -431,7 +431,7 @@ func TestListReadyTasksInStep_Pages(t *testing.T) {
 				if pages > 10 {
 					t.Fatal("paging did not terminate")
 				}
-				page, err := st.ListReadyTasksInStep(t.Context(), stepID, 2, now, cursor, 2)
+				page, err := st.ListReadyTasksInStep(t.Context(), stepID, 2, "", now, cursor, 2)
 				if err != nil {
 					t.Fatalf("ListReadyTasksInStep: %v", err)
 				}
@@ -451,7 +451,7 @@ func TestListReadyTasksInStep_Pages(t *testing.T) {
 				t.Fatalf("paged %v, want %v", got, at2)
 			}
 
-			undeclared, err := st.ListReadyTasksInStep(t.Context(), stepID, 0, now, store.TaskCursor{}, 100)
+			undeclared, err := st.ListReadyTasksInStep(t.Context(), stepID, 0, "", now, store.TaskCursor{}, 100)
 			if err != nil {
 				t.Fatalf("ListReadyTasksInStep(0): %v", err)
 			}
@@ -477,7 +477,7 @@ func TestListReadyTasksInStep_Eligibility(t *testing.T) {
 			seed.Task(ready, stepID, store.TaskStatusReady)
 			seed.Submit(t, st)
 
-			got, err := st.ListReadyTasksInStep(t.Context(), stepID, 0, now, store.TaskCursor{}, 10)
+			got, err := st.ListReadyTasksInStep(t.Context(), stepID, 0, "", now, store.TaskCursor{}, 10)
 			if err != nil {
 				t.Fatalf("ListReadyTasksInStep: %v", err)
 			}
@@ -489,9 +489,169 @@ func TestListReadyTasksInStep_Eligibility(t *testing.T) {
 			pj := storetest.NewJob(uuid.NewString(), farm.ID, q).As(store.JobStatusPaused)
 			pj.Task(uuid.NewString(), pausedStep, store.TaskStatusReady)
 			pj.Submit(t, st)
-			got, err = st.ListReadyTasksInStep(t.Context(), pausedStep, 0, now, store.TaskCursor{}, 10)
+			got, err = st.ListReadyTasksInStep(t.Context(), pausedStep, 0, "", now, store.TaskCursor{}, 10)
 			if err != nil || len(got) != 0 {
 				t.Fatalf("paused job: tasks = %v, err = %v; want none", got, err)
+			}
+		})
+	}
+}
+
+// avoidTask leases taskID to workerID, fails the attempt and requeues the
+// task, backed off until a minute before now and avoiding workerID until
+// until: a task workerID failed, as a worker-fault retry leaves it.
+func avoidTask(t *testing.T, st store.Store, taskID, workerID string, now, until time.Time) {
+	t.Helper()
+	a := storetest.Lease(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: workerID})
+	if _, _, first, err := st.RecordTaskFailure(t.Context(), a.ID, taskID, nil, "", "boom", now); err != nil || !first {
+		t.Fatalf("RecordTaskFailure %s = (first %v, %v), want the first close", taskID, first, err)
+	}
+	if ok, err := st.RequeueTaskForRetry(t.Context(), taskID, a.ID, now.Add(-time.Minute), until, now); err != nil || !ok {
+		t.Fatalf("RequeueTaskForRetry %s = (%v, %v), want requeued", taskID, ok, err)
+	}
+}
+
+// readyStepsFor reads the first page of limit steps for workerID.
+func readyStepsFor(t *testing.T, st store.Store, farmID, workerID string, now time.Time, limit int) []store.ReadyStep {
+	t.Helper()
+	page, err := st.ListReadySteps(t.Context(), farmID, nil, workerID, now, store.ReadyStepCursor{}, limit)
+	if err != nil {
+		t.Fatalf("ListReadySteps(%q): %v", workerID, err)
+	}
+	return page
+}
+
+// TestListReadySteps_WorkerExclusion: a job that excludes a worker is not
+// listed for it, however many steps it holds, so the walk reaches the work
+// behind it on its first page.
+func TestListReadySteps_WorkerExclusion(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "excl-walk-farm")
+			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+			hi := storetest.NewJob(uuid.NewString(), farm.ID, q).As(store.JobStatusRunning)
+			hi.Sub.Job.Priority = 100
+			for range 70 {
+				id := uuid.NewString()
+				hi.Step(id, store.StepStatusReady).Task(uuid.NewString(), id, store.TaskStatusReady)
+			}
+			hi.Submit(t, st)
+			lo := storetest.NewJob(uuid.NewString(), farm.ID, q).As(store.JobStatusRunning)
+			lo.Sub.Job.Priority = 0
+			loStep := uuid.NewString()
+			lo.Step(loStep, store.StepStatusReady).Task(uuid.NewString(), loStep, store.TaskStatusReady)
+			lo.Submit(t, st)
+
+			now := time.Now().UTC()
+			for range 2 {
+				recordFailure(t, st, hi.Sub.Job.ID, "w1", false, exclusionPolicy, now)
+			}
+
+			if got := stepIDsOf(readyStepsFor(t, st, farm.ID, "w1", now, 64)); !slices.Equal(got, []string{loStep}) {
+				t.Fatalf("w1's first page = %d steps (%v), want only the low-priority step %s", len(got), got, loStep)
+			}
+			w2 := readyStepsFor(t, st, farm.ID, "w2", now, 64)
+			if len(w2) != 64 || slices.ContainsFunc(w2, func(r store.ReadyStep) bool { return r.Step.JobID != hi.Sub.Job.ID }) {
+				t.Fatalf("w2's first page = %d rows, want 64 steps of the excluding job", len(w2))
+			}
+			if unfiltered := stepIDsOf(readyStepsFor(t, st, farm.ID, "", now, 64)); !slices.Equal(unfiltered, stepIDsOf(w2)) {
+				t.Fatalf(`"" first page differs from w2's`)
+			}
+			// Once the exclusion ends the job is listed for w1 again.
+			if got := readyStepsFor(t, st, farm.ID, "w1", now.Add(11*time.Minute), 64); len(got) != 64 || got[0].Step.JobID != hi.Sub.Job.ID {
+				t.Fatalf("w1's first page after the exclusion = %d rows, want 64 steps of the job", len(got))
+			}
+		})
+	}
+}
+
+// TestListReadySteps_AvoidedStepNotListed: a step whose only ready tasks avoid
+// a worker is not listed for it while the avoidance lasts, and a step with
+// several reservations lists for it only those it still has a task at.
+func TestListReadySteps_AvoidedStepNotListed(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "avoid-walk-farm")
+			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+			now := time.Now().UTC()
+			until := now.Add(time.Hour)
+			avoided, avoidedTasks := seedStepTasks(t, st, farm.ID, q, []int{0})
+			avoidTask(t, st, avoidedTasks[0], "w1", now, until)
+			time.Sleep(20 * time.Millisecond)
+			mixed, mixedTasks := seedStepTasks(t, st, farm.ID, q, []int{2, 4})
+			avoidTask(t, st, mixedTasks[0], "w1", now, until)
+
+			type row struct {
+				step  string
+				cores int
+			}
+			rowsOf := func(rs []store.ReadyStep) []row {
+				return project(rs, func(r store.ReadyStep) row { return row{r.Step.ID, r.RequiredCores} })
+			}
+			all := []row{{avoided, 0}, {mixed, 2}, {mixed, 4}}
+			for _, tc := range []struct {
+				worker string
+				at     time.Time
+				want   []row
+			}{
+				{"w1", now, []row{{mixed, 4}}},
+				{"w2", now, all},
+				{"", now, all},
+				{"w1", until.Add(time.Second), all},
+			} {
+				if got := rowsOf(readyStepsFor(t, st, farm.ID, tc.worker, tc.at, 10)); !slices.Equal(got, tc.want) {
+					t.Errorf("ListReadySteps(%q, %v) = %v, want %v", tc.worker, tc.at, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestListReadyTasksInStep_AvoidWorker: the tasks a worker avoids are passed
+// over before the limit, so a page for it holds the task it may take however
+// many avoided ones come first.
+func TestListReadyTasksInStep_AvoidWorker(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "avoid-page-farm")
+			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+			stepID, ids := seedStepTasks(t, st, farm.ID, q, make([]int, 61))
+			now := time.Now().UTC()
+			for _, id := range ids[:60] {
+				avoidTask(t, st, id, "w1", now, now.Add(time.Hour))
+			}
+			for _, tc := range []struct{ worker, want string }{{"w1", ids[60]}, {"w2", ids[0]}, {"", ids[0]}} {
+				got, err := st.ListReadyTasksInStep(t.Context(), stepID, 0, tc.worker, now, store.TaskCursor{}, 1)
+				if err != nil {
+					t.Fatalf("ListReadyTasksInStep(%q): %v", tc.worker, err)
+				}
+				if ids := project(got, func(x store.Task) string { return x.ID }); !slices.Equal(ids, []string{tc.want}) {
+					t.Errorf("ListReadyTasksInStep(%q, limit 1) = %v, want %s", tc.worker, ids, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRequeueTaskForRetry_SetsAvoidance(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "avoid-requeue-farm")
+			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+			_, ids := seedStepTasks(t, st, farm.ID, q, []int{0})
+			now := time.Now().UTC()
+			until := now.Add(time.Hour)
+			avoidTask(t, st, ids[0], "w1", now, until)
+			got := mustTask(t, st, ids[0])
+			if got.AvoidWorkerID != "w1" || got.AvoidWorkerUntil == nil || !got.AvoidWorkerUntil.Equal(until) {
+				t.Fatalf("avoidance = (%q, %v), want (w1, %v)", got.AvoidWorkerID, got.AvoidWorkerUntil, until)
+			}
+
+			// A requeue with no avoidance clears the older one.
+			storetest.FailAndRequeue(t, st, store.LeaseRequest{TaskID: ids[0], WorkerID: "w2"}, now.Add(-time.Minute))
+			got = mustTask(t, st, ids[0])
+			if got.AvoidWorkerID != "" || got.AvoidWorkerUntil != nil {
+				t.Fatalf("avoidance after a plain requeue = (%q, %v), want none", got.AvoidWorkerID, got.AvoidWorkerUntil)
 			}
 		})
 	}

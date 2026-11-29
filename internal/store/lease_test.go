@@ -263,7 +263,7 @@ func TestLeaseTask_Backoff(t *testing.T) {
 				// The requeue is guarded on the reporting attempt being the
 				// task's latest: the lease seedGraph made.
 				failed := g.Attempts[g.Tasks["a"][0].ID]
-				if ok, err := st.RequeueTaskForRetry(t.Context(), g.Tasks["a"][0].ID, failed.ID, now.Add(tc.after), now); err != nil || !ok {
+				if ok, err := st.RequeueTaskForRetry(t.Context(), g.Tasks["a"][0].ID, failed.ID, now.Add(tc.after), time.Time{}, now); err != nil || !ok {
 					t.Fatalf("RequeueTaskForRetry = (%v, %v), want requeued", ok, err)
 				}
 				before := mustTask(t, st, g.Tasks["a"][0].ID)

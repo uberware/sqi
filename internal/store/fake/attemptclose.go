@@ -113,6 +113,9 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, c store.AttemptCompleti
 		t.FailureReason, t.UpdatedAt = c.FailureReason, now
 	}
 	s.tasks[c.TaskID] = t
+	if c.TaskStatus == store.TaskStatusSucceeded {
+		s.clearExclusionLocked(c.TaskID, c.AttemptID)
+	}
 	return store.CompletionResult{Applied: true}, nil
 }
 

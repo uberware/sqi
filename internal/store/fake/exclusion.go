@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package fake
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"time"
+
+	"github.com/uberware/sqi/internal/store"
+)
+
+// exclusionKey is a job_worker_exclusions primary key.
+type exclusionKey struct{ jobID, workerID string }
+
+// RecordWorkerJobFailure implements [store.ExclusionStore]. The store lock
+// stands in for the job-row anchor.
+func (s *Store) RecordWorkerJobFailure(
+	ctx context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
+) (store.ExclusionUpdate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return store.ExclusionUpdate{}, err
+	}
+	if _, ok := s.jobs[jobID]; !ok {
+		return store.ExclusionUpdate{}, store.ErrNotFound
+	}
+	k := exclusionKey{jobID, workerID}
+	row, ok := s.exclusions[k]
+	if !ok {
+		row = store.WorkerJobExclusion{JobID: jobID, WorkerID: workerID}
+	}
+	row.Failures++
+	if workerFault {
+		row.WorkerFaults++
+	}
+	row.UpdatedAt = now.UTC()
+	up, _ := store.NextExclusion(row, p, now.UTC())
+	s.exclusions[k] = up.Row
+	up.Row = copyExclusion(up.Row)
+	return up, nil
+}
+
+// copyExclusion returns x with its own time pointers.
+func copyExclusion(x store.WorkerJobExclusion) store.WorkerJobExclusion {
+	if x.ExcludedUntil != nil {
+		t := *x.ExcludedUntil
+		x.ExcludedUntil = &t
+	}
+	if x.FirstExcludedAt != nil {
+		t := *x.FirstExcludedAt
+		x.FirstExcludedAt = &t
+	}
+	return x
+}
+
+// excludesLocked reports whether jobID excludes workerID after now. The caller
+// holds s.mu.
+func (s *Store) excludesLocked(jobID, workerID string, now time.Time) bool {
+	x, ok := s.exclusions[exclusionKey{jobID, workerID}]
+	return ok && x.ExcludedUntil != nil && x.ExcludedUntil.After(now)
+}
+
+// avoids reports whether t avoids workerID after now.
+func avoids(t store.Task, workerID string, now time.Time) bool {
+	return t.AvoidWorkerUntil != nil && t.AvoidWorkerUntil.After(now) && t.AvoidWorkerID == workerID
+}
+
+// ListWorkerJobExclusions implements [store.ExclusionStore].
+func (s *Store) ListWorkerJobExclusions(_ context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.WorkerJobExclusion
+	for k, x := range s.exclusions {
+		if (jobID == "" || k.jobID == jobID) && (workerID == "" || k.workerID == workerID) {
+			out = append(out, copyExclusion(x))
+		}
+	}
+	slices.SortFunc(out, func(a, b store.WorkerJobExclusion) int {
+		return cmp.Or(cmp.Compare(a.JobID, b.JobID), cmp.Compare(a.WorkerID, b.WorkerID))
+	})
+	return out, nil
+}
+
+// CountJobFaultWorkers implements [store.ExclusionStore].
+func (s *Store) CountJobFaultWorkers(_ context.Context, jobID, excludeWorkerID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jobFaultWorkersLocked(jobID, excludeWorkerID), nil
+}
+
+func (s *Store) jobFaultWorkersLocked(jobID, excludeWorkerID string) int {
+	n := 0
+	for k, x := range s.exclusions {
+		if k.jobID == jobID && k.workerID != excludeWorkerID && x.WorkerFaults > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// CountWorkerExclusionsSince implements [store.ExclusionStore].
+func (s *Store) CountWorkerExclusionsSince(_ context.Context, workerID string, since time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, x := range s.exclusions {
+		if k.workerID == workerID && x.FirstExcludedAt != nil && !x.FirstExcludedAt.Before(since) &&
+			s.jobFaultWorkersLocked(k.jobID, "") < 2 {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// ListProbingJobs implements [store.ExclusionStore].
+func (s *Store) ListProbingJobs(_ context.Context, workerID string, now time.Time) ([]store.ProbingJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.ProbingJob
+	for k, x := range s.exclusions {
+		if k.workerID != workerID || x.ExcludedUntil == nil || x.ExcludedUntil.After(now) {
+			continue
+		}
+		p := store.ProbingJob{JobID: k.jobID}
+		for _, t := range s.tasks {
+			if t.JobID == k.jobID && t.AssignedWorkerID == workerID && inFlightTask(t.Status) {
+				p.InFlight = true
+				break
+			}
+		}
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b store.ProbingJob) int { return cmp.Compare(a.JobID, b.JobID) })
+	return out, nil
+}
+
+// clearExclusionLocked deletes the row of the job of taskID and the worker of
+// attemptID, as a success does. The caller holds s.mu.
+func (s *Store) clearExclusionLocked(taskID, attemptID string) {
+	t, ok := s.tasks[taskID]
+	a, aok := s.taskAttempts[attemptID]
+	if ok && aok {
+		delete(s.exclusions, exclusionKey{t.JobID, a.WorkerID})
+	}
+}

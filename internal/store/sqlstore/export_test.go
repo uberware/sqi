@@ -41,6 +41,7 @@ const (
 	SQLNextAttemptNumber      = sqlNextAttemptNumber
 	SQLWorkerInFlightJobIDs   = sqlWorkerInFlightJobIDs
 	SQLCommittedCores         = sqlCommittedCores
+	SQLListProbingJobs        = sqlListProbingJobs
 	SQLReclaimWorkerTasks     = sqlReclaimWorkerTasks
 	SQLSelectTaskStatus       = sqlSelectTaskStatus
 	SQLIsLatestAttempt        = sqlIsLatestAttempt

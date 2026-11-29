@@ -542,14 +542,14 @@ func declaredCores(t store.Task) int {
 // ListReadySteps implements [store.TaskStore]: [Store.ListReadyStepDemand]'s
 // rows for queueIDs, after the cursor, for up to limit steps.
 func (s *Store) ListReadySteps(
-	_ context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+	_ context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var out []store.ReadyStep
 	steps := 0
-	for _, d := range s.readyStepDemandLocked(farmID, queueIDs, now) {
+	for _, d := range s.readyStepDemandLocked(farmID, queueIDs, now, s.mayLeaseLocked(workerID, now)) {
 		if after.JobID != "" && cmpStepCursor(d.Cursor(), after) <= 0 {
 			continue
 		}
@@ -570,13 +570,26 @@ func (s *Store) ListReadySteps(
 func (s *Store) ListReadyStepDemand(_ context.Context, farmID string, now time.Time) ([]store.StepDemand, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.readyStepDemandLocked(farmID, nil, now), nil
+	return s.readyStepDemandLocked(farmID, nil, now, nil), nil
+}
+
+// mayLeaseLocked returns the walk reads' per-worker filter: whether workerID
+// may lease t at now, its job not excluding the worker and t not avoiding it.
+// "" is no filter (nil). The caller holds s.mu.
+func (s *Store) mayLeaseLocked(workerID string, now time.Time) func(store.Task) bool {
+	if workerID == "" {
+		return nil
+	}
+	return func(t store.Task) bool {
+		return !s.excludesLocked(t.JobID, workerID, now) && !avoids(t, workerID, now)
+	}
 }
 
 // readyStepDemandLocked groups the leasable ready tasks of farmID ("" = every
-// farm) and, when queueIDs is non-empty, of those queues, by step and
-// reservation, in the SQL store's row order. The caller holds s.mu.
-func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time.Time) []store.StepDemand {
+// farm) and, when queueIDs is non-empty, of those queues, that keep accepts
+// (nil = every one), by step and reservation, in the SQL store's row order.
+// The caller holds s.mu.
+func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time.Time, keep func(store.Task) bool) []store.StepDemand {
 	queuePaused := s.queuePausedLocked(farmID)
 
 	type key struct {
@@ -585,7 +598,7 @@ func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time
 	}
 	groups := make(map[key]*store.StepDemand)
 	for _, t := range s.tasks {
-		if !isReadyInFarm(t, farmID, now, s.jobs, queuePaused) {
+		if !isReadyInFarm(t, farmID, now, s.jobs, queuePaused) || keep != nil && !keep(t) {
 			continue
 		}
 		job := s.jobs[t.JobID]
@@ -635,7 +648,9 @@ func cmpStepCursor(a, b store.ReadyStepCursor) int {
 // ListReadyTasksInStep implements [store.TaskStore], with the eligibility
 // predicate of ListReadyTasks (see isReadyInFarm), ordered by creation time
 // then ID.
-func (s *Store) ListReadyTasksInStep(_ context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
+func (s *Store) ListReadyTasksInStep(
+	_ context.Context, stepID string, requiredCores int, workerID string, now time.Time, after store.TaskCursor, limit int,
+) ([]store.Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -644,6 +659,11 @@ func (s *Store) ListReadyTasksInStep(_ context.Context, stepID string, requiredC
 	var tasks []store.Task
 	for _, t := range s.tasks {
 		if t.StepID != stepID || !isReadyInFarm(t, "", now, s.jobs, queuePaused) {
+			continue
+		}
+		// The SQL read judges only the task's avoidance here: the job's
+		// exclusion was judged by the step page that listed the step.
+		if workerID != "" && avoids(t, workerID, now) {
 			continue
 		}
 		if declaredCores(t) != requiredCores {
@@ -763,8 +783,9 @@ func (s *Store) RecordTaskFailure(
 // [store.TaskStatusReady], clears its worker assignment, and stamps RetryAfter.
 // Guarded to assigned/running and to attemptID being the task's latest attempt
 // (open or already closed, as SQLite's); anything else (including a missing
-// task) is a legitimate no-op reported as false.
-func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, now time.Time) (bool, error) {
+// task) is a legitimate no-op reported as false. It sets the avoidance to
+// attemptID's worker until avoidUntil, or clears it for a zero avoidUntil.
+func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
@@ -780,6 +801,11 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 	t.AssignedAt = nil
 	ra := retryAfter
 	t.RetryAfter = &ra
+	t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
+	if !avoidUntil.IsZero() {
+		au := avoidUntil.UTC()
+		t.AvoidWorkerID, t.AvoidWorkerUntil = s.taskAttempts[attemptID].WorkerID, &au
+	}
 	t.FailureReason = ""
 	t.UpdatedAt = now
 	s.tasks[taskID] = t

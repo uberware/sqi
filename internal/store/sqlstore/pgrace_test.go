@@ -1249,3 +1249,54 @@ func TestPGRace_PutCapacityGroupStateForAGroupDeletedMeanwhile(t *testing.T) {
 	}
 	assertPausedAt(t, p, sqlstore.SQLPutCapacityGroupState)
 }
+
+// TestPGRace_ExclusionFailureAndSuccess races a recorded failure of a job on a
+// worker against that worker's success at a task of the job, each paused at
+// the job anchor while the other runs. Both take only the job row, so they
+// serialize: the success's delete either removes the row the failure counted
+// into, or comes first and the failure starts a new row. The row is absent or
+// holds the one failure recorded after the delete, never the two a lost
+// delete would leave.
+func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
+	policy := store.ExclusionPolicy{Limit: 3, Cooldown: time.Minute, MaxCooldown: time.Hour}
+	for _, pauseFailure := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pause failure=%v", pauseFailure), func(t *testing.T) {
+			st, p := pgRace(t)
+			w := seedWorld(t, st, 1, "w1")
+			if _, err := st.RecordWorkerJobFailure(t.Context(), w.JobID, "w1", false, policy, time.Now().UTC()); err != nil {
+				t.Fatalf("RecordWorkerJobFailure: %v", err)
+			}
+			a := storetest.Lease(t, st, leaseReq(w.Tasks[0], "w1"))
+			record := func() error {
+				_, err := st.RecordWorkerJobFailure(t.Context(), w.JobID, "w1", false, policy, time.Now().UTC())
+				return err
+			}
+			succeed := func() error {
+				res, err := st.CompleteTaskAttempt(t.Context(), store.AttemptCompletion{
+					AttemptID: a.ID, TaskID: a.TaskID, TaskStatus: store.TaskStatusSucceeded,
+					AttemptStatus: store.AttemptStatusSucceeded, EndedAt: time.Now().UTC(),
+				})
+				if err == nil && !res.Applied {
+					err = fmt.Errorf("completion not applied: %+v", res)
+				}
+				return err
+			}
+			p.atAnchor("jobs", w.JobID)
+			paused, competitor := record, succeed
+			if !pauseFailure {
+				paused, competitor = succeed, record
+			}
+			perr, cerr, _ := interleave(t, p, paused, competitor)
+			if perr != nil || cerr != nil {
+				t.Fatalf("paused err %v, competitor err %v", perr, cerr)
+			}
+			rows, err := st.ListWorkerJobExclusions(t.Context(), w.JobID, "w1")
+			if err != nil {
+				t.Fatalf("ListWorkerJobExclusions: %v", err)
+			}
+			if len(rows) > 1 || len(rows) == 1 && rows[0].Failures != 1 {
+				t.Fatalf("rows = %+v, want none or one holding a single failure", rows)
+			}
+		})
+	}
+}

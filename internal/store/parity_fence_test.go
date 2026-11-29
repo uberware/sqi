@@ -515,6 +515,7 @@ var fenceReadOnly = []string{
 	"RunningProgressByJob",
 	"RunningProgressByJobs",
 	"JobTimings", "QueueJobTimings",
+	"CountJobFaultWorkers", "CountWorkerExclusionsSince", "ListProbingJobs", "ListWorkerJobExclusions",
 }
 
 // fenceMutator builds, with a plain context, the rows one store write needs,
@@ -946,6 +947,14 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"RecordWorkerJobFailure": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusReady)
+		p := store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}
+		return func(ctx context.Context) error {
+			_, err := st.RecordWorkerJobFailure(ctx, g.Job.ID, fixtureWorkerID, true, p, time.Now().UTC())
+			return err
+		}
+	},
 	"RequeueTaskForRetry": func(t *testing.T, st store.Store) func(context.Context) error {
 		g := fenceLiveJob(t, st, store.TaskStatusReady)
 		task := g.Tasks["a"][0]
@@ -954,7 +963,7 @@ var fenceMutators = map[string]fenceMutator{
 			t.Fatalf("RecordTaskFailure = (first %v, %v)", first, err)
 		}
 		return func(ctx context.Context) error {
-			ok, err := st.RequeueTaskForRetry(ctx, task.ID, a.ID, time.Now().UTC(), time.Now().UTC())
+			ok, err := st.RequeueTaskForRetry(ctx, task.ID, a.ID, time.Now().UTC(), time.Time{}, time.Now().UTC())
 			if err == nil && !ok {
 				return errors.New("RequeueTaskForRetry requeued nothing")
 			}

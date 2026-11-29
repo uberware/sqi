@@ -213,8 +213,13 @@ func applyCompletionTx(ctx context.Context, tx *dbTx, c store.AttemptCompletion,
 	// report just closed (the latest, checked above). Nothing moves a task out
 	// of succeeded or gives it a newer attempt afterwards, so the stored value
 	// stays the one the remaining-time read would derive from the attempts.
+	// A success also clears the attempt's worker's failure record for the
+	// job, under the job anchor RecordWorkerJobFailure takes too.
 	if c.TaskStatus == store.TaskStatusSucceeded {
 		if err := refreshTaskRunMs(ctx, tx, c.TaskID); err != nil {
+			return store.CompletionResult{}, err
+		}
+		if err := deleteWorkerJobExclusionTx(ctx, tx, c.TaskID, c.AttemptID); err != nil {
 			return store.CompletionResult{}, err
 		}
 	}

@@ -249,8 +249,14 @@ ORDER BY j.priority DESC, j.created_at ASC, j.id ASC, s.step_order ASC, s.id ASC
 	// applies the backoff, so they agree exactly when every ready task, and so
 	// every leasable one, has the same reservation.
 	//
-	// Binds: farm ID twice ('' = all farms), now; then the queue IDs and the
-	// cursor (sqlListReadyStepsAfter) when given; then the limit
+	// sqlListReadyStepsScope ends inside the EXISTS, so a page for a worker
+	// can add sqlReadyTaskNotAvoided to the task test before
+	// sqlListReadyStepsExistsEnd closes it, then sqlReadyStepJobNotExcluding.
+	//
+	// Binds: farm ID twice ('' = all farms), now; for a worker, now and the
+	// worker (sqlReadyTaskNotAvoided), then the worker and now
+	// (sqlReadyStepJobNotExcluding); then the queue IDs and the cursor
+	// (sqlListReadyStepsAfter) when given; then the limit
 	// (sqlListReadyStepsOrder).
 	sqlListReadyStepsScope = `
 SELECT ` + stepColsS + `,
@@ -265,7 +271,23 @@ WHERE  q.id = j.queue_id
   AND  s.job_id = j.id
   AND  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableJob + `
-  AND  EXISTS (SELECT 1 FROM tasks t WHERE t.step_id = s.id AND ` + sqlLeasableTask + `)`
+  AND  EXISTS (SELECT 1 FROM tasks t WHERE t.step_id = s.id AND ` + sqlLeasableTask
+
+	sqlListReadyStepsExistsEnd = `)`
+
+	// sqlReadyTaskNotAvoided leaves out a task that avoids the worker until
+	// after now, over the alias t. It is a row filter on the tasks the read
+	// already reaches through tasks_ready_step, like the retry_after test.
+	// Binds: now, worker.
+	sqlReadyTaskNotAvoided = `
+  AND  (t.avoid_worker_until IS NULL OR t.avoid_worker_until <= ? OR t.avoid_worker_id <> ?)`
+
+	// sqlReadyStepJobNotExcluding leaves out a step whose job excludes the
+	// worker until after now: one primary-key seek of job_worker_exclusions
+	// per job the walk reaches. Binds: worker, now.
+	sqlReadyStepJobNotExcluding = `
+  AND  NOT EXISTS (SELECT 1 FROM job_worker_exclusions x
+                   WHERE x.job_id = j.id AND x.worker_id = ? AND x.excluded_until > ?)`
 
 	// sqlListReadyStepsQueues narrows sqlListReadyStepsScope to a queue list,
 	// followed by qmarks for the IN list. The "|| ''" keeps the test off
@@ -295,14 +317,18 @@ LIMIT ?`
 	// sqlReadyStepReservations lists the declared reservations (0 =
 	// undeclared) among one step's leasable ready tasks, ascending, for a step
 	// whose ready tasks do not all share one (see sqlListReadyStepsScope). The
-	// job and queue were judged by the page that listed the step. Binds: step
-	// ID, now.
+	// job and queue were judged by the page that listed the step. A read for
+	// a worker adds sqlReadyTaskNotAvoided before sqlReadyStepReservationsGroup,
+	// so it lists only the reservations that still hold a task the worker may
+	// take. Binds: step ID, now, then for a worker now and the worker.
 	sqlReadyStepReservations = `
 SELECT COALESCE(t.required_cores, 0)
 FROM   tasks t
 WHERE  t.step_id = ?
   AND  t.status = 'ready'
-  AND  (t.retry_after IS NULL OR t.retry_after <= ?)
+  AND  (t.retry_after IS NULL OR t.retry_after <= ?)`
+
+	sqlReadyStepReservationsGroup = `
 GROUP BY COALESCE(t.required_cores, 0)
 ORDER BY 1`
 
@@ -314,8 +340,9 @@ ORDER BY 1`
 	// (sqlReadyTasksAfter) when there is one, and sqlListReadyTasksInStepOrder.
 	// The cursor is a row-value comparison so it is a range on the index: a
 	// page starts at the cursor instead of reading past every task before it.
+	// A page for a worker adds sqlReadyTaskNotAvoided after the reservation.
 	// Binds: farm ID twice (always ''), now, step ID, [reservation,]
-	// [created_at, id,] limit.
+	// [now, worker,] [created_at, id,] limit.
 	sqlListReadyTasksInStepScope = `
 SELECT ` + taskColsT + `
 ` + sqlLeasableReadyScope + `
@@ -460,10 +487,20 @@ WHERE  t.id = ?`
 	// need not still be running: a crash-recovery redelivery finds it already
 	// closed as failed by the first delivery, yet still the latest, and must
 	// requeue.
+	//
+	// It sets the avoidance too: avoid_worker_until to its bind (NULL for
+	// none) and avoid_worker_id to the worker of the attempt its bind names,
+	// '' when that names none, which the caller passes for no avoidance. The
+	// guard proves the attempt is the task's latest.
+	//
+	// Binds: retry_after, updated_at, avoid_worker_until, the avoided attempt
+	// ('' for none), the task, then sqlIsLatestAttempt's attempt, task, task.
 	sqlRequeueTaskForRetry = `
 UPDATE tasks
 SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
-    retry_after = ?, updated_at = ?, failure_reason = ''
+    retry_after = ?, updated_at = ?, failure_reason = '',
+    avoid_worker_until = ?,
+    avoid_worker_id = COALESCE((SELECT a.worker_id FROM task_attempts a WHERE a.id = ?), '')
 WHERE id = ? AND status IN ('assigned', 'running')
   AND (` + sqlIsLatestAttempt + `)`
 
@@ -918,23 +955,27 @@ func (x *readyStepRow) decode() (store.ReadyStep, error) {
 
 // ListReadySteps implements [store.TaskStore].
 func (s *Store) ListReadySteps(
-	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {
 	nowText := TimeText(now.UTC())
-	args := append([]any{farmID, farmID, nowText}, stringArgs(queueIDs)...)
+	args := []any{farmID, farmID, nowText}
+	if workerID != "" {
+		args = append(args, nowText, workerID, workerID, nowText)
+	}
+	args = append(args, stringArgs(queueIDs)...)
 	if after.JobID != "" {
 		p, c := after.JobPriority, TimeText(after.JobCreatedAt)
 		args = append(args, p, p, c, c, after.JobID, p, c, after.JobID, after.StepOrder, after.StepOrder, after.StepID)
 	}
 	args = append(args, limit)
 
-	steps, err := s.readyStepsPage(ctx, readyStepsQuery(len(queueIDs), after.JobID != ""), args)
+	steps, err := s.readyStepsPage(ctx, readyStepsQuery(len(queueIDs), after.JobID != "", workerID != ""), args)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]store.ReadyStep, 0, len(steps))
 	for _, st := range steps {
-		cores, err := s.readyStepReservations(ctx, st, nowText)
+		cores, err := s.readyStepReservations(ctx, st, workerID, nowText)
 		if err != nil {
 			return nil, err
 		}
@@ -948,9 +989,15 @@ func (s *Store) ListReadySteps(
 }
 
 // readyStepsQuery is the ListReadySteps page query for a list of n queue IDs
-// (0 = no queue filter), continuing after a cursor when after is set.
-func readyStepsQuery(n int, after bool) string {
+// (0 = no queue filter), continuing after a cursor when after is set, and
+// filtered for one worker's exclusions and avoidances when worker is set.
+func readyStepsQuery(n int, after, worker bool) string {
 	query := sqlListReadyStepsScope
+	if worker {
+		query += sqlReadyTaskNotAvoided + sqlListReadyStepsExistsEnd + sqlReadyStepJobNotExcluding
+	} else {
+		query += sqlListReadyStepsExistsEnd
+	}
 	if n > 0 {
 		// qmarks holds only "?" marks; every queue ID is bound.
 		query += sqlListReadyStepsQueues + qmarks(n) + ")"
@@ -962,12 +1009,15 @@ func readyStepsQuery(n int, after bool) string {
 }
 
 // readyTasksInStepQuery is the ListReadyTasksInStep query for a declared
-// reservation (declared) or an undeclared one, continuing after a cursor when
-// after is set.
-func readyTasksInStepQuery(declared, after bool) string {
+// reservation (declared) or an undeclared one, leaving out the tasks that avoid
+// the worker when worker is set, continuing after a cursor when after is set.
+func readyTasksInStepQuery(declared, after, worker bool) string {
 	query := sqlListReadyTasksInStepScope + sqlReadyTasksUndeclared
 	if declared {
 		query = sqlListReadyTasksInStepScope + sqlReadyTasksDeclared
+	}
+	if worker {
+		query += sqlReadyTaskNotAvoided
 	}
 	if after {
 		query += sqlReadyTasksAfter
@@ -1014,17 +1064,24 @@ func (s *Store) readyStepsPage(ctx context.Context, query string, args []any) ([
 }
 
 // readyStepReservations returns the declared reservations (0 = undeclared)
-// among st's leasable ready tasks, ascending. When every ready task of the
-// step has the same one, the page's bounds name it; otherwise the step's
-// leasable ready tasks are grouped by reservation.
-func (s *Store) readyStepReservations(ctx context.Context, st pagedStep, nowText string) ([]int, error) {
+// among st's leasable ready tasks, ascending, and for a worker ("" = none)
+// only among those that do not avoid it. When every ready task of the step
+// has the same one, the page's bounds name it: the page listed the step only
+// for a task the worker may take, which has that reservation. Otherwise the
+// step's leasable ready tasks are grouped by reservation.
+func (s *Store) readyStepReservations(ctx context.Context, st pagedStep, workerID, nowText string) ([]int, error) {
 	switch {
 	case st.undeclared && !st.minCores.Valid:
 		return []int{0}, nil
 	case !st.undeclared && st.minCores.Valid && st.minCores.Int64 == st.maxCores.Int64:
 		return []int{int(st.minCores.Int64)}, nil
 	}
-	rows, err := s.r.QueryContext(ctx, sqlReadyStepReservations, st.Step.ID, nowText)
+	query, args := sqlReadyStepReservations+sqlReadyStepReservationsGroup, []any{st.Step.ID, nowText}
+	if workerID != "" {
+		query = sqlReadyStepReservations + sqlReadyTaskNotAvoided + sqlReadyStepReservationsGroup
+		args = append(args, nowText, workerID)
+	}
+	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -1066,17 +1123,23 @@ func (s *Store) ListReadyStepDemand(ctx context.Context, farmID string, now time
 }
 
 // ListReadyTasksInStep implements [store.TaskStore].
-func (s *Store) ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
-	args := []any{"", "", TimeText(now.UTC()), stepID}
+func (s *Store) ListReadyTasksInStep(
+	ctx context.Context, stepID string, requiredCores int, workerID string, now time.Time, after store.TaskCursor, limit int,
+) ([]store.Task, error) {
+	nowText := TimeText(now.UTC())
+	args := []any{"", "", nowText, stepID}
 	if requiredCores != 0 {
 		args = append(args, requiredCores)
+	}
+	if workerID != "" {
+		args = append(args, nowText, workerID)
 	}
 	hasCursor := !after.CreatedAt.IsZero() || after.ID != ""
 	if hasCursor {
 		args = append(args, TimeText(after.CreatedAt), after.ID)
 	}
 	args = append(args, limit)
-	query := readyTasksInStepQuery(requiredCores != 0, hasCursor)
+	query := readyTasksInStepQuery(requiredCores != 0, hasCursor, workerID != "")
 	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
@@ -1376,7 +1439,11 @@ func (s *Store) RecordTaskFailure(
 // Anchor: the task's job row, so the latest-attempt check in the guard cannot
 // be overtaken by a lease committing a new attempt (a lease holds the job row
 // shared).
-func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, now time.Time) (bool, error) {
+func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error) {
+	avoidAttempt, until := "", sql.NullString{}
+	if !avoidUntil.IsZero() {
+		avoidAttempt, until = attemptID, nullTimeToText(&avoidUntil)
+	}
 	return inTxValue(ctx, s, "requeue task for retry", func(tx *dbTx) (bool, txOutcome, error) {
 		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -1385,7 +1452,7 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 			return false, txRollback, err
 		}
 		res, err := tx.ExecContext(ctx, sqlRequeueTaskForRetry,
-			TimeText(retryAfter.UTC()), TimeText(now.UTC()), taskID, attemptID, taskID, taskID)
+			TimeText(retryAfter.UTC()), TimeText(now.UTC()), until, avoidAttempt, taskID, attemptID, taskID, taskID)
 		if err != nil {
 			return false, txRollback, mapErr(err)
 		}
