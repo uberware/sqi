@@ -379,6 +379,19 @@ type TaskStore interface {
 	// The farm and queue filters apply before limit.
 	ListReadyTasks(ctx context.Context, farmID string, queueIDs []string, now time.Time, limit int) ([]Task, error)
 
+	// ListTasksFailedOnWorker returns up to limit tasks in [TaskStatusFailed]
+	// whose latest attempt failed on workerID at or after since, ordered by job
+	// ID then task ID, strictly after the cursor after (a zero after starts at
+	// the beginning; pass the last row of a page to fetch the next). limit is
+	// clamped to [MaxLimit]; one below 1 is [DefaultLimit].
+	ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, after FailedOnWorker, limit int) ([]FailedOnWorker, error)
+
+	// ListParkedJobsFailedOnWorker returns each auto-parked job (paused with a
+	// non-empty ParkReason) on which workerID has at least one failed attempt
+	// ended at or after since, with that worker's share of the job's failed
+	// attempts ended in the same window. Ordered by job ID.
+	ListParkedJobsFailedOnWorker(ctx context.Context, workerID string, since time.Time) ([]ParkedJobFailureShare, error)
+
 	// ReclaimStaleAssignedTasks returns tasks stuck in [TaskStatusAssigned] whose
 	// assigned_at is older than cutoff to [TaskStatusReady], clearing
 	// assigned_worker_id and assigned_at so the scheduler can reassign them.
@@ -544,6 +557,19 @@ type TaskStore interface {
 	// failed/canceled task between the read and the write.
 	RetryTasks(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]Task, error)
 
+	// RetryTasksAndDependents is [TaskStore.RetryTasks] for the given task
+	// IDs that, when at least one of them was revived, also revives in the
+	// same transaction every task of jobID that is [TaskStatusCanceled] with
+	// [FailureReasonUpstreamFailed]: the tasks a failed upstream step
+	// cascade-canceled, which RetryTasks leaves canceled unless they are
+	// named. Their steps are reset like the named tasks' steps. The returned
+	// tasks are both sets; a caller counting only the named tasks matches the
+	// returned IDs against taskIDs. A nil or empty taskIDs revives nothing.
+	// Unlike RetryTasks it reads the job under its anchor first and, when the
+	// job is [JobStatusCanceled], revives nothing and returns
+	// [ErrJobCanceled].
+	RetryTasksAndDependents(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]Task, error)
+
 	// CountTasksByJob returns the number of tasks for the given job keyed by
 	// status. Statuses with zero tasks are omitted from the returned map.
 	// Used by the REST layer to include aggregate task counts in job responses.
@@ -664,4 +690,14 @@ type ListTasksOptions struct {
 
 	// Pagination — call Pagination.Validate() before use.
 	Pagination Pagination
+}
+
+// FailedOnWorker is a task whose latest attempt failed on a worker.
+type FailedOnWorker struct{ TaskID, JobID string }
+
+// ParkedJobFailureShare is an auto-parked job with one worker's share of its failures.
+type ParkedJobFailureShare struct {
+	JobID          string
+	WorkerFailures int // failed attempts on the worker, ended at or after since
+	TotalFailures  int // all failed attempts of the job, ended at or after since
 }

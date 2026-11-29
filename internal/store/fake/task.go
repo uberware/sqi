@@ -246,48 +246,40 @@ func (s *Store) activeTasksLocked(inScope func(store.Job) bool) int {
 // pending) and resets their terminal steps and the terminal job. See
 // [store.TaskStore.RetryTasks].
 func (s *Store) RetryTasks(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]store.Task, error) {
+	return s.retryTasks(ctx, jobID, taskIDs, false, now)
+}
+
+// RetryTasksAndDependents is RetryTasks for the named tasks that also revives
+// the job's upstream-failed cascade-canceled tasks. See
+// [store.TaskStore.RetryTasksAndDependents].
+func (s *Store) RetryTasksAndDependents(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]store.Task, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	return s.retryTasks(ctx, jobID, taskIDs, true, now)
+}
+
+// retryTasks revives the job's failed/canceled tasks (every one when taskIDs
+// is nil, else the named ones) and, when dependents is set, refuses a
+// canceled job and, once a named task revived, revives its upstream-failed
+// cascade-canceled tasks; then it resets their steps and the job.
+func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, dependents bool, now time.Time) ([]store.Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
 		return nil, err
 	}
-
-	var only map[string]struct{}
-	if taskIDs != nil {
-		only = make(map[string]struct{}, len(taskIDs))
-		for _, id := range taskIDs {
-			only[id] = struct{}{}
-		}
+	if job, ok := s.jobs[jobID]; dependents && ok && job.Status == store.JobStatusCanceled {
+		return nil, store.ErrJobCanceled
 	}
 
-	var revived []store.Task
 	affectedSteps := make(map[string]struct{})
-	for id, t := range s.tasks {
-		if t.JobID != jobID {
-			continue
-		}
-		if t.Status != store.TaskStatusFailed && t.Status != store.TaskStatusCanceled {
-			continue
-		}
-		if only != nil {
-			if _, ok := only[id]; !ok {
-				continue
-			}
-		}
-		t.Status = s.revivedStatusLocked(t.StepID)
-		t.UnschedulableReason = ""
-		t.FailedAttempts = 0
-		t.RetryAfter = nil
-		t.FailureReason = ""
-		t.UpdatedAt = now
-		s.tasks[id] = t
-		affectedSteps[t.StepID] = struct{}{}
-
-		out := t
-		out.Parameters = copyMap(t.Parameters)
-		revived = append(revived, out)
+	revived := s.reviveLocked(retrySelector(jobID, taskIDs), affectedSteps, now)
+	if dependents && len(revived) > 0 {
+		revived = append(revived, s.reviveLocked(func(t store.Task) bool {
+			return t.JobID == jobID && t.Status == store.TaskStatusCanceled && t.FailureReason == store.FailureReasonUpstreamFailed
+		}, affectedSteps, now)...)
 	}
-
 	if len(revived) == 0 {
 		return nil, nil
 	}
@@ -309,6 +301,53 @@ func (s *Store) RetryTasks(ctx context.Context, jobID string, taskIDs []string, 
 	s.retryResetJobLocked(jobID, now)
 
 	return revived, nil
+}
+
+// reviveLocked revives every task match selects, adding each one's step to
+// steps, and returns copies of the revived rows. Caller must hold s.mu.
+func (s *Store) reviveLocked(match func(store.Task) bool, steps map[string]struct{}, now time.Time) []store.Task {
+	var revived []store.Task
+	for id, t := range s.tasks {
+		if !match(t) {
+			continue
+		}
+		t.Status = s.revivedStatusLocked(t.StepID)
+		t.UnschedulableReason = ""
+		t.FailedAttempts = 0
+		t.RetryAfter = nil
+		t.FailureReason = ""
+		t.UpdatedAt = now
+		s.tasks[id] = t
+		steps[t.StepID] = struct{}{}
+
+		out := t
+		out.Parameters = copyMap(t.Parameters)
+		revived = append(revived, out)
+	}
+	return revived
+}
+
+// retrySelector reports whether a retry of jobID revives a task: a failed or
+// canceled task of the job that is named in taskIDs, or any such task when
+// taskIDs is nil.
+func retrySelector(jobID string, taskIDs []string) func(store.Task) bool {
+	var only map[string]struct{}
+	if taskIDs != nil {
+		only = make(map[string]struct{}, len(taskIDs))
+		for _, id := range taskIDs {
+			only[id] = struct{}{}
+		}
+	}
+	return func(t store.Task) bool {
+		if t.JobID != jobID || (t.Status != store.TaskStatusFailed && t.Status != store.TaskStatusCanceled) {
+			return false
+		}
+		if only == nil {
+			return true
+		}
+		_, named := only[t.ID]
+		return named
+	}
 }
 
 // revivedStatusLocked is the status a retried task of stepID is revived into:
@@ -333,7 +372,7 @@ func (s *Store) retryResetJobLocked(jobID string, now time.Time) {
 		return
 	}
 	terminal := job.Status == store.JobStatusFailed || job.Status == store.JobStatusCanceled
-	autoParked := job.Status == store.JobStatusPaused && job.ParkReason != ""
+	autoParked := job.AutoParked()
 	if !terminal && !autoParked {
 		return
 	}
@@ -753,4 +792,71 @@ func cmpReadyTask(a, b store.Task, jobPriority map[string]int) int {
 		return n // higher priority first
 	}
 	return a.CreatedAt.Compare(b.CreatedAt)
+}
+
+// ListTasksFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListTasksFailedOnWorker(_ context.Context, workerID string, since time.Time, after store.FailedOnWorker, limit int) ([]store.FailedOnWorker, error) {
+	page := store.Pagination{Limit: limit}
+	page.Validate() //nolint:errcheck // Validate only clamps; never errors
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	latest := make(map[string]store.TaskAttempt)
+	for _, a := range s.taskAttempts {
+		if cur, ok := latest[a.TaskID]; !ok || a.AttemptNumber > cur.AttemptNumber {
+			latest[a.TaskID] = a
+		}
+	}
+	var out []store.FailedOnWorker
+	for _, t := range s.tasks {
+		a, ok := latest[t.ID]
+		if t.Status == store.TaskStatusFailed && ok && a.WorkerID == workerID &&
+			a.Status == store.AttemptStatusFailed && a.EndedAt != nil && !a.EndedAt.Before(since) &&
+			(t.JobID > after.JobID || (t.JobID == after.JobID && t.ID > after.TaskID)) {
+			out = append(out, store.FailedOnWorker{TaskID: t.ID, JobID: t.JobID})
+		}
+	}
+	slices.SortFunc(out, func(a, b store.FailedOnWorker) int {
+		return cmp.Or(cmp.Compare(a.JobID, b.JobID), cmp.Compare(a.TaskID, b.TaskID))
+	})
+	if len(out) > page.Limit {
+		out = out[:page.Limit]
+	}
+	return out, nil
+}
+
+// ListParkedJobsFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListParkedJobsFailedOnWorker(_ context.Context, workerID string, since time.Time) ([]store.ParkedJobFailureShare, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	shares := make(map[string]*store.ParkedJobFailureShare)
+	for _, a := range s.taskAttempts {
+		if a.Status != store.AttemptStatusFailed || a.EndedAt == nil || a.EndedAt.Before(since) {
+			continue
+		}
+		jobID := s.tasks[a.TaskID].JobID
+		j, ok := s.jobs[jobID]
+		if !ok || !j.AutoParked() {
+			continue
+		}
+		p := shares[jobID]
+		if p == nil {
+			p = &store.ParkedJobFailureShare{JobID: jobID}
+			shares[jobID] = p
+		}
+		p.TotalFailures++
+		if a.WorkerID == workerID {
+			p.WorkerFailures++
+		}
+	}
+	var out []store.ParkedJobFailureShare
+	for _, p := range shares {
+		if p.WorkerFailures > 0 {
+			out = append(out, *p)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.ParkedJobFailureShare) int { return cmp.Compare(a.JobID, b.JobID) })
+	return out, nil
 }

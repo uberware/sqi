@@ -66,6 +66,7 @@
   --color-warning-muted: #fff8c5;
   --color-error: #cf222e;
   --color-error-muted: #ffebe9;
+  --color-scrim: rgba(0, 0, 0, 0.5);
   --color-info: #0986ce;
   --color-info-muted: #ddf4ff;
 
@@ -218,6 +219,7 @@
   --color-warning-muted: #332c1d;
   --color-error: #d5716c;
   --color-error-muted: #342022;
+  --color-scrim: rgba(0, 0, 0, 0.6);
   --color-info: #79a8de;
   --color-info-muted: #242e34;
 

@@ -49,6 +49,7 @@ __all__ = [
     "RetryJobResult",
     "RetryResult",
     "ServerVersion",
+    "SkippedJob",
     "Step",
     "StorageLocation",
     "Task",
@@ -58,6 +59,7 @@ __all__ = [
     "UsagePool",
     "Worker",
     "WorkerAction",
+    "WorkerRetryResult",
     "WorkerStatus",
     "iter_pages",
     "parse_page",
@@ -938,6 +940,77 @@ class WorkerAction:
         return cls(
             id=_as_str(data.get("id")),
             status=WorkerStatus.parse(_as_str(data.get("status"))),
+        )
+
+
+@dataclass(frozen=True)
+class SkippedJob:
+    """A job a worker retry left alone, and why.
+
+    An item of ``skipped_jobs`` in OpenAPI ``WorkerRetryFailedTasksResponse``.
+    """
+
+    id: str
+    reason: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SkippedJob:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        return cls(id=_as_str(data.get("id")), reason=_as_str(data.get("reason")))
+
+
+@dataclass(frozen=True)
+class WorkerRetryResult:
+    """Outcome of retrying a worker's failed tasks (OpenAPI ``WorkerRetryFailedTasksResponse``).
+
+    Returned by :meth:`~sqi_client.client.SqiClient.retry_worker_failed_tasks`.
+    With ``dry_run`` the counts are what a real call would change; nothing was
+    changed.
+
+    A job whose retry or resume hit an error on the server is listed in
+    ``failed_jobs`` while the others are still retried.
+
+    Attributes:
+        tasks: Tasks this worker failed that were retried. Tasks of the same
+            jobs that a failed upstream step had canceled are revived too and
+            are not counted.
+        jobs: Jobs those tasks belong to.
+        resumed_jobs: Jobs resumed because the failures had parked them.
+        skipped_jobs: Jobs left alone, each with the reason.
+        failed_jobs: IDs of the jobs whose retry or resume hit an error.
+            Tasks such a job's retry had already revived are counted in
+            ``tasks``; repeating the call retries the tasks still failed.
+            Revived tasks left waiting by the error are released at the next
+            server start.
+    """
+
+    tasks: int
+    jobs: int
+    resumed_jobs: int
+    skipped_jobs: list[SkippedJob]
+    failed_jobs: list[str]
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WorkerRetryResult:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        raw = data.get("skipped_jobs")
+        items = raw if isinstance(raw, list) else []
+        return cls(
+            tasks=_as_int(data.get("tasks")),
+            jobs=_as_int(data.get("jobs")),
+            resumed_jobs=_as_int(data.get("resumed_jobs")),
+            skipped_jobs=[SkippedJob.from_dict(_as_mapping(item)) for item in items],
+            failed_jobs=_str_list(data.get("failed_jobs")),
         )
 
 

@@ -6,7 +6,7 @@ package api
 // "owner-scoped": it sees, and may mutate, only the jobs whose Owner matches
 // its username. This file is the single place that decision is made for the
 // REST surface — scopeFilter for collection routes, requireJobAccess for
-// object routes.
+// object routes, jobWriteFilter for a route that modifies jobs it finds itself.
 
 import (
 	"context"
@@ -53,6 +53,22 @@ func scopeFilter(ctx context.Context) (owner string, scoped bool) {
 // whoever happens to have an empty username.
 func ownerMatches(jobOwner, scopedOwner string) bool {
 	return jobOwner != "" && strings.EqualFold(jobOwner, scopedOwner)
+}
+
+// jobWriteFilter is the collection form of the jobs.write route gate plus
+// requireJobAccess, for a route that acts on many jobs it has not named: it
+// reports whether the context principal may modify a job. It returns nil
+// when every job is allowed, so an unrestricted caller pays no per-job check.
+func jobWriteFilter(ctx context.Context) func(store.Job) bool {
+	p, _ := auth.FromContext(ctx)
+	canWrite := policy.Can(p, policy.JobsWrite)
+	owner, scoped := scopeFilter(ctx)
+	if canWrite && !scoped {
+		return nil
+	}
+	return func(j store.Job) bool {
+		return canWrite && ownerMatches(j.Owner, owner)
+	}
 }
 
 // requireJobAccessByJobID enforces owner scoping on a route whose {id} param

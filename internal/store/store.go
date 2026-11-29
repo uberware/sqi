@@ -85,6 +85,11 @@ var ErrNotFound = errors.New("store: not found")
 // constraint (e.g. creating a farm with a name that already exists).
 var ErrConflict = errors.New("store: conflict")
 
+// ErrJobCanceled is returned by [TaskStore.RetryTasksAndDependents] when the
+// job is canceled, read under the job's anchor: nothing is revived, so a
+// cancel that lands after the caller read the job is not undone.
+var ErrJobCanceled = errors.New("store: job is canceled")
+
 // ErrStaleRegistration is returned by [WorkerStore.RegisterWorker] when the
 // registration was stamped by the broker earlier than the one already
 // recorded: a late redelivery. Nothing is written; the returned worker is the

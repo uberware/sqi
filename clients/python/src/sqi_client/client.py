@@ -19,6 +19,7 @@ import re
 import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
@@ -61,6 +62,7 @@ from .models import (
     UsagePool,
     Worker,
     WorkerAction,
+    WorkerRetryResult,
     WorkerStatus,
     iter_pages,
     parse_page,
@@ -1128,6 +1130,49 @@ class SqiClient:
             NotFoundError: No worker with that ID exists (HTTP 404).
         """
         return self._worker_action(worker_id, "enable")
+
+    def retry_worker_failed_tasks(
+        self, worker_id: str, since: datetime, *, dry_run: bool = False
+    ) -> WorkerRetryResult:
+        """Retry the tasks that failed on a worker since a point in time.
+
+        A job parked by its failure limit is resumed only when this worker
+        accounts for more than half of the job's failures since ``since``; a
+        manually paused job is never resumed. Retrying a job's tasks also
+        revives the tasks of that job that a failed upstream step canceled;
+        they are not counted. Jobs left alone are listed in ``skipped_jobs``
+        with a reason: ``no access`` (the caller may not write the job; no
+        built-in role holding ``workers.manage`` lacks that, so this is not
+        expected), ``job is canceled``, or ``parked: most failures were on
+        other workers``. ``failed_jobs`` lists the IDs of the jobs whose retry
+        or resume hit an error; the rest are still retried. Tasks such a job's
+        retry had already revived are counted in ``tasks``; repeating the call
+        retries the tasks still failed. Revived tasks left waiting by the error
+        are released at the next server start. With ``dry_run`` the server
+        counts what it would change and changes nothing.
+
+        Args:
+            worker_id: The worker whose failed tasks to retry.
+            since: Only failures at or after this time are retried. Must be
+                timezone-aware.
+            dry_run: Count without changing anything.
+
+        Returns:
+            A :class:`WorkerRetryResult` with the counts and any skipped or
+            failed jobs.
+
+        Raises:
+            ValueError: ``since`` is a naive datetime.
+            NotFoundError: No worker with that ID exists (HTTP 404).
+        """
+        if since.tzinfo is None or since.utcoffset() is None:
+            raise ValueError("since must be timezone-aware")
+        data = self._request_json(
+            "POST",
+            f"/workers/{quote(worker_id, safe='')}/retry-failed-tasks",
+            json={"since": since.isoformat(), "dry_run": dry_run},
+        )
+        return WorkerRetryResult.from_dict(data if isinstance(data, dict) else {})
 
     def _worker_action(self, worker_id: str, action: str) -> WorkerAction | None:
         data = self._request_json("POST", f"/workers/{quote(worker_id, safe='')}/{action}")

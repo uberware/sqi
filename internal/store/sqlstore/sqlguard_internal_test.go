@@ -198,7 +198,7 @@ var concatAllowed = []string{
 	"qmarks(n)",               // task.go readyStepsQuery: scan.go qmarks output, only ? marks and ","
 	"placeholders",            // job.go expiredJobsQuery, task.go RetryTasks and reclaimStaleBatch, attemptclose.go closeTasksAttemptsTx, capacitypower.go transitions: scan.go qmarks output, only ? marks and ","
 	"string(placeholders)",    // task.go ListTasks: a byte slice that only receives ',' and '?'
-	"inSuffix",                // task.go RetryTasks: "" or a literal around a "?" list
+	"inSuffix",                // task.go retryTasks: "", a literal around a "?" list, or the constant sqlRetryUpstreamCanceled
 	"query",                   // job.go DeleteTerminalJobsBefore: expiredJobsQuery output, two literals around a "?" list
 	"frag",                    // job.go ListJobs, worker.go ListWorkers: searchClause (search.go) output, literals and Dialect.CILike over literal column lists (each renders as the column, a "?" and literals only: `col LIKE ?` on SQLite, `col ILIKE ? ESCAPE ''` on PostgreSQL), "?" for each term, which is bound
 

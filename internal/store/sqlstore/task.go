@@ -91,6 +91,35 @@ JOIN   steps  s ON t.step_id  = s.id
 WHERE  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableTask
 
+	// sqlListTasksFailedOnWorker selects failed tasks whose latest attempt
+	// failed on one worker at or after a cutoff, strictly after a (job, task)
+	// cursor (binds: worker, since, cursor job, cursor job, cursor task, limit).
+	sqlListTasksFailedOnWorker = `
+SELECT t.id, t.job_id FROM tasks t
+JOIN task_attempts a ON a.task_id = t.id
+WHERE t.status = 'failed' AND a.worker_id = ? AND a.status = 'failed' AND a.ended_at >= ?
+  AND a.attempt_number = (SELECT MAX(a2.attempt_number) FROM task_attempts a2 WHERE a2.task_id = t.id)
+  AND (t.job_id > ? OR (t.job_id = ? AND t.id > ?))
+ORDER BY t.job_id, t.id
+LIMIT ?`
+
+	// sqlListParkedJobsFailedOnWorker groups the failed attempts since a cutoff
+	// of each auto-parked job the worker failed in since then, so a large
+	// parked job the worker never touched is not aggregated (binds: worker,
+	// since, worker, since).
+	sqlListParkedJobsFailedOnWorker = `
+SELECT j.id, SUM(CASE WHEN a.worker_id = ? THEN 1 ELSE 0 END), COUNT(*)
+FROM jobs j
+JOIN tasks t ON t.job_id = j.id
+JOIN task_attempts a ON a.task_id = t.id
+WHERE j.status = 'paused' AND j.park_reason <> '' AND a.status = 'failed' AND a.ended_at >= ?
+  AND j.id IN (
+    SELECT t2.job_id FROM tasks t2
+    JOIN task_attempts a2 ON a2.task_id = t2.id
+    WHERE a2.worker_id = ? AND a2.status = 'failed' AND a2.ended_at >= ?)
+GROUP BY j.id
+ORDER BY j.id`
+
 	sqlListReadyTasksOrder = `
 ORDER BY j.priority DESC, j.created_at ASC, s.step_order ASC, t.created_at ASC
 LIMIT ?`
@@ -442,9 +471,10 @@ WHERE id = ? AND status IN ('assigned', 'running')
 	// step is still ready (a sibling in flight) is revived ready, since nothing
 	// releases a pending task in a ready step; any other is revived pending for
 	// ResolveDependencies to release. 'running' is treated as ready for rows
-	// written outside the store operations (no store operation writes it). The
-	// optional "AND id IN (?, …)" suffix and sqlRetryTasksReturning are
-	// appended at call time.
+	// written outside the store operations (no store operation writes it). An
+	// optional suffix (an "AND id IN (?, …)" chunk, or
+	// sqlRetryUpstreamCanceled) and sqlRetryTasksReturning are appended at call
+	// time.
 	sqlRetryTasksPrefix = `
 UPDATE tasks
 SET    status = CASE WHEN (SELECT s.status FROM steps s WHERE s.id = tasks.step_id) IN ('ready', 'running')
@@ -456,6 +486,10 @@ WHERE  job_id = ? AND status IN ('failed', 'canceled')`
 	// sqlRetryTasksReturning hands back exactly the revived rows, as they are
 	// after the update (I2).
 	sqlRetryTasksReturning = ` RETURNING ` + taskCols
+
+	// sqlRetryUpstreamCanceled narrows sqlRetryTasksPrefix to the tasks a
+	// failed upstream step cascade-canceled; the reason is bound.
+	sqlRetryUpstreamCanceled = ` AND status = 'canceled' AND failure_reason = ?`
 
 	// sqlRetryResetSteps resets any terminal step that now owns a pending task
 	// (i.e. a task this retry just revived) back to pending.
@@ -772,6 +806,46 @@ func (s *Store) ListReadyTasks(ctx context.Context, farmID string, queueIDs []st
 	return tasks, rows.Err()
 }
 
+// ListTasksFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListTasksFailedOnWorker(ctx context.Context, workerID string, since time.Time, after store.FailedOnWorker, limit int) ([]store.FailedOnWorker, error) {
+	page := store.Pagination{Limit: limit}
+	page.Validate() //nolint:errcheck // Validate only clamps; never errors
+	rows, err := s.r.QueryContext(ctx, sqlListTasksFailedOnWorker, workerID, TimeText(since), after.JobID, after.JobID, after.TaskID, page.Limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []store.FailedOnWorker
+	for rows.Next() {
+		var f store.FailedOnWorker
+		if err := rows.Scan(&f.TaskID, &f.JobID); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, f)
+	}
+	return out, mapErr(rows.Err())
+}
+
+// ListParkedJobsFailedOnWorker implements [store.TaskStore].
+func (s *Store) ListParkedJobsFailedOnWorker(ctx context.Context, workerID string, since time.Time) ([]store.ParkedJobFailureShare, error) {
+	rows, err := s.r.QueryContext(ctx, sqlListParkedJobsFailedOnWorker, workerID, TimeText(since), workerID, TimeText(since))
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []store.ParkedJobFailureShare
+	for rows.Next() {
+		var p store.ParkedJobFailureShare
+		if err := rows.Scan(&p.JobID, &p.WorkerFailures, &p.TotalFailures); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, p)
+	}
+	return out, mapErr(rows.Err())
+}
+
 // CountActiveTasksInQueue implements [store.TaskStore].
 func (s *Store) CountActiveTasksInQueue(ctx context.Context, queueID string) (int, error) {
 	var n int
@@ -1036,51 +1110,116 @@ func (s *Store) ListWorkerCommitments(ctx context.Context, farmID string) (map[s
 	return out, mapErr(rows.Err())
 }
 
+// retryChunkSize is how many task IDs one revive statement binds. A job's
+// retry can name every task of a job (up to the million-task cap), far past the bind
+// limit of either database, so the IDs are revived a chunk at a time inside
+// the one transaction.
+var retryChunkSize = 1000
+
 // RetryTasks implements [store.TaskStore].
 func (s *Store) RetryTasks(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]store.Task, error) {
-	nowText := TimeText(now.UTC())
+	return s.retryTasks(ctx, jobID, taskIDs, false, now)
+}
 
-	// Build the optional "AND id IN (?, …)" suffix and its bound args.
+// RetryTasksAndDependents implements [store.TaskStore].
+func (s *Store) RetryTasksAndDependents(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]store.Task, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	return s.retryTasks(ctx, jobID, taskIDs, true, now)
+}
+
+// retryTasks revives the job's failed/canceled tasks (all of them when
+// taskIDs is nil, else the named ones, a chunk per statement) and, when
+// dependents is set, refuses a canceled job and, once a named task revived,
+// revives its upstream-failed cascade-canceled tasks; then it resets the
+// steps and the job once, all under the job-row anchor in one transaction.
+func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, dependents bool, now time.Time) ([]store.Task, error) {
 	// A non-nil but empty slice means "filter to exactly these (zero) IDs" →
 	// nothing to revive. Short-circuit so we never emit "AND id IN ()".
-	inSuffix := ""
-	idArgs := make([]any, 0, len(taskIDs))
-	if taskIDs != nil {
-		if len(taskIDs) == 0 {
-			return nil, nil
-		}
-		placeholders := qmarks(len(taskIDs))
-		inSuffix = " AND id IN (" + placeholders + ")"
-		for _, id := range taskIDs {
-			idArgs = append(idArgs, id)
-		}
+	if taskIDs != nil && len(taskIDs) == 0 {
+		return nil, nil
 	}
+	nowText := TimeText(now.UTC())
 
 	return inTxValue(ctx, s, "retry tasks", func(tx *dbTx) ([]store.Task, txOutcome, error) {
-		// The anchor is the job row, taken first. The revive UPDATE ... RETURNING
-		// is the returned set (I2), so there is no SELECT for a concurrent writer to
-		// slip in behind.
+		// The anchor is the job row, taken first. Each revive UPDATE ... RETURNING
+		// yields the returned set itself, so no separate SELECT can miss a
+		// concurrent writer.
 		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
 			return nil, txRollback, err
 		}
-
-		updArgs := append([]any{nowText, jobID}, idArgs...)
-		revived, err := queryTasksTx(ctx, tx, sqlRetryTasksPrefix+inSuffix+sqlRetryTasksReturning, updArgs...)
+		if dependents {
+			if err := refuseCanceledJobTx(ctx, tx, jobID); err != nil {
+				return nil, txRollback, err
+			}
+		}
+		revived, err := reviveTasksTx(ctx, tx, jobID, nowText, taskIDs, dependents)
 		if err != nil {
-			return nil, txRollback, fmt.Errorf("store: retry tasks for job %s: %w", jobID, err)
+			return nil, txRollback, err
 		}
 		if len(revived) == 0 {
 			return nil, txCommit, nil
 		}
 
-		if _, err = tx.ExecContext(ctx, sqlRetryResetSteps, nowText, jobID); err != nil {
+		if _, err := tx.ExecContext(ctx, sqlRetryResetSteps, nowText, jobID); err != nil {
 			return nil, txRollback, fmt.Errorf("store: reset steps for job %s: %w", jobID, mapErr(err))
 		}
-		if _, err = tx.ExecContext(ctx, sqlRetryResetJob, nowText, jobID); err != nil {
+		if _, err := tx.ExecContext(ctx, sqlRetryResetJob, nowText, jobID); err != nil {
 			return nil, txRollback, fmt.Errorf("store: reset job %s: %w", jobID, mapErr(err))
 		}
 		return revived, txCommit, nil
 	})
+}
+
+// refuseCanceledJobTx returns [store.ErrJobCanceled] when the job is
+// canceled. The caller holds the job-row anchor, so a cancel cannot commit
+// between this read and the revive.
+func refuseCanceledJobTx(ctx context.Context, tx *dbTx, jobID string) error {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&status); err != nil {
+		return fmt.Errorf("store: read job %s: %w", jobID, mapErr(err))
+	}
+	if store.JobStatus(status) == store.JobStatusCanceled {
+		return store.ErrJobCanceled
+	}
+	return nil
+}
+
+// reviveTasksTx runs the revive statements of [Store.retryTasks]: the whole
+// job when taskIDs is nil, else a statement per chunk of IDs, then, when
+// dependents is set and a named task revived, the upstream-failed cascade.
+func reviveTasksTx(ctx context.Context, tx *dbTx, jobID, nowText string, taskIDs []string, dependents bool) ([]store.Task, error) {
+	var revived []store.Task
+	revive := func(inSuffix string, args ...any) error {
+		rows, err := queryTasksTx(ctx, tx, sqlRetryTasksPrefix+inSuffix+sqlRetryTasksReturning, append([]any{nowText, jobID}, args...)...)
+		if err != nil {
+			return fmt.Errorf("store: retry tasks for job %s: %w", jobID, err)
+		}
+		revived = append(revived, rows...)
+		return nil
+	}
+	if taskIDs == nil {
+		if err := revive(""); err != nil {
+			return nil, err
+		}
+	}
+	for chunk := range slices.Chunk(taskIDs, retryChunkSize) {
+		placeholders := qmarks(len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		if err := revive(" AND id IN ("+placeholders+")", args...); err != nil {
+			return nil, err
+		}
+	}
+	if dependents && len(revived) > 0 {
+		if err := revive(sqlRetryUpstreamCanceled, store.FailureReasonUpstreamFailed); err != nil {
+			return nil, err
+		}
+	}
+	return revived, nil
 }
 
 // CountTasksByJob implements [store.TaskStore].

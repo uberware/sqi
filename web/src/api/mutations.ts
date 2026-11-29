@@ -23,6 +23,8 @@ import type {
   UsagePool,
   Queue,
   RetryResponse,
+  RetryWorkerFailedTasksRequest,
+  RetryWorkerFailedTasksResponse,
   RetryJobResponse,
   CancelResponse,
   SubmitJobInput,
@@ -182,6 +184,17 @@ export function fetchEnableWorker(id: string): Promise<WorkerActionResponse> {
   return apiFetch<WorkerActionResponse>(`/workers/${encodeURIComponent(id)}/enable`, {
     method: 'POST',
   })
+}
+
+/** Retry (or, with `dry_run`, count) the tasks a worker failed via `POST /workers/{id}/retry-failed-tasks`. */
+export function fetchRetryWorkerFailedTasks(
+  id: string,
+  body: RetryWorkerFailedTasksRequest,
+): Promise<RetryWorkerFailedTasksResponse> {
+  return apiFetch<RetryWorkerFailedTasksResponse>(
+    `/workers/${encodeURIComponent(id)}/retry-failed-tasks`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
 }
 
 /** Hard-delete a removable worker via `DELETE /workers/{id}`. */
@@ -351,6 +364,24 @@ export function useEnableWorker() {
   return useMutation({
     mutationFn: (id: string) => fetchEnableWorker(id),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workers.all })
+    },
+  })
+}
+
+/**
+ * Retry the tasks a worker failed since an instant. A real run invalidates
+ * task, job and worker queries; a dry run changes nothing and invalidates nothing.
+ */
+export function useRetryWorkerFailedTasks(workerId: string) {
+  const queryClient = useQueryClient()
+  return useMutation<RetryWorkerFailedTasksResponse, Error, RetryWorkerFailedTasksRequest>({
+    mutationFn: (req) => fetchRetryWorkerFailedTasks(workerId, req),
+    // onSettled, not onSuccess: a 500 can follow jobs that were already retried.
+    onSettled: (_data, _error, req) => {
+      if (req.dry_run) return
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all })
       void queryClient.invalidateQueries({ queryKey: queryKeys.workers.all })
     },
   })
