@@ -898,7 +898,7 @@ function JobDetail({ jobId }: { jobId: string }) {
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set())
   const [taskSearch, setTaskSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>('')
-  // Held here, not in StepSection, so a step's sort survives the filter hiding it.
+  // Kept here so a step's sort survives a filter unmounting its StepSection.
   const [stepSorts, setStepSorts] = useState<ReadonlyMap<string, TaskSort>>(new Map())
   const sortStep = (stepId: string, field: TaskSortField) => {
     setStepSorts((prev) => {

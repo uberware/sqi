@@ -102,7 +102,7 @@ function sortKey(
 
 const collator = new Intl.Collator()
 
-/** Every field's keys share one type, so a mixed pair never occurs. */
+/** Compares two keys of one field: numbers by value, strings by collation. */
 function compareKeys(a: number | string, b: number | string): number {
   return typeof a === 'number' && typeof b === 'number'
     ? a - b

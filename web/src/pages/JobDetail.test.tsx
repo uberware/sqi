@@ -2037,7 +2037,7 @@ describe('JobDetail', () => {
       expect(rowNames('ComposeVideo')).toEqual(['compose', 'compose-done', 'compose-busy'])
     })
 
-    it('keeps a step’s sort while a filter hides the step', async () => {
+    it("keeps a step's sort while a filter hides the step", async () => {
       load([
         ...mixed(),
         makeTask({ id: 't-p2', name: 'compose-done', step_id: 'step-2', status: 'succeeded' }),
