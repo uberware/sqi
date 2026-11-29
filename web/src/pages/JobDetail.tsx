@@ -601,6 +601,9 @@ interface StepSectionProps {
   tasks: Task[]
   /** Every task of the step, for the header counts. */
   allTasks: Task[]
+  /** The step's chosen sort; undefined keeps the API's order. */
+  sort: TaskSort | undefined
+  onSort: (field: TaskSortField) => void
   jobId: string
   retryingIds: ReadonlySet<string>
   retryErrors: ReadonlyMap<string, string>
@@ -623,6 +626,8 @@ function StepSection({
   step,
   tasks,
   allTasks,
+  sort,
+  onSort,
   jobId,
   retryingIds,
   retryErrors,
@@ -639,7 +644,6 @@ function StepSection({
   canWrite,
 }: StepSectionProps) {
   const counts = stepCountsFromTasks(allTasks)
-  const [sort, setSort] = useState<TaskSort | undefined>(undefined)
   const rows = sortTasks(tasks, sort, {
     now,
     workerName: (id) => workerNamesById.get(id) ?? id,
@@ -648,11 +652,7 @@ function StepSection({
     const direction = sort?.field === field ? sort.dir : undefined
     return (
       <th aria-sort={ariaSort(direction)}>
-        <SortableHeader
-          label={label}
-          direction={direction}
-          onSort={() => setSort((prev) => nextTaskSort(prev, field))}
-        />
+        <SortableHeader label={label} direction={direction} onSort={() => onSort(field)} />
       </th>
     )
   }
@@ -896,6 +896,17 @@ function JobDetail({ jobId }: { jobId: string }) {
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set())
   const [taskSearch, setTaskSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>('')
+  // Held here, not in StepSection, so a step's sort survives the filter hiding it.
+  const [stepSorts, setStepSorts] = useState<ReadonlyMap<string, TaskSort>>(new Map())
+  const sortStep = useCallback((stepId: string, field: TaskSortField) => {
+    setStepSorts((prev) => {
+      const next = new Map(prev)
+      const sort = nextTaskSort(prev.get(stepId), field)
+      if (sort === undefined) next.delete(stepId)
+      else next.set(stepId, sort)
+      return next
+    })
+  }, [])
 
   const toggleTask = useCallback((id: string) => {
     setSelectedTaskIds((prev) => {
@@ -1286,6 +1297,8 @@ function JobDetail({ jobId }: { jobId: string }) {
               step={step}
               tasks={visibleTasks}
               allTasks={stepTasks}
+              sort={stepSorts.get(step.id)}
+              onSort={(field) => sortStep(step.id, field)}
               jobId={jobId}
               retryingIds={retryingIds}
               retryErrors={retryErrors}

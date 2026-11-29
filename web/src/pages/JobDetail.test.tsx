@@ -2037,6 +2037,23 @@ describe('JobDetail', () => {
       expect(rowNames('ComposeVideo')).toEqual(['compose', 'compose-done', 'compose-busy'])
     })
 
+    it('keeps a step’s sort while a filter hides the step', async () => {
+      load([
+        ...mixed(),
+        makeTask({ id: 't-p2', name: 'compose-done', step_id: 'step-2', status: 'succeeded' }),
+        makeTask({ id: 't-r2', name: 'compose-busy', step_id: 'step-2', status: 'running' }),
+      ])
+      const table = await screen.findByRole('table', { name: 'Tasks for step ComposeVideo' })
+      fireEvent.click(within(table).getByRole('button', { name: 'Status' }))
+      expect(rowNames('ComposeVideo')).toEqual(['compose-busy', 'compose', 'compose-done'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Failed (1)' }))
+      expect(screen.queryByRole('region', { name: 'Step: ComposeVideo' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'All (7)' }))
+
+      expect(rowNames('ComposeVideo')).toEqual(['compose-busy', 'compose', 'compose-done'])
+    })
+
     it('drops a task from the Running filter when an event finishes it', async () => {
       load(mixed())
       fireEvent.click(await screen.findByRole('button', { name: 'Running (2)' }))
