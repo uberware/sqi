@@ -262,8 +262,8 @@ func TestHeartbeatMsg_AttemptFieldsWireKeys(t *testing.T) {
 }
 
 func TestAssignMsg_LogProgressRoundTrip(t *testing.T) {
-	if protocol.ProtocolVersion != "9" { // adding an omitempty field does not change it
-		t.Errorf("ProtocolVersion = %q, want 9", protocol.ProtocolVersion)
+	if protocol.ProtocolVersion != "10" {
+		t.Errorf("ProtocolVersion = %q, want 10", protocol.ProtocolVersion)
 	}
 	in := protocol.AssignMsg{LogProgress: &protocol.LogProgress{
 		FrameParameter: "Frames",
@@ -305,12 +305,12 @@ func TestControlMsg_RoundTrip(t *testing.T) {
 		{
 			"sleep",
 			protocol.ControlMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlSleep},
-			`{"version":"9","type":"control","command":"sleep"}`,
+			`{"version":"10","type":"control","command":"sleep"}`,
 		},
 		{
 			"reregister",
 			protocol.ControlMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlReregister},
-			`{"version":"9","type":"control","command":"reregister"}`,
+			`{"version":"10","type":"control","command":"reregister"}`,
 		},
 		{
 			"wake",
@@ -318,7 +318,7 @@ func TestControlMsg_RoundTrip(t *testing.T) {
 				Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlWake,
 				MACs: []string{"aa:bb:cc:dd:ee:ff"}, Targets: []string{"192.168.1.255:9"},
 			},
-			`{"version":"9","type":"control","command":"wake","macs":["aa:bb:cc:dd:ee:ff"],"targets":["192.168.1.255:9"]}`,
+			`{"version":"10","type":"control","command":"wake","macs":["aa:bb:cc:dd:ee:ff"],"targets":["192.168.1.255:9"]}`,
 		},
 	}
 	for _, tt := range tests {
@@ -409,5 +409,43 @@ func TestRegistrationInterfaceCaps(t *testing.T) {
 	if protocol.MaxInterfaces != 32 || protocol.MaxAddrsPerInterface != 16 {
 		t.Errorf("caps = %d interfaces, %d addresses each; want 32, 16",
 			protocol.MaxInterfaces, protocol.MaxAddrsPerInterface)
+	}
+}
+
+func TestTaskStatusMsg_FaultWireKey(t *testing.T) {
+	empty, err := json.Marshal(protocol.TaskStatusMsg{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(empty), `"fault"`) {
+		t.Errorf("zero status %s contains fault, want it omitted", empty)
+	}
+	set, err := json.Marshal(protocol.TaskStatusMsg{Fault: protocol.FaultWorker})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(set), `"fault":"worker"`) {
+		t.Errorf("status %s lacks \"fault\":\"worker\"", set)
+	}
+}
+
+func TestHeartbeatMsg_UnhealthyWireKey(t *testing.T) {
+	data, err := json.Marshal(protocol.HeartbeatMsg{Unhealthy: "disk full"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if m["unhealthy"] != "disk full" {
+		t.Errorf("unhealthy = %v, want \"disk full\"", m["unhealthy"])
+	}
+	old, err := json.Marshal(protocol.HeartbeatMsg{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(old), "unhealthy") {
+		t.Errorf("zero heartbeat %s contains unhealthy, want it omitted", old)
 	}
 }

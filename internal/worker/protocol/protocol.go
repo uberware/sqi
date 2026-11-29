@@ -94,7 +94,12 @@ import (
 //   - A [RegisterMsg] carries the worker's whole queue list in
 //     [RegisterMsg.QueueIDs]. A worker that sent the single queue_id would
 //     decode with no list, and a worker with no list is offered every queue.
-const ProtocolVersion = "9"
+//   - A terminal [TaskStatusMsg] carries [TaskStatusMsg.Fault] when the failure
+//     was the worker's own, and a [HeartbeatMsg] carries
+//     [HeartbeatMsg.Unhealthy] while the worker judges itself unfit for work.
+//     An older server would charge a worker fault to the task as a normal
+//     failure and never see the worker's health.
+const ProtocolVersion = "10"
 
 // ── Message type constants ────────────────────────────────────────────────────
 
@@ -121,6 +126,10 @@ const (
 // publishes for each task it abandons on a forced shutdown. The server treats
 // it as a reclaim, not a genuine failure.
 const MessageWorkerShutdown = "worker_shutdown"
+
+// FaultWorker is the [TaskStatusMsg.Fault] of a failure caused by the worker
+// itself (its environment, disk or tooling) rather than by the task.
+const FaultWorker = "worker"
 
 // TimeoutReason is the failure reason of a task killed at its onRun timeout.
 func TimeoutReason(timeout time.Duration) string {
@@ -506,6 +515,10 @@ type HeartbeatMsg struct {
 	// task in this process lifetime. It is informational: the server does not
 	// read it.
 	LastAssignmentAt *time.Time `json:"last_assignment_at,omitempty"`
+
+	// Unhealthy is the reason the worker judges itself unfit to run work, or
+	// empty while it is healthy.
+	Unhealthy string `json:"unhealthy,omitempty"`
 }
 
 // ── AssignMsg ─────────────────────────────────────────────────────────────────
@@ -866,6 +879,11 @@ type TaskStatusMsg struct {
 	// Message is an optional human-readable description of the status, such as
 	// failure detail or a progress annotation shown in the UI.
 	Message string `json:"message,omitempty"`
+
+	// Fault says whose fault a failure is. [FaultWorker] means the worker's own
+	// environment caused it, not the task. Empty means the task's. Set only
+	// with Status "failed".
+	Fault string `json:"fault,omitempty"`
 }
 
 // ── LogChunkMsg ───────────────────────────────────────────────────────────────
