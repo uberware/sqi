@@ -27,6 +27,7 @@ import { useWebSocket } from '@/ws/context'
 import { useLiveNow } from '@/hooks/useLiveNow'
 import RemainingTime from '@/components/RemainingTime'
 import EstimateField from '@/components/EstimateField'
+import JobNoteField from '@/components/JobNoteField'
 import {
   canCancelJob,
   canPauseJob,
@@ -1249,6 +1250,8 @@ function JobDetail({ jobId }: { jobId: string }) {
         <h2 className={styles.jobName}>{job.name}</h2>
         {canWrite && <JobActions job={job} action={jobAction} />}
       </div>
+
+      <JobNoteField jobId={job.id} note={job.note} editable={canWrite} />
 
       <MetadataCard
         job={job}

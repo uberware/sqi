@@ -33,6 +33,20 @@
   white-space: nowrap;
 }
 
+/* ── Job note ────────────────────────────────────────────────────────────────── */
+
+/* The note's first line under the job name. Capped and cut with an ellipsis so
+   a long note never widens the Name column past this; the title holds it all. */
+.jobNote {
+  display: block;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
 /* ── Bulk action bar ─────────────────────────────────────────────────────────── */
 
 .bulkBtn {

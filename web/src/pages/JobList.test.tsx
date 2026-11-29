@@ -191,6 +191,43 @@ describe('JobList', () => {
       expect(screen.getByText('My Render Job')).toBeInTheDocument()
     })
 
+    it("shows the note's first line under the name, with the full note on hover", async () => {
+      const job = makeJob({
+        name: 'Shot 10',
+        note: 'wrong camera' + String.fromCharCode(10) + 'ignore',
+      })
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      const note = await screen.findByText('wrong camera')
+      expect(note).toHaveAttribute('title', 'wrong camera' + String.fromCharCode(10) + 'ignore')
+      expect(note.className).toMatch(/jobNote/)
+      expect(screen.queryByText(/ignore/)).not.toBeInTheDocument()
+      const nameCell = screen.getByRole('link', { name: 'Shot 10' }).closest('td')
+      expect(nameCell).toContainElement(note)
+    })
+
+    it('adds no column and no note line for a job without a note', async () => {
+      const job = makeJob({ name: 'Plain' })
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      await screen.findByText('Plain')
+      expect(screen.getAllByRole('columnheader')).toHaveLength(12)
+      const nameCell = screen.getByRole('link', { name: 'Plain' }).closest('td')
+      expect(nameCell?.textContent).toBe('Plain')
+    })
+
+    it('says the search covers notes', async () => {
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([])))
+      render(<JobList />, { wrapper: Wrapper })
+      expect(
+        await screen.findByPlaceholderText('Search by name, ID, owner, or note…'),
+      ).toBeInTheDocument()
+    })
+
     it('renders a truncated job ID', async () => {
       const job = makeJob({ id: 'abcdef1234567890' })
       fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))

@@ -31,6 +31,7 @@ import type { JobAction } from '@/lib/jobStatus'
 import { useAuth } from '@/auth/context'
 import { can } from '@/auth/policy'
 import type { Job, JobStatus, TaskCounts, TaskStatus, ListResponse } from '@/api/types'
+import { jobNoteFirstLine } from '@/lib/jobNote'
 import styles from './JobList.module.css'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -368,7 +369,7 @@ export default function JobList() {
         onStatusChange={(v) => filters.setStatus(v as JobStatus | '')}
         search={filters.search}
         onSearchChange={filters.setSearch}
-        searchPlaceholder="Search by name, ID, or owner…"
+        searchPlaceholder="Search by name, ID, owner, or note…"
         searchLabel="Search jobs"
       />
 
@@ -451,6 +452,11 @@ export default function JobList() {
                   </td>
                   <td>
                     <Link to={`/jobs/${job.id}`}>{job.name}</Link>
+                    {job.note !== undefined && job.note !== '' && (
+                      <span className={styles.jobNote} title={job.note}>
+                        {jobNoteFirstLine(job.note)}
+                      </span>
+                    )}
                   </td>
                   <td>
                     <CopyableId id={job.id} />

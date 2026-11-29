@@ -354,6 +354,41 @@ describe('JobDetail', () => {
     })
   })
 
+  describe('note', () => {
+    it('shows the note under the job name with an edit button', async () => {
+      fetchMock.mockResolvedValueOnce(okJson(makeJob({ note: 'v3\nlighting approved' })))
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
+
+      render(<JobDetail />, { wrapper: Wrapper })
+
+      const note = await screen.findByTestId('job-note-text')
+      expect(note.textContent).toBe('v3\nlighting approved')
+      expect(screen.getByRole('button', { name: 'Edit note' })).toBeInTheDocument()
+    })
+
+    it('offers editing on a finished job', async () => {
+      fetchMock.mockResolvedValueOnce(
+        okJson(makeJob({ status: 'completed', completed_at: '2024-01-15T10:30:00Z' })),
+      )
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
+
+      render(<JobDetail />, { wrapper: Wrapper })
+
+      expect(await screen.findByRole('button', { name: 'Add note' })).toBeInTheDocument()
+    })
+
+    it('shows the note read-only without jobs.write', async () => {
+      setPrincipal(READONLY_PRINCIPAL)
+      fetchMock.mockResolvedValueOnce(okJson(makeJob({ note: 'approved' })))
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
+
+      render(<JobDetail />, { wrapper: Wrapper })
+
+      expect(await screen.findByTestId('job-note-text')).toHaveTextContent('approved')
+      expect(screen.queryByRole('button', { name: /note/i })).not.toBeInTheDocument()
+    })
+  })
+
   describe('remaining time and estimate', () => {
     const base = { remaining_seconds: 600, as_of: '2024-01-15T10:05:00Z' } as const
 
