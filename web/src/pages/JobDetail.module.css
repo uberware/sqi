@@ -53,6 +53,11 @@
   margin: 0;
 }
 
+/* The job's note: its own full-width row under the name and actions. */
+.jobNote {
+  flex-basis: 100%;
+}
+
 /* ── Metadata card ────────────────────────────────────────────────────────────── */
 
 .metaCard {

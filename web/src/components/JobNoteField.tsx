@@ -7,18 +7,24 @@ import { useSetJobNote } from '@/api/mutations'
 import { JOB_NOTE_MAX, jobNoteLength } from '@/lib/jobNote'
 import styles from './JobNoteField.module.css'
 
+function cx(...names: (string | undefined)[]): string {
+  return names.filter((n) => n !== undefined && n !== '').join(' ')
+}
+
 interface JobNoteFieldProps {
   jobId: string
   note: string | undefined
   /** Whether the viewer may change the note (`jobs.write`); any job status. */
   editable: boolean
+  /** Extra class for the root element, for the parent's layout. */
+  className?: string | undefined
 }
 
 /**
  * A job's note, with an inline editor when the viewer may change it. Renders
  * nothing for a viewer who cannot edit a job that has no note.
  */
-export default function JobNoteField({ jobId, note, editable }: JobNoteFieldProps) {
+export default function JobNoteField({ jobId, note, editable, className }: JobNoteFieldProps) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
   const setNote = useSetJobNote()
@@ -39,7 +45,7 @@ export default function JobNoteField({ jobId, note, editable }: JobNoteFieldProp
   if (!editing) {
     if (!hasNote && !editable) return null
     return (
-      <section className={styles.block} aria-label="Note">
+      <section className={cx(styles.block, className)} aria-label="Note">
         {hasNote && (
           <p className={styles.text} data-testid="job-note-text">
             {note}
@@ -78,7 +84,7 @@ export default function JobNoteField({ jobId, note, editable }: JobNoteFieldProp
       : 'Could not save the note.'
 
   return (
-    <form className={styles.form} onSubmit={save}>
+    <form className={cx(styles.form, className)} onSubmit={save}>
       <label htmlFor={inputId} className={styles.label}>
         Note
       </label>

@@ -366,6 +366,17 @@ describe('JobDetail', () => {
       expect(screen.getByRole('button', { name: 'Edit note' })).toBeInTheDocument()
     })
 
+    it('shows the note in the job name area, under the name', async () => {
+      fetchMock.mockResolvedValueOnce(okJson(makeJob({ note: 'approved' })))
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
+
+      render(<JobDetail />, { wrapper: Wrapper })
+
+      const note = await screen.findByTestId('job-note-text')
+      const nameArea = screen.getByRole('heading', { name: 'Test Render Job' }).parentElement
+      expect(nameArea).toContainElement(note)
+    })
+
     it('offers editing on a finished job', async () => {
       fetchMock.mockResolvedValueOnce(
         okJson(makeJob({ status: 'completed', completed_at: '2024-01-15T10:30:00Z' })),

@@ -1249,9 +1249,13 @@ function JobDetail({ jobId }: { jobId: string }) {
       <div className={styles.jobNameArea}>
         <h2 className={styles.jobName}>{job.name}</h2>
         {canWrite && <JobActions job={job} action={jobAction} />}
+        <JobNoteField
+          jobId={job.id}
+          note={job.note}
+          editable={canWrite}
+          className={styles.jobNote}
+        />
       </div>
-
-      <JobNoteField jobId={job.id} note={job.note} editable={canWrite} />
 
       <MetadataCard
         job={job}
