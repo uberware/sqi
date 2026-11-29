@@ -88,8 +88,8 @@ type SubmitOptions struct {
 	// Submitter is the authenticated identity that placed the job (e.g. a
 	// service account or API token owner). May differ from Owner.
 	Submitter string
-	// Priority overrides the default priority (50). Values ≤ 0 are treated as
-	// the default.
+	// Priority overrides the default priority, which is the queue's, else 50.
+	// Values ≤ 0 are treated as the default.
 	Priority int
 	// Project is an optional label for grouping jobs in the UI and API.
 	Project string
@@ -321,9 +321,9 @@ func (s *Submitter) Submit(
 	}
 
 	// ── 3. Resolve priority default ───────────────────────────────────────
-	priority := opts.Priority
-	if priority <= 0 {
-		priority = 50
+	priority, err := s.resolvePriority(ctx, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	// ── 4. Build the Job row (verbatim template stored as-is) ─────────────
@@ -438,6 +438,32 @@ func (s *Submitter) Submit(
 		Tasks:           out.Tasks,
 		BoundParameters: boundParams,
 	}, nil
+}
+
+// defaultJobPriority is the priority of a job that names none, in a queue that
+// sets none.
+const defaultJobPriority = 50
+
+// resolvePriority returns the priority a submitted job gets: its own when it
+// names one (above zero), else its queue's, else [defaultJobPriority].
+//
+// A queue priority of zero or less means "not set": zero is what a queue
+// created without one stores. A queue that does not exist falls back to the
+// default too, and the create write then refuses the job.
+func (s *Submitter) resolvePriority(ctx context.Context, opts SubmitOptions) (int, error) {
+	if opts.Priority > 0 {
+		return opts.Priority, nil
+	}
+	q, err := s.st.GetQueue(ctx, opts.QueueID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return defaultJobPriority, nil
+	case err != nil:
+		return 0, fmt.Errorf("openjd: submit: get queue: %w", err)
+	case q.Priority > 0:
+		return q.Priority, nil
+	}
+	return defaultJobPriority, nil
 }
 
 // buildStepWithTasks builds one [store.Step] value and all of its [store.Task]

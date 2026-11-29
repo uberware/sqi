@@ -65,7 +65,7 @@ type Job struct {
 	Name           string
 	Owner          string // human responsible for the job
 	Submitter      string // authenticated identity that placed the job
-	Priority       int    // higher = more urgent; default 50
+	Priority       int    // higher = more urgent; default: the queue's priority, else 50
 	Status         JobStatus
 	Project        string
 	RawTemplate    string // verbatim OpenJD YAML or JSON as submitted

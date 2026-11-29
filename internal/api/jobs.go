@@ -320,7 +320,7 @@ func newJobHandler(
 //   - anything else (or absent) → JSON
 //
 // Query parameters: farm_id (required), queue_id (required), owner,
-// submitter, priority (integer ≥ 1; defaults to 50), project, max_attempts,
+// submitter, priority (integer ≥ 1; defaults to the queue's priority, else 50), project, max_attempts,
 // retry_delay_seconds, failure_limit (all optional per-job retry-policy
 // overrides; omitted means inherit queue -> farm -> server default, a
 // malformed or out-of-range value is a 400), estimated_seconds (optional
