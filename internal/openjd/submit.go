@@ -93,6 +93,9 @@ type SubmitOptions struct {
 	Priority int
 	// Project is an optional label for grouping jobs in the UI and API.
 	Project string
+	// Note is the job's note, already normalized by the caller; empty means
+	// none.
+	Note string
 	// Name overrides the job name. When empty, the template's own name
 	// (tmpl.Name) is used. Lets callers (e.g. product submissions) give each
 	// job a distinct, human-meaningful name without editing the template.
@@ -352,6 +355,7 @@ func (s *Submitter) Submit(
 		Status:         jobStatus,
 		DependencyHold: blocked,
 		Project:        opts.Project,
+		Note:           opts.Note,
 		RawTemplate:    rawTemplate,
 		TemplateFormat: format,
 		// Record the decoded, registry-validated extension declaration so the

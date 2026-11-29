@@ -105,6 +105,7 @@ type jobResponse struct {
 	Status         string     `json:"status"`
 	DependsOn      []string   `json:"depends_on,omitempty"`
 	Project        string     `json:"project,omitempty"`
+	Note           string     `json:"note,omitempty"`
 	TemplateFormat string     `json:"template_format"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -372,6 +373,12 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	note, problem := normalizeJobNote(r.URL.Query().Get("note"))
+	if problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
+
 	owner, submitter, identityProblem, identityStatus := bindSubmitIdentity(
 		ctx, h.ownerLookup, r.URL.Query().Get("owner"), r.URL.Query().Get("submitter"),
 	)
@@ -387,6 +394,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		Submitter:         submitter,
 		Priority:          priority,
 		Project:           r.URL.Query().Get("project"),
+		Note:              note,
 		Parameters:        parseParamQueryParams(r.URL.Query()),
 		MaxAttempts:       maxAttempts,
 		RetryDelaySeconds: retryDelaySeconds,
@@ -785,19 +793,20 @@ func (h *jobHandler) patchJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !equalIntPtr(prevEstimate, updated.EstimatedSeconds) {
-		h.notifyEstimateChanged(updated)
+		h.notifyJobChanged(updated, ws.JobChangeEstimate)
 	}
 
 	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
-// notifyEstimateChanged tells other sessions a job's estimate moved, so the
-// remaining-time figures they show are refetched. It is marked
-// [ws.JobChangeEstimate] because its status is only the job's status when the
-// PATCH read it: the scheduler may finish the job before the event goes out,
-// and a subscriber applying that status would move a finished job back. The
-// event carries no estimate itself.
-func (h *jobHandler) notifyEstimateChanged(job store.Job) {
+// notifyJobChanged tells other sessions something other than a job's status
+// changed (its estimate, so remaining-time figures are refetched, or its
+// note), so they refetch the job. It is marked with change
+// ([ws.JobChangeEstimate] or [ws.JobChangeNote]) because its status is only
+// the job's status when the handler read it: the scheduler may finish the job
+// before the event goes out, and a subscriber applying that status would move
+// a finished job back. The event carries no estimate or note itself.
+func (h *jobHandler) notifyJobChanged(job store.Job, change string) {
 	if h.notifier == nil {
 		return
 	}
@@ -808,8 +817,46 @@ func (h *jobHandler) notifyEstimateChanged(job store.Job) {
 		QueueID:   job.QueueID,
 		Status:    string(job.Status),
 		UpdatedAt: time.Now().UTC(),
-		Change:    ws.JobChangeEstimate,
+		Change:    change,
 	})
+}
+
+// ── PUT /api/v1/jobs/{id}/note ────────────────────────────────────────────────
+
+// putJobNoteRequest is the body accepted by PUT /api/v1/jobs/{id}/note. Note
+// is a pointer so a body without it is refused rather than read as a clear.
+type putJobNoteRequest struct {
+	Note *string `json:"note"`
+}
+
+// putJobNote replaces a job's note in any job status, writing nothing else,
+// and announces the change over the job notifier. An empty note clears it.
+func (h *jobHandler) putJobNote(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := chi.URLParam(r, "id")
+
+	var req putJobNoteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, bodyDecodeProblem(err))
+		return
+	}
+	if req.Note == nil {
+		writeProblem(w, r, http.StatusBadRequest, "missing required field: note")
+		return
+	}
+	note, problem := normalizeJobNote(*req.Note)
+	if problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
+
+	updated, err := h.store.SetJobNote(ctx, id, note)
+	if err != nil {
+		handleStoreError(w, r, err, h.logger, "jobs: set note failed", id)
+		return
+	}
+	h.notifyJobChanged(updated, ws.JobChangeNote)
+	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
 func cloneIntPtr(p *int) *int {
@@ -1191,6 +1238,7 @@ func toJobResponse(j store.Job) jobResponse {
 		Status:         string(j.Status),
 		DependsOn:      j.DependsOn,
 		Project:        j.Project,
+		Note:           j.Note,
 		TemplateFormat: string(j.TemplateFormat),
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
