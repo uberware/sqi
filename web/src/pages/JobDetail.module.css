@@ -139,13 +139,6 @@
   flex-wrap: wrap;
 }
 
-/* The shared toolbar is a page bar; inside the steps header it sits inline. */
-.stepsHeader .taskToolbar {
-  padding: 0;
-  background: none;
-  border-bottom: none;
-}
-
 .sectionTitle {
   font-size: var(--font-size-xl);
   font-weight: var(--font-weight-semibold);

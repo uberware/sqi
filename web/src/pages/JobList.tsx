@@ -23,7 +23,6 @@ import { useActionRunner } from '@/hooks/useActionRunner'
 import { useListFilters } from '@/hooks/useListFilters'
 import type { SortDirection } from '@/hooks/useListFilters'
 import { useLiveNow } from '@/hooks/useLiveNow'
-import { ariaSort } from '@/lib/ariaSort'
 import { countDownSeconds, formatTimespan } from '@/lib/time'
 import { useWebSocket } from '@/ws/context'
 import {
@@ -347,15 +346,6 @@ export default function JobList() {
 
   // ── Sort handler ──────────────────────────────────────────────────────────
 
-  const { setSortFieldAndDir } = filters
-  const handleSort = useCallback(
-    (field: JobSortField) => {
-      const dir: SortDirection =
-        filters.sortField === field && filters.sortDir === 'asc' ? 'desc' : 'asc'
-      setSortFieldAndDir(field, dir)
-    },
-    [filters.sortField, filters.sortDir, setSortFieldAndDir],
-  )
   const sortDirFor = (field: JobSortField): SortDirection | undefined =>
     filters.sortField === field ? filters.sortDir : undefined
 
@@ -410,39 +400,31 @@ export default function JobList() {
                   disabled={selectableJobs.length === 0}
                 />
               </th>
-              <th aria-sort={ariaSort(sortDirFor('name'))}>
-                <SortableHeader
-                  label="Name"
-                  direction={sortDirFor('name')}
-                  onSort={() => handleSort('name')}
-                />
-              </th>
+              <SortableHeader
+                label="Name"
+                direction={sortDirFor('name')}
+                onSort={() => filters.toggleSort('name')}
+              />
               <th>ID</th>
               <th>Owner</th>
               <th>Queue</th>
-              <th aria-sort={ariaSort(sortDirFor('status'))}>
-                <SortableHeader
-                  label="Status"
-                  direction={sortDirFor('status')}
-                  onSort={() => handleSort('status')}
-                />
-              </th>
-              <th aria-sort={ariaSort(sortDirFor('priority'))}>
-                <SortableHeader
-                  label="Priority"
-                  direction={sortDirFor('priority')}
-                  onSort={() => handleSort('priority')}
-                />
-              </th>
+              <SortableHeader
+                label="Status"
+                direction={sortDirFor('status')}
+                onSort={() => filters.toggleSort('status')}
+              />
+              <SortableHeader
+                label="Priority"
+                direction={sortDirFor('priority')}
+                onSort={() => filters.toggleSort('priority')}
+              />
               <th>Progress</th>
               <th>Remaining</th>
-              <th aria-sort={ariaSort(sortDirFor('created_at'))}>
-                <SortableHeader
-                  label="Submitted"
-                  direction={sortDirFor('created_at')}
-                  onSort={() => handleSort('created_at')}
-                />
-              </th>
+              <SortableHeader
+                label="Submitted"
+                direction={sortDirFor('created_at')}
+                onSort={() => filters.toggleSort('created_at')}
+              />
               <th>Elapsed</th>
               <th aria-label="Actions" className={styles.actionsCell} />
             </tr>

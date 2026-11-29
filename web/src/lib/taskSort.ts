@@ -2,6 +2,8 @@
 
 import type { Task, TaskStatus } from '@/api/types'
 import type { SortDirection } from '@/hooks/useListFilters'
+import { taskEndTime } from '@/lib/jobStatus'
+import { timespanMs } from '@/lib/time'
 
 /** A column of a step's task table that can be sorted. */
 export type TaskSortField = 'status' | 'worker' | 'start' | 'duration'
@@ -43,8 +45,6 @@ const STATUS_RANK: Record<TaskStatus, number> = {
   canceled: 5,
   succeeded: 6,
 }
-
-const TERMINAL: ReadonlySet<TaskStatus> = new Set(['succeeded', 'failed', 'canceled'])
 
 export function matchesStatusFilter(status: TaskStatus, filter: TaskStatusFilter): boolean {
   return filter === '' || FILTER_OF_STATUS[status] === filter
@@ -92,28 +92,28 @@ function sortKey(
         : ctx.workerName(task.assigned_worker_id)
     case 'start':
       return task.assigned_at === undefined ? undefined : Date.parse(task.assigned_at)
-    case 'duration': {
-      if (task.assigned_at === undefined) return undefined
-      // Same rule as the Duration column: a finished task ends at its last update.
-      const end = TERMINAL.has(task.status) ? Date.parse(task.updated_at) : ctx.now
-      return end - Date.parse(task.assigned_at)
-    }
+    case 'duration':
+      return timespanMs(task.assigned_at, taskEndTime(task), ctx.now)
   }
 }
 
+const collator = new Intl.Collator()
+
+/** Every field's keys share one type, so a mixed pair never occurs. */
 function compareKeys(a: number | string, b: number | string): number {
-  if (typeof a === 'number' && typeof b === 'number') return a - b
-  return String(a).localeCompare(String(b))
+  return typeof a === 'number' && typeof b === 'number'
+    ? a - b
+    : collator.compare(String(a), String(b))
 }
 
-/** A sorted copy of `tasks`; with no sort, the input order. Ties keep input order. */
+/** `tasks` sorted (a new array); with no sort, `tasks` itself. Ties keep input order. */
 export function sortTasks(
   tasks: readonly Task[],
   sort: TaskSort | undefined,
   ctx: TaskSortContext,
-): Task[] {
+): readonly Task[] {
+  if (sort === undefined) return tasks
   const out = [...tasks]
-  if (sort === undefined) return out
   const sign = sort.dir === 'asc' ? 1 : -1
   const keys = new Map(out.map((t) => [t, sortKey(t, sort.field, ctx)]))
   return out.sort((x, y) => {

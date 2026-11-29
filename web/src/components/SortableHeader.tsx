@@ -12,34 +12,35 @@ export interface SortableHeaderProps {
   onSort: () => void
 }
 
-/**
- * A sortable column header. The parent `<th>` supplies `aria-sort`, from
- * `ariaSort(direction)` in `@/lib/ariaSort`.
- */
+const ARIA_SORT = { asc: 'ascending', desc: 'descending' } as const
+
+/** A sortable column's `<th>`, carrying its `aria-sort`. */
 export default function SortableHeader({ label, direction, onSort }: SortableHeaderProps) {
   return (
-    <span
-      className={styles.sortableHeader}
-      onClick={onSort}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onSort()
-        }
-      }}
-    >
-      {label}
-      <span className={styles.sortIcon} aria-hidden="true">
-        {direction === 'asc' ? (
-          <ChevronUp size={12} />
-        ) : direction === 'desc' ? (
-          <ChevronDown size={12} />
-        ) : (
-          <ChevronUpDown size={12} />
-        )}
+    <th aria-sort={direction === undefined ? 'none' : ARIA_SORT[direction]}>
+      <span
+        className={styles.sortableHeader}
+        onClick={onSort}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onSort()
+          }
+        }}
+      >
+        {label}
+        <span className={styles.sortIcon} aria-hidden="true">
+          {direction === 'asc' ? (
+            <ChevronUp size={12} />
+          ) : direction === 'desc' ? (
+            <ChevronDown size={12} />
+          ) : (
+            <ChevronUpDown size={12} />
+          )}
+        </span>
       </span>
-    </span>
+    </th>
   )
 }

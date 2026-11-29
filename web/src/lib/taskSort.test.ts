@@ -25,7 +25,7 @@ function task(overrides: Partial<Task> = {}): Task {
 
 const NOW = Date.parse('2026-01-01T01:00:00Z')
 const ctx = { now: NOW, workerName: (id: string) => id }
-const ids = (tasks: Task[]) => tasks.map((t) => t.id)
+const ids = (tasks: readonly Task[]) => tasks.map((t) => t.id)
 
 describe('sortTasks', () => {
   const ALL: TaskStatus[] = [
@@ -133,11 +133,9 @@ describe('sortTasks', () => {
     ])
   })
 
-  it('returns a copy in input order when no sort is chosen', () => {
+  it('returns the input unchanged when no sort is chosen', () => {
     const tasks = [task({ id: 'b', status: 'succeeded' }), task({ id: 'a', status: 'running' })]
-    const out = sortTasks(tasks, undefined, ctx)
-    expect(ids(out)).toEqual(['b', 'a'])
-    expect(out).not.toBe(tasks)
+    expect(sortTasks(tasks, undefined, ctx)).toBe(tasks)
   })
 })
 

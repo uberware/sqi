@@ -34,13 +34,13 @@ import {
   canRetryJob,
   RETRYABLE_TASK_STATUSES,
   TERMINAL_JOB_STATUSES,
+  taskEndTime,
 } from '@/lib/jobStatus'
 import type { JobAction } from '@/lib/jobStatus'
 import TaskRunProgress from '@/components/TaskRunProgress'
 import { formatTimespan, formatDuration } from '@/lib/time'
 import { truncateId } from '@/lib/id'
 import { matchesSearch } from '@/utils/filterBySearch'
-import { ariaSort } from '@/lib/ariaSort'
 import {
   TASK_STATUS_FILTERS,
   countByStatusFilter,
@@ -87,10 +87,6 @@ function formatDateTime(iso: string | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   })
-}
-
-function isTerminalTask(status: TaskStatus): boolean {
-  return status === 'succeeded' || status === 'failed' || status === 'canceled'
 }
 
 /** Returns true when all of the step's declared dependencies have status "completed". */
@@ -437,7 +433,7 @@ function TaskRow({
   const displayStatus: TaskStatus = isRetrying ? 'pending' : task.status
   const canRetry = RETRYABLE_TASK_STATUSES.has(task.status) && !isRetrying && depsSatisfied
   const canCancel = CANCELABLE.has(task.status) && !isCanceling
-  const endTime = isTerminalTask(task.status) ? task.updated_at : undefined
+  const endTime = taskEndTime(task)
   const attemptText = attemptLabel(task)
   const retryingText = retryingHint(task, now)
 
@@ -644,18 +640,24 @@ function StepSection({
   canWrite,
 }: StepSectionProps) {
   const counts = stepCountsFromTasks(allTasks)
-  const rows = sortTasks(tasks, sort, {
-    now,
-    workerName: (id) => workerNamesById.get(id) ?? id,
-  })
-  const sortableTh = (field: TaskSortField, label: string) => {
-    const direction = sort?.field === field ? sort.dir : undefined
-    return (
-      <th aria-sort={ariaSort(direction)}>
-        <SortableHeader label={label} direction={direction} onSort={() => onSort(field)} />
-      </th>
-    )
-  }
+  // Only a Duration sort changes with the clock; the others are stable between ticks.
+  const sortNow = sort?.field === 'duration' ? now : 0
+  const rows = useMemo(
+    () =>
+      sortTasks(tasks, sort, {
+        now: sortNow,
+        // Sort by the label the Worker column shows.
+        workerName: (id) => workerNamesById.get(id) ?? truncateId(id),
+      }),
+    [tasks, sort, sortNow, workerNamesById],
+  )
+  const sortableTh = (field: TaskSortField, label: string) => (
+    <SortableHeader
+      label={label}
+      direction={sort?.field === field ? sort.dir : undefined}
+      onSort={() => onSort(field)}
+    />
+  )
   const deps = step.depends_on ?? []
   const selectableInStep = tasks.filter(
     (t) => CANCELABLE.has(t.status) || (RETRYABLE_TASK_STATUSES.has(t.status) && depsSatisfied),
@@ -898,7 +900,7 @@ function JobDetail({ jobId }: { jobId: string }) {
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>('')
   // Held here, not in StepSection, so a step's sort survives the filter hiding it.
   const [stepSorts, setStepSorts] = useState<ReadonlyMap<string, TaskSort>>(new Map())
-  const sortStep = useCallback((stepId: string, field: TaskSortField) => {
+  const sortStep = (stepId: string, field: TaskSortField) => {
     setStepSorts((prev) => {
       const next = new Map(prev)
       const sort = nextTaskSort(prev.get(stepId), field)
@@ -906,7 +908,7 @@ function JobDetail({ jobId }: { jobId: string }) {
       else next.set(stepId, sort)
       return next
     })
-  }, [])
+  }
 
   const toggleTask = useCallback((id: string) => {
     setSelectedTaskIds((prev) => {
@@ -932,6 +934,30 @@ function JobDetail({ jobId }: { jobId: string }) {
   const sortedSteps = useMemo(
     () => [...(job?.steps ?? [])].sort((a, b) => a.step_order - b.step_order),
     [job?.steps],
+  )
+
+  const statusOptions = useMemo(() => {
+    const counts = countByStatusFilter(tasksPage?.items ?? [])
+    return TASK_STATUS_FILTERS.map((f) => ({ ...f, count: counts[f.value] }))
+  }, [tasksPage])
+
+  // The steps left by the search and status filter, each with the tasks it shows.
+  const filtering = taskSearch.trim() !== '' || statusFilter !== ''
+  const visibleSteps = useMemo(
+    () =>
+      sortedSteps.flatMap((step) => {
+        const stepTasks = tasksByStepId.get(step.id) ?? []
+        const searched = matchesSearch(step.name, taskSearch)
+          ? stepTasks
+          : stepTasks.filter((t) => matchesSearch(t.name, taskSearch))
+        const visible =
+          statusFilter === ''
+            ? searched
+            : searched.filter((t) => matchesStatusFilter(t.status, statusFilter))
+        if (filtering && visible.length === 0) return []
+        return [{ step, stepTasks, visible }]
+      }),
+    [sortedSteps, tasksByStepId, taskSearch, statusFilter, filtering],
   )
 
   // Map of step name → step status, used to evaluate cross-step dependency satisfaction.
@@ -1192,22 +1218,6 @@ function JobDetail({ jobId }: { jobId: string }) {
     )
   }
 
-  const hasTaskSearch = taskSearch.trim() !== ''
-  const filtering = hasTaskSearch || statusFilter !== ''
-  const stepMatchesByName = (step: Step) => matchesSearch(step.name, taskSearch)
-  const filterCounts = countByStatusFilter(tasksPage?.items ?? [])
-  const statusOptions = TASK_STATUS_FILTERS.map((f) => ({ ...f, count: filterCounts[f.value] }))
-  const visibleSteps = sortedSteps.flatMap((step) => {
-    const stepTasks = tasksByStepId.get(step.id) ?? []
-    const searched =
-      !hasTaskSearch || stepMatchesByName(step)
-        ? stepTasks
-        : stepTasks.filter((t) => matchesSearch(t.name, taskSearch))
-    const visible = searched.filter((t) => matchesStatusFilter(t.status, statusFilter))
-    if (filtering && visible.length === 0) return []
-    return [{ step, stepTasks, visible }]
-  })
-
   return (
     <div className={styles.page}>
       <PageHeader
@@ -1271,7 +1281,7 @@ function JobDetail({ jobId }: { jobId: string }) {
         <div className={styles.stepsHeader}>
           <h2 className={styles.sectionTitle}>Steps</h2>
           <FilterToolbar
-            className={styles.taskToolbar ?? ''}
+            variant="inline"
             statuses={statusOptions}
             activeStatus={statusFilter}
             onStatusChange={(v) => setStatusFilter(v as TaskStatusFilter)}

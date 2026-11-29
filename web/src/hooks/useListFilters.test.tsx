@@ -60,6 +60,18 @@ describe('useListFilters', () => {
     expect(result.current.page).toBe(1)
   })
 
+  it('toggleSort starts a new field ascending and flips the current one', () => {
+    const { result } = renderHook(() => useListFilters(config), { wrapper: wrapper() })
+    // The default sort is created_at descending.
+    act(() => result.current.toggleSort('created_at'))
+    expect(result.current.sortDir).toBe('asc')
+    act(() => result.current.toggleSort('created_at'))
+    expect(result.current.sortDir).toBe('desc')
+    act(() => result.current.toggleSort('name'))
+    expect(result.current.sortField).toBe('name')
+    expect(result.current.sortDir).toBe('asc')
+  })
+
   it('setPageSize clears page and persists', () => {
     const { result } = renderHook(() => useListFilters(config), {
       wrapper: wrapper('/?page=2'),
