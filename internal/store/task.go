@@ -695,6 +695,22 @@ type TaskStore interface {
 	// the task back to that worker before then. A zero avoidUntil clears any
 	// avoidance the task held.
 	RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error)
+
+	// RecordWorkerFault closes attemptID as failed with message, releases its
+	// claims and returns taskID to [TaskStatusReady] with no RetryAfter and no
+	// worker avoidance, all in one transaction. A failure the worker blames on
+	// itself is not the task's: neither the task's nor the job's FailedAttempts
+	// is incremented.
+	//
+	// firstClose reports that this call closed the attempt, so a redelivery
+	// reports false. requeued reports that the task was returned to ready,
+	// guarded as [RequeueTaskForRetry] is: the task must be assigned or
+	// running and attemptID its latest attempt, else the call is a no-op
+	// (false, false) that leaves a newer lease alone; a redelivery whose first
+	// delivery closed the attempt but did not requeue still requeues. The
+	// task's job-row anchor is taken first. Returns [ErrNotFound] when the
+	// task does not exist.
+	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, now time.Time) (requeued, firstClose bool, err error)
 }
 
 // ListTasksOptions filters and orders [TaskStore.ListTasks] results.

@@ -947,6 +947,17 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"RecordWorkerFault": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusRunning)
+		task := g.Tasks["a"][0]
+		return func(ctx context.Context) error {
+			requeued, first, err := st.RecordWorkerFault(ctx, g.Attempts[task.ID].ID, task.ID, nil, "", "boom", time.Now().UTC())
+			if err == nil && (!requeued || !first) {
+				return errors.New("RecordWorkerFault did not close and requeue")
+			}
+			return err
+		}
+	},
 	"RecordWorkerJobFailure": func(t *testing.T, st store.Store) func(context.Context) error {
 		g := fenceLiveJob(t, st, store.TaskStatusReady)
 		p := store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}

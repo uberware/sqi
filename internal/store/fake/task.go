@@ -812,6 +812,54 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 	return true, nil
 }
 
+// RecordWorkerFault implements [store.TaskStore]: closes the attempt failed
+// (only while it is running) and releases its claims as RecordTaskFailure
+// does, without the counters, then returns the task to ready with no
+// RetryAfter and no avoidance under RequeueTaskForRetry's guard.
+func (s *Store) RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, now time.Time) (requeued, firstClose bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return false, false, err
+	}
+	t, ok := s.tasks[taskID]
+	if !ok {
+		return false, false, store.ErrNotFound
+	}
+	serverNow := time.Now().UTC()
+	if attempt, ok := s.taskAttempts[attemptID]; ok && attempt.Status == store.AttemptStatusRunning {
+		firstClose = true
+		attempt.Status = store.AttemptStatusFailed
+		endedAt := now
+		attempt.EndedAt = &endedAt
+		if exitCode != nil {
+			code := *exitCode
+			attempt.ExitCode = &code
+		}
+		if sessionID != "" {
+			attempt.SessionID = sessionID
+		}
+		if message != "" {
+			attempt.Message = message
+		}
+		s.taskAttempts[attemptID] = attempt
+	}
+	s.releaseAttemptClaimsLocked(attemptID, serverNow)
+
+	if !inFlightTask(t.Status) || !s.isLatestAttemptLocked(taskID, attemptID) {
+		return false, firstClose, nil
+	}
+	t.Status = store.TaskStatusReady
+	t.AssignedWorkerID = ""
+	t.AssignedAt = nil
+	t.RetryAfter = nil
+	t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
+	t.FailureReason = ""
+	t.UpdatedAt = serverNow
+	s.tasks[taskID] = t
+	return true, firstClose, nil
+}
+
 // cmpReadyTask orders tasks by job priority descending, then CreatedAt ascending.
 func cmpReadyTask(a, b store.Task, jobPriority map[string]int) int {
 	if n := cmp.Compare(jobPriority[b.JobID], jobPriority[a.JobID]); n != 0 {

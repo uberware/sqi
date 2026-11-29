@@ -307,6 +307,7 @@ func TestCountWorkerExclusionsSince(t *testing.T) {
 			jobB, _ := seedExclusionJob(t, st, 1)
 			jobC, _ := seedExclusionJob(t, st, 1)
 			jobD, _ := seedExclusionJob(t, st, 1)
+			jobE, _ := seedExclusionJob(t, st, 1)
 			// A: w1 excluded at now. B: w1 excluded an hour later.
 			for range 2 {
 				recordFailure(t, st, jobA, "w1", false, exclusionPolicy, exclusionNow)
@@ -317,6 +318,10 @@ func TestCountWorkerExclusionsSince(t *testing.T) {
 			recordFailure(t, st, jobC, "w1", true, exclusionPolicy, exclusionNow)
 			recordFailure(t, st, jobC, "w1", true, exclusionPolicy, exclusionNow)
 			recordFailure(t, st, jobC, "w2", true, exclusionPolicy, exclusionNow)
+			// E: w1 alone faulted twice and was excluded: one fault worker, so
+			// the worker is to blame and E is counted.
+			recordFailure(t, st, jobE, "w1", true, exclusionPolicy, exclusionNow)
+			recordFailure(t, st, jobE, "w1", true, exclusionPolicy, exclusionNow)
 			// D: one failure, not excluded.
 			recordFailure(t, st, jobD, "w1", true, exclusionPolicy, exclusionNow)
 			// Another worker's exclusion is never counted for w1.
@@ -328,8 +333,8 @@ func TestCountWorkerExclusionsSince(t *testing.T) {
 				since  time.Time
 				want   int
 			}{
-				{"w1", exclusionNow.Add(-time.Minute), 2},
-				{"w1", exclusionNow, 2},
+				{"w1", exclusionNow.Add(-time.Minute), 3},
+				{"w1", exclusionNow, 3},
 				{"w1", exclusionNow.Add(30 * time.Minute), 1},
 				{"w1", exclusionNow.Add(2 * time.Hour), 0},
 				{"w2", exclusionNow.Add(-time.Minute), 0},

@@ -41,7 +41,7 @@ func TestWorkerBinaryStagingFailureReason(t *testing.T) {
 	if err := os.WriteFile(stagingCfg, []byte("staging:\n  defaults: false\n"), 0o600); err != nil {
 		t.Fatalf("write staging config: %v", err)
 	}
-	startRealWorkerWithOptions(t, ts, farmID, queueID, []string{"--config", stagingCfg}, nil)
+	startTwoRealWorkers(t, ts, farmID, queueID, []string{"--config", stagingCfg})
 
 	// A job requesting the stage_locally delivery. The command never runs: the
 	// worker fails the task before it runs because staging is unconfigured. A
@@ -139,7 +139,7 @@ func TestWorkerBinaryStagingFailureReason_MultipleAttempts(t *testing.T) {
 	if err := os.WriteFile(stagingCfg, []byte("staging:\n  defaults: false\n"), 0o600); err != nil {
 		t.Fatalf("write staging config: %v", err)
 	}
-	startRealWorkerWithOptions(t, ts, farmID, queueID, []string{"--config", stagingCfg}, nil)
+	startTwoRealWorkers(t, ts, farmID, queueID, []string{"--config", stagingCfg})
 
 	// Same stage_locally job as TestWorkerBinaryStagingFailureReason; the
 	// command never runs.

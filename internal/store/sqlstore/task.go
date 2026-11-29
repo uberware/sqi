@@ -1431,6 +1431,51 @@ func (s *Store) RecordTaskFailure(
 	return r.taskFailed, r.jobFailed, r.firstClose, err
 }
 
+// RecordWorkerFault implements [store.TaskStore]: the attempt close and claim
+// release of RecordTaskFailure without its counters, then the requeue of
+// RequeueTaskForRetry with no backoff and no avoidance, in one transaction
+// under the task's job-row anchor. The requeue guard runs whether or not this
+// call closed the attempt, so a crash-recovery redelivery still requeues.
+func (s *Store) RecordWorkerFault(
+	ctx context.Context,
+	attemptID, taskID string,
+	exitCode *int,
+	sessionID, message string,
+	now time.Time,
+) (requeued, firstClose bool, err error) {
+	endedText := TimeText(now.UTC())
+	serverText := TimeText(time.Now().UTC())
+
+	type result struct{ requeued, firstClose bool }
+	r, err := inTxValue(ctx, s, "record worker fault", func(tx *dbTx) (result, txOutcome, error) {
+		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+			return result{}, txRollback, err // no such task => ErrNotFound
+		}
+		res, err := tx.ExecContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID)
+		if err != nil {
+			return result{}, txRollback, mapErr(err)
+		}
+		closed, err := res.RowsAffected()
+		if err != nil {
+			return result{}, txRollback, err
+		}
+		if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
+			return result{}, txRollback, mapErr(err)
+		}
+		res, err = tx.ExecContext(ctx, sqlRequeueTaskForRetry,
+			sql.NullString{}, serverText, sql.NullString{}, "", taskID, attemptID, taskID, taskID)
+		if err != nil {
+			return result{}, txRollback, mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return result{}, txRollback, err
+		}
+		return result{requeued: n > 0, firstClose: closed > 0}, txCommit, nil
+	})
+	return r.requeued, r.firstClose, err
+}
+
 // RequeueTaskForRetry implements [store.TaskStore]. Zero rows (task missing,
 // no longer assigned/running, or attemptID not the task's latest attempt) is a
 // no-op reported as false, not an error, so a stale redelivery never naks into

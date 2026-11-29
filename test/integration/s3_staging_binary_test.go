@@ -289,7 +289,7 @@ func TestS3Staging_UnconfiguredWorkerFails(t *testing.T) {
 
 	// Staging config with a scratch dir but no sync_command: not configured.
 	cfgPath := writeStagingWorkerConfig(t, "")
-	startRealWorkerWithOptions(t, ts, farmID, queueID, []string{"--config", cfgPath}, nil)
+	startTwoRealWorkers(t, ts, farmID, queueID, []string{"--config", cfgPath})
 
 	createS3StorageLocation(t, ts, "s3loc", bucket)
 
@@ -325,7 +325,7 @@ func TestS3Staging_BadObjectFails(t *testing.T) {
 	farmID, queueID := seedFarmAndQueue(t, ts)
 
 	cfgPath := writeStagingWorkerConfig(t, syncBin+" {src} {dest}")
-	startRealWorkerWithOptions(t, ts, farmID, queueID, []string{"--config", cfgPath}, nil)
+	startTwoRealWorkers(t, ts, farmID, queueID, []string{"--config", cfgPath})
 
 	createS3StorageLocation(t, ts, "s3loc", bucket)
 

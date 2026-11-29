@@ -29,6 +29,11 @@ package scheduler
 // A genuine failure is also counted toward the job's exclusion of the worker
 // that reported it (countWorkerJobFailure), and a retry avoids that worker for
 // a cooldown.
+//
+// A failure the worker reports as its own fault (TaskStatusMsg.Fault) forks
+// off first (tryWorkerFault): it uses up no attempt and the task is ready
+// again at once, until a second worker has reported one for the job, when the
+// job is taken to be at fault and the failure is handled as above.
 
 import (
 	"context"
@@ -54,6 +59,13 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 	if err != nil {
 		return err
 	}
+	workerFault, reclassified := m.Fault == protocol.FaultWorker, false
+	if workerFault {
+		var done bool
+		if m, reclassified, done, err = s.tryWorkerFault(ctx, attempt, m, task, job, policy, at); done || err != nil {
+			return err
+		}
+	}
 
 	taskFailed, jobFailed, firstClose, err := s.store.RecordTaskFailure(ctx, attempt.ID, m.TaskID, m.ExitCode, m.SessionID, m.Message, at)
 	if err != nil {
@@ -64,32 +76,8 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 	// chunk from here on — evict unconditionally, same as handleTaskTerminal.
 	s.attemptCache.evict(attempt.ID)
 
-	if firstClose {
-		// Counted only by the report that closed the attempt, so a
-		// redelivery cannot count twice; a crash before this call loses
-		// one count, the harmless direction.
-		if err := s.countWorkerJobFailure(ctx, job, attempt.WorkerID, false, policy, m.Message); err != nil {
-			return err
-		}
-	} else {
-		// The attempt was already terminal when this message arrived. That is
-		// either a crash-recovery redelivery (the counters committed but the
-		// requeue/park action below was lost) or a stale report: the attempt
-		// was closed by a user cancel (canceled) or superseded by a newer
-		// attempt (worker reclaim + re-lease). Acting on a stale report would
-		// resurrect a canceled/succeeded task or take a re-leased assignment
-		// from its worker, so proceed only when the attempt was closed as
-		// failed and is still the task's latest.
-		proceed, err := s.failureReportStillCurrent(ctx, m.TaskID, attempt.ID)
-		if err != nil {
-			return err
-		}
-		if !proceed {
-			s.logger.InfoContext(ctx, "scheduler: stale failure report — discarding",
-				slog.String("task_id", m.TaskID),
-				slog.String("attempt_id", attempt.ID))
-			return nil
-		}
+	if proceed, err := s.countFirstClose(ctx, firstClose, job, attempt, workerFault, reclassified, policy, m); err != nil || !proceed {
+		return err
 	}
 
 	parked := policy.FailureLimit > 0 && jobFailed >= policy.FailureLimit
@@ -106,6 +94,82 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 
 	// EXHAUSTED or PARKED: finish as a terminal failure (cascades to step/job).
 	return s.handleTaskTerminal(ctx, attempt, m, store.TaskStatusFailed, store.AttemptStatusFailed, at)
+}
+
+// countFirstClose does what follows RecordTaskFailure. The report that closed
+// the attempt counts the failure toward the job's exclusion of the worker, so
+// a redelivery cannot count twice; a crash before that loses one count, the
+// harmless direction. Any other report arrived for an attempt already
+// terminal: either a crash-recovery redelivery (the counters committed but the
+// requeue/park action was lost) or a stale report — the attempt was closed by
+// a user cancel or superseded by a newer attempt (worker reclaim and
+// re-lease). Acting on a stale report would resurrect a canceled/succeeded
+// task or take a re-leased assignment from its worker, so it proceeds only
+// when the attempt was closed as failed and is still the task's latest.
+func (s *Scheduler) countFirstClose(
+	ctx context.Context, firstClose bool, job store.Job, attempt store.TaskAttempt,
+	workerFault, reclassified bool, policy RetryPolicy, m protocol.TaskStatusMsg,
+) (proceed bool, err error) {
+	if firstClose {
+		return true, s.countWorkerJobFailure(ctx, job, attempt.WorkerID, workerFault, reclassified, policy, m.Message)
+	}
+	proceed, err = s.failureReportStillCurrent(ctx, m.TaskID, attempt.ID)
+	if err != nil {
+		return false, err
+	}
+	if !proceed {
+		s.logger.InfoContext(ctx, "scheduler: stale failure report — discarding",
+			slog.String("task_id", m.TaskID),
+			slog.String("attempt_id", attempt.ID))
+	}
+	return proceed, nil
+}
+
+// tryWorkerFault handles a failure the worker reported as its own fault. When
+// the job has already drawn worker faults from another worker, this one makes
+// two or more: the job, not the machines, is at fault, so reclassified is
+// true and the returned message names the count; the caller then charges the
+// failure like any other (the exclusion still records it as a worker fault,
+// but it is not counted toward quarantine). Otherwise the fault is free: the
+// attempt closes failed with no attempt charged, the task returns to ready at
+// once, and the failure counts toward the worker's exclusion from the job
+// (done is true, nothing else to do).
+func (s *Scheduler) tryWorkerFault(
+	ctx context.Context, attempt store.TaskAttempt, m protocol.TaskStatusMsg, task store.Task, job store.Job, policy RetryPolicy, at time.Time,
+) (_ protocol.TaskStatusMsg, reclassified, done bool, err error) {
+	others, err := s.store.CountJobFaultWorkers(ctx, job.ID, attempt.WorkerID)
+	if err != nil {
+		return m, false, false, err
+	}
+	if others >= 1 {
+		m.Message = fmt.Sprintf("%s (reported by %d workers, counted against the job)", m.Message, others+1)
+		return m, true, false, nil
+	}
+
+	requeued, firstClose, err := s.store.RecordWorkerFault(ctx, attempt.ID, m.TaskID, m.ExitCode, m.SessionID, m.Message, at)
+	if err != nil {
+		return m, false, false, err
+	}
+	s.attemptCache.evict(attempt.ID)
+	if firstClose {
+		if err := s.countWorkerJobFailure(ctx, job, attempt.WorkerID, true, false, policy, m.Message); err != nil {
+			return m, false, false, err
+		}
+	}
+	if !requeued {
+		s.logger.InfoContext(ctx, "scheduler: worker fault requeue skipped — task no longer in flight or attempt superseded",
+			slog.String("task_id", m.TaskID), slog.String("attempt_id", attempt.ID))
+		return m, false, true, nil
+	}
+	now := time.Now().UTC()
+	s.logger.InfoContext(ctx, "scheduler: worker fault — task returned to ready, no attempt used",
+		slog.String("task_id", m.TaskID), slog.String("worker_id", attempt.WorkerID))
+	s.notifier.NotifyTask(ws.TaskEvent{
+		JobID: task.JobID, TaskID: task.ID, Name: task.Name,
+		Status: string(store.TaskStatusReady), UpdatedAt: now,
+	})
+	s.WakeQueue(job.QueueID)
+	return m, false, true, nil
 }
 
 // failurePolicy reads the failed task taskID and its job, and resolves the
@@ -138,9 +202,12 @@ func (s *Scheduler) failurePolicy(ctx context.Context, taskID string) (store.Tas
 // sqi_scheduler_worker_exclusions_total and passed to onNewExclusion; a failed
 // probe excluding the worker again is not new. Only a fenced write is
 // returned: any other store error is logged and the count lost, which at
-// worst leaves the worker leasing the job a little longer.
+// worst leaves the worker leasing the job a little longer. reclassified marks
+// a worker fault charged to the job (two workers have reported one): the
+// exclusion is still recorded, but is not passed to onNewExclusion, since the
+// job and not the machine is at fault.
 func (s *Scheduler) countWorkerJobFailure(
-	ctx context.Context, job store.Job, workerID string, workerFault bool, policy RetryPolicy, last string,
+	ctx context.Context, job store.Job, workerID string, workerFault, reclassified bool, policy RetryPolicy, last string,
 ) error {
 	p := store.ExclusionPolicy{
 		Limit:       policy.WorkerFailureLimit,
@@ -168,7 +235,9 @@ func (s *Scheduler) countWorkerJobFailure(
 	}
 	s.logger.InfoContext(ctx, "scheduler: worker excluded from job", attrs...)
 	s.metrics.WorkerExclusionsTotal.WithLabelValues(job.QueueID).Inc()
-	s.onNewExclusion(ctx, job, workerID, last)
+	if !reclassified {
+		s.onNewExclusion(ctx, job, workerID, last)
+	}
 	return nil
 }
 
