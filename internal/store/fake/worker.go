@@ -51,7 +51,7 @@ func (s *Store) RegisterWorker(ctx context.Context, worker store.Worker) (store.
 	worker = cloneWorker(worker)
 	worker.Disabled = existing.Disabled // false for a new worker
 	worker.DisabledReason, worker.DisabledAuto, worker.DisabledAt = existing.DisabledReason, existing.DisabledAuto, existing.DisabledAt
-	worker.HealthReason = existing.HealthReason
+	worker.HealthReason = ""                              // a fresh registration clears what the last process reported
 	worker.CapacityGroupID = existing.CapacityGroupID     // empty for a new worker
 	worker.Ephemeral = existing.Ephemeral                 // false for a new worker
 	worker.HeartbeatBrokerAt = existing.HeartbeatBrokerAt // nil for a new worker
@@ -268,7 +268,7 @@ func (s *Store) deleteEphemeralWorkerLocked(id string, now time.Time, also func(
 // unconditionally and keeps the recorded stamp. startedAt moves StartedAt as
 // the SQL stores move it ([heartbeatStartedAt]).
 func (s *Store) UpdateWorkerHeartbeat(
-	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time,
+	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 ) (store.HeartbeatOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -291,8 +291,12 @@ func (s *Store) UpdateWorkerHeartbeat(
 	worker.StartedAt = heartbeatStartedAt(worker, brokerAt, startedAt)
 	worker.LastHeartbeatAt = &at
 	worker.UpdatedAt = time.Now()
+	changed := worker.HealthReason != healthReason
+	worker.HealthReason = healthReason
 	s.workers[id] = worker
-	return store.HeartbeatOutcome{Recorded: true, Status: worker.Status, PowerState: worker.PowerState}, nil
+	return store.HeartbeatOutcome{
+		Recorded: true, Status: worker.Status, PowerState: worker.PowerState, HealthChanged: changed,
+	}, nil
 }
 
 // heartbeatBefore reports whether w's last heartbeat is strictly older than

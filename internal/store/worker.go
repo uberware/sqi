@@ -267,6 +267,9 @@ type HeartbeatOutcome struct {
 	Status WorkerStatus
 	// PowerState is the worker's power state after the write.
 	PowerState PowerState
+	// HealthChanged is true when the heartbeat changed the worker's stored
+	// HealthReason (set, cleared or replaced).
+	HealthChanged bool
 }
 
 // EffectiveStatus is the status the API and the worker gauge report:
@@ -295,10 +298,11 @@ func (w Worker) EffectivePowerState() PowerState {
 }
 
 // MayTakeNewWork reports whether the worker may be leased new work: it is not
-// disabled, and not a capacity-group member that is retiring or asleep. The
+// disabled, not reporting a health reason (see [Worker.HealthReason]), and not
+// a capacity-group member that is retiring or asleep. The
 // SQL stores' lease guard restates this rule, since SQL cannot call Go.
 func (w Worker) MayTakeNewWork() bool {
-	return !w.Disabled && w.PowerState != PowerRetiring && w.PowerState != PowerAsleep
+	return !w.Disabled && w.HealthReason == "" && w.PowerState != PowerRetiring && w.PowerState != PowerAsleep
 }
 
 // Removable reports whether the worker may be hard-deleted. This is the one
@@ -448,7 +452,14 @@ type WorkerStore interface {
 	// earlier than the worker's RegistrationBrokerAt: such a heartbeat may
 	// come from the process a restart replaced, whose estimate would undo the
 	// restart's StartedAt.
-	UpdateWorkerHeartbeat(ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time) (HeartbeatOutcome, error)
+	//
+	// healthReason is what the worker reports as wrong with itself, empty when
+	// it reports nothing. A recorded heartbeat stores it as the worker's
+	// HealthReason, so a later healthy heartbeat clears it, and the outcome's
+	// HealthChanged says whether the stored value changed.
+	UpdateWorkerHeartbeat(
+		ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
+	) (HeartbeatOutcome, error)
 
 	// ListStaleWorkers returns workers whose last heartbeat is older than
 	// before and whose status is [WorkerStatusOnline], disabled or not (a dead

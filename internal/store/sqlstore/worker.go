@@ -90,6 +90,7 @@ ON CONFLICT (id) DO UPDATE SET
 	interfaces        = CASE WHEN excluded.interfaces = '[]' THEN workers.interfaces ELSE excluded.interfaces END,
 	cloud_instance_id = CASE WHEN excluded.cloud_instance_id = '' THEN workers.cloud_instance_id
 	                         ELSE excluded.cloud_instance_id END,
+	health_reason     = '',
 	power_state_at    = CASE WHEN workers.power_state IN ('waking', 'asleep', 'wake_failed')
 	                         THEN excluded.updated_at ELSE workers.power_state_at END,
 	power_reason      = CASE WHEN workers.power_state IN ('waking', 'asleep', 'wake_failed')
@@ -119,18 +120,22 @@ RETURNING ` + workerCols
 	// started_at takes the process-start estimate when it is earlier than the
 	// stored value or the stored value is NULL, unless the heartbeat's stamp
 	// is earlier than registration_broker_at; a NULL estimate keeps it. The stamp is bound three times (heartbeat_broker_at,
-	// the registration guard, the WHERE) and the estimate twice.
+	// the registration guard, the WHERE) and the estimate twice. The health
+	// reason is bound once, after them and before the id.
 	sqlUpdateWorkerHeartbeat = `
 UPDATE workers SET last_heartbeat_at = ?, updated_at = ?,
 	heartbeat_broker_at = COALESCE(?, heartbeat_broker_at),
 	started_at = CASE
 		WHEN ? < registration_broker_at THEN started_at
 		WHEN started_at IS NULL OR ? < started_at THEN COALESCE(?, started_at)
-		ELSE started_at END
+		ELSE started_at END,
+	health_reason = ?
 WHERE id = ? AND (heartbeat_broker_at IS NULL OR heartbeat_broker_at <= COALESCE(?, heartbeat_broker_at))
 RETURNING status, power_state`
 
 	sqlWorkerExists = `SELECT 1 FROM workers WHERE id = ?`
+
+	sqlWorkerHealthReason = `SELECT health_reason FROM workers WHERE id = ?`
 
 	// sqlListStaleWorkers lists the heartbeat sweep's candidates: online
 	// workers, disabled or not, whose heartbeat is older than the cutoff.
@@ -538,7 +543,7 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool)
 
 // UpdateWorkerHeartbeat implements [store.WorkerStore].
 func (s *Store) UpdateWorkerHeartbeat(
-	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time,
+	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 ) (store.HeartbeatOutcome, error) {
 	now, beat, stamp := TimeText(time.Now().UTC()), TimeText(at), nullTimeToText(brokerAt)
 	// An unstamped heartbeat cannot be ordered against the registration, so
@@ -554,11 +559,21 @@ func (s *Store) UpdateWorkerHeartbeat(
 	err := s.write(ctx, "update worker heartbeat", func(w writer) error {
 		out, unknown = store.HeartbeatOutcome{}, false
 		var status, power string
-		err := w.Stmt(ctx, s.stmtUpdateWorkerHeartbeat).QueryRowContext(ctx, beat, now, stamp, stamp, start, start, id, stamp).
+		// Read in the same write, just before it, so the outcome can say
+		// whether the reason changed without a second round trip from the
+		// caller. A concurrent heartbeat for the same worker can make the
+		// answer stale; the only consequence is a missed or repeated push.
+		var prior string
+		if err := w.QueryRowContext(ctx, sqlWorkerHealthReason, id).Scan(&prior); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		err := w.Stmt(ctx, s.stmtUpdateWorkerHeartbeat).
+			QueryRowContext(ctx, beat, now, stamp, stamp, start, start, healthReason, id, stamp).
 			Scan(&status, &power)
 		if err == nil {
 			out = store.HeartbeatOutcome{
 				Recorded: true, Status: store.WorkerStatus(status), PowerState: store.PowerState(power),
+				HealthChanged: prior != healthReason,
 			}
 			return nil
 		}

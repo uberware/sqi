@@ -209,6 +209,10 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 			lastReason = reason
 			continue
 		}
+		if w.HealthReason != "" {
+			lastReason = "worker unhealthy: " + w.HealthReason
+			continue
+		}
 		if compatReason := workerCompatBlock(s.workerExprShortfall(w), w, job); compatReason != "" {
 			lastReason = compatReason
 			continue

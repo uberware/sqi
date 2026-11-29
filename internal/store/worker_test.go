@@ -236,7 +236,7 @@ func TestUpdateWorkerHeartbeat_StartedAtFromUptime(t *testing.T) {
 			}
 			beat := func(stamp, start *time.Time) *time.Time {
 				t.Helper()
-				if _, err := st.UpdateWorkerHeartbeat(t.Context(), fixtureWorkerID, time.Now().UTC(), stamp, start); err != nil {
+				if _, err := st.UpdateWorkerHeartbeat(t.Context(), fixtureWorkerID, time.Now().UTC(), stamp, start, ""); err != nil {
 					t.Fatalf("UpdateWorkerHeartbeat(stamp %v, start %v): %v", stamp, start, err)
 				}
 				return mustWorker(t, st, fixtureWorkerID).StartedAt

@@ -53,7 +53,7 @@ func TestMigration00049_LeavesStartedAtUnknown(t *testing.T) {
 	defer s.Close()
 	stamp := time.Now().UTC().Truncate(time.Microsecond)
 	start := stamp.Add(-90 * time.Second)
-	if _, err := s.UpdateWorkerHeartbeat(t.Context(), "w-pre", stamp, &stamp, &start); err != nil {
+	if _, err := s.UpdateWorkerHeartbeat(t.Context(), "w-pre", stamp, &stamp, &start, ""); err != nil {
 		t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 	}
 	w, err := s.GetWorker(t.Context(), "w-pre")

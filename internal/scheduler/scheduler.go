@@ -1683,7 +1683,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		seen = *stamp
 		brokerStamp = *stamp
 	}
-	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds))
+	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), m.Unhealthy)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {
 			return
@@ -1708,6 +1708,9 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		return
 	}
 	s.maybeAskReregister(ctx, m.WorkerID, out)
+	if out.HealthChanged {
+		s.noteWorkerHealthChange(ctx, m.WorkerID, m.Unhealthy)
+	}
 	// Keyed on AttemptsReported, not on the list: a worker holding nothing
 	// sends an empty list, and that empty report is how the reconciler learns
 	// an attempt is no longer held. A worker that sends neither field is never
@@ -1730,6 +1733,27 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.String("worker_id", m.WorkerID), slog.Time("worker_at", at))
 	}
 	s.ackMsg(ctx, msg)
+}
+
+// noteWorkerHealthChange tells the live clients and any lease request held for
+// the worker that its stored health reason changed to unhealthy. A recovered
+// worker's held request is answered at once instead of after its hold.
+func (s *Scheduler) noteWorkerHealthChange(ctx context.Context, workerID, unhealthy string) {
+	if unhealthy == "" {
+		s.logger.InfoContext(ctx, "scheduler: worker reports itself healthy again", slog.String("worker_id", workerID))
+	} else {
+		s.logger.WarnContext(ctx, "scheduler: worker reports itself unhealthy; no new work is leased to it",
+			slog.String("worker_id", workerID), slog.String("reason", unhealthy))
+	}
+	s.WakeWorker(workerID)
+	w, err := s.store.GetWorker(ctx, workerID)
+	if err != nil {
+		return
+	}
+	s.notifier.NotifyWorker(ws.WorkerEvent{
+		WorkerID: w.ID, Name: w.Name, Hostname: w.Hostname, FarmID: w.FarmID,
+		Status: string(w.EffectiveStatus()),
+	})
 }
 
 // maxReportedUptime bounds the uptime a heartbeat may report and still date

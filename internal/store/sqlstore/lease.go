@@ -67,7 +67,7 @@ WHERE  t.id = ?`
                  AND  j.queue_id = ? AND j.farm_id = ?
                  AND  ` + sqlLeasableTask + `)
   AND  NOT EXISTS (SELECT 1 FROM workers w
-                   WHERE w.id = ? AND (w.disabled OR w.power_state IN ('retiring', 'asleep')))`
+                   WHERE w.id = ? AND (w.disabled OR w.health_reason <> '' OR w.power_state IN ('retiring', 'asleep')))`
 
 	// sqlLeaseTaskGuardedOnline is sqlLeaseTaskGuarded for a request with
 	// RequireOnline: the worker's row must also exist and be online. The
