@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,6 +88,36 @@ func TestOpen_InMemoryStoreSharesOnePool(t *testing.T) {
 				t.Errorf("ListFarms returned %d farms, want 1", len(farms))
 			}
 		})
+	}
+}
+
+// TestPoolStats_NamesEachPool: a file-backed store reports a write and a read
+// pool, an in-memory one only the write pool it shares.
+func TestPoolStats_NamesEachPool(t *testing.T) {
+	names := func(st []store.PoolStats) []string {
+		out := make([]string, len(st))
+		for i, p := range st {
+			out[i] = p.Pool
+		}
+		return out
+	}
+
+	file := openFilePoolStore(t)
+	if got := names(file.PoolStats()); !slices.Equal(got, []string{"write", "read"}) {
+		t.Errorf("file-backed pools = %v, want [write read]", got)
+	}
+
+	mem, err := Open(context.Background(), ":memory:", DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() {
+		if closeErr := mem.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	}()
+	if got := names(mem.PoolStats()); !slices.Equal(got, []string{"write"}) {
+		t.Errorf("in-memory pools = %v, want [write]", got)
 	}
 }
 

@@ -226,6 +226,7 @@ func serverConfig(cfg config.Config, schedCfg scheduler.Config) server.Config {
 		StoreDriver:                  cfg.Store.Driver,
 		PostgresDSN:                  cfg.Store.Postgres.DSN,
 		PostgresMaxConns:             cfg.Store.Postgres.MaxConns,
+		PostgresReadMaxConns:         cfg.Store.Postgres.ReadMaxConns,
 		DiscoveryEnabled:             cfg.Discovery.Enabled,
 		DiscoveryInstanceName:        cfg.Discovery.InstanceName,
 		EnforceOpenJDLimits:          cfg.OpenJD.EnforceLimits,

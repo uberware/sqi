@@ -27,6 +27,8 @@ type Options struct {
 	SQLitePath  string
 	PostgresDSN string
 	MaxConns    int // PostgreSQL write pool size
+	// ReadMaxConns is the PostgreSQL read pool size; zero means the default.
+	ReadMaxConns int
 	// AutoMigrate applies pending migrations before Open returns. The zero
 	// Options never migrates, unlike sqlite.DefaultOptions and
 	// postgres.DefaultOptions. The server sets it; the backup and worker CLIs
@@ -67,7 +69,7 @@ func Open(ctx context.Context, o Options) (Backend, error) {
 		return st, nil
 	case DriverPostgres:
 		st, err := postgres.Open(ctx, o.PostgresDSN, postgres.Options{
-			MaxConns: o.MaxConns, AutoMigrate: o.AutoMigrate, ServerLock: o.ServerLock,
+			MaxConns: o.MaxConns, ReadMaxConns: o.ReadMaxConns, AutoMigrate: o.AutoMigrate, ServerLock: o.ServerLock,
 			HA: o.HA, LeaseTTL: o.LeaseTTL, Logger: o.Logger,
 		})
 		if err != nil {

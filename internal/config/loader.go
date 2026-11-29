@@ -254,8 +254,9 @@ type fileConfig struct {
 		SQLitePath         *string       `yaml:"sqlite_path"`
 		CheckpointInterval *fileDuration `yaml:"checkpoint_interval"`
 		Postgres           *struct {
-			DSN      *string `yaml:"dsn"`
-			MaxConns *int    `yaml:"max_conns"`
+			DSN          *string `yaml:"dsn"`
+			MaxConns     *int    `yaml:"max_conns"`
+			ReadMaxConns *int    `yaml:"read_max_conns"`
 		} `yaml:"postgres"`
 	} `yaml:"store"`
 
@@ -568,6 +569,9 @@ func mergeStoreFile(cfg *Config, fc fileConfig) {
 		setIfNotNilString(&cfg.Store.Postgres.DSN, pg.DSN)
 		if pg.MaxConns != nil {
 			cfg.Store.Postgres.MaxConns = *pg.MaxConns
+		}
+		if pg.ReadMaxConns != nil {
+			cfg.Store.Postgres.ReadMaxConns = *pg.ReadMaxConns
 		}
 	}
 }
@@ -938,6 +942,7 @@ func applyEnv(cfg *Config) error {
 	collect(envvar.Duration(&cfg.Store.CheckpointInterval, "SQI_STORE_CHECKPOINT_INTERVAL"))
 	envvar.String(&cfg.Store.Postgres.DSN, "SQI_STORE_POSTGRES_DSN")
 	collect(envvar.Int(&cfg.Store.Postgres.MaxConns, "SQI_STORE_POSTGRES_MAX_CONNS"))
+	collect(envvar.Int(&cfg.Store.Postgres.ReadMaxConns, "SQI_STORE_POSTGRES_READ_MAX_CONNS"))
 
 	envvar.String(&cfg.Log.Level, "SQI_LOG_LEVEL")
 	envvar.String(&cfg.Log.Format, "SQI_LOG_FORMAT")

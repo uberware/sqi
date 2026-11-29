@@ -23,9 +23,11 @@ import (
 
 var _ store.Store = (*Store)(nil)
 
-// readPoolMaxConns is the read pool's size. Ping uses it, so readiness never
-// queues behind writers holding every write connection.
-const readPoolMaxConns = 4
+// DefaultReadMaxConns is Options.ReadMaxConns when it is zero. Every SELECT
+// runs on the read pool, the scheduler's lease-path reads among them, so it is
+// sized for REST reads not to queue behind those. Ping uses the read pool too,
+// so readiness never queues behind writers holding every write connection.
+const DefaultReadMaxConns = 16
 
 // leasePoolMaxConns is the lease pool's size when Options.HA is set: one
 // connection for a renewal, one beside it for the membership upsert, so
@@ -44,6 +46,9 @@ const DefaultLeaseTTL = 15 * time.Second
 type Options struct {
 	// MaxConns is the write pool's size (store.postgres.max_conns).
 	MaxConns int
+	// ReadMaxConns is the read pool's size (store.postgres.read_max_conns);
+	// DefaultReadMaxConns when zero.
+	ReadMaxConns int
 	// AutoMigrate runs pending migrations before Open returns.
 	AutoMigrate bool
 	// ServerLock takes the advisory lock on the database for the store's life
@@ -76,8 +81,11 @@ type Options struct {
 	WrapDialect func(sqlstore.Dialect) sqlstore.Dialect
 }
 
-// DefaultOptions returns the server's defaults: 16 write connections, migrate.
-func DefaultOptions() Options { return Options{MaxConns: 16, AutoMigrate: true} }
+// DefaultOptions returns the server's defaults: 16 write and 16 read
+// connections, migrate.
+func DefaultOptions() Options {
+	return Options{MaxConns: 16, ReadMaxConns: DefaultReadMaxConns, AutoMigrate: true}
+}
 
 // Store is the PostgreSQL state store.
 type Store struct {
@@ -103,6 +111,9 @@ func Open(ctx context.Context, dsn string, opts Options) (*Store, error) {
 	}
 	if opts.MaxConns < 1 {
 		opts.MaxConns = DefaultOptions().MaxConns
+	}
+	if opts.ReadMaxConns < 1 {
+		opts.ReadMaxConns = DefaultReadMaxConns
 	}
 	if opts.ServerLock && opts.MaxConns < 2 {
 		return nil, fmt.Errorf("postgres: MaxConns %d leaves no write connection beside the server lock's; need at least 2", opts.MaxConns)
@@ -135,7 +146,7 @@ func Open(ctx context.Context, dsn string, opts Options) (*Store, error) {
 	if err := s.prepareSchema(ctx, opts); err != nil {
 		return fail(err)
 	}
-	if s.rdb, err = openPool(dsn, readPoolMaxConns, session); err != nil {
+	if s.rdb, err = openPool(dsn, opts.ReadMaxConns, session); err != nil {
 		return fail(err)
 	}
 	if s.Store, s.leaseDB, err = newSQLStore(ctx, dsn, db, s.rdb, opts, log); err != nil {

@@ -291,6 +291,26 @@ func (s *Store) Close() error {
 	return errors.Join(errs...)
 }
 
+// PoolStats implements [store.PoolStatsProvider]: the write pool, the read
+// pool when it is a pool of its own, and the lease pool when there is one.
+func (s *Store) PoolStats() []store.PoolStats {
+	snap := func(name string, db *sql.DB) store.PoolStats {
+		st := db.Stats()
+		return store.PoolStats{
+			Pool: name, MaxOpen: st.MaxOpenConnections, Open: st.OpenConnections,
+			InUse: st.InUse, WaitCount: st.WaitCount, WaitDuration: st.WaitDuration,
+		}
+	}
+	out := []store.PoolStats{snap("write", s.w.db)}
+	if s.r.db != s.w.db {
+		out = append(out, snap("read", s.r.db))
+	}
+	if s.lease != nil {
+		out = append(out, snap("lease", s.lease.db))
+	}
+	return out
+}
+
 // poolFor returns the pool a statement belongs on: the read pool for a SELECT,
 // the write pool for everything else.
 func (s *Store) poolFor(query string) *sql.DB {

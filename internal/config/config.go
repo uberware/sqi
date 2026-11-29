@@ -380,6 +380,12 @@ type PostgresStoreConfig struct {
 	// single-server lock. 2–1000.
 	// Env: SQI_STORE_POSTGRES_MAX_CONNS
 	MaxConns int `yaml:"max_conns"`
+
+	// ReadMaxConns is the read pool's size. Every SELECT runs on it, the
+	// scheduler's lease-path reads included, so a pool that is too small
+	// queues REST reads behind those reads. 1–1000.
+	// Env: SQI_STORE_POSTGRES_READ_MAX_CONNS
+	ReadMaxConns int `yaml:"read_max_conns"`
 }
 
 // MarshalYAML redacts the DSN's password so it never appears in YAML output
@@ -1156,7 +1162,7 @@ func DefaultConfig() Config {
 			Driver:             StoreDriverSQLite,
 			SQLitePath:         "sqi.db",
 			CheckpointInterval: 5 * time.Minute,
-			Postgres:           PostgresStoreConfig{MaxConns: 16},
+			Postgres:           PostgresStoreConfig{MaxConns: 16, ReadMaxConns: 16},
 		},
 		Log: LogConfig{
 			Level:      "info",
