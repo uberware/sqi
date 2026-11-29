@@ -17,6 +17,8 @@ export interface FilterToolbarProps {
   onSearchChange: (value: string) => void
   searchPlaceholder: string
   searchLabel: string
+  /** Extra class for the toolbar, e.g. to drop its page-bar padding inside a section. */
+  className?: string
 }
 
 export default function FilterToolbar({
@@ -27,9 +29,10 @@ export default function FilterToolbar({
   onSearchChange,
   searchPlaceholder,
   searchLabel,
+  className,
 }: FilterToolbarProps) {
   return (
-    <div className={styles.toolbar}>
+    <div className={[styles.toolbar, className].filter(Boolean).join(' ')}>
       <div className={styles.filterBar} role="toolbar" aria-label="Filter by status">
         {statuses.map(({ label, value, count }) => (
           <button

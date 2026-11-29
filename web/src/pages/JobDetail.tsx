@@ -5,7 +5,8 @@ import type { ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import PageHeader from '@/components/PageHeader'
-import SearchInput from '@/components/SearchInput'
+import FilterToolbar from '@/components/FilterToolbar'
+import SortableHeader from '@/components/SortableHeader'
 import IconButton from '@/components/IconButton'
 import StatusBadge from '@/components/StatusBadge'
 import UnschedulableBadge from '@/components/UnschedulableBadge'
@@ -39,6 +40,15 @@ import TaskRunProgress from '@/components/TaskRunProgress'
 import { formatTimespan, formatDuration } from '@/lib/time'
 import { truncateId } from '@/lib/id'
 import { matchesSearch } from '@/utils/filterBySearch'
+import { ariaSort } from '@/lib/ariaSort'
+import {
+  TASK_STATUS_FILTERS,
+  countByStatusFilter,
+  matchesStatusFilter,
+  nextTaskSort,
+  sortTasks,
+} from '@/lib/taskSort'
+import type { TaskSort, TaskSortField, TaskStatusFilter } from '@/lib/taskSort'
 import {
   isJobEvent,
   isStaleEvent,
@@ -587,7 +597,10 @@ function stepCountsFromTasks(tasks: Task[]) {
 
 interface StepSectionProps {
   step: Step
+  /** The step's tasks left by the search and status filter, in the API's order. */
   tasks: Task[]
+  /** Every task of the step, for the header counts. */
+  allTasks: Task[]
   jobId: string
   retryingIds: ReadonlySet<string>
   retryErrors: ReadonlyMap<string, string>
@@ -609,6 +622,7 @@ interface StepSectionProps {
 function StepSection({
   step,
   tasks,
+  allTasks,
   jobId,
   retryingIds,
   retryErrors,
@@ -624,7 +638,24 @@ function StepSection({
   depsSatisfied,
   canWrite,
 }: StepSectionProps) {
-  const counts = stepCountsFromTasks(tasks)
+  const counts = stepCountsFromTasks(allTasks)
+  const [sort, setSort] = useState<TaskSort | undefined>(undefined)
+  const rows = sortTasks(tasks, sort, {
+    now,
+    workerName: (id) => workerNamesById.get(id) ?? id,
+  })
+  const sortableTh = (field: TaskSortField, label: string) => {
+    const direction = sort?.field === field ? sort.dir : undefined
+    return (
+      <th aria-sort={ariaSort(direction)}>
+        <SortableHeader
+          label={label}
+          direction={direction}
+          onSort={() => setSort((prev) => nextTaskSort(prev, field))}
+        />
+      </th>
+    )
+  }
   const deps = step.depends_on ?? []
   const selectableInStep = tasks.filter(
     (t) => CANCELABLE.has(t.status) || (RETRYABLE_TASK_STATUSES.has(t.status) && depsSatisfied),
@@ -678,15 +709,15 @@ function StepSection({
                 </th>
                 <th>Task ID</th>
                 <th>Parameters</th>
-                <th>Status</th>
-                <th>Worker</th>
-                <th>Start time</th>
-                <th>Duration</th>
+                {sortableTh('status', 'Status')}
+                {sortableTh('worker', 'Worker')}
+                {sortableTh('start', 'Start time')}
+                {sortableTh('duration', 'Duration')}
                 <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
-              {tasks.map((task) => (
+              {rows.map((task) => (
                 <TaskRow
                   key={task.id}
                   task={task}
@@ -864,6 +895,7 @@ function JobDetail({ jobId }: { jobId: string }) {
 
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set())
   const [taskSearch, setTaskSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>('')
 
   const toggleTask = useCallback((id: string) => {
     setSelectedTaskIds((prev) => {
@@ -1150,7 +1182,20 @@ function JobDetail({ jobId }: { jobId: string }) {
   }
 
   const hasTaskSearch = taskSearch.trim() !== ''
+  const filtering = hasTaskSearch || statusFilter !== ''
   const stepMatchesByName = (step: Step) => matchesSearch(step.name, taskSearch)
+  const filterCounts = countByStatusFilter(tasksPage?.items ?? [])
+  const statusOptions = TASK_STATUS_FILTERS.map((f) => ({ ...f, count: filterCounts[f.value] }))
+  const visibleSteps = sortedSteps.flatMap((step) => {
+    const stepTasks = tasksByStepId.get(step.id) ?? []
+    const searched =
+      !hasTaskSearch || stepMatchesByName(step)
+        ? stepTasks
+        : stepTasks.filter((t) => matchesSearch(t.name, taskSearch))
+    const visible = searched.filter((t) => matchesStatusFilter(t.status, statusFilter))
+    if (filtering && visible.length === 0) return []
+    return [{ step, stepTasks, visible }]
+  })
 
   return (
     <div className={styles.page}>
@@ -1214,23 +1259,19 @@ function JobDetail({ jobId }: { jobId: string }) {
       <div className={styles.stepsContainer}>
         <div className={styles.stepsHeader}>
           <h2 className={styles.sectionTitle}>Steps</h2>
-          <SearchInput
-            value={taskSearch}
-            onChange={setTaskSearch}
-            placeholder="Search tasks by name…"
-            aria-label="Search tasks"
-            className={styles.taskSearch ?? ''}
+          <FilterToolbar
+            className={styles.taskToolbar ?? ''}
+            statuses={statusOptions}
+            activeStatus={statusFilter}
+            onStatusChange={(v) => setStatusFilter(v as TaskStatusFilter)}
+            search={taskSearch}
+            onSearchChange={setTaskSearch}
+            searchPlaceholder="Search tasks by name…"
+            searchLabel="Search tasks"
           />
         </div>
         {tasksLoading && <p className={styles.muted}>Loading tasks…</p>}
-        {sortedSteps.map((step) => {
-          const stepTasks = tasksByStepId.get(step.id) ?? []
-          const visibleTasks = !hasTaskSearch
-            ? stepTasks
-            : stepMatchesByName(step)
-              ? stepTasks
-              : stepTasks.filter((t) => matchesSearch(t.name, taskSearch))
-          if (hasTaskSearch && !stepMatchesByName(step) && visibleTasks.length === 0) return null
+        {visibleSteps.map(({ step, stepTasks, visible: visibleTasks }) => {
           const depsSatisfied = depsSatisfiedByStepId.get(step.id) ?? true
           // select-all is scoped to the tasks visible under the active search filter
           const selectable = visibleTasks.filter(
@@ -1244,6 +1285,7 @@ function JobDetail({ jobId }: { jobId: string }) {
               key={step.id}
               step={step}
               tasks={visibleTasks}
+              allTasks={stepTasks}
               jobId={jobId}
               retryingIds={retryingIds}
               retryErrors={retryErrors}
@@ -1273,6 +1315,9 @@ function JobDetail({ jobId }: { jobId: string }) {
         })}
         {sortedSteps.length === 0 && !tasksLoading && (
           <p className={styles.muted}>No steps found.</p>
+        )}
+        {sortedSteps.length > 0 && visibleSteps.length === 0 && !tasksLoading && (
+          <p className={styles.muted}>No tasks match the filter.</p>
         )}
       </div>
 
