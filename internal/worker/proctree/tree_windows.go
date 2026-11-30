@@ -204,6 +204,22 @@ type jobBasicAccounting struct {
 	TotalTerminatedProcesses  uint32
 }
 
+// queryJobAccounting reads job's basic accounting information.
+func queryJobAccounting(job windows.Handle) (jobBasicAccounting, error) {
+	var info jobBasicAccounting
+	err := windows.QueryInformationJobObject(
+		job,
+		windows.JobObjectBasicAccountingInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+		nil,
+	)
+	if err != nil {
+		return jobBasicAccounting{}, fmt.Errorf("query job object accounting: %w", err)
+	}
+	return info, nil
+}
+
 // Alive reports whether any process of the task's job object is still
 // running. A job that cannot be queried counts as empty, so the output drain
 // starts rather than waiting on a question that has no answer.
@@ -211,14 +227,7 @@ func (t *Tree) Alive() bool {
 	if t == nil || t.job == 0 {
 		return false
 	}
-	var info jobBasicAccounting
-	err := windows.QueryInformationJobObject(
-		t.job,
-		windows.JobObjectBasicAccountingInformation,
-		uintptr(unsafe.Pointer(&info)),
-		uint32(unsafe.Sizeof(info)),
-		nil,
-	)
+	info, err := queryJobAccounting(t.job)
 	return err == nil && info.ActiveProcesses > 0
 }
 
