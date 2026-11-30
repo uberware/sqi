@@ -121,12 +121,12 @@ type Envelope struct {
 
 	// Seq is the monotonically increasing sequence number.
 	//
-	//   TypePush (server → client): the next value of one hub-wide counter
-	//   assigned by [Hub], shared by every subject and connection. It strictly
-	//   increases on each subject but is not consecutive, and starts at the
-	//   server clock in Unix microseconds so it keeps increasing across a
-	//   restart. Clients pass the last received Seq as since_seq when
-	//   reconnecting.
+	//   TypePush (server → client): the subject's next sequence number.
+	//   Consecutive pushes on one subject get consecutive values while the
+	//   server keeps that subject's buffer; a new buffer (after a restart, an
+	//   HA leader change or an idle eviction) starts at the server clock in
+	//   Unix microseconds, above the values before it. Clients pass the last
+	//   received Seq as since_seq when reconnecting.
 	//
 	//   TypeAck (server → client): 0; the acknowledged client seq is carried in
 	//   [AckPayload.ClientSeq] instead.
@@ -151,7 +151,9 @@ type SubscribePayload struct {
 	// seq strictly greater than SinceSeq before streaming live events.
 	// A value of 0 (the default) replays all buffered messages for the subject
 	// (the hub never assigns seq 0, so every buffered entry satisfies seq > 0).
-	// Pass the last received Seq to resume without replay.
+	// Pass the last received Seq to resume where it left off; the ack's
+	// [AckPayload.ReplayGap] says when the server can no longer replay from
+	// there.
 	SinceSeq uint64 `json:"since_seq,omitempty"`
 }
 
@@ -164,6 +166,14 @@ type AckPayload struct {
 	// Clients should treat a non-empty Error as equivalent to [TypeError] for
 	// the specific operation.
 	Error string `json:"error,omitempty"`
+
+	// ReplayGap, on the ack of a subscribe with a non-zero since_seq, reports
+	// that the server cannot replay every event after since_seq: some have
+	// left its buffer, or since_seq is from before a server restart, an HA
+	// leader change or the eviction of the subject's idle buffer. The replay
+	// that follows has whatever is still buffered; a client that needs every
+	// event should refetch current state over REST.
+	ReplayGap bool `json:"replay_gap,omitempty"`
 }
 
 // ErrorPayload is the payload of a [TypeError] server message.

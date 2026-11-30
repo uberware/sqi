@@ -697,7 +697,9 @@ func TestWSHandler_Subscribe_SinceSeq_ReplayDelivered(t *testing.T) {
 		Seq:     1,
 		Payload: payload,
 	})
-	mustAck(t, ctx, connReconnect, 1)
+	if ack := mustAck(t, ctx, connReconnect, 1); ack.ReplayGap {
+		t.Error("ack reports a replay gap for a cursor still in the buffer")
+	}
 
 	// Expect exactly one replayed push (Seq > push1.Seq).
 	replayed := wsRead(t, ctx, connReconnect)
@@ -706,6 +708,39 @@ func TestWSHandler_Subscribe_SinceSeq_ReplayDelivered(t *testing.T) {
 	}
 	if replayed.Seq <= push1.Seq {
 		t.Fatalf("replayed Seq=%d should be > sinceSeq=%d", replayed.Seq, push1.Seq)
+	}
+}
+
+// TestWSHandler_Subscribe_AckReportsReplayGap covers a client resuming from a
+// cursor the server cannot replay from, as after a server restart: the ack
+// says so, so the client knows to refetch.
+func TestWSHandler_Subscribe_AckReportsReplayGap(t *testing.T) {
+	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
+	srv := newWSTestServer(t, hub)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn := dialTestWS(t, srv)
+	payload, err := json.Marshal(internalws.SubscribePayload{SinceSeq: 5})
+	if err != nil {
+		t.Fatalf("marshal SubscribePayload: %v", err)
+	}
+	wsWrite(t, ctx, conn, internalws.Envelope{
+		Type:    internalws.TypeSubscribe,
+		Subject: internalws.SubjectJobs,
+		Seq:     1,
+		Payload: payload,
+	})
+	env := wsRead(t, ctx, conn)
+	if env.Type != internalws.TypeAck {
+		t.Fatalf("expected TypeAck, got %q", env.Type)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(env.Payload, &raw); err != nil {
+		t.Fatalf("unmarshal ack payload: %v", err)
+	}
+	if raw["replay_gap"] != true {
+		t.Fatalf("ack payload = %s, want replay_gap true", env.Payload)
 	}
 }
 

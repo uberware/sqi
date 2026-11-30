@@ -41,10 +41,11 @@ package api
 //
 // # Sequence numbers and resumable subscriptions
 //
-// Hub assigns a per-subject monotonically increasing sequence number (global
-// across connections) to every TypePush envelope.  Clients track the Seq of
-// the last received push and pass it as SinceSeq when reconnecting to receive
-// any missed events from the ring buffer.
+// Hub assigns every TypePush envelope its subject's next sequence number,
+// shared across connections.  Clients track the Seq of the last received push
+// and pass it as SinceSeq when reconnecting to receive any missed events from
+// the ring buffer; the subscribe ack's replay_gap says when the buffer can no
+// longer supply all of them.
 //
 // # Concurrency
 //
@@ -225,10 +226,17 @@ func (wc *wsConn) Send(ctx context.Context, env internalws.Envelope) error {
 // sendAck sends a TypeAck echoing clientSeq.
 // errMsg is non-empty when the operation failed.
 func (wc *wsConn) sendAck(ctx context.Context, clientSeq uint64, errMsg string) {
-	payload, err := json.Marshal(internalws.AckPayload{
-		ClientSeq: clientSeq,
-		Error:     errMsg,
-	})
+	wc.writeAck(ctx, internalws.AckPayload{ClientSeq: clientSeq, Error: errMsg})
+}
+
+// sendSubscribeAck sends the TypeAck of an accepted subscribe, carrying
+// whether its replay can be complete.
+func (wc *wsConn) sendSubscribeAck(ctx context.Context, clientSeq uint64, replayGap bool) {
+	wc.writeAck(ctx, internalws.AckPayload{ClientSeq: clientSeq, ReplayGap: replayGap})
+}
+
+func (wc *wsConn) writeAck(ctx context.Context, ack internalws.AckPayload) {
+	payload, err := json.Marshal(ack)
 	if err != nil {
 		wc.logger.DebugContext(ctx, "ws: marshal ack payload", slog.Any("error", err))
 		return
@@ -444,16 +452,16 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 		return
 	}
 
-	// First call: validate subject + register subscription with no replay.
-	// Pass MaxUint64 so ring.since(MaxUint64) returns nothing — the ack must
-	// arrive before any replayed pushes (which are queued by the second call).
-	const noReplaySeq = ^uint64(0)
-	if err := wc.hub.Subscribe(wc.id, env.Subject, noReplaySeq); err != nil {
+	// First call: register the subscription without replaying, and learn
+	// whether the replay can be complete. The ack must arrive before any
+	// replayed pushes, which the second call queues.
+	replayGap, err := wc.hub.Join(wc.id, env.Subject, payload.SinceSeq)
+	if err != nil {
 		wc.sendAck(ctx, env.Seq, err.Error())
 		return
 	}
 
-	wc.sendAck(ctx, env.Seq, "")
+	wc.sendSubscribeAck(ctx, env.Seq, replayGap)
 
 	// Second call: trigger replay after the ack has been written.  Idempotent
 	// for subscription registration; only enqueues buffered ring entries into

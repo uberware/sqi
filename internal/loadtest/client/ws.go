@@ -155,9 +155,11 @@ func (w *WSConn) write(ctx context.Context, env ws.Envelope) error {
 }
 
 // Subscribe subscribes to subject and waits for the server's ack. A non-zero
-// sinceSeq replays buffered pushes with a greater seq. A refusal (an invalid
-// subject, or one the principal may not read) is returned as an error.
-func (w *WSConn) Subscribe(ctx context.Context, subject string, sinceSeq uint64) error {
+// sinceSeq replays buffered pushes with a greater seq; replayGap reports the
+// server's answer that it cannot replay every push after sinceSeq. A refusal
+// (an invalid subject, or one the principal may not read) is returned as an
+// error.
+func (w *WSConn) Subscribe(ctx context.Context, subject string, sinceSeq uint64) (replayGap bool, err error) {
 	seq := w.seq.Add(1)
 	ch := make(chan ws.AckPayload, 1)
 	w.mu.Lock()
@@ -171,21 +173,21 @@ func (w *WSConn) Subscribe(ctx context.Context, subject string, sinceSeq uint64)
 
 	payload, err := json.Marshal(ws.SubscribePayload{SinceSeq: sinceSeq})
 	if err != nil {
-		return fmt.Errorf("ws: encode subscribe payload: %w", err)
+		return false, fmt.Errorf("ws: encode subscribe payload: %w", err)
 	}
 	if err := w.write(ctx, ws.Envelope{Type: ws.TypeSubscribe, Subject: subject, Payload: payload, Seq: seq}); err != nil {
-		return fmt.Errorf("ws: subscribe %q: %w", subject, err)
+		return false, fmt.Errorf("ws: subscribe %q: %w", subject, err)
 	}
 	select {
 	case ack := <-ch:
 		if ack.Error != "" {
-			return fmt.Errorf("ws: subscribe %q refused: %s", subject, ack.Error)
+			return false, fmt.Errorf("ws: subscribe %q refused: %s", subject, ack.Error)
 		}
-		return nil
+		return ack.ReplayGap, nil
 	case <-w.done:
-		return fmt.Errorf("ws: subscribe %q: %w", subject, w.err)
+		return false, fmt.Errorf("ws: subscribe %q: %w", subject, w.err)
 	case <-ctx.Done():
-		return fmt.Errorf("ws: subscribe %q: %w", subject, ctx.Err())
+		return false, fmt.Errorf("ws: subscribe %q: %w", subject, ctx.Err())
 	}
 }
 

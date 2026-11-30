@@ -25,7 +25,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -821,7 +820,7 @@ func TestHub_ConcurrentFanout_NoRace(t *testing.T) {
 // ── subjectRing unit tests ────────────────────────────────────────────────────
 
 func TestSubjectRing_Since_EmptyRing(t *testing.T) {
-	r := &subjectRing{}
+	r := newSubjectRing(0)
 	if got := r.since(0); got != nil {
 		t.Fatalf("empty ring since(0): expected nil, got %v", got)
 	}
@@ -831,10 +830,9 @@ func TestSubjectRing_Since_EmptyRing(t *testing.T) {
 }
 
 func TestSubjectRing_Since_SinceSeqZeroReturnsAll(t *testing.T) {
-	r := &subjectRing{}
-	var seq atomic.Uint64
+	r := newSubjectRing(0)
 	for range 5 {
-		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, &seq, time.Time{})
+		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, time.Time{})
 	}
 	// since(0) should return all 5 entries: hub assigns seq 1-5, all > 0.
 	got := r.since(0)
@@ -849,10 +847,9 @@ func TestSubjectRing_Since_SinceSeqZeroReturnsAll(t *testing.T) {
 }
 
 func TestSubjectRing_Since_ReturnsCorrectSlice(t *testing.T) {
-	r := &subjectRing{}
-	var seq atomic.Uint64
+	r := newSubjectRing(0)
 	for range 5 {
-		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, &seq, time.Time{})
+		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, time.Time{})
 	}
 	// Seq values are 1–5 (assigned by add).
 	got := r.since(3)
@@ -867,11 +864,10 @@ func TestSubjectRing_Since_ReturnsCorrectSlice(t *testing.T) {
 }
 
 func TestSubjectRing_Add_AssignsIncreasingSeq(t *testing.T) {
-	r := &subjectRing{}
-	var seq atomic.Uint64
+	r := newSubjectRing(0)
 	prev := uint64(0)
 	for i := range 5 {
-		seq := r.add(Envelope{Type: TypePush}, &seq, time.Time{})
+		seq := r.add(Envelope{Type: TypePush}, time.Time{})
 		if seq == 0 {
 			t.Fatalf("add[%d]: assigned seq 0, which is reserved for ping/pong", i)
 		}
@@ -1091,18 +1087,119 @@ func TestHub_SeqExceedsPreviousHubAfterRestart(t *testing.T) {
 	}
 }
 
-func TestHub_SeqIsHubWide(t *testing.T) {
+func TestHub_SeqsConsecutivePerSubject(t *testing.T) {
 	h := newClockedHub(&fakeClock{t: seedTime})
-	h.NotifyLog(LogEvent{TaskID: "a", SeqNum: 1, Stream: "stdout", Data: "a"})
-	h.NotifyLog(LogEvent{TaskID: "b", SeqNum: 1, Stream: "stdout", Data: "b"})
+	h.NotifyLog(logEvent("a", 1))
+	h.NotifyLog(logEvent("b", 1))
+	h.NotifyLog(logEvent("a", 2))
+	h.NotifyLog(logEvent("b", 2))
+	h.NotifyLog(logEvent("a", 3))
 
 	a := replaySeqs(t, h, "c1", "tasks/a/logs")
-	b := replaySeqs(t, h, "c2", "tasks/b/logs")
-	if len(a) != 1 || len(b) != 1 {
-		t.Fatalf("got %d and %d buffered pushes, want 1 each", len(a), len(b))
+	if len(a) != 3 {
+		t.Fatalf("got %d buffered pushes on a, want 3", len(a))
 	}
-	if b[0] != a[0]+1 {
-		t.Fatalf("pushes on two subjects got Seq %d and %d, want consecutive values from one counter", a[0], b[0])
+	for i := 1; i < len(a); i++ {
+		if a[i] != a[i-1]+1 {
+			t.Fatalf("subject a got Seqs %v, want consecutive values: pushes on b must not consume them", a)
+		}
+	}
+}
+
+// TestHub_RingSeqSeededWhenRingCreated pins the HA case: a standby builds its
+// hub when it warms up, long before it is promoted, and its subjects' seqs
+// must still start above whatever the old leader sent up to the promotion.
+func TestHub_RingSeqSeededWhenRingCreated(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	clk.advance(time.Hour)
+	h.NotifyLog(logEvent("a", 1))
+
+	got := ringSeqs(h, "tasks/a/logs")
+	want := uint64(seedTime.Add(time.Hour).UnixMicro()) + 1
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("first push on a ring created an hour after the hub got Seqs %v, want [%d]", got, want)
+	}
+}
+
+func TestHub_RecreatedRingSeqsExceedEvictedRing_ClockBehind(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	for i := range 10 {
+		h.NotifyLog(logEvent("a", int64(i+1)))
+	}
+	old := ringSeqs(h, "tasks/a/logs")
+	clk.advance(ringIdleTTL + time.Second)
+	if n := h.sweepRings(clk.now()); n != 1 {
+		t.Fatalf("sweep evicted %d rings, want 1", n)
+	}
+
+	clk.mu.Lock()
+	clk.t = seedTime.Add(-time.Hour) // the clock stepped back
+	clk.mu.Unlock()
+	h.NotifyLog(logEvent("a", 11))
+
+	got := ringSeqs(h, "tasks/a/logs")
+	if len(got) != 1 || got[0] <= old[len(old)-1] {
+		t.Fatalf("recreated ring got Seqs %v, want one above the evicted ring's last %d", got, old[len(old)-1])
+	}
+}
+
+func TestHub_JoinReportsReplayGap(t *testing.T) {
+	const subject = "tasks/t/logs"
+	push := func(h *Hub, n int) []uint64 {
+		for i := range n {
+			h.NotifyLog(logEvent("t", int64(i+1)))
+		}
+		return ringSeqs(h, subject)
+	}
+	earlier := newClockedHub(&fakeClock{t: seedTime.Add(-time.Hour)})
+	beforeRestart := push(earlier, 3)
+
+	tests := []struct {
+		name   string
+		pushes int
+		cursor func(seqs []uint64) uint64
+		want   bool
+	}{
+		{"zero replays the whole buffer", 3, func([]uint64) uint64 { return 0 }, false},
+		{"no-replay cursor", 3, func([]uint64) uint64 { return ^uint64(0) }, false},
+		{"cursor at the head", 3, func(s []uint64) uint64 { return s[len(s)-1] }, false},
+		{"cursor inside the buffer", 3, func(s []uint64) uint64 { return s[0] }, false},
+		{"cursor just before the oldest buffered", 3, func(s []uint64) uint64 { return s[0] - 1 }, false},
+		{"cursor fell out of the buffer", ringBufSize + 10, func(s []uint64) uint64 { return s[0] - 2 }, true},
+		{"cursor ahead of the head", 3, func(s []uint64) uint64 { return s[len(s)-1] + 1 }, true},
+		{"cursor from before a restart", 3, func([]uint64) uint64 { return beforeRestart[2] }, true},
+		{"cursor on a subject with no pushes", 0, func([]uint64) uint64 { return 5 }, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newClockedHub(&fakeClock{t: seedTime})
+			seqs := push(h, tc.pushes)
+			ch := h.Register("c1", Scope{All: true})
+
+			gap, err := h.Join("c1", subject, tc.cursor(seqs))
+			if err != nil {
+				t.Fatalf("join: %v", err)
+			}
+			if gap != tc.want {
+				t.Errorf("replay gap = %v, want %v", gap, tc.want)
+			}
+			if len(ch) != 0 {
+				t.Errorf("join queued %d envelopes, want none: it must not replay", len(ch))
+			}
+		})
+	}
+}
+
+func TestHub_Join_ErrorsLikeSubscribe(t *testing.T) {
+	h := newTestHub()
+	if _, err := h.Join("nobody", SubjectJobs, 0); err == nil {
+		t.Error("join by an unregistered client succeeded")
+	}
+	h.Register("c1", Scope{All: true})
+	if _, err := h.Join("c1", "not/a/subject", 0); err == nil {
+		t.Error("join to an invalid subject succeeded")
 	}
 }
 

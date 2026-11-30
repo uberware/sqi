@@ -31,6 +31,8 @@ export interface SubscribePayload {
 export interface AckPayload {
   client_seq: number
   error?: string
+  /** On a subscribe ack: the server cannot replay every push after `since_seq`. */
+  replay_gap?: boolean
 }
 
 /** Payload of an `error` message describing a server-side failure. */

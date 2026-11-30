@@ -496,6 +496,8 @@ type fakeConn struct {
 	// the whole script first and make the first subscribe look like a resume.
 	firstSub     chan struct{}
 	firstSubDone bool
+	// gap names the subjects whose subscribe ack reports a replay gap.
+	gap map[string]bool
 }
 
 // firstSubscribed returns the channel the first Subscribe closes. Caller
@@ -507,7 +509,7 @@ func (f *fakeConn) firstSubscribed() chan struct{} {
 	return f.firstSub
 }
 
-func (f *fakeConn) Subscribe(_ context.Context, subject string, since uint64) error {
+func (f *fakeConn) Subscribe(_ context.Context, subject string, since uint64) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.subscribed = append(f.subscribed, subject)
@@ -519,7 +521,7 @@ func (f *fakeConn) Subscribe(_ context.Context, subject string, since uint64) er
 		f.firstSubDone = true
 		close(f.firstSubscribed())
 	}
-	return nil
+	return f.gap[subject], nil
 }
 
 func (f *fakeConn) Next(ctx context.Context) (ws.Envelope, error) {
@@ -716,12 +718,45 @@ func TestSeqTracker_SubscribeCursor(t *testing.T) {
 	if net != 0 {
 		t.Errorf("live-before-replay left %d drops, want 0", net)
 	}
-	// A restarted server numbers from 1 again: at or below the cursor.
-	tr2 := newSeqTracker()
-	tr2.observe("jobs", 50)
-	tr2.subscribeCursor("jobs")
-	if d := tr2.observe("jobs", 1) + tr2.observe("jobs", 2) + tr2.observe("jobs", 4); d != 1 {
-		t.Errorf("after a counter restart drops = %d, want only the one hole (3)", d)
+	if d := tr.subscribed("jobs", false); d != 0 {
+		t.Errorf("an ack with no replay gap corrected drops by %d, want 0", d)
+	}
+}
+
+// TestSeqTracker_ReplayGap covers resuming on a restarted server: its seqs
+// jump far above the cursor, and its ack says it cannot replay from there.
+// The jump is not drops; holes after it still are.
+func TestSeqTracker_ReplayGap(t *testing.T) {
+	const restarted = 1_800_000_000_000_000
+	tests := []struct {
+		name       string
+		beforeAck  []uint64 // pushes the client reads before its subscribe returns
+		afterAck   []uint64
+		wantNetGap int64
+	}{
+		{"live push before the ack", []uint64{restarted + 50}, []uint64{restarted + 1, restarted + 2, restarted + 51, restarted + 53}, 1},
+		{"replay before the ack", []uint64{restarted + 1, restarted + 2}, []uint64{restarted + 3, restarted + 5}, 1},
+		{"nothing before the ack", nil, []uint64{restarted + 7, restarted + 8, restarted + 10}, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newSeqTracker()
+			tr.observe("jobs", 50)
+			if got := tr.subscribeCursor("jobs"); got != 50 {
+				t.Fatalf("cursor = %d, want 50", got)
+			}
+			var net int64
+			for _, seq := range tc.beforeAck {
+				net += tr.observe("jobs", seq)
+			}
+			net += tr.subscribed("jobs", true)
+			for _, seq := range tc.afterAck {
+				net += tr.observe("jobs", seq)
+			}
+			if net != tc.wantNetGap {
+				t.Errorf("drops = %d, want %d: only the hole after the restart", net, tc.wantNetGap)
+			}
+		})
 	}
 }
 
@@ -780,6 +815,48 @@ func TestUIClients_SubscribesOwnJobAndTaskLogs(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+}
+
+// TestUIClients_ReconnectToRestartedServerCountsNoDrops loses a connection
+// after pushes 1..10 and redials a restarted server, whose seqs start far
+// higher and whose ack reports that it cannot replay from 10.
+func TestUIClients_ReconnectToRestartedServerCountsNoDrops(t *testing.T) {
+	const restarted = 1_800_000_000_000_000
+	live := time.Now().Add(time.Minute)
+	var first []ws.Envelope
+	for seq := uint64(1); seq <= 10; seq++ {
+		first = append(first, jobPush(t, seq, live))
+	}
+	conns := []*fakeConn{
+		{script: first, breakAfter: true},
+		{
+			script: []ws.Envelope{jobPush(t, restarted+3, live), jobPush(t, restarted+1, live), jobPush(t, restarted+2, live), jobPush(t, restarted+4, live)},
+			gap:    map[string]bool{SubJobs: true},
+		},
+	}
+	var dials atomic.Int32
+	m := NewMetrics(nil)
+	spec := scenario.ClientsSpec{WebSocket: scenario.WSSpec{Count: 1, Subscribe: []string{SubJobs}}}
+	u := newUIClients("http://unused", spec, NewJobLedger(), m,
+		WithDial(func(context.Context, string, string) (WSStream, error) {
+			n := int(dials.Add(1))
+			if n > len(conns) {
+				return nil, errors.New("unexpected extra dial")
+			}
+			return conns[n-1], nil
+		}))
+	u.retryDelay = 5 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- u.Run(ctx) }()
+	waitFor(t, "fourteen events", func() bool { return m.WSEvents.Load() == 14 })
+	cancel()
+	<-done
+
+	if got := m.WSDrops.Load(); got != 0 {
+		t.Errorf("WSDrops = %d, want 0: a restart's jump in seqs is not drops", got)
 	}
 }
 
