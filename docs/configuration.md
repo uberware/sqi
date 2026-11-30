@@ -1478,10 +1478,26 @@ scheduler:
 | `scheduler.worker_quarantine.window` | duration | `30m` | `1m`–`24h` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` |
 | `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `(0, 1]` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` |
 
-The first two cascade Server → Farm → Queue → Job like the retry policy: a
-farm, queue or job sets `worker_failure_limit` and
-`worker_failure_cooldown_seconds` (60–86400), and an explicit `0` limit on a
-job turns exclusion off for it. The quarantine keys are server-level only.
+Exclusion is on by default. `default_worker_failure_limit` is how many tasks of
+one job a worker may fail before the job stops leasing to it;
+`default_worker_failure_cooldown` is how long the first exclusion lasts, and
+`worker_failure_max_cooldown` caps the doubling of a repeat exclusion (it must
+be at least the cooldown). `0` for `default_worker_failure_limit` turns
+exclusion off. Quarantine disables a worker excluded from `worker_quarantine.jobs`
+different jobs within `worker_quarantine.window`, never more than
+`max(1, floor(max_fraction * eligible))` workers of a farm; `0` for
+`worker_quarantine.jobs` turns it off. See [When a worker fails
+everything](operations.md#what-the-server-does-by-itself) for how the pieces
+work together.
+
+The limit and the cooldown cascade Server → Farm → Queue → Job like the retry
+policy: a farm, queue or job sets `worker_failure_limit` (`>= 0`) and
+`worker_failure_cooldown_seconds` (60–86400), a tier left unset inherits the
+next, and an explicit `0` limit on a farm, queue or job turns exclusion off for
+it. The REST and SDK names are the same, and a job's overrides are query
+parameters on `POST /api/v1/jobs`. A cooldown above `worker_failure_max_cooldown`
+is held to it. The quarantine keys are server-level only and do not cascade.
+The worker's own checks are separate ([`health`](worker-configuration.md#health--worker-health-checks)).
 
 ### Precedence: Server → Farm → Queue → Job
 

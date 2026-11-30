@@ -1070,6 +1070,22 @@ instantly re-park the job. A *manually* paused job (empty `park_reason`)
 keeps its accumulated `failed_attempts` across pause/resume, and a manual
 pause is never overridden by a task retry.
 
+**Worker exclusions** live in `job_worker_exclusions`, one row per (job, worker)
+holding the failures the worker reported for the job's tasks, the worker faults
+among them, and, once the job has excluded the worker, `excluded_until`, the
+current cooldown and `first_excluded_at`. The row is deleted with its job
+(`worker_id` has no foreign key, like `task_attempts.worker_id`) and by every
+way a worker is removed or re-enabled. `RecordWorkerJobFailure`,
+`RecordWorkerFault`, `CompleteTaskAttempt` (a success deletes the pair's row)
+and `RequeueTaskForRetry` write it inside the transaction that already holds the
+job's anchor, so a failure and a success of the same pair serialize and leave
+either no row or a row with the failure counted, never a torn one. They take no
+worker anchor. Quarantine (`AutoDisableWorker`) runs afterwards in its own
+transaction, taking the worker row and then the farm row in the global order,
+so nothing takes a worker anchor while holding a job anchor. A task's retry
+avoidance (`tasks.avoid_worker_id`, `avoid_worker_until`) is written by
+`RequeueTaskForRetry` under the same job anchor.
+
 **Two ready-selection gates support this.** `store.ListReadySteps` and
 `store.ListReadyTasksInStep`, which the lease-assignment path reads through,
 and `store.ListReadyStepDemand`, the capacity sweep's read, exclude:
@@ -1078,6 +1094,15 @@ and `store.ListReadyStepDemand`, the capacity sweep's read, exclude:
    until the timestamp passes.
 2. **Job-status gate** — tasks belonging to a `paused` or terminal
    (`completed`/`failed`/`canceled`) job are skipped.
+
+`ListReadySteps` and `ListReadyTasksInStep` also take the requesting worker's
+ID and apply the worker filters in SQL, before the page's limit: a step of a job
+that has excluded the worker (an unexpired `job_worker_exclusions` row) is not
+returned, and a task that avoids the worker until a later time is not
+returned, so excluded work never fills a page and hides the work behind it. A
+job whose exclusion of the worker has ended (a probe) stays visible; the lease
+walk gives the worker one task of it per lease, and none while a probe task of
+that job is already assigned or running.
 
 The job-status gate is defense-in-depth, checked again by the lease walk
 and, decisively, inside `store.LeaseTask`, whose guarded
@@ -1347,7 +1372,7 @@ The anchors each operation takes:
 | Operation | Anchor rows, in lock order | Notes |
 |---|---|---|
 | `LeaseTask` | the requesting worker's row (shared), the task's job row (shared), the queue row (only if it has a cap), the farm row (only if it has a cap), then each requested usage-pool row, sorted by id; the queue, farm and pool rows `FOR NO KEY UPDATE` | A scope read before the locks names the anchors and says which caps exist. Under the locks the lease refuses a worker that is now disabled, retiring or asleep, and re-reads the job's queue and farm and their caps: if the job moved to another queue or farm meanwhile the lease is `Lost` (its anchors and counts would be for the old rows), and otherwise the caps it enforces are the re-read ones. See [Lock order](#lock-order) for why the worker and job rows are shared. |
-| `CompleteTaskAttempt`, `RecordTaskFailure` | the task's job row | |
+| `CompleteTaskAttempt`, `RecordTaskFailure` | the task's job row | They also write the pair's `job_worker_exclusions` row, which needs no anchor of its own (see below). |
 | `StartTaskAttempt`, `ReclaimTaskAttempt` | the task's job row | No task-row lock is needed for the latest-attempt check: a lease holds the job row shared, so no lease commits between the check and the write. `ReclaimTaskAttempt` takes no worker row: it neither reads nor writes one. |
 | `RequeueTaskForRetry` | the task's job row | As above: the guarded `UPDATE`'s latest-attempt check runs under it. |
 | `CancelJobExecution`, `CancelTaskExecution` | the job row (the task's job, for a single task) | A lease holds the job row shared, so none commits between the `SELECT` of the tasks to report and the cancel's `UPDATE`: the reported set is exact. `CancelJobExecution` writes the job's steps after the tasks, attempts and claims, and the job row itself last; the step write touches only `steps`, which no lease or report writes, and the job row is the anchor this transaction already holds, so neither adds a lock-order inversion. |
@@ -2237,7 +2262,7 @@ registration, which runs the whole registration path and puts it back
   `sqi_scheduler_worker_reregister_requests_total` by `outcome`: `accepted`,
   `refused`, or `error` (no reply, or one that would not decode).
 
-The command needs a worker at the server's protocol version (`"9"`). The
+The command needs a worker at the server's protocol version (`"10"`). The
 server discards every message
 from a worker of another version, so a mixed farm is not supported; upgrade
 servers before workers.

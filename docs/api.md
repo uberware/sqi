@@ -735,8 +735,9 @@ retry even though the earlier attempt's `message` is preserved here.
 # List workers
 curl -s "$BASE/workers" | jq '.items[] | {id, hostname, status}'
 
-# Disable a worker (drains current task, stops new assignments)
-curl -s -X POST "$BASE/workers/$WORKER_ID/disable"
+# Disable a worker (drains current task, stops new assignments); the body is optional
+curl -s -X POST "$BASE/workers/$WORKER_ID/disable" \
+  -H "Content-Type: application/json" -d '{"reason": "bad mount, fixing"}'
 
 # Re-enable
 curl -s -X POST "$BASE/workers/$WORKER_ID/enable"
@@ -747,6 +748,42 @@ curl -s -X DELETE "$BASE/workers/$WORKER_ID"
 # Workers that serve a queue (their queue_ids contain it)
 curl -s "$BASE/workers?queue_id=$QUEUE" | jq '.items[] | {id, hostname, queue_ids}'
 ```
+
+`POST /workers/{id}/disable` takes an optional JSON body `{"reason": string}`;
+the reason is stored and shown on the worker page. Re-enabling a worker clears
+its reason and every job exclusion recorded against it.
+
+A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
+
+- `health_reason`: what the worker reports as wrong with itself (a missing
+  required path, repeated worker faults). The server leases it no work while
+  this is set; it is left out while the worker is healthy.
+- `disabled_reason`, `disabled_auto` and `disabled_at`: why and when the worker
+  was disabled, and whether the server did it (`disabled_auto: true`, from
+  quarantine) rather than an operator. The server's reason reads `failed tasks
+  of <n> jobs in <window>: <job names>; last: <reason>`.
+
+`GET /workers/{id}` alone also carries `excluded_jobs`: the jobs that have
+excluded this worker after its repeated failures, each with `job_id`,
+`job_name`, `failures`, `excluded_until` and `first_excluded_at`. Only rows that
+reached an exclusion are listed, and an entry whose `excluded_until` has passed
+is probing: the worker may take one task of that job. For a caller limited to
+its own jobs, other owners' jobs are left out.
+
+A farm carries `failure_alert_reason` and `failure_alert_at` while the farm
+failure alert is raised, and is left without them otherwise (see [What the
+server does by itself](operations.md#what-the-server-does-by-itself)).
+
+`worker_failure_limit` (integer, `>= 0`, `0` = off) and
+`worker_failure_cooldown_seconds` (60–86400) are nullable overrides on farms,
+queues and jobs, like `max_attempts`: `null` or omitted inherits the next tier
+up. They are accepted on create and update of farms and queues, and for a job
+as query parameters of `POST /jobs` (and fields of `POST /products/{name}/jobs`).
+`GET /jobs/{id}` returns the resolved pair in `effective_retry` as
+`worker_failure_limit` and `worker_failure_cooldown_seconds`, and
+`excluded_workers`: the workers the job has excluded, each with `worker_id`,
+`worker_name`, `failures` and `excluded_until` (past `excluded_until` the worker
+is probing).
 
 A worker's `queue_ids` are the queues from its `worker.queue_ids`
 configuration, and the only queues it is leased work from. An empty list means
