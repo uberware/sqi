@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -491,5 +492,40 @@ func TestReclaims_UnopenedStoreIsUnmeasured(t *testing.T) {
 	rep := StoreChecks(t.Context(), StoreInput{Options: backend.Options{Driver: backend.DriverSQLite, SQLitePath: missing}, MaxReclaims: &bound})
 	if rep.Reclaims != nil || len(rep.Results) != 4 || rep.Results[3].Name != verify.NameReclaims || !rep.Results[3].Unmeasured {
 		t.Errorf("StoreChecks = %+v, want reclaims unmeasured and uncounted", rep)
+	}
+}
+
+func TestFailedAttempts_CountsTaskFailuresNotReclaims(t *testing.T) {
+	ts := newSQLiteStore(t)
+	seedReclaimed(t, ts.st, store.FailureReasonWorkerOffline, "exit code 1", "exit code 1")
+	ts.stop(t)
+	in := StoreInput{Options: ts.opts, FarmID: checkFarm}
+	if got := StoreChecks(t.Context(), in).Results; len(got) != 3 {
+		t.Fatalf("results %+v, want no failed-attempts check without a bound", got)
+	}
+	for _, tc := range []struct {
+		bound  int
+		wantOK bool
+	}{{0, false}, {1, false}, {2, true}} {
+		in.MaxFailedAttempts = &tc.bound
+		results := StoreChecks(t.Context(), in).Results
+		if len(results) != 4 || results[3].Name != verify.NameFailedAttempts {
+			t.Fatalf("bound %d: results %+v, want failed-attempts last", tc.bound, results)
+		}
+		if r := results[3]; r.OK != tc.wantOK || r.Unmeasured {
+			t.Errorf("bound %d: failed-attempts = %+v, want OK %v", tc.bound, r, tc.wantOK)
+		}
+		if !tc.wantOK {
+			wantFail(t, results[3], "2 failed attempts", "bound of "+strconv.Itoa(tc.bound))
+		}
+	}
+}
+
+func TestFailedAttempts_UnopenedStoreIsUnmeasured(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	bound := 0
+	rep := StoreChecks(t.Context(), StoreInput{Options: backend.Options{Driver: backend.DriverSQLite, SQLitePath: missing}, MaxFailedAttempts: &bound})
+	if len(rep.Results) != 4 || rep.Results[3].Name != verify.NameFailedAttempts || !rep.Results[3].Unmeasured {
+		t.Errorf("StoreChecks = %+v, want failed-attempts unmeasured", rep)
 	}
 }

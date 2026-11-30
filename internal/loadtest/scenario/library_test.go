@@ -149,6 +149,9 @@ func TestBuiltin_Sizes(t *testing.T) {
 				s.Workers[1].Count != 1 || s.Workers[1].FailRate != 1 {
 				t.Errorf("workers = %+v, want 19 good (fail_rate 0) and 1 bad (fail_rate 1)", s.Workers)
 			}
+			if s.Expect.MaxFailedAttempts == nil || s.Expect.MaxReworkAttempts != nil {
+				t.Errorf("expect = %+v, want max_failed_attempts set and no rework bound", s.Expect)
+			}
 		}},
 		{"workers-ramp", func(t *testing.T, s *Scenario) {
 			if got := workers(s); got != 10000 {

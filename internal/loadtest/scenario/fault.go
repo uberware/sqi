@@ -114,8 +114,11 @@ type Expect struct {
 	MaxReworkAttempts *int `yaml:"max_rework_attempts,omitempty"` // nil: report only
 	// MaxReclaims bounds the attempts the server took back from a worker (the
 	// reclaims check); nil: report only.
-	MaxReclaims     *int             `yaml:"max_reclaims,omitempty"`
-	KnownViolations []KnownViolation `yaml:"known_violations,omitempty"`
+	MaxReclaims *int `yaml:"max_reclaims,omitempty"`
+	// MaxFailedAttempts bounds the attempts that ended failed for any reason
+	// other than a reclaim (the failed-attempts check); nil: report only.
+	MaxFailedAttempts *int             `yaml:"max_failed_attempts,omitempty"`
+	KnownViolations   []KnownViolation `yaml:"known_violations,omitempty"`
 }
 
 // The kinds of known violation.
@@ -163,6 +166,7 @@ var CheckNames = []string{
 	"no-orphans",
 	"single-writer",
 	"reclaims",
+	"failed-attempts",
 	"revoked",
 	"skew-warning",
 	"attempt-order",

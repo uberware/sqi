@@ -64,6 +64,7 @@ const (
 	NameNoOrphans          = "no-orphans"
 	NameSingleWriter       = "single-writer"
 	NameReclaims           = "reclaims"
+	NameFailedAttempts     = "failed-attempts"
 
 	// Package chaos also reports these, from the stopped server's store and
 	// the server's log.
@@ -84,6 +85,7 @@ func Names() []string {
 		NameTerminal, NameOutcomes, NameSingleAttempt, NameLogs, NameWorkersConverge, NameCaps,
 		NameSubmissionAtomic,
 		NameExecutionsRecorded, NameStoreIntegrity, NameNoOrphans, NameSingleWriter, NameReclaims,
+		NameFailedAttempts,
 		NameRevoked, NameSkewWarning, NameAttemptOrder, NameDiskFull,
 	}
 }

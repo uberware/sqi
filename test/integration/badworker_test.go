@@ -23,7 +23,8 @@ import (
 	"github.com/uberware/sqi/internal/server"
 )
 
-// badWorkerJobYAML is a six-task job. A task with no cost declared takes a
+// badWorkerJobYAML is a six-task job. The good workers sleep a second so they
+// stay busy while the bad one, which fails at once, asks for more. A task with no cost declared takes a
 // whole worker, so each worker runs one at a time and the good workers' one
 // second of work leaves tasks for the bad worker, which fails at once.
 const badWorkerJobYAML = `specificationVersion: "jobtemplate-2023-09"

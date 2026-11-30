@@ -983,11 +983,12 @@ func (r *run) storeChecks(ctx context.Context) {
 func (r *run) storeInput() chaos.StoreInput {
 	records := r.faultRecords()
 	in := chaos.StoreInput{
-		FarmID:      r.tgt.FarmID(),
-		Ledger:      r.ledger,
-		Faults:      records,
-		MaxReclaims: r.sc.Expect.MaxReclaims,
-		Revoked:     revokedWorkers(records),
+		FarmID:            r.tgt.FarmID(),
+		Ledger:            r.ledger,
+		Faults:            records,
+		MaxReclaims:       r.sc.Expect.MaxReclaims,
+		MaxFailedAttempts: r.sc.Expect.MaxFailedAttempts,
+		Revoked:           revokedWorkers(records),
 	}
 	if r.fleet != nil {
 		in.SkewedGroups = skewedGroups(r.fleet.Specs())

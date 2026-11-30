@@ -3,10 +3,11 @@ name: chaos-bad-worker
 description: chaos - 19 good simulated workers and 1 that fails every attempt, mixed-medium-sized jobs; the server excludes the bad worker from each job and then disables it, 10 min
 # One worker in twenty fails every attempt it is given at once. Its failures
 # are task failures, so after worker_failure_limit of them on one job the
-# server excludes it from that job, and when it has been excluded from enough
-# distinct jobs it disables the worker itself. Every attempt it ran is rework
-# a good worker redoes; max_rework_attempts bounds it, so rework beyond the
-# bound means the bad worker kept taking work after it should have been cut off.
+# server excludes it from that job, and once it has been excluded from three
+# jobs it disables the worker. With that working the bad worker fails about two
+# tasks of each of its first three jobs and then takes no more work: under ten
+# failed attempts. With exclusion off it keeps taking its 1/20 of the tasks and
+# fails more than a hundred, so max_failed_attempts is what fails the run then.
 duration: 10m
 warmup: 1m
 drain_timeout: 5m
@@ -55,4 +56,4 @@ jobs:
       log_line_bytes: 120
 
 expect:
-  max_rework_attempts: 400
+  max_failed_attempts: 20

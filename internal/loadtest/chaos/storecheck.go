@@ -43,6 +43,9 @@ type StoreInput struct {
 	// MaxReclaims, when set, adds the reclaims check: the server took back no
 	// more than this many attempts.
 	MaxReclaims *int
+	// MaxFailedAttempts, when set, adds the failed-attempts check: no more
+	// than this many attempts ended failed for a reason other than a reclaim.
+	MaxFailedAttempts *int
 	// Revoked are the real workers whose credentials a revoke fault removed;
 	// when set, the revoked check runs.
 	Revoked []RevokedWorker
@@ -160,6 +163,9 @@ func StoreChecks(ctx context.Context, in StoreInput) StoreReport {
 	if in.MaxReclaims != nil { // as CheckNames lists reclaims
 		out.Results = append(out.Results, reclaimsResult(out.Reclaims, rcErr, *in.MaxReclaims))
 	}
+	if in.MaxFailedAttempts != nil { // as CheckNames lists failed-attempts
+		out.Results = append(out.Results, farm.failedAttemptsResult(ctx, *in.MaxFailedAttempts))
+	}
 	return out
 }
 
@@ -177,6 +183,9 @@ func CheckNames(in StoreInput) []string {
 	}
 	if in.MaxReclaims != nil {
 		names = append(names, verify.NameReclaims)
+	}
+	if in.MaxFailedAttempts != nil {
+		names = append(names, verify.NameFailedAttempts)
 	}
 	return names
 }
@@ -545,4 +554,35 @@ func reclaimsResult(rc *report.Reclaims, err error, bound int) verify.Result {
 		ev.AddAll(rc.Examples)
 	}
 	return ev.Result(verify.NameReclaims)
+}
+
+// failedAttemptsResult judges the farm's attempts that ended failed, the
+// server's reclaims aside, against the scenario's bound.
+func (f *farmView) failedAttemptsResult(ctx context.Context, bound int) verify.Result {
+	var ev verify.Evidence
+	var n int
+	var examples []string
+	for _, j := range f.jobs {
+		for _, t := range f.tasks[j.ID] {
+			attempts, err := f.taskAttempts(ctx, t.ID)
+			if err != nil {
+				ev.AddUnmeasured(fmt.Sprintf("list the attempts of task %s: %v", t.ID, err))
+				return ev.Result(verify.NameFailedAttempts)
+			}
+			for _, a := range attempts {
+				if a.Status != store.AttemptStatusFailed || slices.Contains(reclaimReasons, a.Message) {
+					continue
+				}
+				n++
+				if len(examples) < maxReworkExamples {
+					examples = append(examples, fmt.Sprintf("attempt %s of task %s (job %s) on worker %s: %s", a.ID, t.ID, j.ID, a.WorkerID, a.Message))
+				}
+			}
+		}
+	}
+	if n > bound {
+		ev.Add(fmt.Sprintf("%d failed attempts, over the bound of %d", n, bound))
+		ev.AddAll(examples)
+	}
+	return ev.Result(verify.NameFailedAttempts)
 }
