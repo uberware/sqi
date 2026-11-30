@@ -1136,9 +1136,9 @@ components:
               items:
                 $ref: "#/components/schemas/ExcludedJob"
               description: >-
-                The jobs that have excluded this worker after its repeated
-                failures. Empty when none. An entry whose `excluded_until` has
-                passed is probing.
+                The unfinished jobs that have excluded this worker after its
+                repeated failures. Empty when none. An entry whose
+                `excluded_until` has passed is probing.
             interfaces:
               type: array
               items:

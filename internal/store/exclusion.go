@@ -73,8 +73,9 @@ type ExclusionStore interface {
 	// reported worker faults on (the job, not the worker, is then to blame).
 	CountWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) (int, error)
 
-	// ListProbingJobs returns the jobs whose exclusion of workerID ended at or
-	// before now, ordered by job ID.
+	// ListProbingJobs returns the unfinished jobs whose exclusion of workerID
+	// ended at or before now, ordered by job ID. A finished job's row is
+	// kept but has nothing left to probe.
 	ListProbingJobs(ctx context.Context, workerID string, now time.Time) ([]ProbingJob, error)
 }
 

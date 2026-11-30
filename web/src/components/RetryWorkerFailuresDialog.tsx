@@ -93,10 +93,8 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
     failures: earliestExclusion(worker.excluded_jobs),
     disabled: worker.status === 'disabled' ? (worker.disabled_at ?? null) : null,
   }
-  // Where the worker's trouble began is the natural place to retry from, so
-  // it is chosen, and counted, as soon as the dialog opens.
-  const initial: Preset | null = anchors.failures === null ? null : 'failures'
-  const [preset, setPreset] = useState<Preset | null>(initial)
+  // Nothing is chosen at open: the operator picks where to retry from.
+  const [preset, setPreset] = useState<Preset | null>(null)
   const [custom, setCustom] = useState('')
   const [since, setSince] = useState<string | null>(null)
   const [preview, setPreview] = useState<RetryWorkerFailedTasksResponse | null>(null)
@@ -149,15 +147,6 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
     if (delayMs > 0) pending.current = setTimeout(request, delayMs)
     else void request()
   }
-
-  const started = useRef(false)
-  useEffect(() => {
-    if (started.current || initial === null) return
-    started.current = true
-    runPreview(initial, '')
-    // Once, for the preset chosen at open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   const choose = (p: Preset) => {
     setPreset(p)

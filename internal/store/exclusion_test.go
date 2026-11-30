@@ -388,3 +388,30 @@ func TestListProbingJobs(t *testing.T) {
 		})
 	}
 }
+
+// TestListProbingJobs_SkipsFinishedJobs: an exclusion row outlives its job's
+// run, but a finished job has nothing left to probe.
+func TestListProbingJobs_SkipsFinishedJobs(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().UTC()
+			live, _ := seedExclusionJob(t, st, 1)
+			done, _ := seedExclusionJob(t, st, 1)
+			for _, j := range []string{live, done} {
+				for range 2 {
+					recordFailure(t, st, j, "w1", false, exclusionPolicy, now)
+				}
+			}
+			if _, err := st.CancelJobExecution(t.Context(), done, "test", now); err != nil {
+				t.Fatalf("CancelJobExecution: %v", err)
+			}
+			got, err := st.ListProbingJobs(t.Context(), "w1", now.Add(11*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []store.ProbingJob{{JobID: live}}; !slices.Equal(got, want) {
+				t.Errorf("ListProbingJobs = %+v, want only the live job %+v", got, want)
+			}
+		})
+	}
+}

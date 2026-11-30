@@ -384,7 +384,7 @@ export interface WorkerDetail extends Worker {
   interfaces: NetInterface[]
   /** Every task the worker is currently executing; empty when idle. */
   current_tasks: CurrentTask[]
-  /** The jobs that have excluded this worker after its repeated failures; empty when none. */
+  /** The unfinished jobs that have excluded this worker after its repeated failures; empty when none. */
   excluded_jobs: ExcludedJob[]
 }
 

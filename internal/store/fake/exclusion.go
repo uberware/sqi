@@ -132,6 +132,9 @@ func (s *Store) ListProbingJobs(_ context.Context, workerID string, now time.Tim
 		if k.workerID != workerID || x.ExcludedUntil == nil || x.ExcludedUntil.After(now) {
 			continue
 		}
+		if j, ok := s.jobs[k.jobID]; !ok || j.Status.IsTerminal() {
+			continue
+		}
 		p := store.ProbingJob{JobID: k.jobID}
 		for _, t := range s.tasks {
 			if t.JobID == k.jobID && t.AssignedWorkerID == workerID && inFlightTask(t.Status) {

@@ -1023,7 +1023,7 @@ describe('WorkerDetail', () => {
       expect(screen.queryByRole('heading', { name: 'Excluded from' })).not.toBeInTheDocument()
     })
 
-    it('opens the retry dialog on Since its failures began when jobs excluded the worker', async () => {
+    it('offers Since its failures began in the retry dialog when jobs excluded the worker', async () => {
       fetchMock.mockResolvedValue(
         okJson(
           makeWorker({
@@ -1043,7 +1043,7 @@ describe('WorkerDetail', () => {
       fireEvent.click(
         await screen.findByRole('button', { name: 'Retry tasks failed on render-node-01' }),
       )
-      expect(screen.getByLabelText('Since its failures began')).toBeChecked()
+      expect(screen.getByLabelText('Since its failures began')).not.toBeChecked()
     })
   })
 })

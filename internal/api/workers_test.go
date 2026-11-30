@@ -1274,6 +1274,40 @@ func TestGetWorker_ExcludedJobs(t *testing.T) {
 	}
 }
 
+// TestGetWorker_ExcludedJobsLeaveOutFinishedJobs: an exclusion row outlives
+// its job's run; a finished job's is not shown as current.
+func TestGetWorker_ExcludedJobsLeaveOutFinishedJobs(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	ctx := t.Context()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	live := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
+	done := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
+	now := time.Now().UTC().Truncate(time.Second)
+	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
+	for _, job := range []string{live.JobID, done.JobID} {
+		for range 2 {
+			if _, err := st.RecordWorkerJobFailure(ctx, job, w.ID, false, pol, now); err != nil {
+				t.Fatalf("record: %v", err)
+			}
+		}
+	}
+	if _, err := st.CancelJobExecution(ctx, done.JobID, "test", now); err != nil {
+		t.Fatalf("CancelJobExecution: %v", err)
+	}
+	req := newReq(t, http.MethodGet, "/api/v1/workers/"+w.ID, nil)
+	req = req.WithContext(auth.NewContext(req.Context(), auth.Principal{Username: "someone", Roles: []string{"operator"}}))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	var resp workerDetailResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.ExcludedJobs) != 1 || resp.ExcludedJobs[0].JobID != live.JobID {
+		t.Errorf("excluded_jobs = %+v, want only the unfinished job %s", resp.ExcludedJobs, live.JobID)
+	}
+}
+
 func TestDisableWorker_ReasonBody(t *testing.T) {
 	st := fake.New()
 	r := newWorkerRouter(st)

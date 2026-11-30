@@ -267,7 +267,7 @@ describe('RetryWorkerFailuresDialog', () => {
       expect(screen.getByLabelText('Last hour')).not.toBeChecked()
     })
 
-    it('defaults to the earliest exclusion and counts from it', async () => {
+    it('offers the earliest exclusion without choosing it, and counts from it once chosen', async () => {
       fetchMock.mockResolvedValue(json(empty))
       render(
         <RetryWorkerFailuresDialog
@@ -276,7 +276,12 @@ describe('RetryWorkerFailuresDialog', () => {
         />,
         { wrapper },
       )
-      expect(screen.getByLabelText('Since its failures began')).toBeChecked()
+      // Nothing is chosen, or counted, until the operator picks a starting point.
+      for (const label of ['Since its failures began', 'Last hour', 'Last 24 hours', 'Custom']) {
+        expect(screen.getByLabelText(label)).not.toBeChecked()
+      }
+      expect(fetchMock).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByLabelText('Since its failures began'))
       expect(await screen.findByText('1 task in 1 job')).toBeVisible()
       expect(bodyOf(0)).toEqual({ since: '2026-11-28T09:15:00.000Z', dry_run: true })
     })

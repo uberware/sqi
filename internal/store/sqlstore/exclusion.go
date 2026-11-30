@@ -80,17 +80,19 @@ SELECT COUNT(*) FROM job_worker_exclusions x
 WHERE  x.worker_id = ? AND x.first_excluded_at IS NOT NULL AND x.first_excluded_at >= ?
   AND  (SELECT COUNT(*) FROM job_worker_exclusions y WHERE y.job_id = x.job_id AND y.worker_faults > 0) < 2`
 
-	// sqlListProbingJobs lists a worker's ended exclusions through
-	// job_worker_exclusions_worker (worker_id, excluded_until), each with
-	// whether the worker holds an assigned or running task of the job, which
-	// tasks_worker_open answers. Binds: worker ID, now.
+	// sqlListProbingJobs lists a worker's ended exclusions of unfinished jobs
+	// through job_worker_exclusions_worker (worker_id, excluded_until), each
+	// with whether the worker holds an assigned or running task of the job,
+	// which tasks_worker_open answers. Binds: worker ID, now.
 	sqlListProbingJobs = `
 SELECT x.job_id,
        EXISTS (SELECT 1 FROM tasks t
                WHERE t.assigned_worker_id = x.worker_id AND t.job_id = x.job_id
                  AND t.status IN ('assigned', 'running'))
 FROM   job_worker_exclusions x
+JOIN   jobs j ON j.id = x.job_id
 WHERE  x.worker_id = ? AND x.excluded_until IS NOT NULL AND x.excluded_until <= ?
+  AND  j.status NOT IN ('completed', 'failed', 'canceled')
 ORDER BY x.job_id`
 )
 

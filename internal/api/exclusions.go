@@ -19,7 +19,8 @@ type excludedWorkerResponse struct {
 
 // excludedJobs lists the jobs that have excluded workerID, for the worker
 // detail. A row that never reached an exclusion (failures below the limit) is
-// left out, and, for an owner-scoped caller, so is a job it does not own. A
+// left out, as is a finished job's and, for an owner-scoped caller, a job it
+// does not own. A
 // failed read degrades to an empty list, as the detail's other extras do.
 func (h *workerHandler) excludedJobs(ctx context.Context, workerID string) []excludedJobResponse {
 	out := []excludedJobResponse{}
@@ -35,8 +36,8 @@ func (h *workerHandler) excludedJobs(ctx context.Context, workerID string) []exc
 			continue
 		}
 		job, err := h.store.GetJob(ctx, row.JobID)
-		if err != nil || (scoped && !ownerMatches(job.Owner, owner)) {
-			continue
+		if err != nil || job.Status.IsTerminal() || (scoped && !ownerMatches(job.Owner, owner)) {
+			continue // a finished job's row outlives its run but excludes nothing
 		}
 		out = append(out, excludedJobResponse{
 			JobID:           job.ID,
