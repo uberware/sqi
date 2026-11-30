@@ -368,25 +368,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	maxAttempts, retryDelaySeconds, failureLimit, problem := parseRetryOverridesQuery(r.URL.Query())
-	if problem != "" {
-		writeProblem(w, r, http.StatusBadRequest, problem)
-		return
-	}
-
-	workerFailureLimit, workerFailureCooldown, problem := parseWorkerFailureQuery(r.URL.Query())
-	if problem != "" {
-		writeProblem(w, r, http.StatusBadRequest, problem)
-		return
-	}
-
-	estimatedSeconds, problem := parseEstimatedSecondsQuery(r.URL.Query())
-	if problem != "" {
-		writeProblem(w, r, http.StatusBadRequest, problem)
-		return
-	}
-
-	paused, problem := parsePausedQuery(r.URL.Query())
+	ov, problem := parseSubmitOverrides(r.URL.Query())
 	if problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
@@ -415,16 +397,16 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		Project:           r.URL.Query().Get("project"),
 		Note:              note,
 		Parameters:        parseParamQueryParams(r.URL.Query()),
-		MaxAttempts:       maxAttempts,
-		RetryDelaySeconds: retryDelaySeconds,
-		FailureLimit:      failureLimit,
+		MaxAttempts:       ov.maxAttempts,
+		RetryDelaySeconds: ov.retryDelaySeconds,
+		FailureLimit:      ov.failureLimit,
 
-		WorkerFailureLimit:           workerFailureLimit,
-		WorkerFailureCooldownSeconds: workerFailureCooldown,
+		WorkerFailureLimit:           ov.workerFailureLimit,
+		WorkerFailureCooldownSeconds: ov.workerFailureCooldown,
 
-		EstimatedSeconds: estimatedSeconds,
+		EstimatedSeconds: ov.estimatedSeconds,
 		DependsOn:        r.URL.Query()["depends_on"],
-		Paused:           paused,
+		Paused:           ov.paused,
 		Deadline:         exprDeadlineAt(h.exprDeadline),
 	}
 
@@ -457,13 +439,38 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 	// Wake any workers parked on this queue so the new ready tasks are leased
 	// promptly rather than after the long-poll hold elapses. A paused job has
 	// nothing to lease.
-	if !paused {
+	if !ov.paused {
 		h.sched.WakeQueue(result.Job.QueueID)
 	}
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, opts.DependsOn, "jobs")
 
 	writeJSON(w, http.StatusCreated, toJobResponse(respJob))
+}
+
+// submitOverrides are the optional per-job values of a submission's query: the
+// retry and worker-failure policy overrides, the estimate and the paused flag.
+type submitOverrides struct {
+	maxAttempts, retryDelaySeconds, failureLimit *int
+	workerFailureLimit, workerFailureCooldown    *int
+	estimatedSeconds                             *int
+	paused                                       bool
+}
+
+// parseSubmitOverrides reads them, returning a problem string for the first
+// malformed one.
+func parseSubmitOverrides(q url.Values) (ov submitOverrides, problem string) {
+	if ov.maxAttempts, ov.retryDelaySeconds, ov.failureLimit, problem = parseRetryOverridesQuery(q); problem != "" {
+		return ov, problem
+	}
+	if ov.workerFailureLimit, ov.workerFailureCooldown, problem = parseWorkerFailureQuery(q); problem != "" {
+		return ov, problem
+	}
+	if ov.estimatedSeconds, problem = parseEstimatedSecondsQuery(q); problem != "" {
+		return ov, problem
+	}
+	ov.paused, problem = parsePausedQuery(q)
+	return ov, problem
 }
 
 // parsePausedQuery reads the optional paused query parameter. Any value
