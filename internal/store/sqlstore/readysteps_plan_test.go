@@ -144,3 +144,30 @@ func TestListProbingJobsQuery_UsesWorkerIndex(t *testing.T) {
 		}
 	}
 }
+
+// TestListWorkerJobExclusionsQueries_UseAnIndex pins that a job's exclusions
+// are read through the primary key and a worker's through
+// job_worker_exclusions_worker, each without scanning the table.
+func TestListWorkerJobExclusionsQueries_UseAnIndex(t *testing.T) {
+	db := openTestStoreWB(t).ReadDB()
+	for _, tc := range []struct {
+		name, query, want string
+		args              []any
+	}{
+		{"by job", sqlstore.SQLListJobExclusions, "sqlite_autoindex_job_worker_exclusions_1 (job_id=?", []any{"j", "", ""}},
+		{"by worker", sqlstore.SQLListWorkerExclusions, "job_worker_exclusions_worker (worker_id=?", []any{"w"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := queryPlan(t, db, tc.query, tc.args...)
+			shown := strings.Join(plan, "\n  ")
+			if !slices.ContainsFunc(plan, func(row string) bool { return strings.Contains(row, tc.want) }) {
+				t.Errorf("plan has no %q\nplan:\n  %s", tc.want, shown)
+			}
+			for _, row := range plan {
+				if strings.HasPrefix(row, "SCAN ") {
+					t.Errorf("plan row %q scans\nplan:\n  %s", row, shown)
+				}
+			}
+		})
+	}
+}

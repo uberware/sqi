@@ -43,12 +43,26 @@ DELETE FROM job_worker_exclusions
 WHERE  job_id    = (SELECT job_id FROM tasks WHERE id = ?)
   AND  worker_id = (SELECT worker_id FROM task_attempts WHERE id = ?)`
 
-	// sqlListWorkerJobExclusions lists the rows of a job and a worker, each
-	// '' for every one. Binds: job ID twice, worker ID twice.
-	sqlListWorkerJobExclusions = `
+	// sqlListJobExclusions lists a job's rows through the primary key, of one
+	// worker, or of every one for ''. Binds: job ID, worker ID twice.
+	sqlListJobExclusions = `
 SELECT ` + sqlExclusionCols + `
 FROM   job_worker_exclusions
-WHERE  (? = '' OR job_id = ?) AND (? = '' OR worker_id = ?)
+WHERE  job_id = ? AND (? = '' OR worker_id = ?)
+ORDER BY job_id, worker_id`
+
+	// sqlListWorkerExclusions lists a worker's rows through
+	// job_worker_exclusions_worker. Binds: worker ID.
+	sqlListWorkerExclusions = `
+SELECT ` + sqlExclusionCols + `
+FROM   job_worker_exclusions
+WHERE  worker_id = ?
+ORDER BY job_id, worker_id`
+
+	// sqlListAllExclusions lists every row.
+	sqlListAllExclusions = `
+SELECT ` + sqlExclusionCols + `
+FROM   job_worker_exclusions
 ORDER BY job_id, worker_id`
 
 	// sqlCountJobFaultWorkers counts the workers but one that reported a
@@ -187,8 +201,18 @@ func deleteWorkerJobExclusionTx(ctx context.Context, tx *dbTx, taskID, attemptID
 }
 
 // ListWorkerJobExclusions implements [store.ExclusionStore].
+// A job's rows and a worker's are read by separate statements, each keyed by
+// its own index, rather than by one with optional filters, which a generic
+// plan on PostgreSQL cannot key on either.
 func (s *Store) ListWorkerJobExclusions(ctx context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error) {
-	rows, err := s.r.QueryContext(ctx, sqlListWorkerJobExclusions, jobID, jobID, workerID, workerID)
+	query, args := sqlListAllExclusions, []any(nil)
+	switch {
+	case jobID != "":
+		query, args = sqlListJobExclusions, []any{jobID, workerID, workerID}
+	case workerID != "":
+		query, args = sqlListWorkerExclusions, []any{workerID}
+	}
+	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}

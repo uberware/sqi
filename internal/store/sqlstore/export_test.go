@@ -42,6 +42,8 @@ const (
 	SQLWorkerInFlightJobIDs   = sqlWorkerInFlightJobIDs
 	SQLCommittedCores         = sqlCommittedCores
 	SQLListProbingJobs        = sqlListProbingJobs
+	SQLListJobExclusions      = sqlListJobExclusions
+	SQLListWorkerExclusions   = sqlListWorkerExclusions
 	SQLReclaimWorkerTasks     = sqlReclaimWorkerTasks
 	SQLSelectTaskStatus       = sqlSelectTaskStatus
 	SQLIsLatestAttempt        = sqlIsLatestAttempt
