@@ -112,6 +112,53 @@ func TestSetWorkerDisabled_ReasonAndExclusions(t *testing.T) {
 	}
 }
 
+// TestSetWorkerDisabled_KeepsAnAutoDisable: disabling a worker that is
+// already disabled changes nothing, so an operator's bulk disable does not
+// turn an auto-disable into an operator's one and free a slot of the cap.
+func TestSetWorkerDisabled_KeepsAnAutoDisable(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			id := quarantineWorker(t, st, farm.ID)
+			if ok, err := st.AutoDisableWorker(ctx, id, farm.ID, "auto reason", 1, exclusionNow); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker = (%v, %v)", ok, err)
+			}
+			got, err := st.SetWorkerDisabled(ctx, id, true, "operator reason")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for label, w := range map[string]store.Worker{"returned": got, "stored": mustGetWorker(t, st, id)} {
+				if !w.Disabled || !w.DisabledAuto || w.DisabledReason != "auto reason" || w.DisabledAt == nil || !w.DisabledAt.Equal(exclusionNow) {
+					t.Errorf("%s worker = disabled %v auto %v reason %q at %v, want the auto-disable kept",
+						label, w.Disabled, w.DisabledAuto, w.DisabledReason, w.DisabledAt)
+				}
+			}
+			// The auto-disable still holds the farm's cap of 1.
+			other := quarantineWorker(t, st, farm.ID)
+			if ok, err := st.AutoDisableWorker(ctx, other, farm.ID, "x", 1, exclusionNow); err != nil || ok {
+				t.Errorf("AutoDisableWorker(other) = (%v, %v), want false at the cap", ok, err)
+			}
+			// An operator's disable of an operator-disabled worker keeps its reason too.
+			if _, err := st.SetWorkerDisabled(ctx, other, true, "first"); err != nil {
+				t.Fatal(err)
+			}
+			if w, err := st.SetWorkerDisabled(ctx, other, true, "second"); err != nil || w.DisabledReason != "first" || w.DisabledAuto {
+				t.Errorf("second operator disable = reason %q auto %v (err %v), want \"first\" kept", w.DisabledReason, w.DisabledAuto, err)
+			}
+		})
+	}
+}
+
+func mustGetWorker(t *testing.T, st store.Store, id string) store.Worker {
+	t.Helper()
+	w, err := st.GetWorker(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetWorker(%s): %v", id, err)
+	}
+	return w
+}
+
 func TestDeleteWorkerIfRemovable_DeletesExclusions(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {

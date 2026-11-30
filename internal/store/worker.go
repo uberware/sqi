@@ -394,8 +394,9 @@ type WorkerStore interface {
 	// records reason, clears [Worker.DisabledAuto] and stamps
 	// [Worker.DisabledAt]. Enabling clears all three and deletes the worker's
 	// job exclusions, in one transaction. Setting the value the flag already
-	// holds is not an error. Returns [ErrNotFound] if the worker does not
-	// exist.
+	// holds is not an error; disabling a disabled worker writes nothing, so it
+	// keeps the DisabledAuto, reason and time of the disable it already has.
+	// Returns [ErrNotFound] if the worker does not exist.
 	SetWorkerDisabled(ctx context.Context, id string, disabled bool, reason string) (Worker, error)
 
 	// AutoDisableWorker disables workerID on the server's own account, for

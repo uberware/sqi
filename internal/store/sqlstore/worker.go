@@ -552,6 +552,17 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool,
 		if err := tx.lockAnchors(ctx, workerAnchor(id)); err != nil {
 			return store.Worker{}, txRollback, err
 		}
+		if disabled {
+			// Disabling a disabled worker keeps how and why it was disabled,
+			// so an auto-disable is not turned into an operator's.
+			cur, err := scanWorker(tx.QueryRowContext(ctx, sqlGetWorker, id))
+			if err != nil {
+				return store.Worker{}, txRollback, mapErr(err)
+			}
+			if cur.Disabled {
+				return cur, txRollback, nil
+			}
+		}
 		w, err := scanWorker(tx.QueryRowContext(ctx, sqlSetWorkerDisabled, disabled, false, reason, at, TimeText(now), id))
 		if err != nil {
 			return store.Worker{}, txRollback, mapErr(err)

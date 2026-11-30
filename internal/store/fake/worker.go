@@ -149,6 +149,10 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool,
 		return store.Worker{}, store.ErrNotFound
 	}
 
+	if disabled && worker.Disabled {
+		// Disabling a disabled worker keeps how and why it was disabled.
+		return cloneWorker(worker), nil
+	}
 	now := time.Now().UTC()
 	worker.Disabled = disabled
 	worker.DisabledAuto = false
