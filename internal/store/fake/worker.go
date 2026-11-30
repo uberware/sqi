@@ -187,7 +187,7 @@ func (s *Store) AutoDisableWorker(
 	}
 	held := 0
 	for _, w := range s.workers {
-		if w.FarmID == farmID && w.Disabled && w.DisabledAuto {
+		if w.InFarm(farmID) && w.Disabled && w.DisabledAuto {
 			held++
 		}
 	}
@@ -575,4 +575,46 @@ func heartbeatStartedAt(w store.Worker, brokerAt, startedAt *time.Time) *time.Ti
 	}
 	t := *startedAt
 	return &t
+}
+
+// inQuarantinePopulation reports whether w is an online worker that can run
+// farmID's jobs in queueID.
+func inQuarantinePopulation(w store.Worker, farmID, queueID string) bool {
+	return w.InFarm(farmID) && w.Status == store.WorkerStatusOnline && w.ServesQueue(queueID)
+}
+
+// CountQuarantineEligibleWorkers implements [store.WorkerStore].
+func (s *Store) CountQuarantineEligibleWorkers(_ context.Context, farmID, queueID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, w := range s.workers {
+		if inQuarantinePopulation(w, farmID, queueID) && (!w.Disabled || w.DisabledAuto) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// ListQuarantineCandidates implements [store.WorkerStore].
+func (s *Store) ListQuarantineCandidates(
+	_ context.Context, farmID, queueID string, since time.Time, minJobs int,
+) ([]store.Worker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts := map[string]int{}
+	for k, x := range s.exclusions {
+		if x.FirstExcludedAt != nil && !x.FirstExcludedAt.Before(since) && s.jobFaultWorkersLocked(k.jobID, "") < 2 {
+			counts[k.workerID]++
+		}
+	}
+	var out []store.Worker
+	for id, n := range counts {
+		w, ok := s.workers[id]
+		if ok && n >= minJobs && !w.Disabled && inQuarantinePopulation(w, farmID, queueID) {
+			out = append(out, cloneWorker(w))
+		}
+	}
+	slices.SortFunc(out, func(a, b store.Worker) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
 }

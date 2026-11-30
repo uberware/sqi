@@ -216,6 +216,11 @@ var concatAllowed = []string{
 	// "?" and literals only; the queue ID it tests is bound.
 	`s.d.JSONArrayContains("queue_ids")`,
 
+	// quarantine.go CountQuarantineEligibleWorkers, ListQuarantineCandidates:
+	// quarantinePopulation renders the constant sqlQuarantinePopulation, the
+	// JSONArrayContains test above over the literal "queue_ids", and ")".
+	"s.quarantinePopulation()",
+
 	// fence.go checkFence: Dialect.ForShare, a constant clause per dialect
 	// (" FOR SHARE" on PostgreSQL, "" on SQLite).
 	"s.d.ForShare()",

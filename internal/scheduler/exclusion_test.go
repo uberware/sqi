@@ -49,6 +49,9 @@ func newExclusionFixture(t *testing.T, mutate func(*store.Worker)) *exclusionFix
 	f.s = newMetricsScheduler(f.calls, &recordBus{}, "f1")
 	f.s.logger = slog.New(slog.NewTextHandler(f.logs, nil))
 	f.s.cfg.RetryDelay = 0
+	// Every trip refreshes the farm failure alert; the throttle has its own
+	// test.
+	f.s.farmAlertRefresh = 0
 	f.w1 = seedWalkFarm(t, f.st, mutate)
 	now := time.Now().UTC()
 	w2, _, err := f.st.RegisterWorker(t.Context(), store.Worker{

@@ -545,6 +545,13 @@ type Scheduler struct {
 	// an episode is logged once; see [Scheduler.logIngestHeldBack].
 	heldBack atomic.Bool
 
+	// farmAlertRefresh is the least time between two writes of one farm's
+	// failure alert, and alertMu guards alertWritten, when each farm's was
+	// last written; see quarantine.go.
+	farmAlertRefresh time.Duration
+	alertMu          sync.Mutex
+	alertWritten     map[string]time.Time
+
 	// now is the clock of the marker loop, the heartbeat sweep, the
 	// stuck-assigned reap, attempt reconciliation, the ingest gauges and the
 	// reregister rate limit. Overridable in tests.
@@ -652,6 +659,8 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		reconciler:               rec,
 		ingestWorker:             newIngestTracker(bus.WorkerStreamMaxAge, bus.WorkerConsumerMaxDeliver),
 		ingestTask:               newIngestTracker(bus.TaskStreamMaxAge, bus.TaskStatusConsumerMaxDeliver),
+		farmAlertRefresh:         farmAlertRefreshInterval,
+		alertWritten:             map[string]time.Time{},
 		now:                      time.Now,
 		// ctx is replaced with the derived cancellable context in Run. The
 		// background fallback keeps NATS callbacks from dereferencing a nil

@@ -516,6 +516,7 @@ var fenceReadOnly = []string{
 	"RunningProgressByJobs",
 	"JobTimings", "QueueJobTimings",
 	"CountJobFaultWorkers", "CountWorkerExclusionsSince", "ListProbingJobs", "ListWorkerJobExclusions",
+	"CountQuarantineEligibleWorkers", "ListQuarantineCandidates",
 }
 
 // fenceMutator builds, with a plain context, the rows one store write needs,

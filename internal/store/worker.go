@@ -402,10 +402,26 @@ type WorkerStore interface {
 	// AutoDisableWorker disables workerID on the server's own account, for
 	// reason, stamping [Worker.DisabledAuto] and [Worker.DisabledAt]. It
 	// writes nothing and returns false when the worker is already disabled or
-	// when farmID already holds maxAuto auto-disabled workers, so the cap holds
-	// however many callers race. It locks the worker and then the farm.
+	// when maxAuto workers that can run farmID's jobs (those of farmID and
+	// those with no farm, which so count toward every farm's cap) are already
+	// auto-disabled, so the cap holds however many callers race. It locks the
+	// worker and then the farm.
 	// Returns [ErrNotFound] if the worker does not exist.
 	AutoDisableWorker(ctx context.Context, workerID, farmID, reason string, maxAuto int, now time.Time) (disabled bool, err error)
+
+	// CountQuarantineEligibleWorkers counts the workers a farm's quarantine
+	// cap is a share of: online workers that can run farmID's jobs (those of
+	// farmID and those with no farm, as [Worker.InFarm] reads it) and serve
+	// queueID ([Worker.ServesQueue]), enabled or disabled by the server. A
+	// worker an operator disabled is not counted.
+	CountQuarantineEligibleWorkers(ctx context.Context, farmID, queueID string) (int, error)
+
+	// ListQuarantineCandidates returns, in one query, the enabled online
+	// workers that can run farmID's jobs and serve queueID (as
+	// [WorkerStore.CountQuarantineEligibleWorkers] reads both) and that
+	// minJobs or more jobs have excluded since, counted as
+	// [ExclusionStore.CountWorkerExclusionsSince] counts them. Ordered by ID.
+	ListQuarantineCandidates(ctx context.Context, farmID, queueID string, since time.Time, minJobs int) ([]Worker, error)
 
 	// SetWorkerCapacityGroup makes the worker a member of the capacity group
 	// groupID, marked ephemeral or not, updates UpdatedAt and returns the

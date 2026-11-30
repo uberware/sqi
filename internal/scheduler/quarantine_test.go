@@ -7,7 +7,9 @@ package scheduler
 // alert is raised instead.
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -316,5 +318,137 @@ func TestCompactDuration(t *testing.T) {
 		if got := compactDuration(d); got != want {
 			t.Errorf("compactDuration(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+// The quarantine path's store reads, counted on the fixture's wrapper.
+
+func (c *leaseCallCounter) ListWorkers(ctx context.Context, opts store.ListWorkersOptions) (store.Page[store.Worker], error) {
+	c.count("ListWorkers")
+	return c.Store.ListWorkers(ctx, opts)
+}
+
+func (c *leaseCallCounter) CountWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) (int, error) {
+	c.count("CountWorkerExclusionsSince")
+	return c.Store.CountWorkerExclusionsSince(ctx, workerID, since)
+}
+
+func (c *leaseCallCounter) SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error {
+	c.count("SetFarmFailureAlert")
+	return c.Store.SetFarmFailureAlert(ctx, farmID, reason, now)
+}
+
+func (c *leaseCallCounter) ListQuarantineCandidates(
+	ctx context.Context, farmID, queueID string, since time.Time, minJobs int,
+) ([]store.Worker, error) {
+	c.count("ListQuarantineCandidates")
+	return c.Store.ListQuarantineCandidates(ctx, farmID, queueID, since, minJobs)
+}
+
+// addUnaffiliated registers online workers named ids with no farm: they take
+// any farm's work.
+func (f *exclusionFixture) addUnaffiliated(t *testing.T, ids ...string) {
+	t.Helper()
+	now := time.Now().UTC()
+	for _, id := range ids {
+		if _, _, err := f.st.RegisterWorker(t.Context(), store.Worker{
+			ID: id, Hostname: "h-" + id, Status: store.WorkerStatusOnline,
+			CPUCount: 4, OS: "linux", LastHeartbeatAt: &now, Tags: map[string]string{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// tripAll has each of workers fail three jobs of its own, in turn.
+func (f *exclusionFixture) tripAll(t *testing.T, workers ...string) {
+	t.Helper()
+	for _, id := range workers {
+		for i := range 3 {
+			f.failJob(t, fmt.Sprintf("%s-j%d", id, i), id)
+		}
+	}
+}
+
+// TestQuarantine_UnaffiliatedWorkersShareTheCap: workers with no farm run the
+// farm's jobs, so they are in the population the cap is a share of and their
+// auto-disables hold its slots. Ten of them and the fixture's two make twelve,
+// a cap of two at 0.2: of five that trip, two are disabled and three alert.
+func TestQuarantine_UnaffiliatedWorkersShareTheCap(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	ids := make([]string, 10)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("u%02d", i+1)
+	}
+	f.addUnaffiliated(t, ids...)
+	f.tripAll(t, ids[:5]...)
+
+	var disabled []string
+	for _, id := range ids {
+		if w := f.worker(t, id); w.Disabled {
+			disabled = append(disabled, id)
+		}
+	}
+	if want := []string{"u01", "u02"}; !slices.Equal(disabled, want) {
+		t.Fatalf("disabled = %v, want %v: a cap of max(1, floor(0.2*12)) = 2", disabled, want)
+	}
+	const want = "farm-wide failures: 3 workers would be disabled (cap 2): u03, u04, u05"
+	if got := f.farm(t).FailureAlertReason; got != want {
+		t.Errorf("alert = %q, want %q", got, want)
+	}
+	if got := testutil.ToFloat64(f.s.metrics.WorkersAutoDisabledTotal.WithLabelValues("f1")); got != 2 {
+		t.Errorf("workers_auto_disabled_total{farm_id=f1} = %v, want 2: labeled by the job's farm", got)
+	}
+	if got := f.alertGauge(); got != 1 {
+		t.Errorf("farm_failure_alert = %v, want 1", got)
+	}
+	// The cap and the alert are counted, not listed worker by worker.
+	calls := f.calls.snapshot()
+	if calls["ListWorkers"] != 0 {
+		t.Errorf("ListWorkers called %d times, want none", calls["ListWorkers"])
+	}
+	trips := 5 * 3 // one onNewExclusion per excluding job
+	if calls["CountWorkerExclusionsSince"] > trips {
+		t.Errorf("CountWorkerExclusionsSince called %d times, want at most one per new exclusion (%d)", calls["CountWorkerExclusionsSince"], trips)
+	}
+}
+
+// TestQuarantine_AlertRefreshIsThrottled: the first raise is written at once;
+// a refresh within a minute of the last is skipped, writing and reading
+// nothing; one a minute later is written.
+func TestQuarantine_AlertRefreshIsThrottled(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	f.s.farmAlertRefresh = time.Minute
+	base := time.Now().UTC()
+	var offset time.Duration
+	f.s.now = func() time.Time { return base.Add(offset) }
+	f.addWorkers(t, "w3", "w4")
+	f.tripAll(t, "w1") // auto-disabled: the cap of a four-worker farm is 1
+	f.tripAll(t, "w2") // raises the alert
+	raised := f.farm(t)
+	const first = "farm-wide failures: 1 workers would be disabled (cap 1): w2"
+	if raised.FailureAlertReason != first || raised.FailureAlertAt == nil {
+		t.Fatalf("alert = %q at %v, want %q", raised.FailureAlertReason, raised.FailureAlertAt, first)
+	}
+	before := f.calls.snapshot()
+
+	offset = 59 * time.Second
+	f.tripAll(t, "w3")
+	after := f.calls.snapshot()
+	for _, name := range []string{"SetFarmFailureAlert", "ListQuarantineCandidates"} {
+		if after[name] != before[name] {
+			t.Errorf("%s called %d times within the minute, want none", name, after[name]-before[name])
+		}
+	}
+	if got := f.farm(t); got.FailureAlertReason != first || !got.FailureAlertAt.Equal(*raised.FailureAlertAt) {
+		t.Errorf("alert = %q at %v, want it untouched", got.FailureAlertReason, got.FailureAlertAt)
+	}
+
+	offset = 61 * time.Second
+	f.tripAll(t, "w4")
+	const refreshed = "farm-wide failures: 3 workers would be disabled (cap 1): w2, w3, w4"
+	got := f.farm(t)
+	if got.FailureAlertReason != refreshed || got.FailureAlertAt == nil || !got.FailureAlertAt.Equal(base.Add(offset)) {
+		t.Errorf("alert = %q at %v, want %q at %v", got.FailureAlertReason, got.FailureAlertAt, refreshed, base.Add(offset))
 	}
 }

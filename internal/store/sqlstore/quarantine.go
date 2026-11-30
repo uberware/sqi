@@ -14,9 +14,29 @@ const (
 	// sqlWorkerDisabledState reads whether a worker is disabled. Binds: worker ID.
 	sqlWorkerDisabledState = `SELECT disabled FROM workers WHERE id = ?`
 
-	// sqlCountAutoDisabledInFarm counts a farm's workers the server disabled.
-	// Binds: farm ID.
-	sqlCountAutoDisabledInFarm = `SELECT COUNT(*) FROM workers WHERE farm_id = ? AND disabled AND disabled_auto`
+	// sqlCountAutoDisabledInFarm counts the workers the server disabled that
+	// can run a farm's jobs: the farm's own and those with no farm, as
+	// ListWorkers' IncludeUnaffiliated reads them. Binds: farm ID.
+	sqlCountAutoDisabledInFarm = `
+SELECT COUNT(*) FROM workers
+WHERE  (farm_id = ? OR farm_id IS NULL) AND disabled AND disabled_auto`
+
+	// sqlQuarantinePopulation is the WHERE body shared by the eligible count
+	// and the candidate list: online workers that can run a farm's jobs and
+	// serve no queue list or one holding the queue. The queue's JSON test is
+	// appended per dialect. Binds: farm ID, then the queue ID (in the test).
+	sqlQuarantinePopulation = `
+(farm_id = ? OR farm_id IS NULL) AND status = 'online' AND (queue_ids = '[]' OR `
+
+	// sqlQuarantineCandidateCounts groups, by worker, the exclusions
+	// CountWorkerExclusionsSince counts and keeps the workers at or over a
+	// threshold. Binds: cutoff, threshold.
+	sqlQuarantineCandidateCounts = `
+SELECT x.worker_id FROM job_worker_exclusions x
+WHERE  x.first_excluded_at IS NOT NULL AND x.first_excluded_at >= ?
+  AND  (SELECT COUNT(*) FROM job_worker_exclusions y WHERE y.job_id = x.job_id AND y.worker_faults > 0) < 2
+GROUP BY x.worker_id
+HAVING COUNT(*) >= ?`
 
 	// sqlAutoDisableWorker disables a worker for the server. Binds: reason,
 	// disabled_at, updated_at, worker ID.
@@ -96,4 +116,40 @@ func (s *Store) ClearFarmFailureAlert(ctx context.Context, farmID string, quietS
 		}
 		return n == 1, txCommit, nil
 	})
+}
+
+// quarantinePopulation renders sqlQuarantinePopulation with the dialect's
+// queue test.
+func (s *Store) quarantinePopulation() string {
+	return sqlQuarantinePopulation + s.d.JSONArrayContains("queue_ids") + `)`
+}
+
+// CountQuarantineEligibleWorkers implements [store.WorkerStore].
+func (s *Store) CountQuarantineEligibleWorkers(ctx context.Context, farmID, queueID string) (int, error) {
+	q := `SELECT COUNT(*) FROM workers WHERE ` + s.quarantinePopulation() + ` AND (NOT disabled OR disabled_auto)`
+	var n int
+	err := s.r.QueryRowContext(ctx, q, farmID, queueID).Scan(&n)
+	return n, mapErr(err)
+}
+
+// ListQuarantineCandidates implements [store.WorkerStore].
+func (s *Store) ListQuarantineCandidates(
+	ctx context.Context, farmID, queueID string, since time.Time, minJobs int,
+) ([]store.Worker, error) {
+	q := `SELECT ` + workerCols + ` FROM workers WHERE id IN (` + sqlQuarantineCandidateCounts + `) AND ` +
+		s.quarantinePopulation() + ` AND NOT disabled ORDER BY id`
+	rows, err := s.r.QueryContext(ctx, q, TimeText(since.UTC()), minJobs, farmID, queueID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var out []store.Worker
+	for rows.Next() {
+		w, err := scanWorker(rows)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, w)
+	}
+	return out, mapErr(rows.Err())
 }
