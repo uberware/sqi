@@ -25,12 +25,13 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 	if s.cfg.UnschedulableGrace <= 0 {
 		return
 	}
-	cutoff := time.Now().UTC().Add(-s.cfg.UnschedulableGrace)
+	now := s.now().UTC()
+	cutoff := now.Add(-s.cfg.UnschedulableGrace)
 
 	// store.MaxLimit, not 0: ListReadyTasks treats a limit of 0 as "return zero
 	// rows", not "unlimited". store.MaxLimit is this package's "fetch
 	// effectively all" convention (e.g. checkStepCompletion).
-	ready, err := s.store.ListReadyTasks(ctx, s.cfg.FarmID, nil, time.Now().UTC(), store.MaxLimit)
+	ready, err := s.store.ListReadyTasks(ctx, s.cfg.FarmID, nil, now, store.MaxLimit)
 	if err != nil {
 		s.logger.WarnContext(ctx, "scheduler: unschedulable sweep: list ready tasks failed", slog.Any("error", err))
 		return
@@ -72,7 +73,7 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 		}
 		reason, ok := verdicts[key]
 		if !ok {
-			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs)
+			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs, now)
 			verdicts[key] = reason
 		}
 		s.applySchedulability(ctx, task, reason)
@@ -148,13 +149,14 @@ func (s *Scheduler) applySchedulability(ctx context.Context, task store.Task, re
 // otherwise eligible worker's compute location, as the lease does
 // ([storageRootBlock]), once per compute location.
 func (s *Scheduler) evaluateSchedulability(ctx context.Context, task store.Task, workers []store.Worker) string {
-	return s.evaluateSchedulabilityWith(ctx, task, workers, newStorageLocations(s.store))
+	return s.evaluateSchedulabilityWith(ctx, task, workers, newStorageLocations(s.store), s.now().UTC())
 }
 
 // evaluateSchedulabilityWith is [Scheduler.evaluateSchedulability] reading
-// storage locations through locs, which a sweep shares across its tasks.
+// storage locations through locs, which a sweep shares across its tasks, and
+// judging exclusions at now, the sweep's instant.
 func (s *Scheduler) evaluateSchedulabilityWith(
-	ctx context.Context, task store.Task, workers []store.Worker, locs *storageLocations,
+	ctx context.Context, task store.Task, workers []store.Worker, locs *storageLocations, now time.Time,
 ) string {
 	if len(workers) == 0 && !s.hasWaitable() {
 		return "no online workers"
@@ -171,7 +173,7 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	if err != nil {
 		return unread
 	}
-	excluded, err := s.jobExclusions(ctx, job.ID)
+	excluded, err := s.jobExclusions(ctx, job.ID, now)
 	if err != nil {
 		return unread
 	}
@@ -209,14 +211,13 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 }
 
 // jobExclusions returns when each worker jobID excludes stops being excluded,
-// by worker ID, leaving out the rows whose exclusion has ended (a worker
-// probing the job may lease it).
-func (s *Scheduler) jobExclusions(ctx context.Context, jobID string) (map[string]time.Time, error) {
+// by worker ID, leaving out the rows whose exclusion has ended by now (a
+// worker probing the job may lease it).
+func (s *Scheduler) jobExclusions(ctx context.Context, jobID string, now time.Time) (map[string]time.Time, error) {
 	rows, err := s.store.ListWorkerJobExclusions(ctx, jobID, "")
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
 	out := map[string]time.Time{}
 	for _, r := range rows {
 		if r.ExcludedUntil != nil && r.ExcludedUntil.After(now) {

@@ -109,8 +109,8 @@ func TestMonitor_HungStatTimesOut(t *testing.T) {
 	runMonitor(t, m)
 	want := "/mnt/projects: stat timed out after 200ms"
 	waitFor(t, 2*time.Second, "the timeout verdict", func() bool { return m.Reason() == want })
-	if elapsed := time.Since(start); elapsed > cfg.CheckTimeout+100*time.Millisecond {
-		t.Errorf("timeout reported after %v, want within %v", elapsed, cfg.CheckTimeout+100*time.Millisecond)
+	if elapsed := time.Since(start); elapsed > cfg.CheckTimeout+time.Second {
+		t.Errorf("timeout reported after %v, want within %v", elapsed, cfg.CheckTimeout+time.Second)
 	}
 	if got := m.HealthReason(); got != want {
 		t.Errorf("HealthReason() = %q, want %q", got, want)

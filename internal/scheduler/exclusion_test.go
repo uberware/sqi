@@ -553,3 +553,21 @@ func TestExclusion_UnschedulableReason(t *testing.T) {
 		}
 	})
 }
+
+// TestJobExclusions_UsesTheSweepsNow: an exclusion is current until the
+// instant the sweep evaluates at, not the wall clock.
+func TestJobExclusions_UsesTheSweepsNow(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	job, _ := f.submit(t, 1, nil)
+	at := time.Now().UTC().Add(-time.Hour)
+	f.exclude(t, job, "w1", 10*time.Minute, at)
+	for _, tc := range []struct {
+		now  time.Time
+		want int
+	}{{at.Add(5 * time.Minute), 1}, {at.Add(11 * time.Minute), 0}} {
+		got, err := f.s.jobExclusions(t.Context(), job, tc.now)
+		if err != nil || len(got) != tc.want {
+			t.Errorf("jobExclusions(now %v) = (%v, %v), want %d", tc.now, got, err, tc.want)
+		}
+	}
+}

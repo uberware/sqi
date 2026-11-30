@@ -1286,9 +1286,12 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 			if !pauseFailure {
 				paused, competitor = succeed, record
 			}
-			perr, cerr, _ := interleave(t, p, paused, competitor)
+			perr, cerr, waited := interleave(t, p, paused, competitor)
 			if perr != nil || cerr != nil {
 				t.Fatalf("paused err %v, competitor err %v", perr, cerr)
+			}
+			if !waited {
+				t.Error("the competitor did not wait for the paused operation: the job row was not held")
 			}
 			rows, err := st.ListWorkerJobExclusions(t.Context(), w.JobID, "w1")
 			if err != nil {
