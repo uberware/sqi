@@ -268,3 +268,19 @@ def test_submit_product_job_includes_note(make_client: ClientFactory) -> None:
         "blender", farm_id="f1", queue_id="q1", parameters={"Scene": "/a.blend"}
     )
     assert "note" not in json.loads(route.calls.last.request.content)
+
+@respx.mock
+def test_submit_product_job_includes_worker_failure_policy(make_client: ClientFactory) -> None:
+    route = respx.post(f"{API}/products/blender/jobs").mock(
+        return_value=httpx.Response(201, json={"id": "job-1", "name": "x"})
+    )
+    make_client().submit_product_job(
+        "blender",
+        farm_id="f1",
+        queue_id="q1",
+        worker_failure_limit=0,
+        worker_failure_cooldown_seconds=120,
+    )
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["worker_failure_limit"] == 0
+    assert sent["worker_failure_cooldown_seconds"] == 120

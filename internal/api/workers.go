@@ -126,6 +126,14 @@ type workerResponse struct {
 	Tags            map[string]string `json:"tags,omitempty"`
 	Status          string            `json:"status"`
 	Removable       bool              `json:"removable"`
+	// HealthReason is what the worker reports as wrong with itself, omitted
+	// while it reports itself healthy. DisabledReason, DisabledAuto and
+	// DisabledAt describe a disable: why, whether the server did it
+	// (quarantine) rather than an operator, and when.
+	HealthReason   string     `json:"health_reason,omitempty"`
+	DisabledReason string     `json:"disabled_reason,omitempty"`
+	DisabledAuto   bool       `json:"disabled_auto"`
+	DisabledAt     *time.Time `json:"disabled_at,omitempty"`
 	// PowerState is always present: awake for every worker no capacity
 	// group has moved. The power and machine fields below follow the same
 	// visibility as the rest of the response, as IPAddress does.
@@ -164,6 +172,20 @@ type workerDetailResponse struct {
 	// registration, never null.
 	Interfaces   []netInterfaceResponse `json:"interfaces"`
 	CurrentTasks []currentTaskResponse  `json:"current_tasks"`
+	// ExcludedJobs are the jobs that have excluded this worker after its
+	// repeated failures, always present. An entry whose ExcludedUntil has
+	// passed is probing: the worker may take one task of the job to show it
+	// is healthy again.
+	ExcludedJobs []excludedJobResponse `json:"excluded_jobs"`
+}
+
+// excludedJobResponse is one job's exclusion of a worker.
+type excludedJobResponse struct {
+	JobID           string    `json:"job_id"`
+	JobName         string    `json:"job_name"`
+	Failures        int       `json:"failures"`
+	ExcludedUntil   time.Time `json:"excluded_until"`
+	FirstExcludedAt time.Time `json:"first_excluded_at"`
 }
 
 // toWorkerDetailResponse converts wk into the detail wire type, with no
@@ -173,6 +195,7 @@ func toWorkerDetailResponse(wk store.Worker) workerDetailResponse {
 		workerResponse: toWorkerResponse(wk),
 		Interfaces:     toNetInterfaceResponses(wk.Interfaces),
 		CurrentTasks:   []currentTaskResponse{},
+		ExcludedJobs:   []excludedJobResponse{},
 	}
 }
 
@@ -287,6 +310,8 @@ func (h *workerHandler) getWorker(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.CurrentTasks = h.visibleCurrentTasks(ctx, taskPage.Items)
 	}
+
+	resp.ExcludedJobs = h.excludedJobs(ctx, id)
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -560,6 +585,10 @@ func toWorkerResponse(wk store.Worker) workerResponse {
 		Tags:            wk.Tags,
 		Status:          string(wk.EffectiveStatus()),
 		Removable:       wk.Removable(),
+		HealthReason:    wk.HealthReason,
+		DisabledReason:  wk.DisabledReason,
+		DisabledAuto:    wk.Disabled && wk.DisabledAuto,
+		DisabledAt:      wk.DisabledAt,
 		PowerState:      string(wk.EffectivePowerState()),
 		PowerStateAt:    wk.PowerStateAt,
 		PowerReason:     wk.PowerReason,

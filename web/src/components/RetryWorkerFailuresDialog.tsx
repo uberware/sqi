@@ -6,10 +6,11 @@ import { useRetryWorkerFailedTasks } from '@/api/mutations'
 import type { RetryWorkerFailedTasksResponse, WorkerDetail } from '@/api/types'
 import styles from './RetryWorkerFailuresDialog.module.css'
 
-type Preset = 'hour' | 'day' | 'custom'
+type Preset = 'failures' | 'disabled' | 'hour' | 'day' | 'custom'
 
 interface Props {
-  worker: Pick<WorkerDetail, 'id' | 'name' | 'hostname'>
+  worker: Pick<WorkerDetail, 'id' | 'name' | 'hostname'> &
+    Partial<Pick<WorkerDetail, 'status' | 'disabled_at' | 'excluded_jobs'>>
   onClose: () => void
 }
 
@@ -20,11 +21,25 @@ function plural(n: number, one: string, many: string): string {
 /** Wait after the last edit of the custom time before counting. */
 const CUSTOM_PREVIEW_DELAY_MS = 400
 
-const PRESETS: { id: Preset; label: string }[] = [
+const FIXED_PRESETS: { id: Preset; label: string }[] = [
   { id: 'hour', label: 'Last hour' },
   { id: 'day', label: 'Last 24 hours' },
   { id: 'custom', label: 'Custom' },
 ]
+
+/** The instants the worker's own state offers as starting points. */
+type Anchors = Record<'failures' | 'disabled', string | null>
+
+/** The earliest first_excluded_at among a worker's exclusions, or null when it has none. */
+function earliestExclusion(jobs: WorkerDetail['excluded_jobs'] | undefined): string | null {
+  let earliest: string | null = null
+  for (const j of jobs ?? []) {
+    if (earliest === null || Date.parse(j.first_excluded_at) < Date.parse(earliest)) {
+      earliest = j.first_excluded_at
+    }
+  }
+  return earliest
+}
 
 /**
  * A preview reads "3 tasks in 2 jobs, 1 parked job will resume"; a finished
@@ -57,7 +72,11 @@ function skippedLines(r: RetryWorkerFailedTasksResponse): string[] {
   return [...counts].map(([reason, n]) => `${plural(n, 'job', 'jobs')} skipped (${reason})`)
 }
 
-function sinceFor(preset: Preset, custom: string): string | null {
+function sinceFor(preset: Preset, custom: string, anchors: Anchors): string | null {
+  if (preset === 'failures' || preset === 'disabled') {
+    const at = anchors[preset]
+    return at === null ? null : new Date(at).toISOString()
+  }
   if (preset === 'custom') {
     if (!custom) return null
     const d = new Date(custom)
@@ -70,7 +89,14 @@ function sinceFor(preset: Preset, custom: string): string | null {
 /** Modal that previews, then performs, a retry of the tasks a worker failed since an instant. */
 export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
   const mutation = useRetryWorkerFailedTasks(worker.id)
-  const [preset, setPreset] = useState<Preset | null>(null)
+  const anchors: Anchors = {
+    failures: earliestExclusion(worker.excluded_jobs),
+    disabled: worker.status === 'disabled' ? (worker.disabled_at ?? null) : null,
+  }
+  // Where the worker's trouble began is the natural place to retry from, so
+  // it is chosen, and counted, as soon as the dialog opens.
+  const initial: Preset | null = anchors.failures === null ? null : 'failures'
+  const [preset, setPreset] = useState<Preset | null>(initial)
   const [custom, setCustom] = useState('')
   const [since, setSince] = useState<string | null>(null)
   const [preview, setPreview] = useState<RetryWorkerFailedTasksResponse | null>(null)
@@ -98,7 +124,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
   const runPreview = (p: Preset, c: string, delayMs = 0) => {
     clearTimeout(pending.current)
     const mine = ++seq.current
-    const s = sinceFor(p, c)
+    const s = sinceFor(p, c, anchors)
     setSince(s)
     setPreview(null)
     setError(null)
@@ -123,6 +149,15 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
     if (delayMs > 0) pending.current = setTimeout(request, delayMs)
     else void request()
   }
+
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current || initial === null) return
+    started.current = true
+    runPreview(initial, '')
+    // Once, for the preset chosen at open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const choose = (p: Preset) => {
     setPreset(p)
@@ -151,6 +186,13 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
   const resumeOnly = preview !== null && preview.tasks === 0 && preview.resumed_jobs > 0
   const nothing = preview !== null && preview.tasks === 0 && preview.resumed_jobs === 0
   const name = worker.name || worker.hostname
+  const presets = [
+    ...(anchors.failures === null
+      ? []
+      : [{ id: 'failures' as const, label: 'Since its failures began' }]),
+    ...(anchors.disabled === null ? [] : [{ id: 'disabled' as const, label: 'Since disabled' }]),
+    ...FIXED_PRESETS,
+  ]
 
   return (
     <div className={styles.backdrop} role="presentation" onClick={onClose}>
@@ -167,7 +209,7 @@ export default function RetryWorkerFailuresDialog({ worker, onClose }: Props) {
         {done === null && (
           <fieldset className={styles.fieldset}>
             <legend className={styles.legend}>Failed since</legend>
-            {PRESETS.map((p, i) => (
+            {presets.map((p, i) => (
               <label key={p.id} className={styles.option}>
                 <input
                   ref={i === 0 ? firstRef : undefined}

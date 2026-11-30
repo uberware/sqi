@@ -448,6 +448,8 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
         depends_on: list[str] | None = None,
         estimated_seconds: int | None = None,
         paused: bool = False,
@@ -496,6 +498,13 @@ class SqiClient:
             failure_limit: Per-job override for the number of task failures
                 that auto-parks the job. Omitted means inherit (queue -> farm
                 -> server default).
+            worker_failure_limit: Per-job override for how many failures one
+                worker may cause on this job before it is excluded from it;
+                ``0`` turns exclusion off for the job. Omitted means inherit
+                (queue -> farm -> server default).
+            worker_failure_cooldown_seconds: Per-job override for how long an
+                excluded worker stays excluded from this job, in seconds.
+                Omitted means inherit (queue -> farm -> server default).
             depends_on: IDs of upstream jobs this job must wait for (whole-job
                 cross-job dependencies). Each must already exist and be in the
                 same farm; none may already be failed or canceled. When any is
@@ -536,6 +545,8 @@ class SqiClient:
             "max_attempts": max_attempts,
             "retry_delay_seconds": retry_delay_seconds,
             "failure_limit": failure_limit,
+            "worker_failure_limit": worker_failure_limit,
+            "worker_failure_cooldown_seconds": worker_failure_cooldown_seconds,
             "depends_on": depends_on,
             "estimated_seconds": estimated_seconds,
             "paused": "true" if paused else None,
@@ -1099,10 +1110,15 @@ class SqiClient:
         data = self._request_json("GET", f"/workers/{quote(worker_id, safe='')}")
         return Worker.from_dict(data)
 
-    def disable_worker(self, worker_id: str) -> WorkerAction | None:
+    def disable_worker(self, worker_id: str, *, reason: str | None = None) -> WorkerAction | None:
         """Disable a worker so it receives no new task assignments.
 
         Idempotent: a worker already disabled is accepted unchanged.
+
+        Args:
+            worker_id: The worker to disable.
+            reason: Optional note (at most 1000 bytes) kept with the worker and
+                shown as its ``disabled_reason``. Omitted sends no body.
 
         Returns:
             A :class:`WorkerAction` with the worker's status after the operation
@@ -1113,7 +1129,9 @@ class SqiClient:
         Raises:
             NotFoundError: No worker with that ID exists (HTTP 404).
         """
-        return self._worker_action(worker_id, "disable")
+        return self._worker_action(
+            worker_id, "disable", {"reason": reason} if reason is not None else None
+        )
 
     def enable_worker(self, worker_id: str) -> WorkerAction | None:
         """Re-enable a disabled worker.
@@ -1174,8 +1192,12 @@ class SqiClient:
         )
         return WorkerRetryResult.from_dict(data if isinstance(data, dict) else {})
 
-    def _worker_action(self, worker_id: str, action: str) -> WorkerAction | None:
-        data = self._request_json("POST", f"/workers/{quote(worker_id, safe='')}/{action}")
+    def _worker_action(
+        self, worker_id: str, action: str, body: dict[str, Any] | None = None
+    ) -> WorkerAction | None:
+        data = self._request_json(
+            "POST", f"/workers/{quote(worker_id, safe='')}/{action}", json=body
+        )
         return WorkerAction.from_dict(data) if data is not None else None
 
     def remove_worker(self, worker_id: str) -> None:
@@ -1205,6 +1227,8 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
     ) -> Farm:
         """Create a farm and return it.
 
@@ -1221,6 +1245,12 @@ class SqiClient:
                 Omitted means inherit (server default).
             failure_limit: Farm-level failure-limit retry-policy override.
                 Omitted means inherit (server default).
+            worker_failure_limit: Farm-level override for how many failures one
+                worker may cause on a job before it is excluded from it; ``0``
+                turns exclusion off. Omitted means inherit (server default).
+            worker_failure_cooldown_seconds: Farm-level override for how long
+                an excluded worker stays excluded from a job, in seconds.
+                Omitted means inherit (server default).
         """
         return self._farms.create(
             _farm_body(
@@ -1230,6 +1260,8 @@ class SqiClient:
                 max_attempts,
                 retry_delay_seconds,
                 failure_limit,
+                worker_failure_limit,
+                worker_failure_cooldown_seconds,
             )
         )
 
@@ -1255,14 +1287,17 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
     ) -> Farm:
         """Replace a farm's mutable fields (PUT, full replacement) and return it.
 
         Per the server's PUT semantics this is a full replace: a field left at
         its default (e.g. an omitted ``description``) is cleared, not preserved.
         This applies to the retry-policy overrides too: an omitted
-        ``max_attempts``/``retry_delay_seconds``/``failure_limit`` is cleared
-        back to "inherit", not left unchanged.
+        ``max_attempts``/``retry_delay_seconds``/``failure_limit`` (and the
+        ``worker_failure_*`` pair) is cleared back to "inherit", not left
+        unchanged.
         """
         return self._farms.update(
             farm_id,
@@ -1273,6 +1308,8 @@ class SqiClient:
                 max_attempts,
                 retry_delay_seconds,
                 failure_limit,
+                worker_failure_limit,
+                worker_failure_cooldown_seconds,
             ),
         )
 
@@ -1294,6 +1331,8 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
     ) -> Queue:
         """Create a queue within a farm and return it.
 
@@ -1313,6 +1352,13 @@ class SqiClient:
                 Omitted means inherit (farm -> server default).
             failure_limit: Queue-level failure-limit retry-policy override.
                 Omitted means inherit (farm -> server default).
+            worker_failure_limit: Queue-level override for how many failures
+                one worker may cause on a job before it is excluded from it;
+                ``0`` turns exclusion off. Omitted means inherit (farm ->
+                server default).
+            worker_failure_cooldown_seconds: Queue-level override for how long
+                an excluded worker stays excluded from a job, in seconds.
+                Omitted means inherit (farm -> server default).
         """
         return self._queues.create(
             _queue_body(
@@ -1325,6 +1371,8 @@ class SqiClient:
                 max_attempts,
                 retry_delay_seconds,
                 failure_limit,
+                worker_failure_limit,
+                worker_failure_cooldown_seconds,
             )
         )
 
@@ -1414,6 +1462,8 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
     ) -> Queue:
         """Replace a queue's mutable fields (PUT, full replacement) and return it.
 
@@ -1421,8 +1471,9 @@ class SqiClient:
         ``description``, or ``priority``/``max_concurrent_tasks``/``paused`` not
         passed) is reset, not preserved — pass every field you want to keep.
         This applies to the retry-policy overrides too: an omitted
-        ``max_attempts``/``retry_delay_seconds``/``failure_limit`` is cleared
-        back to "inherit", not left unchanged.
+        ``max_attempts``/``retry_delay_seconds``/``failure_limit`` (and the
+        ``worker_failure_*`` pair) is cleared back to "inherit", not left
+        unchanged.
         """
         return self._queues.update(
             queue_id,
@@ -1436,6 +1487,8 @@ class SqiClient:
                 max_attempts,
                 retry_delay_seconds,
                 failure_limit,
+                worker_failure_limit,
+                worker_failure_cooldown_seconds,
             ),
         )
 
@@ -1716,6 +1769,8 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
         depends_on: list[str] | None = None,
         estimated_seconds: int | None = None,
         paused: bool = False,
@@ -1738,6 +1793,9 @@ class SqiClient:
             parameters: Job-parameter values (name → string).
             max_attempts, retry_delay_seconds, failure_limit: Per-job retry
                 overrides; ``None`` means inherit.
+            worker_failure_limit, worker_failure_cooldown_seconds: Per-job
+                overrides for excluding a worker that keeps failing the job (see
+                :meth:`submit_job`); ``None`` means inherit.
             depends_on: IDs of upstream jobs this job must wait for (whole-job
                 cross-job dependencies). Each must already exist and be in the
                 same farm; none may already be failed or canceled. When any is
@@ -1769,7 +1827,14 @@ class SqiClient:
             body["note"] = note
         if parameters is not None:
             body["parameters"] = dict(parameters)
-        _add_retry_policy(body, max_attempts, retry_delay_seconds, failure_limit)
+        _add_retry_policy(
+            body,
+            max_attempts,
+            retry_delay_seconds,
+            failure_limit,
+            worker_failure_limit,
+            worker_failure_cooldown_seconds,
+        )
         if depends_on is not None:
             body["depends_on"] = list(depends_on)
         if estimated_seconds is not None:
@@ -1904,6 +1969,8 @@ class SqiClient:
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
+        worker_failure_limit: int | None = None,
+        worker_failure_cooldown_seconds: int | None = None,
         depends_on: list[str] | None = None,
         poll_interval: float = 2.0,
         timeout: float | None = None,
@@ -1912,7 +1979,9 @@ class SqiClient:
 
         Composes :meth:`submit_job` and :meth:`wait_for_job`: accepts the same
         submission arguments as the former (including the ``max_attempts`` /
-        ``retry_delay_seconds`` / ``failure_limit`` retry-policy overrides and
+        ``retry_delay_seconds`` / ``failure_limit`` retry-policy overrides, the
+        ``worker_failure_limit`` / ``worker_failure_cooldown_seconds`` worker
+        exclusion overrides and
         the ``depends_on`` cross-job dependencies) plus the
         ``poll_interval``/``timeout`` of the latter.
 
@@ -1934,6 +2003,8 @@ class SqiClient:
             max_attempts=max_attempts,
             retry_delay_seconds=retry_delay_seconds,
             failure_limit=failure_limit,
+            worker_failure_limit=worker_failure_limit,
+            worker_failure_cooldown_seconds=worker_failure_cooldown_seconds,
             depends_on=depends_on,
         )
         return self.wait_for_job(job.id, poll_interval=poll_interval, timeout=timeout)
@@ -2058,11 +2129,20 @@ def _farm_body(
     max_attempts: int | None = None,
     retry_delay_seconds: int | None = None,
     failure_limit: int | None = None,
+    worker_failure_limit: int | None = None,
+    worker_failure_cooldown_seconds: int | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"name": name, "max_concurrent_tasks": max_concurrent_tasks}
     if description is not None:
         body["description"] = description
-    _add_retry_policy(body, max_attempts, retry_delay_seconds, failure_limit)
+    _add_retry_policy(
+        body,
+        max_attempts,
+        retry_delay_seconds,
+        failure_limit,
+        worker_failure_limit,
+        worker_failure_cooldown_seconds,
+    )
     return body
 
 
@@ -2076,6 +2156,8 @@ def _queue_body(
     max_attempts: int | None = None,
     retry_delay_seconds: int | None = None,
     failure_limit: int | None = None,
+    worker_failure_limit: int | None = None,
+    worker_failure_cooldown_seconds: int | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "farm_id": farm_id,
@@ -2086,7 +2168,14 @@ def _queue_body(
     }
     if description is not None:
         body["description"] = description
-    _add_retry_policy(body, max_attempts, retry_delay_seconds, failure_limit)
+    _add_retry_policy(
+        body,
+        max_attempts,
+        retry_delay_seconds,
+        failure_limit,
+        worker_failure_limit,
+        worker_failure_cooldown_seconds,
+    )
     return body
 
 
@@ -2095,6 +2184,8 @@ def _add_retry_policy(
     max_attempts: int | None,
     retry_delay_seconds: int | None,
     failure_limit: int | None,
+    worker_failure_limit: int | None = None,
+    worker_failure_cooldown_seconds: int | None = None,
 ) -> None:
     """Add the retry-policy override keys to a farm/queue request body.
 
@@ -2108,6 +2199,10 @@ def _add_retry_policy(
         body["retry_delay_seconds"] = retry_delay_seconds
     if failure_limit is not None:
         body["failure_limit"] = failure_limit
+    if worker_failure_limit is not None:
+        body["worker_failure_limit"] = worker_failure_limit
+    if worker_failure_cooldown_seconds is not None:
+        body["worker_failure_cooldown_seconds"] = worker_failure_cooldown_seconds
 
 
 def _storage_body(

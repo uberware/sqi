@@ -278,3 +278,31 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+/* ── Excluded jobs ───────────────────────────────────────────────────────────── */
+
+.excludedSection {
+  display: flex;
+  flex-direction: column;
+}
+
+.excludedList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.excludedItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4);
+}
+
+.excludedMeta {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}

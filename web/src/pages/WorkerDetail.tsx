@@ -20,6 +20,7 @@ import type { WorkerDetail as WorkerDetailType } from '@/api/types'
 import { useLiveNow } from '@/hooks/useLiveNow'
 import { formatTimespan, formatUptime } from '@/lib/time'
 import { truncateId } from '@/lib/id'
+import { exclusionState } from '@/lib/exclusion'
 import styles from './WorkerDetail.module.css'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -209,6 +210,35 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
           </dl>
         </div>
       )}
+    </section>
+  )
+}
+
+// ── Excluded jobs ────────────────────────────────────────────────────
+
+/** The jobs that have excluded the worker after its repeated failures; nothing when none. */
+function ExcludedJobsSection({
+  jobs,
+  now,
+}: {
+  jobs: WorkerDetailType['excluded_jobs']
+  now: number
+}) {
+  if (jobs.length === 0) return null
+  return (
+    <section className={styles.excludedSection} aria-label="Excluded from">
+      <h2 className={styles.sectionTitle}>Excluded from</h2>
+      <ul className={styles.excludedList}>
+        {jobs.map((j) => (
+          <li key={j.job_id} className={styles.excludedItem}>
+            <Link to={`/jobs/${j.job_id}`}>{j.job_name}</Link>
+            <span className={styles.excludedMeta}>
+              {j.failures} {j.failures === 1 ? 'failure' : 'failures'} ·{' '}
+              {exclusionState(j.excluded_until, now)}
+            </span>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -422,7 +452,7 @@ export default function WorkerDetail() {
         title="Worker Details"
         action={
           <RefreshControls onRefresh={handleRefresh} label="Refresh worker">
-            <StatusBadge status={worker.status} />
+            <StatusBadge status={worker.status} autoDisabled={worker.disabled_auto === true} />
             {canManage && (
               <button
                 ref={retryBtnRef}
@@ -458,6 +488,19 @@ export default function WorkerDetail() {
       <div className={styles.workerNameArea}>
         <h2 className={styles.workerName}>{worker.name || worker.hostname}</h2>
       </div>
+
+      {worker.health_reason && (
+        <ErrorBanner variant="warning">
+          Reports itself unhealthy: {worker.health_reason}. It is leased no new work until it
+          reports healthy again.
+        </ErrorBanner>
+      )}
+
+      {worker.status === 'disabled' && worker.disabled_reason && (
+        <ErrorBanner variant="warning">
+          {worker.disabled_auto ? 'Auto-disabled' : 'Disabled'}: {worker.disabled_reason}
+        </ErrorBanner>
+      )}
 
       {(disableWorker.isError || enableWorker.isError) && (
         <ErrorBanner>
@@ -540,6 +583,8 @@ export default function WorkerDetail() {
 
         {/* Assigned tasks */}
         <AssignedTasksSection worker={worker} now={now} />
+
+        <ExcludedJobsSection jobs={worker.excluded_jobs} now={now} />
 
         {/* Worker diagnostic logs — heading sits outside the log box to match
             the Capabilities and Active Tasks sections. */}

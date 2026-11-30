@@ -2305,3 +2305,51 @@ func TestJobHandler_PatchJob_EstimateNotifies(t *testing.T) {
 		})
 	}
 }
+
+func TestGetJob_ExcludedWorkers(t *testing.T) {
+	st := fake.New()
+	r := newJobRouter(st, &fakeScheduler{})
+	ctx := t.Context()
+	j := seedJob(t, st, store.JobStatusRunning)
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	quiet := seedWorker(t, st, store.WorkerStatusOnline)
+	now := time.Now().UTC().Truncate(time.Second)
+	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
+	for range 2 {
+		if _, err := st.RecordWorkerJobFailure(ctx, j.ID, w.ID, false, pol, now); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	if _, err := st.RecordWorkerJobFailure(ctx, j.ID, quiet.ID, false, pol, now); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/jobs/"+j.ID, nil))
+	var resp jobDetailResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.ExcludedWorkers) != 1 {
+		t.Fatalf("excluded_workers = %+v, want one", resp.ExcludedWorkers)
+	}
+	e := resp.ExcludedWorkers[0]
+	if e.WorkerID != w.ID || e.WorkerName != w.Name || e.Failures != 2 || !e.ExcludedUntil.Equal(now.Add(time.Hour)) {
+		t.Errorf("entry = %+v", e)
+	}
+}
+
+func TestGetJob_NoExcludedWorkersIsEmptyArray(t *testing.T) {
+	st := fake.New()
+	r := newJobRouter(st, &fakeScheduler{})
+	j := seedJob(t, st, store.JobStatusRunning)
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/jobs/"+j.ID, nil))
+	var m map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &m); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if v, ok := m["excluded_workers"].([]any); !ok || len(v) != 0 {
+		t.Errorf("excluded_workers = %v, want []", m["excluded_workers"])
+	}
+}

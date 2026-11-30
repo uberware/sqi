@@ -443,3 +443,21 @@ def test_note_sent_as_query_param(make_client: ClientFactory) -> None:
 
     client.submit_job(_DICT_TEMPLATE, farm_id="farm-1", queue_id="queue-1")
     assert "note" not in route.calls.last.request.url.params
+
+@respx.mock
+def test_submit_job_sends_worker_failure_policy(make_client: ClientFactory) -> None:
+    response = dict(_JOB_RESPONSE, worker_failure_limit=0, worker_failure_cooldown_seconds=120)
+    route = respx.post(f"{BASE_URL}/api/v1/jobs").mock(
+        return_value=httpx.Response(201, json=response)
+    )
+    job = make_client().submit_job(
+        {"name": "x"},
+        farm_id="f",
+        queue_id="q",
+        worker_failure_limit=0,
+        worker_failure_cooldown_seconds=120,
+    )
+    params = route.calls.last.request.url.params
+    assert params["worker_failure_limit"] == "0"
+    assert params["worker_failure_cooldown_seconds"] == "120"
+    assert job.worker_failure_limit == 0

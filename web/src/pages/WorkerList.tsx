@@ -10,6 +10,7 @@ import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import { Pause, Play, Trash } from '@/components/icons'
 import ErrorBanner from '@/components/ErrorBanner'
+import FarmAlertBanner from '@/components/FarmAlertBanner'
 import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
 import RefreshControls from '@/components/RefreshControls'
@@ -325,6 +326,8 @@ export default function WorkerList() {
         searchLabel="Search workers"
       />
 
+      <FarmAlertBanner />
+
       {isError && (
         <ErrorBanner>
           Failed to load workers: {error instanceof Error ? error.message : 'Unknown error'}
@@ -384,6 +387,16 @@ export default function WorkerList() {
                   </td>
                   <td>
                     <Link to={`/workers/${worker.id}`}>{worker.name || worker.hostname}</Link>
+                    {worker.health_reason && (
+                      <span
+                        className={styles.unhealthy}
+                        role="img"
+                        aria-label={`Unhealthy: ${worker.health_reason}`}
+                        title={worker.health_reason}
+                      >
+                        Unhealthy
+                      </span>
+                    )}
                   </td>
                   <td>
                     <CopyableId id={worker.id} />
@@ -392,7 +405,10 @@ export default function WorkerList() {
                     <span className={styles.metaText}>{worker.compute_location ?? '—'}</span>
                   </td>
                   <td>
-                    <StatusBadge status={worker.status} />
+                    <StatusBadge
+                      status={worker.status}
+                      autoDisabled={worker.disabled_auto === true}
+                    />
                   </td>
                   <td>
                     <span className={styles.metaText}>

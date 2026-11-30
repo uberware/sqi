@@ -240,4 +240,77 @@ describe('RetryWorkerFailuresDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onClose).toHaveBeenCalled()
   })
+
+  describe('presets from the worker state', () => {
+    const empty = { tasks: 1, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }
+    const exclusions = [
+      {
+        job_id: 'j1',
+        job_name: 'a',
+        failures: 3,
+        excluded_until: '2026-11-28T11:00:00Z',
+        first_excluded_at: '2026-11-28T09:45:00Z',
+      },
+      {
+        job_id: 'j2',
+        job_name: 'b',
+        failures: 3,
+        excluded_until: '2026-11-28T11:00:00Z',
+        first_excluded_at: '2026-11-28T09:15:00Z',
+      },
+    ]
+
+    it('offers neither extra preset for a worker that is neither disabled nor excluded', () => {
+      open()
+      expect(screen.queryByLabelText('Since disabled')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Since its failures began')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Last hour')).not.toBeChecked()
+    })
+
+    it('defaults to the earliest exclusion and counts from it', async () => {
+      fetchMock.mockResolvedValue(json(empty))
+      render(
+        <RetryWorkerFailuresDialog
+          worker={{ ...worker, status: 'online', excluded_jobs: exclusions }}
+          onClose={vi.fn()}
+        />,
+        { wrapper },
+      )
+      expect(screen.getByLabelText('Since its failures began')).toBeChecked()
+      expect(await screen.findByText('1 task in 1 job')).toBeVisible()
+      expect(bodyOf(0)).toEqual({ since: '2026-11-28T09:15:00.000Z', dry_run: true })
+    })
+
+    it('offers Since disabled only for a disabled worker, from disabled_at', async () => {
+      fetchMock.mockResolvedValue(json(empty))
+      render(
+        <RetryWorkerFailuresDialog
+          worker={{
+            ...worker,
+            status: 'disabled',
+            disabled_at: '2026-11-28T10:30:00Z',
+            excluded_jobs: [],
+          }}
+          onClose={vi.fn()}
+        />,
+        { wrapper },
+      )
+      expect(screen.queryByLabelText('Since its failures began')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Since disabled')).not.toBeChecked()
+      fireEvent.click(screen.getByLabelText('Since disabled'))
+      expect(await screen.findByText('1 task in 1 job')).toBeVisible()
+      expect(bodyOf(0).since).toBe('2026-11-28T10:30:00.000Z')
+    })
+
+    it('does not offer Since disabled for an enabled worker that still has a disabled_at', () => {
+      render(
+        <RetryWorkerFailuresDialog
+          worker={{ ...worker, status: 'online', disabled_at: '2026-11-28T10:30:00Z' }}
+          onClose={vi.fn()}
+        />,
+        { wrapper },
+      )
+      expect(screen.queryByLabelText('Since disabled')).not.toBeInTheDocument()
+    })
+  })
 })

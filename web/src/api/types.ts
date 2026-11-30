@@ -81,6 +81,10 @@ export interface Job {
   retry_delay_seconds?: number
   /** Per-job override for the number of task failures that auto-parks the job; absent means inherit. */
   failure_limit?: number
+  /** Per-job override for how many failures one worker may cause before it is excluded from the job (0 turns exclusion off); absent means inherit. */
+  worker_failure_limit?: number
+  /** Per-job override for how long, in seconds, an excluded worker stays excluded; absent means inherit. */
+  worker_failure_cooldown_seconds?: number
   /** IDs of upstream jobs this job is waiting on; present (non-empty) on job detail, omitted on list. */
   depends_on?: string[]
   /** Submitter- or preset-supplied estimate of total task run time summed over all tasks, in seconds (not wall-clock). */
@@ -138,6 +142,10 @@ export interface EffectiveRetryPolicy {
   max_attempts: number
   retry_delay_seconds: number
   failure_limit: number
+  /** How many failures one worker may cause on the job before it is excluded from it; 0 means exclusion is off. */
+  worker_failure_limit: number
+  /** How long, in seconds, an excluded worker stays excluded from the job. */
+  worker_failure_cooldown_seconds: number
 }
 
 /** Wire shape returned by GET /api/v1/jobs/{id}. */
@@ -147,6 +155,8 @@ export interface JobDetail extends Job {
   failure_summary?: FailureSummary
   /** Resolved retry policy; absent when farm/queue lookups fail server-side. */
   effective_retry?: EffectiveRetryPolicy
+  /** The workers this job has excluded after their repeated failures; empty when none. */
+  excluded_workers: ExcludedWorker[]
 }
 
 // ── Step ──────────────────────────────────────────────────────────────────────
@@ -311,6 +321,14 @@ export interface Worker {
    * is true.
    */
   removable: boolean
+  /** What the worker reports as wrong with itself; absent while it reports itself healthy. It is leased no new work meanwhile. */
+  health_reason?: string
+  /** Why the worker is disabled (an operator's reason, or the server's); absent when not disabled or none was recorded. */
+  disabled_reason?: string
+  /** True when the server disabled the worker itself (quarantine) rather than an operator. */
+  disabled_auto?: boolean
+  /** When the worker was disabled; absent when it is not. */
+  disabled_at?: string
   /**
    * Where the worker is in its capacity group's power cycle, apart from its
    * liveness (`status`). `awake` for every worker no capacity group has moved.
@@ -366,6 +384,29 @@ export interface WorkerDetail extends Worker {
   interfaces: NetInterface[]
   /** Every task the worker is currently executing; empty when idle. */
   current_tasks: CurrentTask[]
+  /** The jobs that have excluded this worker after its repeated failures; empty when none. */
+  excluded_jobs: ExcludedJob[]
+}
+
+/**
+ * A job's exclusion of a worker. Until `excluded_until` the job's tasks are
+ * not leased to the worker; once it passes the worker is probing: it may take
+ * one task of the job to show it is healthy again.
+ */
+export interface ExcludedJob {
+  job_id: string
+  job_name: string
+  failures: number
+  excluded_until: string
+  first_excluded_at: string
+}
+
+/** A worker a job has excluded; see {@link ExcludedJob} for what the time means. */
+export interface ExcludedWorker {
+  worker_id: string
+  worker_name: string
+  failures: number
+  excluded_until: string
 }
 
 /** Wire shape returned by POST /api/v1/workers/{id}/disable|enable. */
@@ -420,6 +461,14 @@ export interface Farm {
   retry_delay_seconds?: number
   /** Farm-level default for the number of task failures that auto-parks a job; absent means inherit the server default. */
   failure_limit?: number
+  /** Farm-level default for how many failures one worker may cause on a job before it is excluded from it; absent means inherit the server default. */
+  worker_failure_limit?: number
+  /** Farm-level default for how long, in seconds, an excluded worker stays excluded; absent means inherit the server default. */
+  worker_failure_cooldown_seconds?: number
+  /** Set while more of the farm's workers meet the auto-disable threshold than the cap allows; absent otherwise. */
+  failure_alert_reason?: string
+  /** When the alert was raised; absent with `failure_alert_reason`. */
+  failure_alert_at?: string
 }
 
 // ── Queue ─────────────────────────────────────────────────────────────────────
@@ -441,6 +490,10 @@ export interface Queue {
   retry_delay_seconds?: number
   /** Queue-level override for the number of task failures that auto-parks a job; absent means inherit. */
   failure_limit?: number
+  /** Queue-level override for how many failures one worker may cause on a job before it is excluded from it; absent means inherit. */
+  worker_failure_limit?: number
+  /** Queue-level override for how long, in seconds, an excluded worker stays excluded; absent means inherit. */
+  worker_failure_cooldown_seconds?: number
   /** Number of jobs in the queue that are not yet finished. */
   unfinished_jobs?: number
   /** Total seconds of work left across the queue's unfinished jobs with a known figure. */

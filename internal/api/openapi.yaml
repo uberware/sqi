@@ -506,6 +506,49 @@ components:
                 The resolved retry policy this job runs under, after
                 job -> queue -> farm -> server-default inheritance. Omitted
                 only when the queue or farm lookup fails.
+            excluded_workers:
+              type: array
+              items:
+                $ref: "#/components/schemas/ExcludedWorker"
+              description: >-
+                The workers this job has excluded after their repeated
+                failures. Empty when none. An entry whose `excluded_until` has
+                passed is probing: the worker may take one task of the job to
+                show it is healthy again.
+
+    ExcludedWorker:
+      type: object
+      required: [worker_id, worker_name, failures, excluded_until]
+      properties:
+        worker_id:
+          type: string
+        worker_name:
+          type: string
+          description: The worker's name, or its hostname when it has none; empty when the worker no longer exists.
+        failures:
+          type: integer
+        excluded_until:
+          type: string
+          format: date-time
+
+    ExcludedJob:
+      type: object
+      required: [job_id, job_name, failures, excluded_until, first_excluded_at]
+      properties:
+        job_id:
+          type: string
+        job_name:
+          type: string
+        failures:
+          type: integer
+        excluded_until:
+          type: string
+          format: date-time
+          description: When the current exclusion ends; once passed the worker is probing the job.
+        first_excluded_at:
+          type: string
+          format: date-time
+          description: When the job first excluded the worker.
 
     EffectiveRetryPolicy:
       type: object
@@ -967,6 +1010,25 @@ components:
             finds it gone). Online workers, disabled or not, are never
             removable. The flag cannot see tasks: a worker that still has a
             task assigned or running is refused with 409 even when it is true.
+        health_reason:
+          type: string
+          description: >-
+            What the worker reports as wrong with itself; it is leased no new
+            work while this is set. Left out while it reports itself healthy.
+        disabled_reason:
+          type: string
+          description: >-
+            Why the worker is disabled: the operator's reason, or the
+            server's (`failed tasks of <n> jobs in <window>: <job names>;
+            last: <reason>`). Left out when not disabled or no reason was
+            recorded.
+        disabled_auto:
+          type: boolean
+          description: True when the server disabled the worker itself (quarantine) rather than an operator.
+        disabled_at:
+          type: string
+          format: date-time
+          description: When the worker was disabled; left out when it is not.
         power_state:
           type: string
           enum: [awake, waking, retiring, asleep, wake_failed]
@@ -1067,8 +1129,16 @@ components:
       allOf:
         - $ref: "#/components/schemas/Worker"
         - type: object
-          required: [interfaces, current_tasks]
+          required: [interfaces, current_tasks, excluded_jobs]
           properties:
+            excluded_jobs:
+              type: array
+              items:
+                $ref: "#/components/schemas/ExcludedJob"
+              description: >-
+                The jobs that have excluded this worker after its repeated
+                failures. Empty when none. An entry whose `excluded_until` has
+                passed is probing.
             interfaces:
               type: array
               items:
@@ -1418,6 +1488,16 @@ components:
           description: >-
             Farm-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (server default).
+        failure_alert_reason:
+          type: string
+          description: >-
+            Set while more of the farm's workers meet the auto-disable
+            threshold than the cap lets the server disable, which points at
+            the jobs or the farm rather than the workers. Left out otherwise.
+        failure_alert_at:
+          type: string
+          format: date-time
+          description: When the alert was raised; left out with `failure_alert_reason`.
 
     CreateFarmRequest:
       type: object
@@ -3837,6 +3917,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WorkerActionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":

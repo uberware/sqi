@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import PageHeader from '@/components/PageHeader'
+import FarmAlertBanner from '@/components/FarmAlertBanner'
 import StatusBadge from '@/components/StatusBadge'
 import UsageBar from '@/components/UsageBar'
 import {
@@ -343,6 +344,8 @@ export default function Dashboard() {
           <span>Live updates paused ({connectionState}) — dashboard data may be stale.</span>
         </div>
       )}
+
+      <FarmAlertBanner />
 
       <div className={styles.content}>
         {/* Summary cards grid */}

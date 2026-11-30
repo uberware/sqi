@@ -180,3 +180,16 @@ tr.rowSelected .toggleBtn,
   padding: var(--space-16) var(--space-8);
   color: var(--color-text-muted);
 }
+
+/* ── Unhealthy marker ────────────────────────────────────────────────────────── */
+
+.unhealthy {
+  margin-left: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--color-warning-muted);
+  color: var(--color-warning);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}

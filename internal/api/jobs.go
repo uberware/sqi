@@ -175,6 +175,10 @@ type jobDetailResponse struct {
 	// job -> queue -> farm -> server-default inheritance. Omitted only when
 	// the queue or farm lookup fails.
 	EffectiveRetry *effectiveRetryResponse `json:"effective_retry,omitempty"`
+	// ExcludedWorkers are the workers this job has excluded after their
+	// repeated failures, always present. An entry whose ExcludedUntil has
+	// passed is probing.
+	ExcludedWorkers []excludedWorkerResponse `json:"excluded_workers"`
 }
 
 // effectiveRetryResponse is the resolved (non-nullable) retry policy included
@@ -718,6 +722,7 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 
 		ProgressPercent: eta.ProgressPercent(taskCounts, runningProgress),
 	}
+	resp.ExcludedWorkers = h.excludedWorkers(ctx, id)
 	now := time.Now().UTC()
 	resp.remainingResponse = remainingFor(h.jobTimings(ctx, nonTerminalIDs(job)), job, now)
 

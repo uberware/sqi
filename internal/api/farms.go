@@ -53,6 +53,11 @@ type farmResponse struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+
+	// FailureAlertReason says why the farm's workers are failing across the
+	// board, omitted when they are not; FailureAlertAt is when it was raised.
+	FailureAlertReason string     `json:"failure_alert_reason,omitempty"`
+	FailureAlertAt     *time.Time `json:"failure_alert_at,omitempty"`
 }
 
 // createFarmRequest is the body accepted by POST /api/v1/farms.
@@ -266,5 +271,7 @@ func toFarmResponse(f store.Farm) farmResponse {
 
 		WorkerFailureLimit:           f.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: f.WorkerFailureCooldownSeconds,
+		FailureAlertReason:           f.FailureAlertReason,
+		FailureAlertAt:               f.FailureAlertAt,
 	}
 }

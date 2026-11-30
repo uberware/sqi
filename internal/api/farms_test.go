@@ -527,3 +527,38 @@ func mustCreateFarmViaAPI(t *testing.T, r chi.Router, name string) string {
 	}
 	return id
 }
+
+func TestFarmResponse_FailureAlert(t *testing.T) {
+	st := fake.New()
+	defer st.Close()
+	f := seedFarm(t, st)
+	r := newFarmRouter(st)
+	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+
+	get := func() map[string]any {
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/farms/"+f.ID, nil))
+		var m map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &m); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return m
+	}
+	m := get()
+	if _, ok := m["failure_alert_reason"]; ok {
+		t.Errorf("failure_alert_reason present with no alert: %v", m)
+	}
+	if _, ok := m["failure_alert_at"]; ok {
+		t.Errorf("failure_alert_at present with no alert: %v", m)
+	}
+	if err := st.SetFarmFailureAlert(t.Context(), f.ID, "farm-wide failures: 4 workers would be disabled (cap 2): a, b", at); err != nil {
+		t.Fatalf("SetFarmFailureAlert: %v", err)
+	}
+	m = get()
+	if m["failure_alert_reason"] != "farm-wide failures: 4 workers would be disabled (cap 2): a, b" {
+		t.Errorf("failure_alert_reason = %v", m["failure_alert_reason"])
+	}
+	if m["failure_alert_at"] != "2026-11-28T10:00:00Z" {
+		t.Errorf("failure_alert_at = %v", m["failure_alert_at"])
+	}
+}

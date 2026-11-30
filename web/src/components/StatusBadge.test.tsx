@@ -45,4 +45,20 @@ describe('StatusBadge', () => {
     const { container } = render(<StatusBadge status="pending" className="extra" />)
     expect(container.firstChild).toHaveClass('extra')
   })
+
+  it('reads Auto-disabled for a worker the server disabled', () => {
+    render(<StatusBadge status="disabled" autoDisabled />)
+    const badge = screen.getByLabelText('Status: Auto-disabled')
+    expect(badge).toHaveTextContent('Auto-disabled')
+  })
+
+  it('reads Disabled when an operator disabled the worker', () => {
+    render(<StatusBadge status="disabled" autoDisabled={false} />)
+    expect(screen.getByLabelText('Status: Disabled')).toHaveTextContent('Disabled')
+  })
+
+  it('ignores autoDisabled for any other status', () => {
+    render(<StatusBadge status="online" autoDisabled />)
+    expect(screen.getByLabelText('Status: Online')).toBeInTheDocument()
+  })
 })
