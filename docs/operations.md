@@ -2155,8 +2155,10 @@ then retry what it failed.
 1. **Disable the worker** from the worker page or with
    `POST /workers/{id}/disable`, so it is leased nothing new while you fix it.
 2. **Retry its failed tasks.** On the worker page, choose "Retry failed
-   tasks", pick Last hour, Last 24 hours or Custom, and read the preview
-   (for example "3 tasks in 2 jobs, 1 parked job will resume") before
+   tasks", pick where to retry from (Last hour, Last 24 hours or Custom, and,
+   when they apply, Since its failures began, the earliest exclusion by an
+   unfinished job, and Since disabled; none is chosen for you), and read the
+   preview (for example "3 tasks in 2 jobs, 1 parked job will resume") before
    confirming. Or use the API or SDK:
    `client.retry_worker_failed_tasks(worker_id, since, dry_run=True)`, then
    again without `dry_run`. It needs `workers.manage`.
@@ -2204,11 +2206,18 @@ default, and each can be turned off.
 **Worker faults are free.** A failure that is the worker's own, not the
 task's, is reported by the worker with `fault: "worker"`: a session directory
 it cannot create, a run-as account it cannot log on, a program it cannot
-start, a required path that is missing. The server closes the attempt, puts
-the task back to `ready` and charges nothing: no attempt is used, the job's
-failure count does not rise and the job is not parked. The task then avoids
-that worker for a while (below). A fault still counts toward the job's
-exclusion of that worker.
+start, staging it cannot do. (A missing required path is not reported this
+way: it stops the worker asking for work, below.) The server closes the
+attempt, puts the task back to `ready` and charges nothing: no attempt is
+used, the job's failure count does not rise and the job is not parked. The
+task does not avoid the worker, so it may go straight back to it; what stops
+that is the fault counting toward the job's exclusion of that worker (below).
+A fault is reclassified only once a second worker reports one on the job
+(below), so where only one worker can run a job, a worker fault there (a
+mistyped executable, say) never is: the job excludes the worker and waits,
+probing it again after each cooldown as it doubles. Fix the executable or
+path, or set `worker_failure_limit: 0` on that queue to turn exclusion off
+there.
 
 **A worker can stop itself.** With `health.required_paths` set on the worker
 (see [`health`](worker-configuration.md#health--worker-health-checks)), the
@@ -2233,8 +2242,9 @@ clears the record; a failure excludes it again for twice as long, up to
 also avoids the worker that failed it for the cooldown, so a retry goes
 elsewhere when another worker can take it. On a farm with one worker the
 failed task waits out the cooldown and runs there again. The job page lists the
-workers it has excluded and the worker page the jobs that have excluded it; an
-entry past its `excluded_until` is probing. If every worker that could run a
+workers it has excluded and the worker page the unfinished jobs that have
+excluded it (a finished job's record is kept but no longer shown); an entry
+past its `excluded_until` is probing. If every worker that could run a
 task is excluded, the task reads as unschedulable: `every eligible worker is
 excluded after repeated failures (next probe <HH:MM UTC>)`. Set
 `scheduler.default_worker_failure_limit: 0` to turn exclusion off, or `0` on a
@@ -2243,13 +2253,16 @@ farm, queue or job to turn it off there.
 **A worker that fails several jobs is disabled.** A worker excluded from
 `scheduler.worker_quarantine.jobs` different jobs (default 3) within
 `scheduler.worker_quarantine.window` (default 30 minutes) is disabled by the
-server, with a reason such as `failed tasks of 3 jobs in 30m0s: <job names>;
+server, with a reason such as `failed tasks of 3 jobs in 30m: <job names>;
 last: <reason>`. The worker page shows it as disabled by the server, with the
 reason and time. Disabling is capped: the server never disables more than
-`max(1, floor(max_fraction * eligible))` workers of a farm
+`max(1, floor(max_fraction * eligible))` workers that can run a farm's jobs
 (`scheduler.worker_quarantine.max_fraction`, default 0.2), where `eligible` is
-the farm's online workers that serve the job's queue and are enabled or were
-disabled by the server (a worker an operator disabled is left out). Set
+the online workers that can run the job's farm's work (the farm's own and those
+with no `farm_id`) and serve the job's queue, enabled or disabled by the server
+(a worker an operator disabled is left out). A worker with no farm counts
+toward the cap of every farm whose jobs it runs, so its disable can use a slot
+in several farms. Set
 `scheduler.worker_quarantine.jobs: 0` to turn it off.
 
 Two cases are treated as the job's fault, not the worker's, so a bad job does
@@ -2265,12 +2278,16 @@ alert.
 
 The alert means that failures are spread across more of the farm than a few bad
 workers explain: `farm-wide failures: <n> workers would be disabled (cap
-<maxAuto>): <names>`. `<n>` and the names are the farm's online, enabled
-workers that meet the disable threshold now. It shows as a banner on the
-dashboard and as `failure_alert_reason` and `failure_alert_at` on the farm,
-and `sqi_scheduler_farm_failure_alert{farm}` is `1`. It is raised again each
-time another worker trips, and clears by itself once no worker has tripped for
-one `worker_quarantine.window`.
+<maxAuto>): <names>`. `<n>` and the names are the online, enabled workers
+that can run the farm's work in the job's queue (the farm's own and those with
+no farm) and meet the disable threshold now; at most five are named. It shows
+as a banner on the dashboard and as `failure_alert_reason` and
+`failure_alert_at` on the farm, and `sqi_scheduler_farm_failure_alert{farm}`
+is `1`. It is raised again when another worker trips, at most once a minute
+per farm (a trip inside that minute leaves the alert as it is), and clears by
+itself once it has not been raised for one `worker_quarantine.window`. A trip
+the minute held back does not count toward that, so the alert can clear up to
+a minute before one window after the last trip, never later.
 
 What to do: this is almost always a shared cause, so look at what the failing
 jobs have in common before disabling anything. A broken preset or submission
@@ -2286,7 +2303,9 @@ only when its own failures point at the machine.
   (`POST /workers/{id}/enable`, or the worker page). Enabling it, or deleting
   it, removes every job exclusion recorded against it. An operator disabling a
   worker can give a reason (`POST /workers/{id}/disable` with
-  `{"reason": "..."}`), which the worker page shows.
+  `{"reason": "..."}`), which the worker page shows. Disabling a worker that
+  is already disabled changes nothing, so one the server disabled keeps its
+  reason and its slot in the cap.
 - To rerun what a disabled or excluded worker failed, use "Retry failed tasks"
   above (or `retry_worker_failed_tasks`, which also resumes jobs the failures
   parked).

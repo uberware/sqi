@@ -493,7 +493,7 @@ Three more series in subsystem `scheduler`, for
 | Metric | Type | Labels | Description |
 |---|---|---|---|
 | `sqi_scheduler_worker_exclusions_total` | counter | `queue` | Total times a job newly excluded a worker after its repeated failures. A failed probe that excludes the worker again is not counted. `queue` is the job's queue ID. |
-| `sqi_scheduler_workers_auto_disabled_total` | counter | `farm` | Total workers the server disabled for failing tasks of several jobs. `farm` is the farm ID. |
+| `sqi_scheduler_workers_auto_disabled_total` | counter | `farm` | Total workers the server disabled for failing tasks of several jobs. `farm` is the ID of the farm whose job tipped the worker, whose cap the disable used (a worker with no farm is counted under that farm). |
 | `sqi_scheduler_farm_failure_alert` | gauge | `farm` | `1` while the farm's failure alert is raised (more workers meet the disable threshold than the cap allows), `0` once it clears. |
 
 Log lines (component `server`):

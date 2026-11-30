@@ -1485,10 +1485,11 @@ one job a worker may fail before the job stops leasing to it;
 be at least the cooldown). `0` for `default_worker_failure_limit` turns
 exclusion off. Quarantine disables a worker excluded from `worker_quarantine.jobs`
 different jobs within `worker_quarantine.window`, never more than
-`max(1, floor(max_fraction * eligible))` workers of a farm; `0` for
-`worker_quarantine.jobs` turns it off. See [When a worker fails
-everything](operations.md#what-the-server-does-by-itself) for how the pieces
-work together.
+`max(1, floor(max_fraction * eligible))` of the workers that can run a farm's
+jobs (its own and those with no farm); `0` for `worker_quarantine.jobs` turns
+it off. See [What the server does by
+itself](operations.md#what-the-server-does-by-itself) for how the pieces work
+together.
 
 The limit and the cooldown cascade Server → Farm → Queue → Job like the retry
 policy: a farm, queue or job sets `worker_failure_limit` (`>= 0`) and

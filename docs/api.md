@@ -763,8 +763,8 @@ A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
   quarantine) rather than an operator. The server's reason reads `failed tasks
   of <n> jobs in <window>: <job names>; last: <reason>`.
 
-`GET /workers/{id}` alone also carries `excluded_jobs`: the jobs that have
-excluded this worker after its repeated failures, each with `job_id`,
+`GET /workers/{id}` alone also carries `excluded_jobs`: the unfinished jobs
+that have excluded this worker after its repeated failures, each with `job_id`,
 `job_name`, `failures`, `excluded_until` and `first_excluded_at`. Only rows that
 reached an exclusion are listed, and an entry whose `excluded_until` has passed
 is probing: the worker may take one task of that job. For a caller limited to
