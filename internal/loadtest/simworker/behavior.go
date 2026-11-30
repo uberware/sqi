@@ -53,6 +53,28 @@ type BehaviorFunc func(m *protocol.AssignMsg, r *rand.Rand) TaskPlan
 // Plan calls f.
 func (f BehaviorFunc) Plan(m *protocol.AssignMsg, r *rand.Rand) TaskPlan { return f(m, r) }
 
+type groupBehavior struct {
+	inner Behavior
+	rate  float64
+}
+
+// GroupBehavior makes each attempt fail at once with probability rate, before
+// b plans it; b's plan stands for the rest. A rate of 0 returns b unchanged
+// and draws nothing, so a run without the field samples as before.
+func GroupBehavior(b Behavior, rate float64) Behavior {
+	if rate <= 0 {
+		return b
+	}
+	return &groupBehavior{inner: b, rate: rate}
+}
+
+func (g *groupBehavior) Plan(m *protocol.AssignMsg, r *rand.Rand) TaskPlan {
+	if r.Float64() < g.rate {
+		return TaskPlan{Duration: time.Millisecond, Outcome: OutcomeFailed}
+	}
+	return g.inner.Plan(m, r)
+}
+
 type scenarioBehavior struct {
 	classes map[string]scenario.TaskSpec
 }

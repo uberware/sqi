@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: chaos-bad-worker
+description: chaos - 19 good simulated workers and 1 that fails every attempt, mixed-medium-sized jobs; the server excludes the bad worker from each job and then disables it, 10 min
+# One worker in twenty fails every attempt it is given at once. Its failures
+# are task failures, so after worker_failure_limit of them on one job the
+# server excludes it from that job, and when it has been excluded from enough
+# distinct jobs it disables the worker itself. Every attempt it ran is rework
+# a good worker redoes; max_rework_attempts bounds it, so rework beyond the
+# bound means the bad worker kept taking work after it should have been cut off.
+duration: 10m
+warmup: 1m
+drain_timeout: 5m
+
+server:
+  store: sqlite
+  broker_auth: false
+  http_auth: false
+  tls: false
+
+farm:
+  queues: [{name: render, max_concurrent_tasks: 0}]
+  usage_pools: [{name: arnold, limit: 200}]
+
+workers:
+  - name: good
+    count: 19
+    ramp: 20/s
+    cpu: 32
+    os: linux
+    tags: {arnold: "true"}
+    heartbeat: 15s
+    fail_rate: 0
+  - name: bad
+    count: 1
+    ramp: 20/s
+    cpu: 32
+    os: linux
+    tags: {arnold: "true"}
+    heartbeat: 15s
+    fail_rate: 1
+
+jobs:
+  - name: shot-render
+    rate: 6/m
+    queue: render
+    steps: 2
+    tasks_per_step: 20
+    chunk: 1
+    cores: 8
+    usage_pool: arnold
+    expr: false
+    task:
+      duration: {dist: lognormal, median: 5s, p95: 20s}
+      log_lines: {median: 50, p95: 500}
+      log_line_bytes: 120
+
+expect:
+  max_rework_attempts: 400

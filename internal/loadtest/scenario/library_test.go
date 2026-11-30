@@ -11,7 +11,7 @@ import (
 )
 
 var builtinNames = []string{
-	"chaos-churn-instant-restart", "chaos-churn-storm", "chaos-clock-skew",
+	"chaos-bad-worker", "chaos-churn-instant-restart", "chaos-churn-storm", "chaos-clock-skew",
 	"chaos-db-drop", "chaos-db-stall-2m", "chaos-db-stall-30s", "chaos-db-stall-3m", "chaos-db-stall-5s",
 	"chaos-disk-server-full", "chaos-disk-worker-full-at-setup", "chaos-disk-worker-full-mid-render",
 	"chaos-logs-during-restart",
@@ -144,6 +144,12 @@ func TestBuiltin_Sizes(t *testing.T) {
 		name  string
 		check func(t *testing.T, s *Scenario)
 	}{
+		{"chaos-bad-worker", func(t *testing.T, s *Scenario) {
+			if len(s.Workers) != 2 || s.Workers[0].Count != 19 || s.Workers[0].FailRate != 0 ||
+				s.Workers[1].Count != 1 || s.Workers[1].FailRate != 1 {
+				t.Errorf("workers = %+v, want 19 good (fail_rate 0) and 1 bad (fail_rate 1)", s.Workers)
+			}
+		}},
 		{"workers-ramp", func(t *testing.T, s *Scenario) {
 			if got := workers(s); got != 10000 {
 				t.Errorf("workers = %d, want 10000", got)

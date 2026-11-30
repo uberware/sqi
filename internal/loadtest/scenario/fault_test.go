@@ -587,6 +587,34 @@ func TestValidate_ClockSkew(t *testing.T) {
 	})
 }
 
+func TestValidate_FailRate(t *testing.T) {
+	rate := func(r float64) func(*Scenario) {
+		return func(s *Scenario) { s.Workers[0].FailRate = r }
+	}
+	runValidateCases(t, []validateCase{
+		{name: "zero"},
+		{name: "half", mutate: rate(0.5)},
+		{name: "one", mutate: rate(1)},
+		{name: "negative", mutate: rate(-0.1), want: "workers[0].fail_rate"},
+		{name: "above one", mutate: rate(1.5), want: "workers[0].fail_rate"},
+	})
+}
+
+func TestParse_FailRate(t *testing.T) {
+	s := loadExample(t)
+	if s.Workers[0].FailRate != 0 {
+		t.Fatalf("example fail_rate = %v, want 0", s.Workers[0].FailRate)
+	}
+	data := strings.Replace(string(exampleBytes(t)), "  - name: linux-render\n", "  - name: linux-render\n    fail_rate: 0.25\n", 1)
+	got, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got.Workers[0].FailRate != 0.25 {
+		t.Errorf("fail_rate = %v, want 0.25", got.Workers[0].FailRate)
+	}
+}
+
 func TestValidate_ScratchBytes(t *testing.T) {
 	task := func(n int64) func(*Scenario) {
 		return func(s *Scenario) {
