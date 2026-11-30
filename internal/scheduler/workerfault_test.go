@@ -154,3 +154,37 @@ func TestWorkerFault_ReclassifiedFaultsStillExclude(t *testing.T) {
 		t.Fatalf("w2 row = %+v, want excluded with two worker faults", r)
 	}
 }
+
+// TestWorkerFault_ExcludedBeforeTheTaskIsReady pins that the fault reaching
+// the exclusion limit leaves the task ready only with the exclusion already
+// recorded: the faulting worker's next lease does not take it, and another
+// worker's does.
+func TestWorkerFault_ExcludedBeforeTheTaskIsReady(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	job, ids := f.submit(t, 1, nil)
+
+	f.faultOn(t, ids[0], "w1")
+	if got := f.lease(t, f.w1); len(got) != 1 {
+		t.Fatalf("w1 below the limit leased %v, want the task", got)
+	}
+	// That lease is the next attempt; w1 faults on it too and reaches the limit.
+	a, err := f.st.LatestTaskAttempt(t.Context(), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.Start(t, f.st, a)
+	f.reportFault(t, a, "tool missing")
+
+	if r := f.mustRow(t, job, "w1"); r.ExcludedUntil == nil {
+		t.Fatalf("w1 row = %+v, want it excluded", r)
+	}
+	if got := f.lease(t, f.w1); len(got) != 0 {
+		t.Fatalf("w1 at the limit leased %v, want none", got)
+	}
+	if got := f.lease(t, f.w2); !sameIDs(got, ids) {
+		t.Fatalf("w2 leased %v, want %v", got, ids)
+	}
+	if n := f.exclusionsLogged(); n != 1 {
+		t.Fatalf("exclusion log lines = %d, want 1", n)
+	}
+}

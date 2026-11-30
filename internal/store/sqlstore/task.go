@@ -459,6 +459,9 @@ SET    status = 'failed',
        message = COALESCE(NULLIF(?, ''), message)
 WHERE  id = ? AND status = 'running'`
 
+	// sqlAttemptWorkerID reads the worker of an attempt. Binds: attempt ID.
+	sqlAttemptWorkerID = `SELECT worker_id FROM task_attempts WHERE id = ?`
+
 	sqlRecordTaskFailure = `
 UPDATE tasks SET failed_attempts = failed_attempts + 1, updated_at = ?
 WHERE id = ? RETURNING failed_attempts, job_id`
@@ -1432,7 +1435,8 @@ func (s *Store) RecordTaskFailure(
 }
 
 // RecordWorkerFault implements [store.TaskStore]: the attempt close and claim
-// release of RecordTaskFailure without its counters, then the requeue of
+// release of RecordTaskFailure without its counters, the exclusion count of
+// RecordWorkerJobFailure when this call closed the attempt, then the requeue of
 // RequeueTaskForRetry with no backoff and no avoidance, in one transaction
 // under the task's job-row anchor. The requeue guard runs whether or not this
 // call closed the attempt, so a crash-recovery redelivery still requeues.
@@ -1441,15 +1445,24 @@ func (s *Store) RecordWorkerFault(
 	attemptID, taskID string,
 	exitCode *int,
 	sessionID, message string,
+	p store.ExclusionPolicy,
 	now time.Time,
-) (requeued, firstClose bool, err error) {
+) (requeued, firstClose bool, ex store.ExclusionUpdate, err error) {
 	endedText := TimeText(now.UTC())
-	serverText := TimeText(time.Now().UTC())
+	serverNow := time.Now().UTC()
+	serverText := TimeText(serverNow)
 
-	type result struct{ requeued, firstClose bool }
+	type result struct {
+		requeued, firstClose bool
+		ex                   store.ExclusionUpdate
+	}
 	r, err := inTxValue(ctx, s, "record worker fault", func(tx *dbTx) (result, txOutcome, error) {
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
-			return result{}, txRollback, err // no such task => ErrNotFound
+		var jobID string
+		if err := tx.QueryRowContext(ctx, sqlTaskJobID, taskID).Scan(&jobID); err != nil {
+			return result{}, txRollback, mapErr(err) // no such task => ErrNotFound
+		}
+		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
+			return result{}, txRollback, err
 		}
 		res, err := tx.ExecContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID)
 		if err != nil {
@@ -1462,6 +1475,17 @@ func (s *Store) RecordWorkerFault(
 		if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
 			return result{}, txRollback, mapErr(err)
 		}
+		var out result
+		if closed > 0 {
+			var workerID string
+			if err = tx.QueryRowContext(ctx, sqlAttemptWorkerID, attemptID).Scan(&workerID); err != nil {
+				return result{}, txRollback, mapErr(err)
+			}
+			if out.ex, err = recordWorkerJobFailureTx(ctx, tx, jobID, workerID, true, p, serverNow); err != nil {
+				return result{}, txRollback, err
+			}
+			out.firstClose = true
+		}
 		res, err = tx.ExecContext(ctx, sqlRequeueTaskForRetry,
 			sql.NullString{}, serverText, sql.NullString{}, "", taskID, attemptID, taskID, taskID)
 		if err != nil {
@@ -1471,9 +1495,10 @@ func (s *Store) RecordWorkerFault(
 		if err != nil {
 			return result{}, txRollback, err
 		}
-		return result{requeued: n > 0, firstClose: closed > 0}, txCommit, nil
+		out.requeued = n > 0
+		return out, txCommit, nil
 	})
-	return r.requeued, r.firstClose, err
+	return r.requeued, r.firstClose, r.ex, err
 }
 
 // RequeueTaskForRetry implements [store.TaskStore]. Zero rows (task missing,

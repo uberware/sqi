@@ -710,7 +710,13 @@ type TaskStore interface {
 	// delivery closed the attempt but did not requeue still requeues. The
 	// task's job-row anchor is taken first. Returns [ErrNotFound] when the
 	// task does not exist.
-	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, now time.Time) (requeued, firstClose bool, err error)
+	//
+	// When this call closes the attempt, the same transaction also counts the
+	// failure, as a worker fault, toward the job's exclusion of the attempt's
+	// worker, as [ExclusionStore.RecordWorkerJobFailure] does under p, so the
+	// task is never ready again before the exclusion it earns is recorded.
+	// ex is that call's result, and the zero value when firstClose is false.
+	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p ExclusionPolicy, now time.Time) (requeued, firstClose bool, ex ExclusionUpdate, err error)
 }
 
 // ListTasksOptions filters and orders [TaskStore.ListTasks] results.

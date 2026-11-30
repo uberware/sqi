@@ -133,7 +133,9 @@ func (s *Scheduler) countFirstClose(
 // but it is not counted toward quarantine). Otherwise the fault is free: the
 // attempt closes failed with no attempt charged, the task returns to ready at
 // once, and the failure counts toward the worker's exclusion from the job
-// (done is true, nothing else to do).
+// (done is true, nothing else to do). RecordWorkerFault counts the exclusion in
+// the transaction that returns the task to ready, so the worker cannot lease
+// it again before the exclusion it earned exists.
 func (s *Scheduler) tryWorkerFault(
 	ctx context.Context, attempt store.TaskAttempt, m protocol.TaskStatusMsg, task store.Task, job store.Job, policy RetryPolicy, at time.Time,
 ) (_ protocol.TaskStatusMsg, reclassified, done bool, err error) {
@@ -146,15 +148,13 @@ func (s *Scheduler) tryWorkerFault(
 		return m, true, false, nil
 	}
 
-	requeued, firstClose, err := s.store.RecordWorkerFault(ctx, attempt.ID, m.TaskID, m.ExitCode, m.SessionID, m.Message, at)
+	requeued, firstClose, ex, err := s.store.RecordWorkerFault(ctx, attempt.ID, m.TaskID, m.ExitCode, m.SessionID, m.Message, s.exclusionPolicy(policy), at)
 	if err != nil {
 		return m, false, false, err
 	}
 	s.attemptCache.evict(attempt.ID)
 	if firstClose {
-		if err := s.countWorkerJobFailure(ctx, job, attempt.WorkerID, true, false, policy, m.Message); err != nil {
-			return m, false, false, err
-		}
+		s.noteExclusion(ctx, job, attempt.WorkerID, ex, false, m.Message)
 	}
 	if !requeued {
 		s.logger.InfoContext(ctx, "scheduler: worker fault requeue skipped — task no longer in flight or attempt superseded",
@@ -209,12 +209,7 @@ func (s *Scheduler) failurePolicy(ctx context.Context, taskID string) (store.Tas
 func (s *Scheduler) countWorkerJobFailure(
 	ctx context.Context, job store.Job, workerID string, workerFault, reclassified bool, policy RetryPolicy, last string,
 ) error {
-	p := store.ExclusionPolicy{
-		Limit:       policy.WorkerFailureLimit,
-		Cooldown:    s.exclusionCooldown(policy),
-		MaxCooldown: s.cfg.WorkerFailureMaxCooldown,
-	}
-	up, err := s.store.RecordWorkerJobFailure(ctx, job.ID, workerID, workerFault, p, time.Now().UTC())
+	up, err := s.store.RecordWorkerJobFailure(ctx, job.ID, workerID, workerFault, s.exclusionPolicy(policy), time.Now().UTC())
 	if errors.Is(err, store.ErrFenced) {
 		return err
 	}
@@ -223,8 +218,30 @@ func (s *Scheduler) countWorkerJobFailure(
 			slog.String("job_id", job.ID), slog.String("worker_id", workerID), slog.Any("error", err))
 		return nil
 	}
+	s.noteExclusion(ctx, job, workerID, up, reclassified, last)
+	return nil
+}
+
+// exclusionPolicy is the store policy of job's resolved retry policy.
+func (s *Scheduler) exclusionPolicy(policy RetryPolicy) store.ExclusionPolicy {
+	return store.ExclusionPolicy{
+		Limit:       policy.WorkerFailureLimit,
+		Cooldown:    s.exclusionCooldown(policy),
+		MaxCooldown: s.cfg.WorkerFailureMaxCooldown,
+	}
+}
+
+// noteExclusion reports what a recorded failure did to the job's exclusion of
+// workerID: a new exclusion is logged, counted in
+// sqi_scheduler_worker_exclusions_total and, unless reclassified, passed to
+// onNewExclusion; a failed probe excluding the worker again is not new.
+// reclassified marks a worker fault charged to the job (two workers have
+// reported one): the job and not the machine is at fault.
+func (s *Scheduler) noteExclusion(
+	ctx context.Context, job store.Job, workerID string, up store.ExclusionUpdate, reclassified bool, last string,
+) {
 	if !up.NewlyExcluded {
-		return nil
+		return
 	}
 	attrs := []any{
 		slog.String("job_id", job.ID), slog.String("worker_id", workerID),
@@ -238,7 +255,6 @@ func (s *Scheduler) countWorkerJobFailure(
 	if !reclassified {
 		s.onNewExclusion(ctx, job, workerID, last)
 	}
-	return nil
 }
 
 // exclusionCooldown is policy's worker-failure cooldown held to the farm

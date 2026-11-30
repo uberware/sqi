@@ -27,6 +27,14 @@ func (s *Store) RecordWorkerJobFailure(
 	if _, ok := s.jobs[jobID]; !ok {
 		return store.ExclusionUpdate{}, store.ErrNotFound
 	}
+	return s.recordWorkerJobFailureLocked(jobID, workerID, workerFault, p, now), nil
+}
+
+// recordWorkerJobFailureLocked counts one failure and applies the exclusion
+// it earns. The caller holds s.mu and has checked the job exists.
+func (s *Store) recordWorkerJobFailureLocked(
+	jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
+) store.ExclusionUpdate {
 	k := exclusionKey{jobID, workerID}
 	row, ok := s.exclusions[k]
 	if !ok {
@@ -40,7 +48,7 @@ func (s *Store) RecordWorkerJobFailure(
 	up, _ := store.NextExclusion(row, p, now.UTC())
 	s.exclusions[k] = up.Row
 	up.Row = copyExclusion(up.Row)
-	return up, nil
+	return up
 }
 
 // copyExclusion returns x with its own time pointers.

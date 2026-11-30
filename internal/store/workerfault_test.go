@@ -18,7 +18,7 @@ func TestRecordWorkerFault(t *testing.T) {
 			exit := 3
 			now := time.Now().UTC()
 
-			requeued, first, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", now)
+			requeued, first, ex, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", exclusionPolicy, now)
 			if err != nil || !requeued || !first {
 				t.Fatalf("RecordWorkerFault = (requeued %v, first %v, %v), want both true", requeued, first, err)
 			}
@@ -43,10 +43,23 @@ func TestRecordWorkerFault(t *testing.T) {
 				t.Fatalf("attempt = %+v, want failed with the message, exit code and session", got)
 			}
 
+			// The failure was counted, as a worker fault, in the same call.
+			if ex.Row.Failures != 1 || ex.Row.WorkerFaults != 1 || ex.NewlyExcluded {
+				t.Fatalf("exclusion update = %+v, want one failure, one worker fault, not yet excluded", ex)
+			}
+			if rows := exclusionRows(t, st, job, "w1"); len(rows) != 1 || rows[0].Failures != 1 || rows[0].WorkerFaults != 1 {
+				t.Fatalf("exclusion rows = %+v, want w1's one worker fault", rows)
+			}
 			// A redelivery finds the attempt closed and the task ready.
-			requeued, first, err = st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", now)
+			requeued, first, ex, err = st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", exclusionPolicy, now)
 			if err != nil || requeued || first {
 				t.Fatalf("redelivery = (requeued %v, first %v, %v), want both false", requeued, first, err)
+			}
+			if ex.Row.Failures != 0 {
+				t.Fatalf("redelivery returned an exclusion update %+v, want none", ex)
+			}
+			if rows := exclusionRows(t, st, job, "w1"); len(rows) != 1 || rows[0].Failures != 1 {
+				t.Fatalf("exclusion rows after a redelivery = %+v, want the count unchanged", rows)
 			}
 		})
 	}
@@ -62,7 +75,7 @@ func TestRecordWorkerFault_StaleAttemptLeavesNewLease(t *testing.T) {
 			}
 			fresh := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w2"})
 
-			requeued, first, err := st.RecordWorkerFault(t.Context(), old.ID, old.TaskID, nil, "", "late", time.Now().UTC())
+			requeued, first, _, err := st.RecordWorkerFault(t.Context(), old.ID, old.TaskID, nil, "", "late", exclusionPolicy, time.Now().UTC())
 			if err != nil || requeued || first {
 				t.Fatalf("stale RecordWorkerFault = (requeued %v, first %v, %v), want both false", requeued, first, err)
 			}
@@ -80,8 +93,30 @@ func TestRecordWorkerFault_StaleAttemptLeavesNewLease(t *testing.T) {
 func TestRecordWorkerFault_UnknownTask(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
-			if _, _, err := st.RecordWorkerFault(t.Context(), "nope", "nope", nil, "", "x", time.Now().UTC()); err == nil {
+			if _, _, _, err := st.RecordWorkerFault(t.Context(), "nope", "nope", nil, "", "x", exclusionPolicy, time.Now().UTC()); err == nil {
 				t.Fatal("RecordWorkerFault of an unknown task succeeded")
+			}
+		})
+	}
+}
+
+func TestRecordWorkerFault_ExcludesAtTheLimitBeforeReady(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			job, tasks := seedExclusionJob(t, st, 2)
+			for i := range 2 {
+				a := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[i], WorkerID: "w1"})
+				_, first, ex, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, nil, "", "boom", exclusionPolicy, time.Now().UTC())
+				if err != nil || !first {
+					t.Fatalf("RecordWorkerFault = (first %v, %v)", first, err)
+				}
+				if want := i == 1; ex.NewlyExcluded != want {
+					t.Fatalf("fault %d: NewlyExcluded = %v, want %v", i+1, ex.NewlyExcluded, want)
+				}
+			}
+			rows := exclusionRows(t, st, job, "w1")
+			if len(rows) != 1 || rows[0].ExcludedUntil == nil || rows[0].WorkerFaults != 2 {
+				t.Fatalf("rows = %+v, want w1 excluded with two worker faults", rows)
 			}
 		})
 	}

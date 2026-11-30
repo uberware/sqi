@@ -140,28 +140,40 @@ func (s *Store) RecordWorkerJobFailure(
 		if !exists {
 			return store.ExclusionUpdate{}, txRollback, store.ErrNotFound
 		}
-		faults := 0
-		if workerFault {
-			faults = 1
-		}
-		var raw exclusionRow
-		if err := tx.QueryRowContext(ctx, sqlCountWorkerJobFailure, jobID, workerID, faults, TimeText(now)).Scan(raw.dest()...); err != nil {
-			return store.ExclusionUpdate{}, txRollback, fmt.Errorf("store: count failure of job %s on worker %s: %w", jobID, workerID, mapErr(err))
-		}
-		row, err := raw.decode()
+		up, err := recordWorkerJobFailureTx(ctx, tx, jobID, workerID, workerFault, p, now)
 		if err != nil {
 			return store.ExclusionUpdate{}, txRollback, err
 		}
-		up, changed := store.NextExclusion(row, p, now)
-		if changed {
-			x := up.Row
-			if _, err := tx.ExecContext(ctx, sqlExcludeWorker, nullTimeToText(x.ExcludedUntil),
-				int64(x.Cooldown/time.Second), nullTimeToText(x.FirstExcludedAt), jobID, workerID); err != nil {
-				return store.ExclusionUpdate{}, txRollback, fmt.Errorf("store: exclude worker %s from job %s: %w", workerID, jobID, mapErr(err))
-			}
-		}
 		return up, txCommit, nil
 	})
+}
+
+// recordWorkerJobFailureTx counts one failure of jobID on workerID inside a
+// transaction that holds the job's anchor, and writes the exclusion it earns.
+func recordWorkerJobFailureTx(
+	ctx context.Context, tx *dbTx, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
+) (store.ExclusionUpdate, error) {
+	faults := 0
+	if workerFault {
+		faults = 1
+	}
+	var raw exclusionRow
+	if err := tx.QueryRowContext(ctx, sqlCountWorkerJobFailure, jobID, workerID, faults, TimeText(now)).Scan(raw.dest()...); err != nil {
+		return store.ExclusionUpdate{}, fmt.Errorf("store: count failure of job %s on worker %s: %w", jobID, workerID, mapErr(err))
+	}
+	row, err := raw.decode()
+	if err != nil {
+		return store.ExclusionUpdate{}, err
+	}
+	up, changed := store.NextExclusion(row, p, now)
+	if changed {
+		x := up.Row
+		if _, err := tx.ExecContext(ctx, sqlExcludeWorker, nullTimeToText(x.ExcludedUntil),
+			int64(x.Cooldown/time.Second), nullTimeToText(x.FirstExcludedAt), jobID, workerID); err != nil {
+			return store.ExclusionUpdate{}, fmt.Errorf("store: exclude worker %s from job %s: %w", workerID, jobID, mapErr(err))
+		}
+	}
+	return up, nil
 }
 
 // deleteWorkerJobExclusionTx deletes the exclusion row of the job of taskID
