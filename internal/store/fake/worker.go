@@ -137,7 +137,7 @@ func (s *Store) ListWorkers(_ context.Context, opts store.ListWorkersOptions) (s
 }
 
 // SetWorkerDisabled implements [store.WorkerStore].
-func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool) (store.Worker, error) {
+func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool, reason string) (store.Worker, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
@@ -149,11 +149,53 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool)
 		return store.Worker{}, store.ErrNotFound
 	}
 
+	now := time.Now().UTC()
 	worker.Disabled = disabled
-	worker.UpdatedAt = time.Now().UTC()
+	worker.DisabledAuto = false
+	worker.DisabledReason, worker.DisabledAt = "", nil
+	if disabled {
+		worker.DisabledReason, worker.DisabledAt = reason, &now
+	} else {
+		s.deleteWorkerExclusionsLocked(id)
+	}
+	worker.UpdatedAt = now
 	s.workers[id] = worker
 	worker = cloneWorker(worker)
 	return worker, nil
+}
+
+// AutoDisableWorker implements [store.WorkerStore]. The store lock stands in
+// for the worker and farm anchors.
+func (s *Store) AutoDisableWorker(
+	ctx context.Context, workerID, farmID, reason string, maxAuto int, now time.Time,
+) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return false, err
+	}
+	worker, ok := s.workers[workerID]
+	if !ok {
+		return false, store.ErrNotFound
+	}
+	if worker.Disabled {
+		return false, nil
+	}
+	held := 0
+	for _, w := range s.workers {
+		if w.FarmID == farmID && w.Disabled && w.DisabledAuto {
+			held++
+		}
+	}
+	if held >= maxAuto {
+		return false, nil
+	}
+	at := now.UTC()
+	worker.Disabled, worker.DisabledAuto = true, true
+	worker.DisabledReason, worker.DisabledAt = reason, &at
+	worker.UpdatedAt = at
+	s.workers[workerID] = worker
+	return true, nil
 }
 
 // SetWorkerCapacityGroup implements [store.WorkerStore].
@@ -376,6 +418,7 @@ func (s *Store) DeleteWorkerIfRemovable(ctx context.Context, id string) error {
 		return store.ErrConflict
 	}
 	delete(s.workers, id)
+	s.deleteWorkerExclusionsLocked(id)
 	return nil
 }
 

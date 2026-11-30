@@ -139,6 +139,14 @@ type Metrics struct {
 	// excludes the worker again is not counted.
 	WorkerExclusionsTotal *prometheus.CounterVec
 
+	// WorkersAutoDisabledTotal counts workers the scheduler disabled for
+	// failing tasks of several jobs, partitioned by farm.
+	WorkersAutoDisabledTotal *prometheus.CounterVec
+
+	// FarmFailureAlert is 1 while a farm has a failure alert raised, 0 once
+	// it clears, partitioned by farm. A farm that never alerted has no series.
+	FarmFailureAlert *prometheus.GaugeVec
+
 	// ── Capacity groups ───────────────────────────────────────────────────────
 	// Set by the scheduler's capacity sweep, one series per enabled group,
 	// labeled by group name. With no enabled group none of them has a series.
@@ -407,6 +415,26 @@ func New() *Metrics {
 			[]string{"queue"},
 		),
 
+		WorkersAutoDisabledTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "workers_auto_disabled_total",
+				Help:      "Total workers disabled for failing tasks of several jobs, partitioned by farm.",
+			},
+			[]string{"farm"},
+		),
+
+		FarmFailureAlert: prometheus.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "farm_failure_alert",
+				Help:      "1 while a farm's workers are failing across the board and no more are disabled, partitioned by farm.",
+			},
+			[]string{"farm"},
+		),
+
 		CapacityDemandCores: prometheus.NewGaugeVec(
 			prometheus.GaugeOpts{
 				Namespace: "sqi",
@@ -535,6 +563,8 @@ func New() *Metrics {
 		m.TaskRetriesTotal,
 		m.JobsAutoParkedTotal,
 		m.WorkerExclusionsTotal,
+		m.WorkersAutoDisabledTotal,
+		m.FarmFailureAlert,
 		m.CapacityDemandCores,
 		m.CapacityDesiredMachines,
 		m.CapacityMembers,

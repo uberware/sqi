@@ -816,7 +816,7 @@ func TestDeleteOfflineWorkersBefore(t *testing.T) {
 	mustCreateWorker(t, s, "w3", "f1", store.WorkerStatusOnline)
 	mustHeartbeat(t, s, "w3", old)
 	mustOffline(t, s, "w3")
-	if _, err := s.SetWorkerDisabled(ctx(), "w3", true); err != nil {
+	if _, err := s.SetWorkerDisabled(ctx(), "w3", true, ""); err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
 

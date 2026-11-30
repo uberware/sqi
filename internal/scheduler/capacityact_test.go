@@ -632,7 +632,7 @@ func TestActuator_DisabledMemberNeverTouched(t *testing.T) {
 		t.Fatalf("MarkWaking = %v, %v", moved, err)
 	}
 	for _, id := range []string{"idle", "off", "waking"} {
-		if _, err := f.st.SetWorkerDisabled(t.Context(), id, true); err != nil {
+		if _, err := f.st.SetWorkerDisabled(t.Context(), id, true, ""); err != nil {
 			t.Fatalf("SetWorkerDisabled %s: %v", id, err)
 		}
 	}

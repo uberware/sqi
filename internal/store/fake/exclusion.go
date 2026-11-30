@@ -154,3 +154,13 @@ func (s *Store) clearExclusionLocked(taskID, attemptID string) {
 		delete(s.exclusions, exclusionKey{t.JobID, a.WorkerID})
 	}
 }
+
+// deleteWorkerExclusionsLocked drops every exclusion of workerID. The caller
+// holds s.mu.
+func (s *Store) deleteWorkerExclusionsLocked(workerID string) {
+	for k := range s.exclusions {
+		if k.workerID == workerID {
+			delete(s.exclusions, k)
+		}
+	}
+}

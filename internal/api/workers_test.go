@@ -107,7 +107,7 @@ func seedWorker(t *testing.T, st *fake.Store, status store.WorkerStatus) store.W
 func seedDisabledWorker(t *testing.T, st *fake.Store, liveness store.WorkerStatus) store.Worker {
 	t.Helper()
 	w := seedWorker(t, st, liveness)
-	w, err := st.SetWorkerDisabled(t.Context(), w.ID, true)
+	w, err := st.SetWorkerDisabled(t.Context(), w.ID, true, "")
 	if err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
@@ -534,6 +534,67 @@ func TestDisableWorker(t *testing.T) {
 		r.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected 200 (idempotent), got %d", rr.Code)
+		}
+	})
+
+	t.Run("a reason in the body is stored as an operator disable", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+
+		req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(`{"reason":"bad RAM"}`))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d — body: %s", rr.Code, rr.Body)
+		}
+		stored, err := st.GetWorker(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("GetWorker: %v", err)
+		}
+		if !stored.Disabled || stored.DisabledReason != "bad RAM" || stored.DisabledAuto {
+			t.Errorf("stored = disabled %v reason %q auto %v, want disabled, \"bad RAM\", not auto",
+				stored.Disabled, stored.DisabledReason, stored.DisabledAuto)
+		}
+	})
+
+	t.Run("an empty body disables with no reason", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+
+		req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(""))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d — body: %s", rr.Code, rr.Body)
+		}
+		stored, err := st.GetWorker(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("GetWorker: %v", err)
+		}
+		if !stored.Disabled || stored.DisabledReason != "" {
+			t.Errorf("stored = disabled %v reason %q", stored.Disabled, stored.DisabledReason)
+		}
+	})
+
+	t.Run("a malformed or oversized reason is rejected", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+		for name, body := range map[string]string{
+			"malformed": "{bad json}",
+			"too long":  `{"reason":"` + strings.Repeat("x", maxDisableReasonLen+1) + `"}`,
+		} {
+			req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("%s: expected 400, got %d", name, rr.Code)
+			}
+		}
+		if stored, err := st.GetWorker(t.Context(), w.ID); err != nil || stored.Disabled {
+			t.Errorf("a rejected request disabled the worker (err %v)", err)
 		}
 	})
 

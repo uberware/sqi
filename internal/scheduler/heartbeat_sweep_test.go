@@ -309,7 +309,7 @@ func seedWorkerWithHeartbeat(t *testing.T, st *fake.Store, id string, status sto
 		t.Fatalf("RegisterWorker(%q): %v", id, err)
 	}
 	if status == store.WorkerStatusDisabled {
-		if _, err := st.SetWorkerDisabled(t.Context(), id, true); err != nil {
+		if _, err := st.SetWorkerDisabled(t.Context(), id, true, ""); err != nil {
 			t.Fatalf("SetWorkerDisabled(%q): %v", id, err)
 		}
 	}

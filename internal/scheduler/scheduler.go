@@ -1859,6 +1859,7 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		s.demoteStalledJobs,
 		s.sweepUnschedulable,
 		s.sweepCapacity,
+		s.sweepFarmFailureAlerts,
 		// The stuck-step repair first, since a step it finalizes can leave
 		// its job settled; both before the blocked-job backstop, so a job
 		// blocked on one they finalize is released on the same tick.

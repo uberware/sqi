@@ -268,10 +268,6 @@ func (s *Scheduler) exclusionCooldown(policy RetryPolicy) time.Duration {
 	return policy.WorkerFailureCooldown
 }
 
-// onNewExclusion is called once for each job that newly excludes workerID,
-// last being the failure report's message.
-func (*Scheduler) onNewExclusion(context.Context, store.Job, string, string) {}
-
 // handleTaskShutdown applies a "failed"/"worker_shutdown" report as a reclaim:
 // the task did nothing wrong, so it goes back to ready
 // with no retry consumed and no job failure counted, exactly as the offline

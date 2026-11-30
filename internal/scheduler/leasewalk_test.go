@@ -1057,7 +1057,7 @@ func TestLeaseWalk_LostLeasesRereadTheWorker(t *testing.T) {
 			"the worker was disabled: the walk ends", func(int) bool { return true },
 			func(t *testing.T, st *fake.Store) {
 				t.Helper()
-				if _, err := st.SetWorkerDisabled(t.Context(), "w1", true); err != nil {
+				if _, err := st.SetWorkerDisabled(t.Context(), "w1", true, ""); err != nil {
 					t.Fatalf("SetWorkerDisabled: %v", err)
 				}
 			},

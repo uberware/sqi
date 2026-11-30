@@ -53,6 +53,16 @@ type FarmStore interface {
 	// if the new name is already taken.
 	UpdateFarm(ctx context.Context, farm Farm) (Farm, error)
 
+	// SetFarmFailureAlert records that the farm's workers are failing across
+	// the board, replacing any reason and stamping FailureAlertAt with now
+	// each time it is raised. Returns [ErrNotFound] if the farm does not exist.
+	SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error
+
+	// ClearFarmFailureAlert clears the farm's alert when it was last raised
+	// before quietSince, and reports whether it did. A farm with no alert, or
+	// one raised since, is left alone and returns false.
+	ClearFarmFailureAlert(ctx context.Context, farmID string, quietSince time.Time) (cleared bool, err error)
+
 	// DeleteFarm removes a farm by ID. Returns [ErrNotFound] if it does not
 	// exist, or [ErrConflict] while a queue, job or worker still references
 	// the farm.

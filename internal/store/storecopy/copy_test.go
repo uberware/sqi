@@ -549,7 +549,7 @@ func seedEveryTable(t *testing.T, path string) {
 	must("worker", err)
 	_, _, err = st.RegisterWorker(ctx, store.Worker{ID: "worker-2", Hostname: "node2", Status: store.WorkerStatusOffline})
 	must("second worker", err)
-	_, err = st.SetWorkerDisabled(ctx, "worker-2", true)
+	_, err = st.SetWorkerDisabled(ctx, "worker-2", true, "")
 	must("disable worker", err)
 	must("worker power state", st.InjectWorkerPowerState(ctx, "worker-2", store.PowerAsleep, now, "idle for 10m"))
 	_, err = st.CreateWorkerCredential(ctx, store.WorkerCredential{ID: "cred-1", WorkerID: "worker-1", PublicKey: "ssh-ed25519 AAAA", Name: "node1"})

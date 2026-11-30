@@ -525,7 +525,7 @@ func TestWorker_DeleteOfflineWorkersBefore(t *testing.T) {
 	if _, _, err := s.OfflineWorker(ctx, "w3", "", time.Now()); err != nil {
 		t.Fatalf("offline w3: %v", err)
 	}
-	if _, err := s.SetWorkerDisabled(ctx, "w3", true); err != nil {
+	if _, err := s.SetWorkerDisabled(ctx, "w3", true, ""); err != nil {
 		t.Fatalf("disable w3: %v", err)
 	}
 
@@ -1341,7 +1341,7 @@ func TestErrNotFound_GetWorker(t *testing.T) {
 
 func TestErrNotFound_SetWorkerDisabled(t *testing.T) {
 	s := openTestStore(t)
-	_, err := s.SetWorkerDisabled(context.Background(), "missing", true)
+	_, err := s.SetWorkerDisabled(context.Background(), "missing", true, "")
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SetWorkerDisabled missing: expected ErrNotFound, got %v", err)
 	}

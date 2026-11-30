@@ -3818,7 +3818,18 @@ paths:
       description: |
         Administratively pauses the worker so it receives no new task
         assignments.  Workers already in `disabled` state are accepted
-        idempotently.
+        idempotently.  The optional body gives a reason, kept with the worker.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason:
+                  type: string
+                  maxLength: 1000
       responses:
         "200":
           description: Worker status after the operation.

@@ -335,8 +335,33 @@ func (h *workerHandler) visibleCurrentTasks(ctx context.Context, tasks []store.T
 
 // ── POST /api/v1/workers/{id}/disable ────────────────────────────────────────
 
+// maxDisableReasonLen bounds the reason an operator gives for a disable, in
+// bytes.
+const maxDisableReasonLen = 1000
+
+// decodeDisableReason reads the optional {"reason": string} body of a disable.
+// An empty body is no reason. problem is a 400 detail, or "".
+func decodeDisableReason(r *http.Request) (reason, problem string) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4*maxDisableReasonLen))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return "", ""
+		}
+		return "", "invalid JSON body"
+	}
+	if len(req.Reason) > maxDisableReasonLen {
+		return "", "reason is too long"
+	}
+	return req.Reason, ""
+}
+
 // disableWorker administratively pauses a worker so it receives no new task
-// assignments. A worker that is already disabled is accepted idempotently. The
+// assignments. The body may carry {"reason": string}, shown with the worker. A
+// worker that is already disabled is accepted idempotently. The
 // response carries the worker's effective status, disabled.
 func (h *workerHandler) disableWorker(w http.ResponseWriter, r *http.Request) {
 	h.setWorkerDisabled(w, r, true)
@@ -360,7 +385,16 @@ func (h *workerHandler) setWorkerDisabled(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
 
-	wk, err := h.store.SetWorkerDisabled(ctx, id, disabled)
+	var reason string
+	if disabled {
+		var problem string
+		if reason, problem = decodeDisableReason(r); problem != "" {
+			writeProblem(w, r, http.StatusBadRequest, problem)
+			return
+		}
+	}
+
+	wk, err := h.store.SetWorkerDisabled(ctx, id, disabled, reason)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "worker not found")

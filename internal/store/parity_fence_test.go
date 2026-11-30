@@ -1078,10 +1078,39 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"AutoDisableWorker": func(t *testing.T, st store.Store) func(context.Context) error {
+		w := fenceWorker(t, st, store.WorkerStatusOnline, time.Now())
+		return func(ctx context.Context) error {
+			ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "fenced", 5, time.Now().UTC())
+			if err == nil && !ok {
+				return errors.New("AutoDisableWorker disabled nothing")
+			}
+			return err
+		}
+	},
+	"SetFarmFailureAlert": func(t *testing.T, st store.Store) func(context.Context) error {
+		farm := fenceFarm(t, st)
+		return func(ctx context.Context) error {
+			return st.SetFarmFailureAlert(ctx, farm.ID, "fenced", time.Now().UTC())
+		}
+	},
+	"ClearFarmFailureAlert": func(t *testing.T, st store.Store) func(context.Context) error {
+		farm := fenceFarm(t, st)
+		if err := st.SetFarmFailureAlert(t.Context(), farm.ID, "x", time.Now().Add(-time.Hour).UTC()); err != nil {
+			t.Fatalf("SetFarmFailureAlert: %v", err)
+		}
+		return func(ctx context.Context) error {
+			ok, err := st.ClearFarmFailureAlert(ctx, farm.ID, time.Now().UTC())
+			if err == nil && !ok {
+				return errors.New("ClearFarmFailureAlert cleared nothing")
+			}
+			return err
+		}
+	},
 	"SetWorkerDisabled": func(t *testing.T, st store.Store) func(context.Context) error {
 		w := fenceWorker(t, st, store.WorkerStatusOnline, time.Now())
 		return func(ctx context.Context) error {
-			_, err := st.SetWorkerDisabled(ctx, w.ID, true)
+			_, err := st.SetWorkerDisabled(ctx, w.ID, true, "")
 			return err
 		}
 	},

@@ -682,7 +682,7 @@ func TestDisabledWorkerGetsNoWork(t *testing.T) {
 	s.leaseRefusalDelay = time.Millisecond // a refusal on this delay would show as a fast answer
 	one := 1
 	w, ids := seedLeaseFixture(t, st, []*int{&one})
-	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true); err != nil {
+	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
 	got, took := leaseAs(t, s, w.ID, "")
@@ -751,7 +751,7 @@ func TestEnablingAWorkerWakesItsHeldLease(t *testing.T) {
 	s.leaseHoldTimeout = 30 * time.Second // only a wake can answer within the test
 	one := 1
 	w, ids := seedLeaseFixture(t, st, []*int{&one})
-	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true); err != nil {
+	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
 
@@ -809,7 +809,7 @@ func TestEnablingAWorkerWakesItsHeldLease(t *testing.T) {
 
 	// Enabled, then woken: the ready task, at once.
 	done = held()
-	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, false); err != nil {
+	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, false, ""); err != nil {
 		t.Fatalf("SetWorkerDisabled(false): %v", err)
 	}
 	s.WakeWorker(w.ID)
@@ -858,7 +858,7 @@ func TestParkedLeaseOfAWorkerDisabledMeanwhileGetsNoWork(t *testing.T) {
 
 	// While it is parked the worker is disabled and a new task becomes ready:
 	// a second job, like the first, is submitted to the queue.
-	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true); err != nil {
+	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
 	held := mustTaskOf(t, st, ids[0])
@@ -898,7 +898,7 @@ func TestDeregisterOfADisabledWorkerSaysDisabled(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			workerID, taskID, _ := seedStaleWorkerWithTask(t, st, 0)
-			if _, err := st.SetWorkerDisabled(t.Context(), workerID, true); err != nil {
+			if _, err := st.SetWorkerDisabled(t.Context(), workerID, true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			rec := &workerRecordingNotifier{}
@@ -958,7 +958,7 @@ func TestRegisterOfADisabledWorkerSaysDisabled(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			workerID, _, _ := seedStaleWorkerWithTask(t, st, 0)
-			if _, err := st.SetWorkerDisabled(t.Context(), workerID, true); err != nil {
+			if _, err := st.SetWorkerDisabled(t.Context(), workerID, true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			rec := &workerRecordingNotifier{}
@@ -992,7 +992,7 @@ func TestSweepReclaimsADeadDisabledWorkerWithoutAnOfflineEvent(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			workerID, taskID, _ := seedStaleWorkerWithTask(t, st, time.Hour)
-			if _, err := st.SetWorkerDisabled(t.Context(), workerID, true); err != nil {
+			if _, err := st.SetWorkerDisabled(t.Context(), workerID, true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			rec := &workerRecordingNotifier{}

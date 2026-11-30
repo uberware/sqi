@@ -309,7 +309,7 @@ func TestPGRace_LeaseRefusesAWorkerDisabledBeforeItsLock(t *testing.T) {
 	lerr, derr, _ := interleave(t, p,
 		func() (err error) { lease, err = st.LeaseTask(t.Context(), leaseReq(w.Tasks[0], "w1")); return },
 		func() error {
-			_, err := st.SetWorkerDisabled(t.Context(), "w1", true)
+			_, err := st.SetWorkerDisabled(t.Context(), "w1", true, "")
 			return err
 		})
 	if got, want := p.matched(), "anchor workers/w1"; got != want {
@@ -1296,6 +1296,40 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 			}
 			if len(rows) > 1 || len(rows) == 1 && rows[0].Failures != 1 {
 				t.Fatalf("rows = %+v, want none or one holding a single failure", rows)
+			}
+		})
+	}
+}
+
+// TestRace_AutoDisableHoldsTheFarmCap: two quarantines in one farm with a cap of
+// one disable exactly one worker. The first is paused before it locks the farm
+// row; the second runs through, and the first then judges the cap against the
+// count the second left.
+func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) (store.Store, *pause){
+		"sqlite":   func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
+		"postgres": func(t *testing.T) (store.Store, *pause) { st, p := pgRace(t); return st, p },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, p := open(t)
+			farmID, _ := seedFarmQueueRace(t, st)
+			registerOnline(t, st, farmID, "w1", "w2")
+			p.atAnchor("farms", farmID)
+			var first, second bool
+			ferr, serr, _ := interleave(t, p,
+				func() (err error) {
+					first, err = st.AutoDisableWorker(t.Context(), "w1", farmID, "r", 1, time.Now().UTC())
+					return
+				},
+				func() (err error) {
+					second, err = st.AutoDisableWorker(t.Context(), "w2", farmID, "r", 1, time.Now().UTC())
+					return
+				})
+			if ferr != nil || serr != nil {
+				t.Fatalf("errors: first %v, second %v", ferr, serr)
+			}
+			if first == second {
+				t.Fatalf("first disabled = %v, second = %v: want exactly one", first, second)
 			}
 		})
 	}

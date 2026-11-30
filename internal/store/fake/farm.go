@@ -5,6 +5,7 @@ package fake
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/uberware/sqi/internal/store"
 )
@@ -139,4 +140,37 @@ func (s *Store) DeleteFarm(ctx context.Context, id string) error {
 
 	delete(s.farms, id)
 	return nil
+}
+
+// SetFarmFailureAlert implements [store.FarmStore].
+func (s *Store) SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return err
+	}
+	farm, ok := s.farms[farmID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	at := now.UTC()
+	farm.FailureAlertReason, farm.FailureAlertAt = reason, &at
+	s.farms[farmID] = farm
+	return nil
+}
+
+// ClearFarmFailureAlert implements [store.FarmStore].
+func (s *Store) ClearFarmFailureAlert(ctx context.Context, farmID string, quietSince time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return false, err
+	}
+	farm, ok := s.farms[farmID]
+	if !ok || farm.FailureAlertAt == nil || !farm.FailureAlertAt.Before(quietSince) {
+		return false, nil
+	}
+	farm.FailureAlertReason, farm.FailureAlertAt = "", nil
+	s.farms[farmID] = farm
+	return true, nil
 }

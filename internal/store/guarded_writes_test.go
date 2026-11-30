@@ -113,7 +113,7 @@ func TestDeleteWorkerIfRemovable(t *testing.T) {
 					t.Fatalf("RegisterWorker: %v", err)
 				}
 				if tc.disabled {
-					if _, err := st.SetWorkerDisabled(t.Context(), fixtureWorkerID, true); err != nil {
+					if _, err := st.SetWorkerDisabled(t.Context(), fixtureWorkerID, true, ""); err != nil {
 						t.Fatalf("SetWorkerDisabled: %v", err)
 					}
 				}

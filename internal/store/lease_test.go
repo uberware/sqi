@@ -469,7 +469,7 @@ func TestLeaseTask_RefusedForADisabledWorker(t *testing.T) {
 					t.Fatalf("RegisterWorker: %v", err)
 				}
 			}
-			if _, err := st.SetWorkerDisabled(t.Context(), "w-dis", true); err != nil {
+			if _, err := st.SetWorkerDisabled(t.Context(), "w-dis", true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			req := leaseReq(g.Tasks["a"][0])

@@ -389,11 +389,22 @@ type WorkerStore interface {
 	ListWorkers(ctx context.Context, opts ListWorkersOptions) (Page[Worker], error)
 
 	// SetWorkerDisabled sets or clears the worker's [Worker.Disabled] flag,
-	// updates UpdatedAt and returns the stored worker. It is the admin
-	// enable/disable path and the only writer of the flag; it never changes
-	// the worker's liveness. Setting the value the flag already holds is not an
-	// error. Returns [ErrNotFound] if the worker does not exist.
-	SetWorkerDisabled(ctx context.Context, id string, disabled bool) (Worker, error)
+	// updates UpdatedAt and returns the stored worker. It is the operator
+	// enable/disable path; it never changes the worker's liveness. Disabling
+	// records reason, clears [Worker.DisabledAuto] and stamps
+	// [Worker.DisabledAt]. Enabling clears all three and deletes the worker's
+	// job exclusions, in one transaction. Setting the value the flag already
+	// holds is not an error. Returns [ErrNotFound] if the worker does not
+	// exist.
+	SetWorkerDisabled(ctx context.Context, id string, disabled bool, reason string) (Worker, error)
+
+	// AutoDisableWorker disables workerID on the server's own account, for
+	// reason, stamping [Worker.DisabledAuto] and [Worker.DisabledAt]. It
+	// writes nothing and returns false when the worker is already disabled or
+	// when farmID already holds maxAuto auto-disabled workers, so the cap holds
+	// however many callers race. It locks the worker and then the farm.
+	// Returns [ErrNotFound] if the worker does not exist.
+	AutoDisableWorker(ctx context.Context, workerID, farmID, reason string, maxAuto int, now time.Time) (disabled bool, err error)
 
 	// SetWorkerCapacityGroup makes the worker a member of the capacity group
 	// groupID, marked ephemeral or not, updates UpdatedAt and returns the
