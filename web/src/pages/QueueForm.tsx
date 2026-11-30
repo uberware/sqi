@@ -26,6 +26,8 @@ interface Defaults {
   maxAttempts: string
   retryDelaySeconds: string
   failureLimit: string
+  workerFailureLimit: string
+  workerFailureCooldownSeconds: string
 }
 
 interface InnerProps {
@@ -50,6 +52,10 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
   const [maxAttempts, setMaxAttempts] = useState(defaults.maxAttempts)
   const [retryDelaySeconds, setRetryDelaySeconds] = useState(defaults.retryDelaySeconds)
   const [failureLimit, setFailureLimit] = useState(defaults.failureLimit)
+  const [workerFailureLimit, setWorkerFailureLimit] = useState(defaults.workerFailureLimit)
+  const [workerFailureCooldownSeconds, setWorkerFailureCooldownSeconds] = useState(
+    defaults.workerFailureCooldownSeconds,
+  )
 
   const isPending = createQueue.isPending || updateQueue.isPending
   const canSubmit = name.trim().length > 0 && farmId !== '' && !isPending
@@ -68,6 +74,8 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
         max_attempts: parseOptionalInt(maxAttempts),
         retry_delay_seconds: parseOptionalInt(retryDelaySeconds),
         failure_limit: parseOptionalInt(failureLimit),
+        worker_failure_limit: parseOptionalInt(workerFailureLimit),
+        worker_failure_cooldown_seconds: parseOptionalInt(workerFailureCooldownSeconds),
       }),
     }
     try {
@@ -186,6 +194,10 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
           onRetryDelaySecondsChange={setRetryDelaySeconds}
           failureLimit={failureLimit}
           onFailureLimitChange={setFailureLimit}
+          workerFailureLimit={workerFailureLimit}
+          onWorkerFailureLimitChange={setWorkerFailureLimit}
+          workerFailureCooldownSeconds={workerFailureCooldownSeconds}
+          onWorkerFailureCooldownSecondsChange={setWorkerFailureCooldownSeconds}
           placeholder="Inherit farm default"
           fieldClassName={styles.field}
           labelClassName={styles.label}
@@ -246,6 +258,14 @@ export default function QueueForm({ mode }: Props) {
             : '',
         failureLimit:
           queueQuery.data?.failure_limit !== undefined ? String(queueQuery.data.failure_limit) : '',
+        workerFailureLimit:
+          queueQuery.data?.worker_failure_limit !== undefined
+            ? String(queueQuery.data.worker_failure_limit)
+            : '',
+        workerFailureCooldownSeconds:
+          queueQuery.data?.worker_failure_cooldown_seconds !== undefined
+            ? String(queueQuery.data.worker_failure_cooldown_seconds)
+            : '',
       }}
     />
   )

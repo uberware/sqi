@@ -24,6 +24,34 @@ function renderFields(overrides: Partial<Parameters<typeof RetryPolicyFields>[0]
 }
 
 describe('RetryPolicyFields', () => {
+  it('shows the worker-failure inputs only when the host handles them', () => {
+    renderFields()
+    expect(screen.queryByLabelText(/exclude a worker/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/worker exclusion cooldown/i)).not.toBeInTheDocument()
+  })
+
+  it('renders the worker-failure inputs with their bounds and reports edits', () => {
+    const onWorkerFailureLimitChange = vi.fn()
+    const onWorkerFailureCooldownSecondsChange = vi.fn()
+    renderFields({
+      workerFailureLimit: '0',
+      onWorkerFailureLimitChange,
+      workerFailureCooldownSeconds: '',
+      onWorkerFailureCooldownSecondsChange,
+    })
+    const limit = screen.getByLabelText('Exclude a worker from a job after N failures (0 = off)')
+    const cooldown = screen.getByLabelText('Worker exclusion cooldown (seconds)')
+    expect(limit).toHaveValue(0)
+    expect(limit).toHaveAttribute('min', '0')
+    expect(cooldown).toHaveAttribute('min', '60')
+    expect(cooldown).toHaveAttribute('max', '86400')
+    expect(cooldown).toHaveAttribute('placeholder', 'Inherit')
+    fireEvent.change(limit, { target: { value: '3' } })
+    fireEvent.change(cooldown, { target: { value: '600' } })
+    expect(onWorkerFailureLimitChange).toHaveBeenCalledWith('3')
+    expect(onWorkerFailureCooldownSecondsChange).toHaveBeenCalledWith('600')
+  })
+
   it('renders the three inputs with full labels by default', () => {
     renderFields()
     expect(screen.getByLabelText('Max attempts per task')).toBeInTheDocument()

@@ -116,3 +116,70 @@ describe('QueueForm (create)', () => {
     expect(body).not.toHaveProperty('failure_limit')
   })
 })
+
+describe('QueueForm worker-failure overrides', () => {
+  const queue = {
+    id: 'queue-1',
+    farm_id: 'farm-1',
+    name: 'lighting',
+    description: 'main',
+    priority: 50,
+    max_concurrent_tasks: 0,
+    paused: false,
+    worker_failure_limit: 0,
+    worker_failure_cooldown_seconds: 900,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+
+  function serve(q: Record<string, unknown>) {
+    fetchMock.mockImplementation((input, init) => {
+      if (init?.method === 'PUT') return Promise.resolve(ok(q))
+      return Promise.resolve(ok(String(input).includes('/queues/') ? q : farms))
+    })
+  }
+
+  function putBody(): Record<string, unknown> {
+    const put = fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'PUT',
+    )
+    if (!put) throw new Error('expected a PUT call')
+    return JSON.parse((put[1] as RequestInit).body as string) as Record<string, unknown>
+  }
+
+  it('keeps them when another field is edited', async () => {
+    serve(queue)
+    renderAt('/queues/queue-1/edit')
+
+    fireEvent.change(await screen.findByDisplayValue('main'), { target: { value: 'renamed' } })
+    expect(screen.getByLabelText(/exclude a worker from a job after/i)).toHaveValue(0)
+    expect(screen.getByLabelText(/worker exclusion cooldown/i)).toHaveValue(900)
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('queue list')).toBeInTheDocument())
+    expect(putBody()).toMatchObject({
+      description: 'renamed',
+      worker_failure_limit: 0,
+      worker_failure_cooldown_seconds: 900,
+    })
+  })
+
+  it('sends them when set and omits them when cleared', async () => {
+    serve({ ...queue, worker_failure_limit: undefined })
+    renderAt('/queues/queue-1/edit')
+
+    await screen.findByDisplayValue('main')
+    fireEvent.change(screen.getByLabelText(/exclude a worker from a job after/i), {
+      target: { value: '4' },
+    })
+    fireEvent.change(screen.getByLabelText(/worker exclusion cooldown/i), {
+      target: { value: '' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('queue list')).toBeInTheDocument())
+    const body = putBody()
+    expect(body).toMatchObject({ worker_failure_limit: 4 })
+    expect(body).not.toHaveProperty('worker_failure_cooldown_seconds')
+  })
+})

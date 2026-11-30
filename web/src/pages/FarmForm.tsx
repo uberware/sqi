@@ -22,6 +22,8 @@ interface Defaults {
   maxAttempts: string
   retryDelaySeconds: string
   failureLimit: string
+  workerFailureLimit: string
+  workerFailureCooldownSeconds: string
 }
 
 interface InnerProps {
@@ -42,6 +44,10 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
   const [maxAttempts, setMaxAttempts] = useState(defaults.maxAttempts)
   const [retryDelaySeconds, setRetryDelaySeconds] = useState(defaults.retryDelaySeconds)
   const [failureLimit, setFailureLimit] = useState(defaults.failureLimit)
+  const [workerFailureLimit, setWorkerFailureLimit] = useState(defaults.workerFailureLimit)
+  const [workerFailureCooldownSeconds, setWorkerFailureCooldownSeconds] = useState(
+    defaults.workerFailureCooldownSeconds,
+  )
 
   const isPending = createFarm.isPending || updateFarm.isPending
   const canSubmit = name.trim().length > 0 && !isPending
@@ -57,6 +63,8 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
         max_attempts: parseOptionalInt(maxAttempts),
         retry_delay_seconds: parseOptionalInt(retryDelaySeconds),
         failure_limit: parseOptionalInt(failureLimit),
+        worker_failure_limit: parseOptionalInt(workerFailureLimit),
+        worker_failure_cooldown_seconds: parseOptionalInt(workerFailureCooldownSeconds),
       }),
     }
     try {
@@ -129,6 +137,10 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
           onRetryDelaySecondsChange={setRetryDelaySeconds}
           failureLimit={failureLimit}
           onFailureLimitChange={setFailureLimit}
+          workerFailureLimit={workerFailureLimit}
+          onWorkerFailureLimitChange={setWorkerFailureLimit}
+          workerFailureCooldownSeconds={workerFailureCooldownSeconds}
+          onWorkerFailureCooldownSecondsChange={setWorkerFailureCooldownSeconds}
           placeholder="Inherit server default"
           fieldClassName={styles.field}
           labelClassName={styles.label}
@@ -172,6 +184,12 @@ export default function FarmForm({ mode }: Props) {
           retryDelaySeconds:
             data.retry_delay_seconds !== undefined ? String(data.retry_delay_seconds) : '',
           failureLimit: data.failure_limit !== undefined ? String(data.failure_limit) : '',
+          workerFailureLimit:
+            data.worker_failure_limit !== undefined ? String(data.worker_failure_limit) : '',
+          workerFailureCooldownSeconds:
+            data.worker_failure_cooldown_seconds !== undefined
+              ? String(data.worker_failure_cooldown_seconds)
+              : '',
         }}
       />
     )
@@ -188,6 +206,8 @@ export default function FarmForm({ mode }: Props) {
         maxAttempts: '',
         retryDelaySeconds: '',
         failureLimit: '',
+        workerFailureLimit: '',
+        workerFailureCooldownSeconds: '',
       }}
     />
   )
