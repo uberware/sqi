@@ -1251,8 +1251,9 @@ func TestPGRace_PutCapacityGroupStateForAGroupDeletedMeanwhile(t *testing.T) {
 }
 
 // TestPGRace_ExclusionFailureAndSuccess races a recorded failure of a job on a
-// worker against that worker's success at a task of the job, each paused at
-// the job anchor while the other runs. Both take only the job row, so they
+// worker against that worker's success at a task of the job, each paused
+// after it took the job anchor, at its write to the exclusion row, while the
+// other runs. Both take the job row, so the other must wait for it, and they
 // serialize: the success's delete either removes the row the failure counted
 // into, or comes first and the failure starts a new row. The row is absent or
 // holds the one failure recorded after the delete, never the two a lost
@@ -1281,10 +1282,11 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 				}
 				return err
 			}
-			p.atAnchor("jobs", w.JobID)
 			paused, competitor := record, succeed
+			p.atStatement("INSERT INTO job_worker_exclusions")
 			if !pauseFailure {
 				paused, competitor = succeed, record
+				p.atStatement("DELETE FROM job_worker_exclusions")
 			}
 			perr, cerr, waited := interleave(t, p, paused, competitor)
 			if perr != nil || cerr != nil {
