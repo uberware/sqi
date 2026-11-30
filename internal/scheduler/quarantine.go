@@ -88,6 +88,9 @@ func (s *Scheduler) raiseFarmFailureAlert(ctx context.Context, farmID string, el
 	since := now.Add(-s.cfg.QuarantineWindow)
 	var names []string
 	for _, w := range eligible {
+		if w.Disabled {
+			continue
+		}
 		n, err := s.store.CountWorkerExclusionsSince(ctx, w.ID, since)
 		if err != nil {
 			s.warnUnlessStopped(ctx, err, "scheduler: count worker exclusions failed", slog.String("worker_id", w.ID))
@@ -117,14 +120,16 @@ func workerLabel(w store.Worker) string {
 	return w.ID
 }
 
-// quarantineEligible lists the farm's online, enabled workers that serve the
-// job's queue, current among them: the workers a farm-wide cap is a share of.
+// quarantineEligible lists the farm's online workers that serve the job's
+// queue and are enabled or were disabled by quarantine, current among them:
+// the workers a farm-wide cap is a share of. A quarantined worker stays in the
+// count, so the cap does not shrink as it is used; only a worker an operator
+// disabled is left out.
 func (s *Scheduler) quarantineEligible(ctx context.Context, job store.Job, current store.Worker) ([]store.Worker, error) {
 	var out []store.Worker
 	seen := false
 	for offset := 0; ; offset += store.MaxLimit {
 		page, err := s.store.ListWorkers(ctx, store.ListWorkersOptions{
-			Status:     store.WorkerStatusOnline,
 			FarmID:     job.FarmID,
 			Pagination: store.Pagination{Limit: store.MaxLimit, Offset: offset},
 		})
@@ -135,7 +140,7 @@ func (s *Scheduler) quarantineEligible(ctx context.Context, job store.Job, curre
 			if w.ID == current.ID {
 				seen = true
 			}
-			if w.ServesQueue(job.QueueID) {
+			if w.Status == store.WorkerStatusOnline && (!w.Disabled || w.DisabledAuto) && w.ServesQueue(job.QueueID) {
 				out = append(out, w)
 			}
 		}

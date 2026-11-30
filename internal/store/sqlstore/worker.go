@@ -712,7 +712,18 @@ func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time
 			}
 			workers = append(workers, worker)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, worker := range workers {
+			if _, err := w.ExecContext(ctx, sqlDeleteWorkerExclusions, worker.ID); err != nil {
+				return mapErr(err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -838,6 +849,9 @@ func deleteEphemeralWorkerTx(
 	}
 	if _, err := tx.ExecContext(ctx, sqlRevokeWorkerCredential, TimeText(now.UTC()), id); err != nil {
 		return store.Worker{}, false, fmt.Errorf("store: revoke credential of worker %s: %w", id, mapErr(err))
+	}
+	if _, err := tx.ExecContext(ctx, sqlDeleteWorkerExclusions, id); err != nil {
+		return store.Worker{}, false, fmt.Errorf("store: delete exclusions of worker %s: %w", id, mapErr(err))
 	}
 	return w, true, nil
 }

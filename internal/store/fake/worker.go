@@ -294,6 +294,7 @@ func (s *Store) deleteEphemeralWorkerLocked(id string, now time.Time, also func(
 		return store.Worker{}, false
 	}
 	delete(s.workers, id)
+	s.deleteWorkerExclusionsLocked(id)
 	for credID, c := range s.workerCredentials {
 		if c.WorkerID == id && c.RevokedAt == nil {
 			at := now
@@ -459,6 +460,7 @@ func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time
 		w = cloneWorker(w)
 		removed = append(removed, w)
 		delete(s.workers, id)
+		s.deleteWorkerExclusionsLocked(id)
 	}
 	return removed, nil
 }

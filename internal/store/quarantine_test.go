@@ -177,3 +177,68 @@ func TestFarmFailureAlert(t *testing.T) {
 		})
 	}
 }
+
+// TestWorkerDeletes_DeleteExclusions: every path that deletes a worker also
+// deletes its job exclusions, so a worker that registers again under the same
+// ID does not get them back.
+func TestWorkerDeletes_DeleteExclusions(t *testing.T) {
+	paths := map[string]func(t *testing.T, st store.Store, farmID, workerID string){
+		"DeleteOfflineWorkersBefore": func(t *testing.T, st store.Store, _, _ string) {
+			if got, err := st.DeleteOfflineWorkersBefore(t.Context(), time.Now()); err != nil || len(got) != 1 {
+				t.Fatalf("DeleteOfflineWorkersBefore = (%d, %v), want 1 deleted", len(got), err)
+			}
+		},
+		"DeleteEphemeralWorker": func(t *testing.T, st store.Store, farmID, workerID string) {
+			makeEphemeral(t, st, farmID, workerID)
+			if _, ok, err := st.DeleteEphemeralWorker(t.Context(), workerID, time.Now().UTC()); err != nil || !ok {
+				t.Fatalf("DeleteEphemeralWorker = (%v, %v)", ok, err)
+			}
+		},
+		"DeleteVanishedEphemeralWorker": func(t *testing.T, st store.Store, farmID, workerID string) {
+			makeEphemeral(t, st, farmID, workerID)
+			now := time.Now().UTC()
+			if _, ok, err := st.DeleteVanishedEphemeralWorker(t.Context(), workerID, now.Add(-time.Minute), now); err != nil || !ok {
+				t.Fatalf("DeleteVanishedEphemeralWorker = (%v, %v)", ok, err)
+			}
+		},
+	}
+	for path, del := range paths {
+		for name, st := range newStores(t) {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+				beat := time.Now().Add(-time.Hour).UTC()
+				w, _, err := st.RegisterWorker(t.Context(), store.Worker{
+					ID: "w-" + uuid.NewString()[:8], FarmID: farm.ID, Hostname: "node",
+					Status: store.WorkerStatusOffline, LastHeartbeatAt: &beat,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				job, _ := seedExclusionJob(t, st, 1)
+				for range 2 {
+					recordFailure(t, st, job, w.ID, false, exclusionPolicy, exclusionNow)
+				}
+				if len(exclusionRows(t, st, "", w.ID)) != 1 {
+					t.Fatal("no exclusion row seeded")
+				}
+				del(t, st, farm.ID, w.ID)
+				if _, err := st.GetWorker(t.Context(), w.ID); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("worker still there: %v", err)
+				}
+				if rows := exclusionRows(t, st, "", w.ID); len(rows) != 0 {
+					t.Errorf("delete left %d exclusion rows", len(rows))
+				}
+			})
+		}
+	}
+}
+
+// makeEphemeral puts workerID in a new capacity group of farmID as an
+// ephemeral member.
+func makeEphemeral(t *testing.T, st store.Store, farmID, workerID string) {
+	t.Helper()
+	g := mustCreateCapacityGroup(t, st, mkCapacityGroup(farmID, uuid.NewString()))
+	if _, err := st.SetWorkerCapacityGroup(t.Context(), workerID, g.ID, true); err != nil {
+		t.Fatalf("SetWorkerCapacityGroup: %v", err)
+	}
+}

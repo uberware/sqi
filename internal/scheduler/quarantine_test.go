@@ -200,6 +200,32 @@ func TestQuarantine_ThreeWorkerFarmCapIsOne(t *testing.T) {
 	}
 }
 
+// TestQuarantine_CapDoesNotShrinkAsItIsUsed: in a farm of ten at 0.2 two
+// workers may be disabled; the third to trip raises the alert. The quarantined
+// workers stay in the count the cap is a share of.
+func TestQuarantine_CapDoesNotShrinkAsItIsUsed(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	ids := []string{"w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10"}
+	f.addWorkers(t, ids[2:]...)
+	for _, id := range ids[:3] {
+		for i := range 3 {
+			f.failJob(t, fmt.Sprintf("%s-j%d", id, i), id)
+		}
+	}
+	for _, id := range ids[:2] {
+		if !f.worker(t, id).DisabledAuto {
+			t.Errorf("%s was not auto-disabled", id)
+		}
+	}
+	if f.worker(t, "w3").Disabled {
+		t.Error("the third worker was disabled past a cap of 2")
+	}
+	const want = "farm-wide failures: 1 workers would be disabled (cap 2): w3"
+	if got := f.farm(t).FailureAlertReason; got != want {
+		t.Errorf("alert = %q, want %q", got, want)
+	}
+}
+
 func TestQuarantine_AlertClearsAfterAQuietWindow(t *testing.T) {
 	f := newExclusionFixture(t, nil)
 	raised := time.Now().UTC()

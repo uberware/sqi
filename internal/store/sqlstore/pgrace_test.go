@@ -1302,9 +1302,11 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 }
 
 // TestRace_AutoDisableHoldsTheFarmCap: two quarantines in one farm with a cap of
-// one disable exactly one worker. The first is paused before it locks the farm
-// row; the second runs through, and the first then judges the cap against the
-// count the second left.
+// one disable exactly one worker. The first is paused after it counted the
+// farm's auto-disabled workers (zero) and before it writes, holding the worker
+// and farm rows; the second must wait on the farm row, and then count the
+// first's write and refuse. Without the farm lock it would not wait, and would
+// disable a second worker on the stale count.
 func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 	for name, open := range map[string]func(*testing.T) (store.Store, *pause){
 		"sqlite":   func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
@@ -1314,9 +1316,9 @@ func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 			st, p := open(t)
 			farmID, _ := seedFarmQueueRace(t, st)
 			registerOnline(t, st, farmID, "w1", "w2")
-			p.atAnchor("farms", farmID)
+			p.atStatement("SET disabled = ?, disabled_auto")
 			var first, second bool
-			ferr, serr, _ := interleave(t, p,
+			ferr, serr, waited := interleave(t, p,
 				func() (err error) {
 					first, err = st.AutoDisableWorker(t.Context(), "w1", farmID, "r", 1, time.Now().UTC())
 					return
@@ -1328,8 +1330,11 @@ func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 			if ferr != nil || serr != nil {
 				t.Fatalf("errors: first %v, second %v", ferr, serr)
 			}
-			if first == second {
-				t.Fatalf("first disabled = %v, second = %v: want exactly one", first, second)
+			if !waited {
+				t.Error("the competitor did not wait for the paused quarantine: the farm row was not held")
+			}
+			if !first || second {
+				t.Errorf("first disabled = %v, second = %v, want true and false", first, second)
 			}
 		})
 	}
