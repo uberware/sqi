@@ -201,15 +201,17 @@ func (w *watcher) observe(cur time.Duration, err error, bytes uint64) bool {
 
 func (w *watcher) noteReadError(err error) {
 	w.readErrs++
+	w.log(slog.LevelDebug, "stall: cannot read the task's CPU time", slog.Any("error", err), slog.Int("consecutive_errors", w.readErrs))
 	if w.readErrs < errorsBeforeWarning || w.warned {
 		return
 	}
 	w.warned = true
-	w.warn("stall: cannot read the task's CPU time; stall detection is off for this task", slog.Any("error", err))
+	w.log(slog.LevelWarn, "stall: cannot read the task's CPU time; stall detection is off for this task", slog.Any("error", err))
 }
 
 func (w *watcher) logStall() {
-	w.warn(
+	w.log(
+		slog.LevelWarn,
 		"stall: no CPU time or output",
 		slog.Duration("timeout", w.cfg.Timeout),
 		slog.Duration("max_cpu_delta", w.maxDelta),
@@ -217,9 +219,9 @@ func (w *watcher) logStall() {
 	)
 }
 
-func (w *watcher) warn(msg string, extra ...slog.Attr) {
+func (w *watcher) log(level slog.Level, msg string, extra ...slog.Attr) {
 	attrs := make([]slog.Attr, 0, len(w.cfg.Attrs)+len(extra))
 	attrs = append(attrs, w.cfg.Attrs...)
 	attrs = append(attrs, extra...)
-	w.cfg.Logger.LogAttrs(context.Background(), slog.LevelWarn, msg, attrs...)
+	w.cfg.Logger.LogAttrs(context.Background(), level, msg, attrs...)
 }

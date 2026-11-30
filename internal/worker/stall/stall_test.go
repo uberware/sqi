@@ -288,6 +288,9 @@ func TestWatch_ReadErrorsNeverStall(t *testing.T) {
 	if got := h.log.messages(slog.LevelWarn); len(got) != 1 {
 		t.Fatalf("WARN lines = %q, want exactly one", got)
 	}
+	if got := h.log.messages(slog.LevelDebug); len(got) != 10 {
+		t.Fatalf("DEBUG lines = %d, want one per failed read (10)", len(got))
+	}
 }
 
 func TestWatch_OneTickAfterLongGapIsOneSample(t *testing.T) {
