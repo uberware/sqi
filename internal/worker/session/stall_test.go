@@ -55,7 +55,8 @@ func runActionStall(t *testing.T, action *protocol.Action, handler func(stream, 
 }
 
 // TestRunAction_OnEnterStalls checks that an action that sits idle and silent
-// is stopped, and that its error says it stalled and wraps [stall.ErrStalled].
+// is stopped, and that its error ends with the stall's reason and matches
+// [stall.ErrStalled].
 func TestRunAction_OnEnterStalls(t *testing.T) {
 	needsCPUAccounting(t)
 	action := script("sleep 30", "Start-Sleep 30")
@@ -67,8 +68,8 @@ func TestRunAction_OnEnterStalls(t *testing.T) {
 	if !errors.Is(err, stall.ErrStalled) {
 		t.Fatalf("runAction error = %v, want one wrapping stall.ErrStalled", err)
 	}
-	if want := protocol.StallReason(time.Second); !strings.Contains(err.Error(), want) {
-		t.Errorf("runAction error = %q, want it to contain %q", err, want)
+	if want := protocol.StallReason(time.Second); !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("runAction error = %q, want it to end with %q", err, want)
 	}
 	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Errorf("the stall took %v to end the action", elapsed)

@@ -391,3 +391,19 @@ func TestWatch_UnsupportedPlatformEndsTheWatch(t *testing.T) {
 		t.Fatalf("INFO lines across two watches = %q, want %q once", infos, msg)
 	}
 }
+
+// TestError_ReadsAsItsReasonAndMatchesErrStalled checks that a stall error
+// prints its reason alone and still matches ErrStalled when wrapped.
+func TestError_ReadsAsItsReasonAndMatchesErrStalled(t *testing.T) {
+	const reason = "stalled: no CPU time or output for 1s"
+	err := fmt.Errorf("command %q: %w", "sh", Error(reason))
+	if got, want := err.Error(), `command "sh": `+reason; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if !errors.Is(err, ErrStalled) {
+		t.Error("a wrapped stall error does not match ErrStalled")
+	}
+	if errors.Is(fmt.Errorf("x: %w", errors.New(reason)), ErrStalled) {
+		t.Error("an unrelated error with the same text matches ErrStalled")
+	}
+}

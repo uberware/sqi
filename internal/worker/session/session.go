@@ -1515,14 +1515,15 @@ func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tr
 
 // stallError is the reason for stopping action after its stall watch fired:
 // the cancel of ctx when ctx has ended (a cancel takes precedence over a
-// stall), otherwise the stall, wrapping [stall.ErrStalled]. A stall is the
-// job's fault, so it is not marked as the worker's.
+// stall), otherwise the stall, whose text ends in [protocol.StallReason] and
+// which matches [stall.ErrStalled]. A stall is the job's fault, so it is not
+// marked as the worker's.
 func stallError(ctx context.Context, action *protocol.Action) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("command %q: %w", action.Command, err)
 	}
 	reason := protocol.StallReason(time.Duration(action.StallTimeoutSeconds) * time.Second)
-	return fmt.Errorf("command %q: %s: %w", action.Command, reason, stall.ErrStalled)
+	return fmt.Errorf("command %q: %w", action.Command, stall.Error(reason))
 }
 
 // logActionOutcome logs the action's output at debug level, and warns when a

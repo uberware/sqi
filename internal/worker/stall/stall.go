@@ -24,9 +24,19 @@ import (
 // DefaultInterval is the sampling period when [Config.Interval] is zero.
 const DefaultInterval = 30 * time.Second
 
-// ErrStalled is wrapped by the errors a session returns when it stops a task
+// ErrStalled is matched by the errors a session returns when it stops a task
 // whose [Watch] channel closed.
 var ErrStalled = errors.New("stalled")
+
+// Error returns an error whose text is reason and that matches [ErrStalled],
+// for a caller that states the stall in its own words.
+func Error(reason string) error { return stalledError{reason: reason} }
+
+type stalledError struct{ reason string }
+
+func (e stalledError) Error() string { return e.reason }
+
+func (stalledError) Is(target error) bool { return target == ErrStalled }
 
 // busyDivisor sets the quiet threshold: a sample moved when CPU grew by at
 // least Interval/busyDivisor, one percent of one core.

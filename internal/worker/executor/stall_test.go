@@ -318,8 +318,8 @@ func TestRunTask_OnEnterStallMarksStalled(t *testing.T) {
 	if m.Status != "failed" || !m.Stalled || m.Fault != "" {
 		t.Fatalf("terminal = %q (stalled %v, fault %q), want failed, stalled and the job's fault", m.Status, m.Stalled, m.Fault)
 	}
-	if want := protocol.StallReason(time.Second); !strings.Contains(m.Message, want) {
-		t.Errorf("terminal message = %q, want it to contain %q", m.Message, want)
+	if want := protocol.StallReason(time.Second); !strings.HasSuffix(m.Message, want) {
+		t.Errorf("terminal message = %q, want it to end with %q", m.Message, want)
 	}
 	if seen := obs.all(); len(seen) != 1 || seen[0].workerFault {
 		t.Errorf("observer saw %+v, want one outcome that is not the worker's fault", seen)

@@ -471,7 +471,7 @@ func (e *Executor) failStalled(ctx context.Context, msg *protocol.AssignMsg, ses
 		slog.Int("stall_timeout_seconds", msg.OnRun.StallTimeoutSeconds),
 		slog.Duration("duration", result.duration()),
 	)
-	e.publishTerminal(msg, sessID, "failed", &exitCode, reason, fmt.Errorf("%s: %w", reason, stall.ErrStalled), lp, result)
+	e.publishTerminal(msg, sessID, "failed", &exitCode, reason, stall.Error(reason), lp, result)
 }
 
 // publishTerminal publishes a task's terminal status and records it in the
