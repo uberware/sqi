@@ -158,20 +158,14 @@ func (c *Client) ConsumeTaskStatus(ctx context.Context, handler jetstream.Messag
 //     exhaustion the chunk is discarded; the stream is not read back by the
 //     API, so the gap stays.
 //   - DeliverAllPolicy — redelivers unacked log chunks from before the last
-//     server restart so no output is permanently lost across restarts.  A chunk
-//     already stored is acked without being written again (task_logs is unique
-//     on attempt and worker sequence).
+//     server restart. SQI_LOGS uses interest retention, so it keeps a chunk
+//     only while a consumer has interest in it: the durable is created with
+//     the stream ([ensureStreams]) and again after an embedded broker restart,
+//     so chunks published while no server is consuming are kept for it. A
+//     chunk already stored is acked without being written again (task_logs is
+//     unique on attempt and worker sequence).
 func (c *Client) ConsumeTaskLogs(ctx context.Context, handler jetstream.MessageHandler) (jetstream.ConsumeContext, error) {
-	cfg := jetstream.ConsumerConfig{
-		Durable:       taskLogsConsumerName,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       30 * time.Second,
-		MaxDeliver:    10,
-		DeliverPolicy: jetstream.DeliverAllPolicy,
-		Description:   "Server-side task log chunk ingestion consumer.",
-	}
-
-	consumer, err := c.js.CreateOrUpdateConsumer(ctx, StreamLogs, cfg)
+	consumer, err := c.js.CreateOrUpdateConsumer(ctx, StreamLogs, taskLogsConsumerConfig())
 	if err != nil {
 		return nil, fmt.Errorf("bus: ensure task-logs consumer: %w", err)
 	}
@@ -183,6 +177,27 @@ func (c *Client) ConsumeTaskLogs(ctx context.Context, handler jetstream.MessageH
 
 	c.trackConsumer(cc)
 	return cc, nil
+}
+
+// taskLogsConsumerConfig is the server's durable consumer on SQI_LOGS.
+func taskLogsConsumerConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Durable:       taskLogsConsumerName,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       30 * time.Second,
+		MaxDeliver:    10,
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+		Description:   "Server-side task log chunk ingestion consumer.",
+	}
+}
+
+// ensureLogsDurable creates the server's durable consumer on SQI_LOGS, or
+// brings it back to its configuration.
+func ensureLogsDurable(ctx context.Context, js jetstream.JetStream) error {
+	if _, err := js.CreateOrUpdateConsumer(ctx, StreamLogs, taskLogsConsumerConfig()); err != nil {
+		return fmt.Errorf("consumer %s/%s: %w", StreamLogs, taskLogsConsumerName, err)
+	}
+	return nil
 }
 
 // ── Worker registration / heartbeat — server-side consumer ────────────────────

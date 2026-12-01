@@ -22,6 +22,16 @@ func TestLogsMaxBytes(t *testing.T) {
 			tier: {Limits: jetstream.AccountLimits{MaxStore: maxStore}},
 		}}
 	}
+	perStream := func(info *jetstream.AccountInfo, tier string, maxStreamBytes int64) *jetstream.AccountInfo {
+		if tier == "" {
+			info.Limits.StoreMaxStreamBytes = maxStreamBytes
+			return info
+		}
+		t := info.Tiers[tier]
+		t.Limits.StoreMaxStreamBytes = maxStreamBytes
+		info.Tiers[tier] = t
+		return info
+	}
 	tests := []struct {
 		name     string
 		info     *jetstream.AccountInfo
@@ -35,6 +45,10 @@ func TestLogsMaxBytes(t *testing.T) {
 		{"tier limit already scales by replicas", tiered("R3", gib), 3, gib / 4 * 3},
 		{"other tier falls back to the flat limit", tiered("R1", gib), 3, -1},
 		{"unlimited tier", tiered("R3", -1), 3, -1},
+		{"per-stream limit below the share", perStream(flat(gib), "", 100<<20), 1, 100 << 20},
+		{"per-stream limit above the share", perStream(flat(gib), "", gib), 1, gib / 4 * 3},
+		{"per-stream limit on an unlimited account", perStream(flat(-1), "", 100<<20), 1, 100 << 20},
+		{"tier per-stream limit", perStream(tiered("R3", gib), "R3", 100<<20), 3, 100 << 20},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,18 +115,16 @@ func TestEmbedded_FullLogsStreamLeavesRoomForStatus(t *testing.T) {
 	}
 }
 
-// Once every consumer has acknowledged a chunk, the stream lets it go.
+// Once the server's durable has acknowledged a chunk, the stream lets it go.
 func TestEmbedded_AckedLogChunksLeaveTheStream(t *testing.T) {
 	b := startEmbedded(t, EmbeddedConfig{MaxStoreMB: 64})
 	c := newClient(t, b)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	cons, err := c.js.CreateOrUpdateConsumer(ctx, StreamLogs, jetstream.ConsumerConfig{
-		Durable: "acker", AckPolicy: jetstream.AckExplicitPolicy,
-	})
+	cons, err := c.js.Consumer(ctx, StreamLogs, taskLogsConsumerName)
 	if err != nil {
-		t.Fatalf("create consumer: %v", err)
+		t.Fatalf("the server's durable: %v", err)
 	}
 	const n = 20
 	for i := range n {
@@ -199,5 +211,33 @@ func TestEnsureStreams_ConvertsRetainedLogsStream(t *testing.T) {
 	}
 	if info.State.Msgs != 1 {
 		t.Errorf("SQI_LOGS holds %d messages after conversion, want the 1 unread chunk", info.State.Msgs)
+	}
+}
+
+// SQI_LOGS has the server's durable consumer from the moment it is
+// provisioned, so a chunk published before the server starts consuming (or
+// while it is down) is kept for it rather than dropped for want of interest.
+func TestEmbedded_LogsStreamKeepsChunksBeforeTheServerConsumes(t *testing.T) {
+	b := startEmbedded(t, EmbeddedConfig{MaxStoreMB: 64})
+	c := newClient(t, b)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if _, err := c.js.Consumer(ctx, StreamLogs, taskLogsConsumerName); err != nil {
+		t.Fatalf("durable %s after provisioning: %v", taskLogsConsumerName, err)
+	}
+	if _, err := c.js.Publish(ctx, TaskLogsSubject("w1", "task-1"), []byte("early")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.js.Stream(ctx, StreamLogs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 1 {
+		t.Errorf("SQI_LOGS holds %d messages, want the 1 chunk published before the server consumed", info.State.Msgs)
 	}
 }

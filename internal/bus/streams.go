@@ -143,10 +143,12 @@ func streamDefs(replicas int) []jetstream.StreamConfig {
 
 // ensureStreams creates or updates all sqi-server JetStream streams with the
 // given replica count, capping SQI_LOGS by the account's storage limit (see
-// [logsMaxBytes]). It is idempotent, and brings an existing stream's
-// configuration back to its definition: a SQI_LOGS stream an earlier release
-// created with LimitsPolicy is converted to InterestPolicy in place, keeping
-// the chunks it holds.
+// [logsMaxBytes]), and creates the server's durable consumer on SQI_LOGS so
+// the stream keeps chunks from the start: under interest retention a chunk
+// published with no consumer is dropped. It is idempotent, and brings an
+// existing stream's configuration back to its definition: a SQI_LOGS stream
+// an earlier release created with LimitsPolicy is converted to InterestPolicy
+// in place, keeping the chunks it holds.
 func ensureStreams(ctx context.Context, js jetstream.JetStream, replicas int) error {
 	acct, err := js.AccountInfo(ctx)
 	if err != nil {
@@ -160,7 +162,7 @@ func ensureStreams(ctx context.Context, js jetstream.JetStream, replicas int) er
 			return fmt.Errorf("stream %s: %w", cfg.Name, err)
 		}
 	}
-	return nil
+	return ensureLogsDurable(ctx, js)
 }
 
 // StreamNames lists sqi's streams by name, in the order they are provisioned.
@@ -177,17 +179,28 @@ func StreamNames() []string {
 // file storage, leaving the rest to the other streams, or -1 (no cap) when
 // the account's storage is unlimited. A limit for the replica count's tier
 // (R3) already counts every replica; a flat limit counts each replica's copy
-// separately, so the stream gets a replica's share of it.
+// separately, so the stream gets a replica's share of it. An account limit on
+// any one stream's size lowers it further, since the broker refuses a stream
+// whose MaxBytes is above that limit.
 func logsMaxBytes(acct *jetstream.AccountInfo, replicas int) int64 {
 	replicas = max(replicas, 1)
 	if tier, ok := acct.Tiers[fmt.Sprintf("R%d", replicas)]; ok {
-		return LogsCapBytes(tier.Limits.MaxStore)
+		return clampToStreamLimit(LogsCapBytes(tier.Limits.MaxStore), tier.Limits.StoreMaxStreamBytes)
 	}
 	limit := LogsCapBytes(acct.Limits.MaxStore)
-	if limit < 0 {
-		return -1
+	if limit > 0 {
+		limit /= int64(replicas)
 	}
-	return limit / int64(replicas)
+	return clampToStreamLimit(limit, acct.Limits.StoreMaxStreamBytes)
+}
+
+// clampToStreamLimit lowers capBytes (-1 for none) to perStream, an account's
+// limit on one stream's size, when that limit is set (above 0).
+func clampToStreamLimit(capBytes, perStream int64) int64 {
+	if perStream > 0 && (capBytes < 0 || capBytes > perStream) {
+		return perStream
+	}
+	return capBytes
 }
 
 // LogsCapBytes is how much of a JetStream storage limit SQI_LOGS may hold:
