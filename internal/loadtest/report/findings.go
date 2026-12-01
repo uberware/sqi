@@ -79,7 +79,8 @@ const (
 	maxDrainFraction = 0.25
 )
 
-// streamLogs is the JetStream stream of task logs, the one that fills first.
+// streamLogs is the JetStream stream of task logs, which holds the chunks
+// the server has not stored yet.
 const streamLogs = bus.StreamLogs
 
 // defaultMaxStoreMB is the server's own nats.embedded.max_store_mb default,
@@ -301,10 +302,10 @@ func (r *Record) NoneAccepted() bool {
 	return r.Scenario != nil && len(r.Scenario.Jobs) > 0 && r.Counters[CounterJobsSubmitted] == 0
 }
 
-// StreamCapMB is the JetStream store cap the run's server was configured
+// storeCapMB is the JetStream store cap the run's server was configured
 // with: nats.embedded.max_store_mb from the scenario's server config, else the
 // server default.
-func StreamCapMB(sc *scenario.Scenario) float64 {
+func storeCapMB(sc *scenario.Scenario) float64 {
 	def := float64(defaultMaxStoreMB)
 	if sc == nil {
 		return def
@@ -327,7 +328,7 @@ func streamAtCap(r *Record, _ time.Time) *Finding {
 	if s == nil || len(s.Points) == 0 {
 		return nil
 	}
-	capBytes := StreamCapMB(r.Scenario) * (1 << 20)
+	capBytes := float64(bus.LogsCapBytes(int64(storeCapMB(r.Scenario) * (1 << 20))))
 	peak := 0.0
 	for _, p := range s.Points {
 		peak = math.Max(peak, p.V)
@@ -337,7 +338,7 @@ func streamAtCap(r *Record, _ time.Time) *Finding {
 	}
 	return &Finding{
 		Rule: RuleStreamAtCap, Severity: SeverityWarn,
-		Message: fmt.Sprintf("stream %s reached %s of its %s cap (nats.embedded.max_store_mb); the broker evicts the oldest log chunks from here on",
+		Message: fmt.Sprintf("stream %s reached %s of its %s cap (3/4 of nats.embedded.max_store_mb): the server is not storing log chunks as fast as workers send them, and the broker drops the oldest unstored chunks from here on",
 			streamLogs, fmtBytes(peak), fmtBytes(capBytes)),
 	}
 }

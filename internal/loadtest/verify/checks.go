@@ -628,9 +628,6 @@ func (c *checker) logVerdict(ctx context.Context, ref taskRef, x *ledgerIndex) v
 	if c.inFaultWindow(a) {
 		return windowDiff(where, lines, a.end.LogLines, want)
 	}
-	if c.in.LogOverflowExpected {
-		return verdict{msg: overflowDiff(where, chunks, lines, a.end.LogLines, want)}
-	}
 	return verdict{msg: exactDiff(where, lines, 1, a.end.LogLines, want)}
 }
 
@@ -740,25 +737,6 @@ func subsequenceDiff(where string, got []string, n int, want func(int) string) (
 		next++
 	}
 	return n - len(got), ""
-}
-
-// overflowDiff allows the oldest whole chunks to be missing: the chunks the
-// server kept are not none (unless nothing was sent), run on from one another,
-// and their lines are the last ones the simulator sent, so the newest chunk is
-// among them.
-func overflowDiff(where string, chunks []client.LogLine, got []string, n int, want func(int) string) string {
-	if len(chunks) == 0 && n > 0 {
-		return fmt.Sprintf("%s: the server kept no chunk of %d lines sent; overflow may only lose the oldest chunks", where, n)
-	}
-	for i := 1; i < len(chunks); i++ {
-		if chunks[i].SeqNum != chunks[i-1].SeqNum+1 {
-			return fmt.Sprintf("%s: chunks %d to %d are missing, after chunk %d the server kept", where, chunks[i-1].SeqNum+1, chunks[i].SeqNum-1, chunks[i-1].SeqNum)
-		}
-	}
-	if len(got) > n {
-		return fmt.Sprintf("%s: server has %d lines, simulator sent %d", where, len(got), n)
-	}
-	return exactDiff(where+" (oldest chunks lost to overflow)", got, n-len(got)+1, n, want)
 }
 
 // ── workers-converge ─────────────────────────────────────────────────────────

@@ -491,45 +491,7 @@ func TestCheck(t *testing.T) {
 			fail: map[string]string{"logs": "t1"},
 		},
 		{
-			name: "logs: overflow lost only the oldest whole chunk",
-			mutate: func(w *world) {
-				w.in.LogOverflowExpected = true
-				w.view.logs["t1"] = w.view.logs["t1"][1:]
-			},
-		},
-		{
-			name: "logs: overflow may not lose the newest chunk, so not every chunk",
-			mutate: func(w *world) {
-				w.in.LogOverflowExpected = true
-				delete(w.view.logs, "t1")
-			},
-			fail: map[string]string{"logs": "t1"},
-		},
-		{
-			name: "logs: overflow with nothing sent and nothing kept",
-			mutate: func(w *world) {
-				w.in.LogOverflowExpected = true
-				delete(w.view.logs, "t8") // t8 sent no lines
-			},
-		},
-		{
-			name: "logs: overflow lost a chunk in the middle",
-			mutate: func(w *world) {
-				w.in.LogOverflowExpected = true
-				w.view.logs["t1"] = slices.Delete(w.view.logs["t1"], 1, 2)
-			},
-			fail: map[string]string{"logs": "t1"},
-		},
-		{
-			name: "logs: overflow lost the newest chunk",
-			mutate: func(w *world) {
-				w.in.LogOverflowExpected = true
-				w.view.logs["t1"] = w.view.logs["t1"][:2]
-			},
-			fail: map[string]string{"logs": "t1"},
-		},
-		{
-			name:   "logs: the oldest chunk lost with no overflow expected",
+			name:   "logs: the oldest chunk lost",
 			mutate: func(w *world) { w.view.logs["t1"] = w.view.logs["t1"][1:] },
 			fail:   map[string]string{"logs": "t1"},
 		},

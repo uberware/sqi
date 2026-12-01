@@ -178,34 +178,34 @@ func TestFindings(t *testing.T) {
 			},
 		},
 		{
-			name: "logs stream within 5% of the configured cap", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
+			name: "logs stream within 5% of its share of the configured store", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
+			build: func() *Record {
+				r := withCap(baseRecord(), 100) // the stream may hold 75 MiB
+				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 72<<20, 72<<20)}
+				return r
+			},
+		},
+		{
+			name: "logs stream at its share of the server default store", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
+			build: func() *Record {
+				r := baseRecord() // no override: nats.embedded.max_store_mb defaults to 1024, the stream may hold 768 MiB
+				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 750<<20)}
+				return r
+			},
+		},
+		{
+			name: "logs stream well under its cap", rule: RuleStreamAtCap,
 			build: func() *Record {
 				r := withCap(baseRecord(), 100)
-				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 96<<20, 96<<20)}
+				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 70<<20)}
 				return r
 			},
 		},
 		{
-			name: "logs stream at the server default cap", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
-			build: func() *Record {
-				r := baseRecord() // no override: nats.embedded.max_store_mb defaults to 1024
-				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 1000<<20)}
-				return r
-			},
-		},
-		{
-			name: "logs stream well under the cap", rule: RuleStreamAtCap,
-			build: func() *Record {
-				r := withCap(baseRecord(), 100)
-				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 90<<20)}
-				return r
-			},
-		},
-		{
-			name: "logs stream under the default cap", rule: RuleStreamAtCap,
+			name: "logs stream under its default cap", rule: RuleStreamAtCap,
 			build: func() *Record {
 				r := baseRecord()
-				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 96<<20)}
+				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 700<<20)}
 				return r
 			},
 		},
@@ -342,7 +342,7 @@ func TestFindings_NilAndEmpty(t *testing.T) {
 	}
 }
 
-func TestStreamCapMB(t *testing.T) {
+func TestStoreCapMB(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		sc   *scenario.Scenario
@@ -356,7 +356,7 @@ func TestStreamCapMB(t *testing.T) {
 		{"wrong nesting", &scenario.Scenario{Server: scenario.ServerSpec{Config: map[string]any{"nats": "x"}}}, float64(defaultMaxStoreMB)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := StreamCapMB(tc.sc); got != tc.want {
+			if got := storeCapMB(tc.sc); got != tc.want {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})

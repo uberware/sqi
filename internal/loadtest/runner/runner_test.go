@@ -400,23 +400,6 @@ func TestConvergeWithin(t *testing.T) {
 	}
 }
 
-func TestLogOverflowExpected(t *testing.T) {
-	heavy, err := scenario.Builtin("logs-heavy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	smoke, err := scenario.Builtin("smoke")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !logOverflowExpected(heavy) {
-		t.Error("logs-heavy plans more log bytes than the stream holds, but overflow is not expected")
-	}
-	if logOverflowExpected(smoke) {
-		t.Error("smoke expects log overflow")
-	}
-}
-
 func TestSampleShare(t *testing.T) {
 	sc := &scenario.Scenario{Jobs: []scenario.JobClass{{Name: "a", Steps: 2, TasksPerStep: 10}, {Name: "b", Steps: 1, TasksPerStep: 1000}}}
 	cases := []struct {
