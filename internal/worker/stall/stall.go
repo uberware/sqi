@@ -214,8 +214,9 @@ func (w *watcher) observe(cur time.Duration, err error, bytes uint64) bool {
 	prev := w.prevCPU
 	w.prevCPU, w.cpuKnown = cur, true
 	if !known {
-		// No earlier reading to compare with: the baseline, or the first
-		// success after a run of failures.
+		// No earlier reading to compare with: the baseline. A success after
+		// failed reads compares with the last good reading instead, so the
+		// CPU used while reads failed counts toward a move.
 		return true
 	}
 	if cur < prev {
@@ -238,7 +239,7 @@ func (w *watcher) noteReadError(err error) {
 		return
 	}
 	w.warned = true
-	w.log(slog.LevelWarn, "stall: cannot read the task's CPU time; stall detection is off for this task", slog.Any("error", err))
+	w.log(slog.LevelWarn, "stall: cannot read the task's CPU time; no stall is detected until a read succeeds", slog.Any("error", err))
 }
 
 func (w *watcher) logStall() {

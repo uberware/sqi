@@ -1285,23 +1285,24 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // POSIX, and in a job object on Windows that it joins before it runs (see
 // internal/worker/proctree), so the tree includes every process it starts.
 // When ctx is canceled, action.TimeoutSeconds elapses, or the action has gone
-// quiet for action.StallTimeoutSeconds (no CPU time in its tree, no output; see
-// package stall) while the action's own process is still running, the whole
-// tree is stopped by the action's own cancelation method: killed at once for TERMINATE (the default), or notified
-// and killed once the notify period (envActionDefaultNotifyPeriod when the
-// action gives none) has passed for NOTIFY_THEN_TERMINATE. runAction then
-// waits for the process and reads the rest of its output, for at most
-// procout.DrainDelay after the exit when a process it started still holds it
-// open, and returns only after that.
+// quiet for action.StallTimeoutSeconds (no CPU time in its tree, no output;
+// see package stall) while the action's own process is still running, the
+// whole tree is stopped by the action's own cancelation method: killed at
+// once for TERMINATE (the default), or notified and killed once the notify
+// period (envActionDefaultNotifyPeriod when the action gives none) has passed
+// for NOTIFY_THEN_TERMINATE. runAction then waits for the process and reads
+// the rest of its output, for at most procout.DrainDelay after the exit when
+// a process it started still holds it open, and returns only after that.
+//
 // A stop for ctx returns an error wrapping ctx.Err(); a stop for the timeout
-// returns one saying it timed out; a stop for a stall returns one wrapping
-// stall.ErrStalled. The stall watch samples every stallInterval (zero is
-// stall.DefaultInterval).
+// returns one saying it timed out; a stop for a stall returns one that ends
+// with the stall's reason and matches stall.ErrStalled. The stall watch
+// samples every stallInterval (zero is stall.DefaultInterval).
 //
 // When the action exits on its own, processes it started are released, not
 // killed: a service an onEnter starts in the background keeps running for the
-// session's tasks, even when the timeout passes, a stall fires or ctx ends while its output
-// is still draining.
+// session's tasks, even when the timeout passes, a stall fires or ctx ends
+// while its output is still draining.
 //
 // stdout and stderr are read concurrently (to avoid pipe-buffer deadlocks)
 // and logged at debug level, so operators can diagnose environment setup
