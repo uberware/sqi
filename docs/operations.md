@@ -2366,10 +2366,18 @@ seconds at a one-minute timeout).
   CPU. Any such task that prints something now and then stays safe. Every byte
   counts, so a progress meter that redraws one line with `\r` and never ends
   it keeps a task alive, and so do `openjd_` directives.
+- **Output counts when it reaches the worker.** Python, and C programs using
+  stdio, buffer what they write to a pipe (about 8 KB) and send it only when
+  the buffer fills, so a script printing a status line every minute can be
+  silent to the worker for much longer. Flush what you print: in Python
+  `print(..., flush=True)`, or `PYTHONUNBUFFERED=1` in the environment; in C
+  `fflush(stdout)` after each line, or `setvbuf(stdout, NULL, _IOLBF, 0)` once.
 - **The whole tree counts.** Most presets run a launcher (`/bin/sh -c`, the
   PowerShell wrapper, `hython`) whose own CPU time is flat while its child
   works; the child's time keeps the task alive. On Windows the time of a
-  process that has already exited still counts.
+  process that has already exited still counts. A task is watched until its
+  whole tree has finished, so a launcher that starts its work in the
+  background and exits is still watched while that work runs.
 
 ### What happens
 
@@ -2421,12 +2429,24 @@ running is not.
   tree is idle and silent while it works, the task stalls. The same is true of
   a service the task hands its work to. Such a task stays safe if it prints
   something while it waits.
-- **macOS.** The worker cannot read a process tree's CPU time on macOS yet. A
-  sample it cannot read counts as active, so stall detection never fires
-  there, and after three failed reads in a row the worker logs `stall: cannot
-  read the task's CPU time; stall detection is off for this task` at WARN for
-  each task. On Linux and Windows the same rule applies to any read that fails:
-  a sampling error is never a stall.
+- **macOS.** The worker cannot read a process tree's CPU time on macOS yet, so
+  stall detection is off there: a task or environment action stops being
+  watched at its first sample, and the worker logs `stall detection
+  unavailable on this platform` (with the `os`) at INFO once, the first time
+  it tries.
+- **A read that fails.** On Linux and Windows a sample whose CPU time cannot
+  be read counts as active, so a sampling error is never a stall. After three
+  failed reads in a row the worker logs `stall: cannot read the task's CPU
+  time; no stall is detected until a read succeeds` at WARN, once for each
+  task or environment action.
+- **Another account's process on a hardened Linux host.** With `/proc`
+  mounted `hidepid=1` or `hidepid=2`, or the worker's service under systemd's
+  `ProtectProc=noaccess`, the worker cannot read other accounts' processes and
+  skips them. A task's processes run as the worker's account, or, under
+  [task isolation](auth.md#task-isolation), as another account with the worker
+  running as root, from whom `/proc` hides nothing, so all of them are
+  counted. The exception is a process in the task that switches itself to
+  another account: on such a host its CPU time is not counted.
 - **A hung mount before the task starts.** That is the worker's
   `health.required_paths` check (see
   [`health`](worker-configuration.md#health--worker-health-checks)), which

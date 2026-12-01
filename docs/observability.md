@@ -545,10 +545,11 @@ rather than bad jobs; the reason on each attempt gives the timeout, and the
 worker's diagnostic log the WARN line `stall: no CPU time or output` with the
 task, attempt, command, `timeout`, `max_cpu_delta` and `last_active`.
 
-The worker also logs, at WARN, `stall: cannot read the task's CPU time; stall
-detection is off for this task` after three failed reads in a row. On macOS,
-where the CPU time is not read yet, this appears for every task with a stall
-timeout.
+The worker also logs, at WARN, `stall: cannot read the task's CPU time; no
+stall is detected until a read succeeds` after three failed reads in a row,
+once for each task or environment action. On macOS, where the CPU time is not
+read yet, stall detection is off: the worker logs `stall detection unavailable
+on this platform` at INFO, with the `os`, once per worker process.
 
 ---
 
