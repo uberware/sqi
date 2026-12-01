@@ -22,6 +22,10 @@
   composes: input from './entityForm.module.css';
 }
 
+.hint {
+  composes: hint from './entityForm.module.css';
+}
+
 .textarea {
   composes: textarea from './entityForm.module.css';
 }

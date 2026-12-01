@@ -24,6 +24,7 @@ export interface StallTimeoutFieldProps {
   fieldClassName?: string | undefined
   labelClassName?: string | undefined
   inputClassName?: string | undefined
+  hintClassName?: string | undefined
 }
 
 /** Minutes text for seconds, to at most two decimal places (100 s is 1.67). */
@@ -44,6 +45,7 @@ export default function StallTimeoutField({
   fieldClassName,
   labelClassName,
   inputClassName,
+  hintClassName,
 }: StallTimeoutFieldProps) {
   const id = useId()
   const hintId = `${id}-hint`
@@ -74,7 +76,7 @@ export default function StallTimeoutField({
         aria-invalid={error !== null}
         aria-describedby={error === null ? hintId : `${hintId} ${errorId}`}
       />
-      <span id={hintId} className={styles.hint}>
+      <span id={hintId} className={hintClassName}>
         {HELP}
       </span>
       {error !== null && (

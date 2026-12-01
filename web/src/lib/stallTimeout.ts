@@ -7,5 +7,5 @@ export const MAX_STALL_TIMEOUT_SECONDS = 86400
 export function stallTimeoutError(seconds: number | null): string | null {
   if (seconds === null || seconds === 0) return null
   if (seconds >= MIN_SECONDS && seconds <= MAX_STALL_TIMEOUT_SECONDS) return null
-  return 'Enter 0 to turn it off, or 1 to 1440 minutes.'
+  return `Enter 0 to turn it off, or ${MIN_SECONDS / 60} to ${MAX_STALL_TIMEOUT_SECONDS / 60} minutes.`
 }

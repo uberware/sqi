@@ -139,6 +139,7 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
           fieldClassName={styles.field}
           labelClassName={styles.label}
           inputClassName={styles.input}
+          hintClassName={styles.hint}
         />
 
         <div className={styles.footer}>
