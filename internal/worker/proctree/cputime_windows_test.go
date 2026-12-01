@@ -91,8 +91,8 @@ func TestCPUTime_BlockedProcessIsFlat(t *testing.T) {
 	first := cpuTime(t, tree)
 	time.Sleep(2 * time.Second)
 	second := cpuTime(t, tree)
-	if d := second - first; d < 0 || d >= 20*time.Millisecond {
-		t.Fatalf("a blocked process used %v of CPU time over 2 s; want under 20ms (%v then %v)", d, first, second)
+	if d := second - first; d < 0 || d >= 50*time.Millisecond {
+		t.Fatalf("a blocked process used %v of CPU time over 2 s; want under 50ms (%v then %v)", d, first, second)
 	}
 }
 

@@ -1040,8 +1040,11 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 		t.Fatalf("the task printed no PID; output: %q", lines.all())
 	}
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return // no such process: it is gone
+	}
 	if err != nil {
-		return // the process is gone
+		t.Fatalf("open process %d of the stalled task: %v", pid, err)
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // test cleanup
 	if ev, err := windows.WaitForSingleObject(h, 5000); err != nil || ev != windows.WAIT_OBJECT_0 {

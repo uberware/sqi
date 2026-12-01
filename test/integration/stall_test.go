@@ -233,10 +233,10 @@ func TestStall_QueueZeroTurnsItOff(t *testing.T) {
 	}
 
 	// A one-minute timeout would have fired after about 90 s.
-	time.Sleep(100 * time.Second)
+	time.Sleep(120 * time.Second)
 
 	if task := getTaskDetail(t, ts, taskID); task.Status != "running" || task.FailedAttempts != 0 {
-		t.Fatalf("task = %+v after 100 s, want still running with no failed attempt", task)
+		t.Fatalf("task = %+v after 120 s, want still running with no failed attempt", task)
 	}
 	if attempts := listStallAttempts(t, ts, taskID); len(attempts) != 1 || attempts[0].Status != "running" {
 		t.Fatalf("attempts = %+v, want one, still running", attempts)
