@@ -5,6 +5,7 @@ import { apiFetch } from './client'
 import { queryKeys } from './queries'
 import { evictAllExceptAuthMe } from './queryEviction'
 import type { JobAction } from '@/lib/jobStatus'
+import { RETRY_FIELD_API_KEYS } from '@/lib/retryPolicy'
 import type {
   ApiKeyCreated,
   CapacityGroup,
@@ -420,6 +421,10 @@ export interface FarmInput {
   retry_delay_seconds?: number
   /** Farm-level default for the number of task failures that auto-parks a job; omitted means inherit. */
   failure_limit?: number
+  /** Farm-level default for how many failures one worker may cause on a job before it is excluded (0 turns exclusion off); omitted means inherit. */
+  worker_failure_limit?: number
+  /** Farm-level default for how long, in seconds, an excluded worker stays excluded; omitted means inherit. */
+  worker_failure_cooldown_seconds?: number
 }
 
 export function fetchCreateFarm(input: FarmInput): Promise<Farm> {
@@ -487,6 +492,10 @@ export interface QueueInput {
   retry_delay_seconds?: number
   /** Queue-level override for the number of task failures that auto-parks a job; omitted means inherit. */
   failure_limit?: number
+  /** Queue-level override for how many failures one worker may cause on a job before it is excluded (0 turns exclusion off); omitted means inherit. */
+  worker_failure_limit?: number
+  /** Queue-level override for how long, in seconds, an excluded worker stays excluded; omitted means inherit. */
+  worker_failure_cooldown_seconds?: number
 }
 
 export function fetchCreateQueue(input: QueueInput): Promise<Queue> {
@@ -531,20 +540,29 @@ export function useUpdateQueue() {
   })
 }
 
-type RetryOverrides = Pick<FarmInput, 'max_attempts' | 'retry_delay_seconds' | 'failure_limit'>
+type RetryOverrides = Pick<
+  FarmInput,
+  | 'max_attempts'
+  | 'retry_delay_seconds'
+  | 'failure_limit'
+  | 'worker_failure_limit'
+  | 'worker_failure_cooldown_seconds'
+>
 
 /**
- * The retry overrides of a farm or queue that are set, so an unset one is
- * omitted and stays inherited.
+ * The retry and worker-failure overrides of a farm or queue that are set, so
+ * an unset one is omitted and stays inherited. A farm or queue PUT replaces
+ * every field, so a form must pass each override it read back.
  */
 export function retryOverrides(
   v: Partial<Record<keyof RetryOverrides, number | undefined>>,
 ): RetryOverrides {
-  return {
-    ...(v.max_attempts !== undefined ? { max_attempts: v.max_attempts } : {}),
-    ...(v.retry_delay_seconds !== undefined ? { retry_delay_seconds: v.retry_delay_seconds } : {}),
-    ...(v.failure_limit !== undefined ? { failure_limit: v.failure_limit } : {}),
+  const out: RetryOverrides = {}
+  for (const key of Object.values(RETRY_FIELD_API_KEYS)) {
+    const value = v[key]
+    if (value !== undefined) out[key] = value
   }
+  return out
 }
 
 /** Pause or resume a queue via `POST /queues/{id}/pause` or `/resume`; only `paused` changes. */

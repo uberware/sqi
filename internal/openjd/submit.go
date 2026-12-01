@@ -111,6 +111,11 @@ type SubmitOptions struct {
 	MaxAttempts       *int
 	RetryDelaySeconds *int
 	FailureLimit      *int
+	// WorkerFailureLimit and WorkerFailureCooldownSeconds are optional
+	// per-job worker-exclusion overrides. Nil means inherit; an explicit 0
+	// limit turns exclusion off for the job.
+	WorkerFailureLimit           *int
+	WorkerFailureCooldownSeconds *int
 	// EstimatedSeconds is the submitter's estimate of the job's total task run
 	// time, summed over tasks. Nil means no estimate.
 	EstimatedSeconds *int
@@ -372,11 +377,15 @@ func (s *Submitter) Submit(
 		MaxAttempts:       opts.MaxAttempts,
 		RetryDelaySeconds: opts.RetryDelaySeconds,
 		FailureLimit:      opts.FailureLimit,
-		EstimatedSeconds:  opts.EstimatedSeconds,
-		ProductName:       opts.ProductName,
-		ProductVersion:    opts.ProductVersion,
-		CreatedAt:         now,
-		UpdatedAt:         now,
+
+		WorkerFailureLimit:           opts.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: opts.WorkerFailureCooldownSeconds,
+
+		EstimatedSeconds: opts.EstimatedSeconds,
+		ProductName:      opts.ProductName,
+		ProductVersion:   opts.ProductVersion,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	// ── 5. Expand every step and task into memory ─────────────────────────

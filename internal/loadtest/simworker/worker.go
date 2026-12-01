@@ -346,7 +346,7 @@ func (w *Worker) launch(ctx context.Context) (*incarnation, error) {
 		return nil, err
 	}
 	logs := logstreamer.New(logTr, id, logCfg, w.logger)
-	d := NewDispatcher(id, st, logs, w.behavior, w.ledger, w.rng)
+	d := NewDispatcher(id, st, logs, GroupBehavior(w.behavior, g.FailRate), w.ledger, w.rng)
 	d.instanceID = inc.instanceID
 	d.logger = w.logger
 	if _, err := cancel.Subscribe(nc, id, d, w.logger); err != nil {

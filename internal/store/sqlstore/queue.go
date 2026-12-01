@@ -13,6 +13,7 @@ import (
 const queueCols = `
 	id, farm_id, name, description, priority, max_concurrent_tasks, paused,
 	max_attempts, retry_delay_seconds, failure_limit, run_as_user, run_as_group,
+	worker_failure_limit, worker_failure_cooldown_seconds,
 	created_at, updated_at`
 
 const (
@@ -20,8 +21,9 @@ const (
 INSERT INTO queues (
 	id, farm_id, name, description, priority, max_concurrent_tasks, paused,
 	max_attempts, retry_delay_seconds, failure_limit, run_as_user, run_as_group,
+	worker_failure_limit, worker_failure_cooldown_seconds,
 	created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING ` + queueCols
 
 	sqlGetQueue = `SELECT ` + queueCols + ` FROM queues WHERE id = ?`
@@ -38,6 +40,7 @@ RETURNING ` + queueCols
 UPDATE queues
 SET farm_id = ?, name = ?, description = ?, priority = ?, max_concurrent_tasks = ?, paused = ?,
 	max_attempts = ?, retry_delay_seconds = ?, failure_limit = ?,
+	worker_failure_limit = ?, worker_failure_cooldown_seconds = ?,
 	run_as_user = CASE WHEN ? THEN run_as_user ELSE ? END,
 	run_as_group = CASE WHEN ? THEN run_as_group ELSE ? END,
 	updated_at = ?
@@ -62,18 +65,19 @@ func scanQueue(row scanner) (store.Queue, error) {
 	var q store.Queue
 	var paused dbBool
 	var createdAt, updatedAt string
-	var maxAtt, delay, failLim sql.NullInt64
+	var maxAtt, delay, failLim, workerLim, workerCool sql.NullInt64
 	var runAsUser, runAsGroup sql.NullString
 	if err := row.Scan(
 		&q.ID, &q.FarmID, &q.Name, &q.Description,
 		&q.Priority, &q.MaxConcurrentTasks, &paused,
-		&maxAtt, &delay, &failLim, &runAsUser, &runAsGroup,
+		&maxAtt, &delay, &failLim, &runAsUser, &runAsGroup, &workerLim, &workerCool,
 		&createdAt, &updatedAt,
 	); err != nil {
 		return store.Queue{}, err
 	}
 	q.Paused = bool(paused)
 	q.MaxAttempts, q.RetryDelaySeconds, q.FailureLimit = intPtr(maxAtt), intPtr(delay), intPtr(failLim)
+	q.WorkerFailureLimit, q.WorkerFailureCooldownSeconds = intPtr(workerLim), intPtr(workerCool)
 	q.RunAsUser, q.RunAsGroup = strPtr(runAsUser), strPtr(runAsGroup)
 	q.CreatedAt = mustTime(createdAt)
 	q.UpdatedAt = mustTime(updatedAt)
@@ -91,6 +95,7 @@ func (s *Store) CreateQueue(ctx context.Context, queue store.Queue) (store.Queue
 		queue.Priority, queue.MaxConcurrentTasks, queue.Paused,
 		nullInt(queue.MaxAttempts), nullInt(queue.RetryDelaySeconds), nullInt(queue.FailureLimit),
 		nullStrPtr(queue.RunAsUser), nullStrPtr(queue.RunAsGroup),
+		nullInt(queue.WorkerFailureLimit), nullInt(queue.WorkerFailureCooldownSeconds),
 		now, now)
 	return out, mapErr(err)
 }
@@ -187,6 +192,7 @@ func (s *Store) UpdateQueue(ctx context.Context, queue store.Queue) (store.Queue
 			queue.FarmID, queue.Name, queue.Description,
 			queue.Priority, queue.MaxConcurrentTasks, queue.Paused,
 			nullInt(queue.MaxAttempts), nullInt(queue.RetryDelaySeconds), nullInt(queue.FailureLimit),
+			nullInt(queue.WorkerFailureLimit), nullInt(queue.WorkerFailureCooldownSeconds),
 			queue.PreserveRunAsUser, nullStrPtr(queue.RunAsUser),
 			queue.PreserveRunAsGroup, nullStrPtr(queue.RunAsGroup),
 			now, queue.ID)

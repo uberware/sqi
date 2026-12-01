@@ -5,6 +5,7 @@ package lease
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -233,5 +234,164 @@ func TestLoop_DoesNotHoldAMalformedAssignment(t *testing.T) {
 	want := []string{"hold a-good", "dispatch a-good"}
 	if !slices.Equal(d.events, want) {
 		t.Fatalf("events = %v, want %v", d.events, want)
+	}
+}
+
+// fakeGate is a lease gate whose verdict the test sets, counting how often the
+// loop asks.
+type fakeGate struct {
+	mu     sync.Mutex
+	reason string
+	asked  int
+}
+
+func (g *fakeGate) Reason() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked++
+	return g.reason
+}
+
+func (g *fakeGate) set(reason string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reason = reason
+}
+
+func (g *fakeGate) timesAsked() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.asked
+}
+
+func (f *fakeTransport) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// TestLoop_UnhealthyGateStopsRequests: while the gate reports a reason the
+// loop sends no lease request on any queue, and once it reports none the loop
+// requests again.
+func TestLoop_UnhealthyGateStopsRequests(t *testing.T) {
+	tr := &fakeTransport{}
+	gate := &fakeGate{reason: "/mnt/projects: stat timed out after 5s"}
+	l := New(tr, &recDispatcher{}, Config{QueueIDs: []string{"q1", "q2"}, RequestTimeout: 50 * time.Millisecond, Gate: gate}, nil)
+	l.gateWait = 5 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for gate.timesAsked() < 10 {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop did not keep consulting the gate")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := tr.callCount(); n != 0 {
+		t.Fatalf("lease requests while unhealthy = %d, want 0", n)
+	}
+
+	gate.set("")
+	for tr.callCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop did not request again once the gate was healthy")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestLoop_UnhealthyGateWaitsBetweenChecks: an unhealthy loop does not spin;
+// it waits gateWait between looks at the gate.
+func TestLoop_UnhealthyGateWaitsBetweenChecks(t *testing.T) {
+	gate := &fakeGate{reason: "down"}
+	l := New(&fakeTransport{}, &recDispatcher{}, Config{QueueIDs: []string{"q1"}, Gate: gate}, nil)
+	l.gateWait = 50 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	l.Run(ctx)
+	if n := gate.timesAsked(); n > 4 {
+		t.Fatalf("gate consulted %d times in 120ms with a 50ms wait, want at most 4", n)
+	}
+}
+
+// TestNew_GateWaitDefaultsToOneSecond pins the unhealthy loop's wait.
+func TestNew_GateWaitDefaultsToOneSecond(t *testing.T) {
+	if l := New(&fakeTransport{}, &recDispatcher{}, Config{}, nil); l.gateWait != time.Second {
+		t.Fatalf("gateWait = %v, want 1s", l.gateWait)
+	}
+}
+
+// syncBuffer is a goroutine-safe log sink.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) count(substr string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Count(s.b.String(), substr)
+}
+
+// TestLoop_GateLogsEachChangeOnce: a change of the gate's verdict is logged
+// once, however many queues see it and however often they look.
+func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
+	logs := &syncBuffer{}
+	tr := &fakeTransport{}
+	gate := &fakeGate{reason: "3 worker faults in a row"}
+	l := New(tr, &recDispatcher{}, Config{QueueIDs: []string{"q1", "q2", "q3"}, Gate: gate},
+		slog.New(slog.NewTextHandler(logs, nil)))
+	l.gateWait = time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for gate.timesAsked() < 20 {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop did not keep consulting the gate")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := logs.count("not requesting work"); n != 1 {
+		t.Fatalf("unhealthy logged %d times, want once", n)
+	}
+	if n := logs.count("3 worker faults in a row"); n != 1 {
+		t.Errorf("reason logged %d times, want once", n)
+	}
+	gate.set("")
+	for tr.callCount() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop did not request again once the gate was healthy")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := logs.count("healthy again"); n != 1 {
+		t.Fatalf("recovery logged %d times, want once", n)
 	}
 }

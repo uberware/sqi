@@ -436,6 +436,78 @@ func TestFarmRetryOverrides_Rejected(t *testing.T) {
 	}
 }
 
+// TestFarmWorkerFailurePolicy round-trips the worker-failure overrides
+// through create and update and rejects out-of-range values.
+func TestFarmWorkerFailurePolicy(t *testing.T) {
+	st := fake.New()
+	defer st.Close()
+	r := newFarmRouter(st)
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodPost, "/api/v1/farms", jsonBody(t, map[string]any{
+		"name": "wf-farm", "worker_failure_limit": 0, "worker_failure_cooldown_seconds": 300,
+	})))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["worker_failure_limit"] != float64(0) || resp["worker_failure_cooldown_seconds"] != float64(300) {
+		t.Errorf("create response = %v", resp)
+	}
+	id, ok := resp["id"].(string)
+	if !ok {
+		t.Fatalf("id not a string: %v", resp["id"])
+	}
+	stored, err := st.GetFarm(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetFarm: %v", err)
+	}
+	if stored.WorkerFailureLimit == nil || *stored.WorkerFailureLimit != 0 ||
+		stored.WorkerFailureCooldownSeconds == nil || *stored.WorkerFailureCooldownSeconds != 300 {
+		t.Errorf("stored = %v / %v", stored.WorkerFailureLimit, stored.WorkerFailureCooldownSeconds)
+	}
+
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodPut, "/api/v1/farms/"+id, jsonBody(t, map[string]any{
+		"name": "wf-farm", "worker_failure_limit": 3, "worker_failure_cooldown_seconds": 7200,
+	})))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", rr.Code, rr.Body)
+	}
+	stored, err = st.GetFarm(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetFarm: %v", err)
+	}
+	if stored.WorkerFailureLimit == nil || *stored.WorkerFailureLimit != 3 ||
+		stored.WorkerFailureCooldownSeconds == nil || *stored.WorkerFailureCooldownSeconds != 7200 {
+		t.Errorf("updated = %v / %v", stored.WorkerFailureLimit, stored.WorkerFailureCooldownSeconds)
+	}
+
+	for _, tt := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"name": "b1", "worker_failure_limit": -1}, "worker_failure_limit must be >= 0 (0 turns exclusion off)"},
+		{map[string]any{"name": "b2", "worker_failure_cooldown_seconds": 59}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
+		{map[string]any{"name": "b3", "worker_failure_cooldown_seconds": 86401}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
+	} {
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			url := "/api/v1/farms"
+			if method == http.MethodPut {
+				url += "/" + id
+			}
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, method, url, jsonBody(t, tt.body)))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), tt.want) {
+				t.Errorf("%s %v: code %d body %q, want 400 containing %q", method, tt.body, rr.Code, rr.Body, tt.want)
+			}
+		}
+	}
+}
+
 // mustCreateFarmViaAPI creates a farm through the router and returns its id.
 func mustCreateFarmViaAPI(t *testing.T, r chi.Router, name string) string {
 	t.Helper()
@@ -454,4 +526,39 @@ func mustCreateFarmViaAPI(t *testing.T, r chi.Router, name string) string {
 		t.Fatal("no id in create response")
 	}
 	return id
+}
+
+func TestFarmResponse_FailureAlert(t *testing.T) {
+	st := fake.New()
+	defer st.Close()
+	f := seedFarm(t, st)
+	r := newFarmRouter(st)
+	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+
+	get := func() map[string]any {
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/farms/"+f.ID, nil))
+		var m map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &m); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return m
+	}
+	m := get()
+	if _, ok := m["failure_alert_reason"]; ok {
+		t.Errorf("failure_alert_reason present with no alert: %v", m)
+	}
+	if _, ok := m["failure_alert_at"]; ok {
+		t.Errorf("failure_alert_at present with no alert: %v", m)
+	}
+	if err := st.SetFarmFailureAlert(t.Context(), f.ID, "farm-wide failures: 4 workers would be disabled (cap 2): a, b", at); err != nil {
+		t.Fatalf("SetFarmFailureAlert: %v", err)
+	}
+	m = get()
+	if m["failure_alert_reason"] != "farm-wide failures: 4 workers would be disabled (cap 2): a, b" {
+		t.Errorf("failure_alert_reason = %v", m["failure_alert_reason"])
+	}
+	if m["failure_alert_at"] != "2026-11-28T10:00:00Z" {
+		t.Errorf("failure_alert_at = %v", m["failure_alert_at"])
+	}
 }

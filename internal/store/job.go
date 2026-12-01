@@ -105,6 +105,11 @@ type Job struct {
 	MaxAttempts       *int
 	RetryDelaySeconds *int
 	FailureLimit      *int
+	// WorkerFailureLimit and WorkerFailureCooldownSeconds are the job-level
+	// overrides for excluding a worker from a job after its failures there.
+	// Nil means "inherit".
+	WorkerFailureLimit           *int
+	WorkerFailureCooldownSeconds *int
 	// ParkReason is empty for a manual pause; set when the failure-limit sweep
 	// auto-parks the job (e.g. "failure limit reached (25)").
 	ParkReason string

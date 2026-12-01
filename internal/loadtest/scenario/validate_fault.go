@@ -290,11 +290,17 @@ func (v *validator) expectBounds(e Expect) {
 	if e.MaxReclaims != nil && *e.MaxReclaims < 0 {
 		v.failf("expect.max_reclaims", "must not be negative")
 	}
+	if e.MaxFailedAttempts != nil && *e.MaxFailedAttempts < 0 {
+		v.failf("expect.max_failed_attempts", "must not be negative")
+	}
+	if e.MaxAutoDisabled != nil && *e.MaxAutoDisabled < 0 {
+		v.failf("expect.max_auto_disabled", "must not be negative")
+	}
 }
 
 func (v *validator) expect() {
 	e := v.s.Expect
-	if v.target == TargetAttach && (e.MaxReworkAttempts != nil || e.MaxReclaims != nil || len(e.KnownViolations) > 0) {
+	if v.target == TargetAttach && e.Declared() {
 		v.failf("expect", "needs a managed target")
 		return
 	}

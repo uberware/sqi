@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/fake"
 	"github.com/uberware/sqi/internal/store/storetest"
@@ -107,7 +108,7 @@ func seedWorker(t *testing.T, st *fake.Store, status store.WorkerStatus) store.W
 func seedDisabledWorker(t *testing.T, st *fake.Store, liveness store.WorkerStatus) store.Worker {
 	t.Helper()
 	w := seedWorker(t, st, liveness)
-	w, err := st.SetWorkerDisabled(t.Context(), w.ID, true)
+	w, err := st.SetWorkerDisabled(t.Context(), w.ID, true, "")
 	if err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
@@ -534,6 +535,88 @@ func TestDisableWorker(t *testing.T) {
 		r.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected 200 (idempotent), got %d", rr.Code)
+		}
+	})
+
+	t.Run("a reason in the body is stored as an operator disable", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+
+		req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(`{"reason":"bad RAM"}`))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d — body: %s", rr.Code, rr.Body)
+		}
+		stored, err := st.GetWorker(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("GetWorker: %v", err)
+		}
+		if !stored.Disabled || stored.DisabledReason != "bad RAM" || stored.DisabledAuto {
+			t.Errorf("stored = disabled %v reason %q auto %v, want disabled, \"bad RAM\", not auto",
+				stored.Disabled, stored.DisabledReason, stored.DisabledAuto)
+		}
+	})
+
+	t.Run("an empty body disables with no reason", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+
+		req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(""))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d — body: %s", rr.Code, rr.Body)
+		}
+		stored, err := st.GetWorker(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("GetWorker: %v", err)
+		}
+		if !stored.Disabled || stored.DisabledReason != "" {
+			t.Errorf("stored = disabled %v reason %q", stored.Disabled, stored.DisabledReason)
+		}
+	})
+
+	t.Run("a malformed or oversized reason is rejected", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+		for name, body := range map[string]string{
+			"malformed": "{bad json}",
+			"too long":  `{"reason":"` + strings.Repeat("x", maxDisableReasonLen+1) + `"}`,
+		} {
+			req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("%s: expected 400, got %d", name, rr.Code)
+			}
+		}
+		if stored, err := st.GetWorker(t.Context(), w.ID); err != nil || stored.Disabled {
+			t.Errorf("a rejected request disabled the worker (err %v)", err)
+		}
+	})
+
+	t.Run("a reason at the bound written entirely in escapes is accepted", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+		// \u0001 is the longest escape of a single byte: six bytes on the wire.
+		body := `{"reason": "` + strings.Repeat(`\u0001`, maxDisableReasonLen) + `"}`
+		req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d — body: %s", rr.Code, rr.Body)
+		}
+		stored, err := st.GetWorker(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("GetWorker: %v", err)
+		}
+		if stored.DisabledReason != strings.Repeat("\x01", maxDisableReasonLen) {
+			t.Errorf("stored reason is %d bytes, want the %d-byte reason", len(stored.DisabledReason), maxDisableReasonLen)
 		}
 	})
 
@@ -1102,4 +1185,228 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// ── health, auto-disable and exclusions ──────────────────────────────────────
+
+func TestWorkerResponse_HealthAndAutoDisable(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	ctx := t.Context()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, time.Now(), nil, nil, "scratch disk full"); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	at := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
+	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "failed tasks of 3 jobs in 1h", 5, at); err != nil || !ok {
+		t.Fatalf("AutoDisableWorker = %v, %v", ok, err)
+	}
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/workers/"+w.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rr.Code, rr.Body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got["health_reason"] != "scratch disk full" {
+		t.Errorf("health_reason = %v", got["health_reason"])
+	}
+	if got["disabled_reason"] != "failed tasks of 3 jobs in 1h" {
+		t.Errorf("disabled_reason = %v", got["disabled_reason"])
+	}
+	if got["disabled_auto"] != true {
+		t.Errorf("disabled_auto = %v, want true", got["disabled_auto"])
+	}
+	if got["disabled_at"] != "2026-11-28T09:30:00Z" {
+		t.Errorf("disabled_at = %v", got["disabled_at"])
+	}
+}
+
+func TestWorkerResponse_HealthyOmitsNewFields(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/workers/"+w.ID, nil))
+	var got map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, k := range []string{"health_reason", "disabled_reason", "disabled_at"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%s present on a healthy worker", k)
+		}
+	}
+	if got["disabled_auto"] != false {
+		t.Errorf("disabled_auto = %v, want false", got["disabled_auto"])
+	}
+	if jobs, ok := got["excluded_jobs"].([]any); !ok || len(jobs) != 0 {
+		t.Errorf("excluded_jobs = %v, want []", got["excluded_jobs"])
+	}
+}
+
+func TestGetWorker_ExcludedJobs(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	ctx := t.Context()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	task := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
+	other := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
+	now := time.Now().UTC().Truncate(time.Second)
+	firstFailed := now.Add(-5 * time.Minute)
+	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
+	for _, at := range []time.Time{firstFailed, now} {
+		if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, at); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	// One failure, below the limit: never excluded, so not listed.
+	if _, err := st.RecordWorkerJobFailure(ctx, other.JobID, w.ID, false, pol, now); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	get := func(p auth.Principal) workerDetailResponse {
+		req := newReq(t, http.MethodGet, "/api/v1/workers/"+w.ID, nil)
+		req = req.WithContext(auth.NewContext(req.Context(), p))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		var resp workerDetailResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp
+	}
+	// A caller scoped to another owner's jobs does not see the exclusion.
+	if got := get(auth.Principal{Username: "nobody", Roles: []string{"user"}}).ExcludedJobs; len(got) != 0 {
+		t.Errorf("scoped caller saw %+v", got)
+	}
+	resp := get(auth.Principal{Username: "someone", Roles: []string{"operator"}})
+	if len(resp.ExcludedJobs) != 1 {
+		t.Fatalf("excluded_jobs = %+v, want one", resp.ExcludedJobs)
+	}
+	e := resp.ExcludedJobs[0]
+	if e.JobID != task.JobID || e.JobName != task.JobID || e.Failures != 2 {
+		t.Errorf("entry = %+v", e)
+	}
+	if !e.ExcludedUntil.Equal(now.Add(time.Hour)) || !e.FirstExcludedAt.Equal(now) || !e.FirstFailedAt.Equal(firstFailed) {
+		t.Errorf("times = %v / %v / %v", e.ExcludedUntil, e.FirstExcludedAt, e.FirstFailedAt)
+	}
+}
+
+// TestWorker_AutoDisableReasonHidesOtherOwnersJobs: a worker the server
+// disabled after failing three of alice's jobs is read by bob, whose role
+// reads only his own jobs. Neither the list nor the detail tells him alice's
+// job names or failure messages; an operator sees the jobs as excluded_jobs.
+func TestWorker_AutoDisableReasonHidesOtherOwnersJobs(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	ctx := t.Context()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	now := time.Now().UTC().Truncate(time.Second)
+	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
+	secret := []string{"alice-secret-a", "alice-secret-b", "alice-secret-c"}
+	for _, name := range secret {
+		task := seedWorkerTaskForJob(t, st, w.ID, name, "alice", store.TaskStatusRunning, "t")
+		for range 2 {
+			if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, now); err != nil {
+				t.Fatalf("record: %v", err)
+			}
+		}
+	}
+	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, scheduler.AutoDisableReason(3, 30*time.Minute), 5, now); err != nil || !ok {
+		t.Fatalf("AutoDisableWorker = %v, %v", ok, err)
+	}
+
+	read := func(p auth.Principal, path string) string {
+		t.Helper()
+		req := newReq(t, http.MethodGet, path, nil)
+		req = req.WithContext(auth.NewContext(req.Context(), p))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, rr.Code, rr.Body)
+		}
+		return rr.Body.String()
+	}
+	bob := auth.Principal{Username: "bob", Roles: []string{"user"}}
+	for _, path := range []string{"/api/v1/workers", "/api/v1/workers/" + w.ID} {
+		body := read(bob, path)
+		if !strings.Contains(body, `"disabled_reason":"failed tasks of 3 jobs in 30m"`) {
+			t.Errorf("GET %s as bob: no name-free disabled_reason: %s", path, body)
+		}
+		for _, name := range secret {
+			if strings.Contains(body, name) {
+				t.Errorf("GET %s as bob shows alice's job %q: %s", path, name, body)
+			}
+		}
+	}
+	body := read(auth.Principal{Username: "op", Roles: []string{"operator"}}, "/api/v1/workers/"+w.ID)
+	for _, name := range secret {
+		if !strings.Contains(body, name) {
+			t.Errorf("operator's excluded_jobs lacks %q: %s", name, body)
+		}
+	}
+}
+
+// TestGetWorker_ExcludedJobsLeaveOutFinishedJobs: an exclusion row outlives
+// its job's run; a finished job's is not shown as current.
+func TestGetWorker_ExcludedJobsLeaveOutFinishedJobs(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	ctx := t.Context()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	live := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
+	done := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
+	now := time.Now().UTC().Truncate(time.Second)
+	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
+	for _, job := range []string{live.JobID, done.JobID} {
+		for range 2 {
+			if _, err := st.RecordWorkerJobFailure(ctx, job, w.ID, false, pol, now); err != nil {
+				t.Fatalf("record: %v", err)
+			}
+		}
+	}
+	if _, err := st.CancelJobExecution(ctx, done.JobID, "test", now); err != nil {
+		t.Fatalf("CancelJobExecution: %v", err)
+	}
+	req := newReq(t, http.MethodGet, "/api/v1/workers/"+w.ID, nil)
+	req = req.WithContext(auth.NewContext(req.Context(), auth.Principal{Username: "someone", Roles: []string{"operator"}}))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	var resp workerDetailResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.ExcludedJobs) != 1 || resp.ExcludedJobs[0].JobID != live.JobID {
+		t.Errorf("excluded_jobs = %+v, want only the unfinished job %s", resp.ExcludedJobs, live.JobID)
+	}
+}
+
+func TestDisableWorker_ReasonBody(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(`{"reason":"bad GPU"}`))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rr.Code, rr.Body)
+	}
+	got, err := st.GetWorker(t.Context(), w.ID)
+	if err != nil {
+		t.Fatalf("GetWorker: %v", err)
+	}
+	if got.DisabledReason != "bad GPU" || got.DisabledAuto {
+		t.Errorf("worker = reason %q auto %v", got.DisabledReason, got.DisabledAuto)
+	}
+
+	bad := httptest.NewRecorder()
+	r.ServeHTTP(bad, newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(`{`)))
+	if bad.Code != http.StatusBadRequest {
+		t.Errorf("malformed body code = %d, want 400", bad.Code)
+	}
 }

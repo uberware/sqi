@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,4 +330,85 @@ func TestDispatch_DrainStopsEntryAndRunsEarlierOnExit(t *testing.T) {
 	}
 	wantWorkerShutdown(t, nc)
 	wantSetupError(t, result, 5*time.Second)
+}
+
+// staticGate is a health gate with a fixed verdict.
+type staticGate string
+
+func (g staticGate) Reason() string { return string(g) }
+
+// TestDispatch_RefusesAssignmentWhileUnhealthy: an assignment that arrives
+// while the worker is unhealthy (a lease request already parked on the server
+// when the worker turned unhealthy) enters no environment and runs nothing; it
+// is handed back as a worker shutdown, released, and not reported to the fault
+// observer.
+func TestDispatch_RefusesAssignmentWhileUnhealthy(t *testing.T) {
+	obs := &countingObserver{}
+	exec, nc, _ := newTestExecutorConfig(t, executor.Config{
+		HealthGate:    staticGate("/mnt/projects: stat timed out after 5s"),
+		FaultObserver: obs,
+	})
+	t.Cleanup(func() { exec.DrainAndShutdown(0) })
+	entered := filepath.Join(t.TempDir(), "entered")
+	msg := setupAssign(touchEnv("A", touchAction(entered, ""), nil))
+	held := watchHeld(nc, exec, msg.AttemptID)
+	exec.Hold(msg.AttemptID)
+
+	if err := exec.Dispatch(context.Background(), msg); err == nil {
+		t.Fatal("Dispatch returned nil; want an error for an unhealthy worker")
+	}
+	if _, err := os.Stat(entered); err == nil {
+		t.Error("the environment's onEnter ran on an unhealthy worker")
+	}
+	if got := nc.statuses(); !slices.Equal(got, []string{"failed"}) {
+		t.Fatalf("statuses = %v, want [failed]", got)
+	}
+	wantWorkerShutdown(t, nc)
+	held.require(t)
+	if ids := exec.ActiveAttemptIDs(); len(ids) != 0 {
+		t.Errorf("held after Dispatch returned = %v, want none", ids)
+	}
+	if n := exec.ActiveTaskCount(); n != 0 {
+		t.Errorf("ActiveTaskCount = %d, want 0", n)
+	}
+	if n := obs.count(); n != 0 {
+		t.Errorf("fault observer saw %d outcomes, want none for a hand-back", n)
+	}
+}
+
+// TestDispatch_HealthyGateRuns: a gate reporting no reason lets the
+// assignment run.
+func TestDispatch_HealthyGateRuns(t *testing.T) {
+	exec, nc, _ := newTestExecutorConfig(t, executor.Config{HealthGate: staticGate("")})
+	t.Cleanup(func() { exec.DrainAndShutdown(0) })
+	entered := filepath.Join(t.TempDir(), "entered")
+	msg := setupAssign(touchEnv("A", touchAction(entered, ""), nil))
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitForTerminal(t, nc, 15*time.Second)
+	if got := nc.lastStatus(); got.Status != "succeeded" {
+		t.Fatalf("terminal status = %q (%q), want succeeded", got.Status, got.Message)
+	}
+	if _, err := os.Stat(entered); err != nil {
+		t.Errorf("the environment's onEnter did not run: %v", err)
+	}
+}
+
+// countingObserver counts the outcomes it is told about.
+type countingObserver struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *countingObserver) ObserveOutcome(bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n++
+}
+
+func (c *countingObserver) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
 }

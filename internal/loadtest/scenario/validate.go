@@ -120,6 +120,9 @@ func (v *validator) workers() {
 		seen[w.Name] = true
 		v.workerCounts(path, w)
 		v.clockSkew(path, w)
+		if w.FailRate < 0 || w.FailRate > 1 {
+			v.failf(path+".fail_rate", "must be between 0 and 1")
+		}
 		if w.Heartbeat.Duration <= 0 {
 			v.failf(path+".heartbeat", "must be positive")
 		}

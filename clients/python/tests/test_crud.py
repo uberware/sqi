@@ -641,3 +641,39 @@ def test_list_all_non_array_body_degrades_to_empty(make_client: ClientFactory) -
     client = make_client()
 
     assert client.list_farms() == []
+
+
+@respx.mock
+def test_farm_and_queue_send_worker_failure_policy(make_client: ClientFactory) -> None:
+    farm_route = respx.post(f"{_API}/farms").mock(
+        return_value=httpx.Response(201, json=_load("farm"))
+    )
+    queue_route = respx.put(f"{_API}/queues/q1").mock(
+        return_value=httpx.Response(200, json=_load("queue"))
+    )
+    client = make_client()
+
+    client.create_farm(name="f", worker_failure_limit=0, worker_failure_cooldown_seconds=120)
+    client.update_queue(
+        "q1",
+        farm_id="farm-1",
+        name="q",
+        worker_failure_limit=2,
+        worker_failure_cooldown_seconds=300,
+    )
+
+    farm_body = json.loads(farm_route.calls.last.request.content)
+    assert farm_body["worker_failure_limit"] == 0
+    assert farm_body["worker_failure_cooldown_seconds"] == 120
+    queue_body = json.loads(queue_route.calls.last.request.content)
+    assert queue_body["worker_failure_limit"] == 2
+    assert queue_body["worker_failure_cooldown_seconds"] == 300
+
+
+@respx.mock
+def test_farm_and_queue_omit_unset_worker_failure_policy(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_API}/farms").mock(return_value=httpx.Response(201, json=_load("farm")))
+    make_client().create_farm(name="f")
+    body = json.loads(route.calls.last.request.content)
+    assert "worker_failure_limit" not in body
+    assert "worker_failure_cooldown_seconds" not in body

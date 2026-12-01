@@ -82,6 +82,9 @@ type WorkerGroup struct {
 	Churn     Churn             `yaml:"churn"`
 	// ClockSkew offsets the simulated workers' wire clock; it may be negative.
 	ClockSkew Duration `yaml:"clock_skew"`
+	// FailRate is the chance each attempt the group's simulated workers run
+	// fails at once, before the task class's own fail_rate applies.
+	FailRate float64 `yaml:"fail_rate"`
 }
 
 // WorkerCounts is the size of the simulated fleet and the number of real

@@ -272,6 +272,11 @@ def _opt_datetime(value: Any) -> datetime | None:
         return None
 
 
+def _as_list(value: Any) -> list[Any]:
+    """Return ``value`` if it is a JSON array, else an empty list."""
+    return value if isinstance(value, list) else []
+
+
 def _as_mapping(value: Any) -> Mapping[str, Any]:
     """Return ``value`` if it is a JSON object, else an empty mapping.
 
@@ -455,6 +460,12 @@ class EffectiveRetryPolicy:
     max_attempts: int
     retry_delay_seconds: int
     failure_limit: int
+    worker_failure_limit: int = 0
+    """How many failures one worker may cause on the job before it is excluded
+    from it; ``0`` means exclusion is off (also the value when the server
+    omits the field)."""
+    worker_failure_cooldown_seconds: int = 0
+    """How long an excluded worker stays excluded from the job, in seconds."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EffectiveRetryPolicy:
@@ -468,6 +479,38 @@ class EffectiveRetryPolicy:
             max_attempts=_as_int(data.get("max_attempts")),
             retry_delay_seconds=_as_int(data.get("retry_delay_seconds")),
             failure_limit=_as_int(data.get("failure_limit")),
+            worker_failure_limit=_as_int(data.get("worker_failure_limit")),
+            worker_failure_cooldown_seconds=_as_int(data.get("worker_failure_cooldown_seconds")),
+        )
+
+
+@dataclass(frozen=True)
+class ExcludedWorker:
+    """A worker a job has excluded after its repeated failures (OpenAPI ``ExcludedWorker``).
+
+    Until ``excluded_until`` the job's tasks are not leased to the worker; once
+    it has passed the worker is probing: it may take one task of the job to
+    show it is healthy again.
+    """
+
+    worker_id: str
+    worker_name: str
+    failures: int
+    excluded_until: datetime
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ExcludedWorker:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        return cls(
+            worker_id=_as_str(data.get("worker_id")),
+            worker_name=_as_str(data.get("worker_name")),
+            failures=_as_int(data.get("failures")),
+            excluded_until=_as_datetime(data.get("excluded_until")),
         )
 
 
@@ -507,6 +550,13 @@ class Job:
     failure_limit: int | None = None
     """Per-job override for the number of task failures that auto-parks the
     job. ``None`` means inherit (queue -> farm -> server default)."""
+    worker_failure_limit: int | None = None
+    """Per-job override for how many failures one worker may cause on the job
+    before it is excluded from it; ``0`` turns exclusion off. ``None`` means
+    inherit (queue -> farm -> server default)."""
+    worker_failure_cooldown_seconds: int | None = None
+    """Per-job override for how long an excluded worker stays excluded from the
+    job, in seconds. ``None`` means inherit."""
     failed_attempts: int = 0
     """Cumulative count of genuine task failures for this job."""
     park_reason: str | None = None
@@ -521,6 +571,10 @@ class Job:
     farm -> server-default inheritance. Populated only by
     :meth:`~sqi_client.client.SqiClient.get_job` (the ``JobDetail`` response);
     ``None`` on a list-level job or when the server omits it."""
+    excluded_workers: list[ExcludedWorker] = field(default_factory=list)
+    """The workers this job has excluded after their repeated failures.
+    Populated only by :meth:`~sqi_client.client.SqiClient.get_job` (the
+    ``JobDetail`` response); empty on a list-level job."""
     depends_on: list[str] = field(default_factory=list)
     """IDs of upstream jobs this job waits for (whole-job cross-job
     dependencies). Populated only by :meth:`~sqi_client.client.SqiClient.get_job`
@@ -582,6 +636,8 @@ class Job:
             max_attempts=_opt_int(data.get("max_attempts")),
             retry_delay_seconds=_opt_int(data.get("retry_delay_seconds")),
             failure_limit=_opt_int(data.get("failure_limit")),
+            worker_failure_limit=_opt_int(data.get("worker_failure_limit")),
+            worker_failure_cooldown_seconds=_opt_int(data.get("worker_failure_cooldown_seconds")),
             failed_attempts=_as_int(data.get("failed_attempts")),
             park_reason=_opt_str(data.get("park_reason")),
             failure_summary=(
@@ -594,6 +650,11 @@ class Job:
                 if isinstance(er := data.get("effective_retry"), dict)
                 else None
             ),
+            excluded_workers=[
+                ExcludedWorker.from_dict(w)
+                for w in _as_list(data.get("excluded_workers"))
+                if isinstance(w, dict)
+            ],
             depends_on=_str_list(data.get("depends_on")),
             progress_percent=_opt_float(data.get("progress_percent")),
             estimated_seconds=_opt_int(data.get("estimated_seconds")),
@@ -837,6 +898,43 @@ class CurrentTask:
 
 
 @dataclass(frozen=True)
+class ExcludedJob:
+    """A job that has excluded a worker after its repeated failures (OpenAPI ``ExcludedJob``).
+
+    Until ``excluded_until`` the job's tasks are not leased to the worker; once
+    it has passed the worker is probing: it may take one task of the job to
+    show it is healthy again. ``first_excluded_at`` is when the job first
+    excluded the worker, and ``first_failed_at`` when the worker's current run
+    of failures at the job began (its first failure there since its last
+    success), before the exclusion.
+    """
+
+    job_id: str
+    job_name: str
+    failures: int
+    excluded_until: datetime
+    first_excluded_at: datetime
+    first_failed_at: datetime
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ExcludedJob:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        return cls(
+            job_id=_as_str(data.get("job_id")),
+            job_name=_as_str(data.get("job_name")),
+            failures=_as_int(data.get("failures")),
+            excluded_until=_as_datetime(data.get("excluded_until")),
+            first_excluded_at=_as_datetime(data.get("first_excluded_at")),
+            first_failed_at=_as_datetime(data.get("first_failed_at")),
+        )
+
+
+@dataclass(frozen=True)
 class Worker:
     """A registered worker node.
 
@@ -877,6 +975,21 @@ class Worker:
     true for offline workers, disabled or not (a disabled worker counts as
     offline once the heartbeat sweep finds it gone); online workers, disabled
     or not, are never removable."""
+    health_reason: str | None = None
+    """What the worker reports as wrong with itself; it is leased no new work
+    while this is set. ``None`` while it reports itself healthy."""
+    disabled_reason: str | None = None
+    """Why the worker is disabled: the operator's reason, or the server's when
+    it quarantined the worker. ``None`` when not disabled or none was recorded."""
+    disabled_auto: bool = False
+    """True when the server disabled the worker itself (quarantine) rather
+    than an operator."""
+    disabled_at: datetime | None = None
+    """When the worker was disabled; ``None`` when it is not."""
+    excluded_jobs: list[ExcludedJob] = field(default_factory=list)
+    """The jobs that have excluded this worker after its repeated failures.
+    Populated only by :meth:`~sqi_client.client.SqiClient.get_worker` (the
+    ``WorkerDetail`` response); empty on a list-level worker."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Worker:
@@ -913,6 +1026,15 @@ class Worker:
             started_at=_opt_datetime(data.get("started_at")),
             current_tasks=current_tasks,
             removable=_as_bool(data.get("removable")),
+            health_reason=_opt_str(data.get("health_reason")),
+            disabled_reason=_opt_str(data.get("disabled_reason")),
+            disabled_auto=_as_bool(data.get("disabled_auto")),
+            disabled_at=_opt_datetime(data.get("disabled_at")),
+            excluded_jobs=[
+                ExcludedJob.from_dict(j)
+                for j in _as_list(data.get("excluded_jobs"))
+                if isinstance(j, dict)
+            ],
         )
 
 
@@ -1036,6 +1158,19 @@ class Farm:
     failure_limit: int | None = None
     """Farm-level override for the number of task failures that auto-parks a
     job. ``None`` means inherit (server default)."""
+    worker_failure_limit: int | None = None
+    """Farm-level override for how many failures one worker may cause on a job
+    before it is excluded from it; ``0`` turns exclusion off. ``None`` means
+    inherit (server default)."""
+    worker_failure_cooldown_seconds: int | None = None
+    """Farm-level override for how long an excluded worker stays excluded from
+    a job, in seconds. ``None`` means inherit."""
+    failure_alert_reason: str | None = None
+    """Set while more of the farm's workers meet the auto-disable threshold than
+    the cap lets the server disable, which points at the jobs or the farm
+    rather than the workers. ``None`` when there is no alert."""
+    failure_alert_at: datetime | None = None
+    """When the alert was raised; ``None`` with no alert."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Farm:
@@ -1055,6 +1190,10 @@ class Farm:
             max_attempts=_opt_int(data.get("max_attempts")),
             retry_delay_seconds=_opt_int(data.get("retry_delay_seconds")),
             failure_limit=_opt_int(data.get("failure_limit")),
+            worker_failure_limit=_opt_int(data.get("worker_failure_limit")),
+            worker_failure_cooldown_seconds=_opt_int(data.get("worker_failure_cooldown_seconds")),
+            failure_alert_reason=_opt_str(data.get("failure_alert_reason")),
+            failure_alert_at=_opt_datetime(data.get("failure_alert_at")),
         )
 
 
@@ -1080,6 +1219,13 @@ class Queue:
     failure_limit: int | None = None
     """Queue-level override for the number of task failures that auto-parks a
     job. ``None`` means inherit (farm -> server default)."""
+    worker_failure_limit: int | None = None
+    """Queue-level override for how many failures one worker may cause on a job
+    before it is excluded from it; ``0`` turns exclusion off. ``None`` means
+    inherit (farm -> server default)."""
+    worker_failure_cooldown_seconds: int | None = None
+    """Queue-level override for how long an excluded worker stays excluded from
+    a job, in seconds. ``None`` means inherit."""
     unfinished_jobs: int | None = None
     """Number of unfinished jobs in the queue. ``None`` when the server omits
     the queue totals."""
@@ -1116,6 +1262,8 @@ class Queue:
             max_attempts=_opt_int(data.get("max_attempts")),
             retry_delay_seconds=_opt_int(data.get("retry_delay_seconds")),
             failure_limit=_opt_int(data.get("failure_limit")),
+            worker_failure_limit=_opt_int(data.get("worker_failure_limit")),
+            worker_failure_cooldown_seconds=_opt_int(data.get("worker_failure_cooldown_seconds")),
             unfinished_jobs=_opt_int(data.get("unfinished_jobs")),
             work_remaining_seconds=_opt_int(data.get("work_remaining_seconds")),
             jobs_without_estimate=_opt_int(data.get("jobs_without_estimate")),

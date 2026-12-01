@@ -47,8 +47,8 @@ func TestStoreCopy_CopiesEveryRowVerbatim(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("copied %d tables in %s", len(res.Tables), res.Elapsed)
-	if len(res.Tables) != 26 {
-		t.Errorf("copied %d tables, want 26", len(res.Tables))
+	if len(res.Tables) != 27 {
+		t.Errorf("copied %d tables, want 27", len(res.Tables))
 	}
 	counts := sqliteCounts(t, src)
 	for _, tr := range res.Tables {
@@ -549,7 +549,7 @@ func seedEveryTable(t *testing.T, path string) {
 	must("worker", err)
 	_, _, err = st.RegisterWorker(ctx, store.Worker{ID: "worker-2", Hostname: "node2", Status: store.WorkerStatusOffline})
 	must("second worker", err)
-	_, err = st.SetWorkerDisabled(ctx, "worker-2", true)
+	_, err = st.SetWorkerDisabled(ctx, "worker-2", true, "")
 	must("disable worker", err)
 	must("worker power state", st.InjectWorkerPowerState(ctx, "worker-2", store.PowerAsleep, now, "idle for 10m"))
 	_, err = st.CreateWorkerCredential(ctx, store.WorkerCredential{ID: "cred-1", WorkerID: "worker-1", PublicKey: "ssh-ed25519 AAAA", Name: "node1"})
@@ -603,6 +603,7 @@ func seedEveryTable(t *testing.T, path string) {
 	}
 	seedServerHA(t, path, now)
 	seedCapacityGroupState(t, path, now)
+	seedBadWorkerColumns(t, path, now)
 
 	for tbl, n := range sqliteCounts(t, path) {
 		if n == 0 {
@@ -635,6 +636,27 @@ func seedCapacityGroupState(t *testing.T, path string, at time.Time) {
 	execSQLite(t, path, `INSERT INTO capacity_group_state
 		(group_id, requested, requested_at, degraded_reason, degraded_at, backoff_until, updated_at)
 		VALUES ('cg-1', 3, '`+stamp+`', 'provider refused: quota', '`+stamp+`', '`+stamp+`', '`+stamp+`')`)
+}
+
+// seedBadWorkerColumns moves the worker health and quarantine columns, the
+// task avoidance columns, the farm alert and the worker-failure overrides off
+// their defaults, and adds a job_worker_exclusions row with every column set.
+// The copy compares every column, so a
+// column it skipped or mistyped (disabled_auto is a boolean on PostgreSQL)
+// shows up as a difference.
+func seedBadWorkerColumns(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	stamp := sqlstore.TimeText(at)
+	execSQLite(t, path, `UPDATE workers SET health_reason = 'disk full', disabled_reason = 'quarantined',
+		disabled_auto = 1, disabled_at = '`+stamp+`'`)
+	execSQLite(t, path, `UPDATE tasks SET avoid_worker_id = 'worker-x', avoid_worker_until = '`+stamp+`'`)
+	execSQLite(t, path, `UPDATE farms SET worker_failure_limit = 3, worker_failure_cooldown_seconds = 600,
+		failure_alert_reason = 'every worker failing', failure_alert_at = '`+stamp+`'`)
+	execSQLite(t, path, `UPDATE queues SET worker_failure_limit = 4, worker_failure_cooldown_seconds = 60`)
+	execSQLite(t, path, `UPDATE jobs SET worker_failure_limit = 0, worker_failure_cooldown_seconds = 30`)
+	execSQLite(t, path, `INSERT INTO job_worker_exclusions
+		(job_id, worker_id, failures, worker_faults, excluded_until, cooldown_seconds, first_excluded_at, first_failed_at, updated_at)
+		SELECT id, 'worker-x', 3, 2, '`+stamp+`', 600, '`+stamp+`', '`+stamp+`', '`+stamp+`' FROM jobs LIMIT 1`)
 }
 
 // TestStoreCopy_CopiesCapacityGroupState pins the capacity group runtime state

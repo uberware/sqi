@@ -539,7 +539,7 @@ func TestParity_DeleteVanishedEphemeralWorker(t *testing.T) {
 			expectKept("w-fresh", "heartbeat newer than the cutoff")
 
 			member("w-held", &old, true)
-			if _, err := st.SetWorkerDisabled(ctx, "w-held", true); err != nil {
+			if _, err := st.SetWorkerDisabled(ctx, "w-held", true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			expectKept("w-held", "disabled")

@@ -116,7 +116,15 @@ func DefaultConfig() Config {
 		DefaultMaxAttempts:        3,
 		RetryDelay:                30 * time.Second,
 		DefaultFailureLimit:       0,
-		ExprLimits:                openjd.DefaultExprLimits(),
+
+		DefaultWorkerFailureLimit:    2,
+		DefaultWorkerFailureCooldown: 10 * time.Minute,
+		WorkerFailureMaxCooldown:     4 * time.Hour,
+		QuarantineJobs:               3,
+		QuarantineWindow:             30 * time.Minute,
+		QuarantineMaxFraction:        0.2,
+
+		ExprLimits: openjd.DefaultExprLimits(),
 	}
 }
 
@@ -253,6 +261,35 @@ type Config struct {
 	// failure ceiling. 0 = off (no auto-park) and is a legitimate setting —
 	// like UnschedulableGrace, it is not coerced up in [New]. Default: 0.
 	DefaultFailureLimit int
+
+	// DefaultWorkerFailureLimit is the server-level fallback for how many
+	// times one worker may fail a job's tasks before it is excluded from that
+	// job. 0 = off and is kept as given; a negative value is coerced up to
+	// the [DefaultConfig] value in [New]. Default: 2.
+	DefaultWorkerFailureLimit int
+
+	// DefaultWorkerFailureCooldown is the server-level fallback for how long
+	// an excluded worker stays excluded. A value below one minute is coerced
+	// up to the [DefaultConfig] value in [New]. Default: 10 m.
+	DefaultWorkerFailureCooldown time.Duration
+
+	// WorkerFailureMaxCooldown caps the cooldown as repeat exclusions
+	// lengthen it. Coerced in [New] to be at least the default cooldown.
+	// Default: 4 h.
+	WorkerFailureMaxCooldown time.Duration
+
+	// QuarantineJobs is the number of distinct jobs a worker must be
+	// excluded from, within QuarantineWindow, to be disabled. 0 = off and is
+	// kept as given. Default: 3.
+	QuarantineJobs int
+
+	// QuarantineWindow is the span over which exclusions are counted;
+	// coerced up to the default when not positive. Default: 30 m.
+	QuarantineWindow time.Duration
+
+	// QuarantineMaxFraction caps the share of the farm's workers quarantine
+	// may disable; coerced to the default when outside (0, 1]. Default: 0.2.
+	QuarantineMaxFraction float64
 
 	// ExprLimits are the OpenJD EXPR limits this server enforces when it
 	// accepts a template (internal/config's openjd.expr_* keys). The scheduler
@@ -420,13 +457,15 @@ type Scheduler struct {
 	// before replying empty. Overridable in tests.
 	leaseHoldTimeout time.Duration
 
-	// leaseRefusalDelay is how long a lease request from a worker process
-	// whose registration has not landed is held before its empty reply (see
-	// [Scheduler.leaseFromUnregisteredInstance]). The worker re-requests as
+	// leaseRefusalDelay is how long a refused lease request is held before
+	// its empty reply (see [Scheduler.refuseLeaseAfterDelay]): a fenced
+	// scheduler, a worker the store does not hold or cannot read, or a worker
+	// process whose registration has not landed
+	// ([Scheduler.leaseFromUnregisteredInstance]). The worker re-requests as
 	// soon as a reply arrives, so answering at once would make its lease loop
-	// spin. It is short because the registration normally lands within it; a
-	// disabled worker's request is held for leaseHoldTimeout instead. Overridable
-	// in tests.
+	// spin. It is short because a registration normally lands within it; a
+	// disabled worker's request is held for leaseHoldTimeout instead.
+	// Overridable in tests.
 	leaseRefusalDelay time.Duration
 
 	// wg tracks all internal goroutines so [Run] can wait for clean exit.
@@ -508,6 +547,13 @@ type Scheduler struct {
 	// an episode is logged once; see [Scheduler.logIngestHeldBack].
 	heldBack atomic.Bool
 
+	// farmAlertRefresh is the least time between two writes of one farm's
+	// failure alert, and alertMu guards alertWritten, when each farm's was
+	// last written; see quarantine.go.
+	farmAlertRefresh time.Duration
+	alertMu          sync.Mutex
+	alertWritten     map[string]time.Time
+
 	// now is the clock of the marker loop, the heartbeat sweep, the
 	// stuck-assigned reap, attempt reconciliation, the ingest gauges and the
 	// reregister rate limit. Overridable in tests.
@@ -564,6 +610,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 	if cfg.RetryDelay < 0 {
 		cfg.RetryDelay = DefaultConfig().RetryDelay
 	}
+	normalizeWorkerFailure(&cfg)
 	// Normalized here so exprCapShortfall compares against the values a
 	// submission is metered under. An unset field left at 0 would report "no
 	// shortfall" in that dimension for every worker.
@@ -614,6 +661,8 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		reconciler:               rec,
 		ingestWorker:             newIngestTracker(bus.WorkerStreamMaxAge, bus.WorkerConsumerMaxDeliver),
 		ingestTask:               newIngestTracker(bus.TaskStreamMaxAge, bus.TaskStatusConsumerMaxDeliver),
+		farmAlertRefresh:         farmAlertRefreshInterval,
+		alertWritten:             map[string]time.Time{},
 		now:                      time.Now,
 		// ctx is replaced with the derived cancellable context in Run. The
 		// background fallback keeps NATS callbacks from dereferencing a nil
@@ -1096,11 +1145,11 @@ func (s *Scheduler) routeWorkerMessage(msg jetstream.Msg) {
 // The message is acked, never nacked. A version does not change on redelivery,
 // so nacking would wedge the consumer replaying one unreadable message. A
 // worker whose registration is discarded is absent from the store, and
-// [Scheduler.handleLeaseRequest] replies empty for a worker it cannot look up,
-// so it is offered no work at all. A worker that registered before this server
-// started, and whose heartbeats are now discarded, goes stale and is retired by
-// the heartbeat sweep, which reclaims its in-flight tasks, so no explicit
-// mark-offline path is needed here.
+// [Scheduler.handleLeaseRequest] replies empty, after leaseRefusalDelay, for a
+// worker it cannot look up, so it is offered no work at all. A worker that
+// registered before this server started, and whose heartbeats are now
+// discarded, goes stale and is retired by the heartbeat sweep, which reclaims
+// its in-flight tasks, so no explicit mark-offline path is needed here.
 //
 // level is the caller's, because the three channels differ in rate: a
 // registration happens once per connect and reconnect, and a task status once
@@ -1683,7 +1732,9 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		seen = *stamp
 		brokerStamp = *stamp
 	}
-	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds))
+	// The worker writes its own health reason: bound it before it is stored.
+	unhealthy := store.TruncateReason(m.Unhealthy)
+	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {
 			return
@@ -1708,6 +1759,9 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		return
 	}
 	s.maybeAskReregister(ctx, m.WorkerID, out)
+	if out.HealthChanged {
+		s.noteWorkerHealthChange(ctx, m.WorkerID, unhealthy)
+	}
 	// Keyed on AttemptsReported, not on the list: a worker holding nothing
 	// sends an empty list, and that empty report is how the reconciler learns
 	// an attempt is no longer held. A worker that sends neither field is never
@@ -1730,6 +1784,22 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.String("worker_id", m.WorkerID), slog.Time("worker_at", at))
 	}
 	s.ackMsg(ctx, msg)
+}
+
+// noteWorkerHealthChange tells the live clients and any lease request held for
+// the worker that its stored health reason changed to unhealthy. A recovered
+// worker's held request is answered at once instead of after its hold.
+func (s *Scheduler) noteWorkerHealthChange(ctx context.Context, workerID, unhealthy string) {
+	if unhealthy == "" {
+		s.logger.InfoContext(ctx, "scheduler: worker reports itself healthy again", slog.String("worker_id", workerID))
+	} else {
+		s.logger.WarnContext(ctx, "scheduler: worker reports itself unhealthy; no new work is leased to it",
+			slog.String("worker_id", workerID), slog.String("reason", unhealthy))
+	}
+	s.WakeWorker(workerID)
+	if w, err := s.store.GetWorker(ctx, workerID); err == nil {
+		s.notifyWorkerStatus(w)
+	}
 }
 
 // maxReportedUptime bounds the uptime a heartbeat may report and still date
@@ -1797,6 +1867,7 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		s.demoteStalledJobs,
 		s.sweepUnschedulable,
 		s.sweepCapacity,
+		s.sweepFarmFailureAlerts,
 		// The stuck-step repair first, since a step it finalizes can leave
 		// its job settled; both before the blocked-job backstop, so a job
 		// blocked on one they finalize is released on the same tick.
@@ -1916,6 +1987,12 @@ func (s *Scheduler) announceReaped(ctx context.Context, reclaimed []store.Task) 
 // notifyTaskReclaimed announces a task a reclaim returned to ready and wakes
 // the lease waiters on its job's queue.
 func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, now time.Time) {
+	s.notifyTaskReady(task, now)
+	s.notifyQueueForJob(ctx, task.JobID)
+}
+
+// notifyTaskReady announces that task returned to ready at now.
+func (s *Scheduler) notifyTaskReady(task store.Task, now time.Time) {
 	s.notifier.NotifyTask(ws.TaskEvent{
 		JobID:     task.JobID,
 		TaskID:    task.ID,
@@ -1923,7 +2000,6 @@ func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, no
 		Status:    string(store.TaskStatusReady),
 		UpdatedAt: now,
 	})
-	s.notifyQueueForJob(ctx, task.JobID)
 }
 
 // sweepStaleWorkers finds workers whose heartbeat has expired, marks them

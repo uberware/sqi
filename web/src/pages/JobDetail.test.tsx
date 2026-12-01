@@ -128,6 +128,7 @@ function makeJob(overrides: Partial<JobDetailType> = {}): JobDetailType {
     status: 'running',
     template_format: 'yaml',
     failed_attempts: 0,
+    excluded_workers: [],
     task_counts: {
       total: 3,
       pending: 0,
@@ -2509,7 +2510,13 @@ describe('JobDetail', () => {
 
     it('shows the resolved effective retry policy when present', async () => {
       const job = makeJob({
-        effective_retry: { max_attempts: 3, retry_delay_seconds: 30, failure_limit: 5 },
+        effective_retry: {
+          max_attempts: 3,
+          retry_delay_seconds: 30,
+          failure_limit: 5,
+          worker_failure_limit: 3,
+          worker_failure_cooldown_seconds: 600,
+        },
       })
       fetchMock.mockResolvedValueOnce(okJson(job))
       fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
@@ -2523,7 +2530,13 @@ describe('JobDetail', () => {
 
     it('shows "limit off" when the effective failure limit is 0', async () => {
       const job = makeJob({
-        effective_retry: { max_attempts: 1, retry_delay_seconds: 0, failure_limit: 0 },
+        effective_retry: {
+          max_attempts: 1,
+          retry_delay_seconds: 0,
+          failure_limit: 0,
+          worker_failure_limit: 0,
+          worker_failure_cooldown_seconds: 600,
+        },
       })
       fetchMock.mockResolvedValueOnce(okJson(job))
       fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
@@ -2547,6 +2560,49 @@ describe('JobDetail', () => {
   })
 
   // ── Task attempt indicator and retry countdown ───────────────────────────
+
+  describe('excluded workers', () => {
+    it('lists the workers the job excluded, excluded or probing', async () => {
+      const job = makeJob({
+        excluded_workers: [
+          {
+            worker_id: 'w-1',
+            worker_name: 'node-a',
+            failures: 3,
+            excluded_until: '2099-01-01T11:00:00Z',
+          },
+          {
+            worker_id: 'w-2',
+            worker_name: 'node-b',
+            failures: 5,
+            excluded_until: '2000-01-01T09:30:00Z',
+          },
+        ],
+      })
+      fetchMock.mockResolvedValueOnce(okJson(job))
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
+
+      render(<JobDetail />, { wrapper: Wrapper })
+
+      expect(await screen.findByRole('heading', { name: 'Excluded workers' })).toBeInTheDocument()
+      const first = screen.getByRole('link', { name: 'node-a' })
+      expect(first).toHaveAttribute('href', '/workers/w-1')
+      expect(first.closest('li')).toHaveTextContent('3 failures')
+      expect(first.closest('li')).toHaveTextContent(/excluded until/)
+      const second = screen.getByRole('link', { name: 'node-b' })
+      expect(second.closest('li')).toHaveTextContent('probing')
+    })
+
+    it('omits the section when no worker is excluded', async () => {
+      fetchMock.mockResolvedValueOnce(okJson(makeJob()))
+      fetchMock.mockResolvedValueOnce(okJson(makeTaskListResponse([])))
+
+      render(<JobDetail />, { wrapper: Wrapper })
+
+      await screen.findByText('Test Render Job')
+      expect(screen.queryByRole('heading', { name: 'Excluded workers' })).not.toBeInTheDocument()
+    })
+  })
 
   describe('task attempt indicator and retry countdown', () => {
     it('shows an attempt indicator for a task that has failed before', async () => {

@@ -20,7 +20,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/uberware/sqi/internal/api"
@@ -471,23 +470,10 @@ func warnIfRevocationBounded(ctx context.Context, n config.NATSConfig, logger *s
 		return
 	}
 	logger.WarnContext(
-		ctx, "worker revocation takes effect within "+shortDuration(n.Auth.UserTTL)+" on the external NATS broker",
+		ctx, "worker revocation takes effect within "+scheduler.CompactDuration(n.Auth.UserTTL)+" on the external NATS broker",
 		slog.String("impact", "a revoked worker stays connected until its user JWT expires (nats.auth.user_ttl); its reconnect is then refused"),
 		slog.String("remediation", "set nats.external.callout.system_creds_file to a system-account user's nkey seed to make revocation immediate"),
 	)
-}
-
-// shortDuration formats d without trailing zero units: one hour is "1h",
-// 90 minutes "1h30m".
-func shortDuration(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	return s
 }
 
 // natsStartAttr names the broker in the startup line: the embedded broker's

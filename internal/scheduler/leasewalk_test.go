@@ -49,17 +49,17 @@ func (c *leaseCallCounter) snapshot() map[string]int {
 }
 
 func (c *leaseCallCounter) ListReadySteps(
-	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {
 	c.count("ListReadySteps")
-	return c.Store.ListReadySteps(ctx, farmID, queueIDs, now, after, limit)
+	return c.Store.ListReadySteps(ctx, farmID, queueIDs, workerID, now, after, limit)
 }
 
 func (c *leaseCallCounter) ListReadyTasksInStep(
-	ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int,
+	ctx context.Context, stepID string, requiredCores int, workerID string, now time.Time, after store.TaskCursor, limit int,
 ) ([]store.Task, error) {
 	c.count("ListReadyTasksInStep")
-	return c.Store.ListReadyTasksInStep(ctx, stepID, requiredCores, now, after, limit)
+	return c.Store.ListReadyTasksInStep(ctx, stepID, requiredCores, workerID, now, after, limit)
 }
 
 func (c *leaseCallCounter) GetJob(ctx context.Context, id string) (store.Job, error) {
@@ -664,7 +664,7 @@ func TestLeaseWalk_PausedJobDrainsNothing(t *testing.T) {
 	w, ids := seedLeaseFixture(t, inner, []*int{&one})
 	ctx := t.Context()
 	now := time.Now().UTC()
-	rows, err := inner.ListReadySteps(ctx, "f1", nil, now, store.ReadyStepCursor{}, firstReadyStepPage)
+	rows, err := inner.ListReadySteps(ctx, "f1", nil, "", now, store.ReadyStepCursor{}, firstReadyStepPage)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListReadySteps = %d rows, err %v; want 1", len(rows), err)
 	}
@@ -1057,7 +1057,7 @@ func TestLeaseWalk_LostLeasesRereadTheWorker(t *testing.T) {
 			"the worker was disabled: the walk ends", func(int) bool { return true },
 			func(t *testing.T, st *fake.Store) {
 				t.Helper()
-				if _, err := st.SetWorkerDisabled(t.Context(), "w1", true); err != nil {
+				if _, err := st.SetWorkerDisabled(t.Context(), "w1", true, ""); err != nil {
 					t.Fatalf("SetWorkerDisabled: %v", err)
 				}
 			},

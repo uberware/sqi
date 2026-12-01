@@ -58,6 +58,13 @@ func Int64(dst *int64, key string) error {
 	})
 }
 
+// Float64 sets dst from a floating-point variable.
+func Float64(dst *float64, key string) error {
+	return set(dst, key, "number", "", func(s string) (float64, error) {
+		return strconv.ParseFloat(s, 64)
+	})
+}
+
 // Duration sets dst from a Go duration variable (e.g. "30s", "5m", "1h").
 func Duration(dst *time.Duration, key string) error {
 	return set(dst, key, "duration", " (want e.g. 30s, 5m, 1h)", time.ParseDuration)

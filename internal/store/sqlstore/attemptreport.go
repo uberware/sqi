@@ -49,19 +49,20 @@ func liveAttemptTx(ctx context.Context, tx *dbTx, attemptID, taskID string) (liv
 	return isLive.Valid && isLive.Bool, cur, jobID, nil
 }
 
-// lockTaskJobTx takes the task's job-row anchor inside tx.
-func lockTaskJobTx(ctx context.Context, tx *dbTx, taskID string) error {
+// lockTaskJobTx takes the task's job-row anchor inside tx and returns the
+// job's ID.
+func lockTaskJobTx(ctx context.Context, tx *dbTx, taskID string) (string, error) {
 	var jobID string
 	if err := tx.QueryRowContext(ctx, sqlTaskJobID, taskID).Scan(&jobID); err != nil {
-		return mapErr(err)
+		return "", mapErr(err)
 	}
-	return tx.lockAnchors(ctx, jobAnchor(jobID))
+	return jobID, tx.lockAnchors(ctx, jobAnchor(jobID))
 }
 
 // StartTaskAttempt implements [store.TaskStore].
 func (s *Store) StartTaskAttempt(ctx context.Context, attemptID, taskID, sessionID string, now time.Time) (bool, error) {
 	return inTxValue(ctx, s, "start task attempt", func(tx *dbTx) (bool, txOutcome, error) {
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		if _, err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			return false, txRollback, err
 		}
 		live, current, _, err := liveAttemptTx(ctx, tx, attemptID, taskID)
@@ -160,7 +161,7 @@ WHERE  id = ? AND status IN ('assigned', 'running')`
 // SHARE, so none commits between the check and the write.
 func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string, now time.Time) (bool, error) {
 	return inTxValue(ctx, s, "reclaim task attempt", func(tx *dbTx) (bool, txOutcome, error) {
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		if _, err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			return false, txRollback, err
 		}
 		live, _, _, err := liveAttemptTx(ctx, tx, attemptID, taskID)

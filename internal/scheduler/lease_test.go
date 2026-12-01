@@ -77,12 +77,12 @@ type readBeforeCommitStore struct {
 }
 
 func (s *readBeforeCommitStore) ListReadySteps(
-	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {
 	first := false
 	s.once.Do(func() { first = true })
 	if !first {
-		return s.Store.ListReadySteps(ctx, farmID, queueIDs, now, after, limit)
+		return s.Store.ListReadySteps(ctx, farmID, queueIDs, workerID, now, after, limit)
 	}
 	s.afterRead()
 	return nil, nil

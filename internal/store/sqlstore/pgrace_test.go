@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -309,7 +310,7 @@ func TestPGRace_LeaseRefusesAWorkerDisabledBeforeItsLock(t *testing.T) {
 	lerr, derr, _ := interleave(t, p,
 		func() (err error) { lease, err = st.LeaseTask(t.Context(), leaseReq(w.Tasks[0], "w1")); return },
 		func() error {
-			_, err := st.SetWorkerDisabled(t.Context(), "w1", true)
+			_, err := st.SetWorkerDisabled(t.Context(), "w1", true, "")
 			return err
 		})
 	if got, want := p.matched(), "anchor workers/w1"; got != want {
@@ -1248,4 +1249,151 @@ func TestPGRace_PutCapacityGroupStateForAGroupDeletedMeanwhile(t *testing.T) {
 		t.Fatalf("PutCapacityGroupState = %v, want ErrNotFound", err)
 	}
 	assertPausedAt(t, p, sqlstore.SQLPutCapacityGroupState)
+}
+
+// TestPGRace_ExclusionFailureAndSuccess races a recorded failure of a job on a
+// worker against that worker's success at a task of the job, each paused
+// after it took the job anchor, at its write to the exclusion row, while the
+// other runs. Both take the job row, so the other must wait for it, and they
+// serialize: the success's delete either removes the row the failure counted
+// into, or comes first and the failure starts a new row. The row is absent or
+// holds the one failure recorded after the delete, never the two a lost
+// delete would leave.
+func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
+	policy := store.ExclusionPolicy{Limit: 3, Cooldown: time.Minute, MaxCooldown: time.Hour}
+	for _, pauseFailure := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pause failure=%v", pauseFailure), func(t *testing.T) {
+			st, p := pgRace(t)
+			w := seedWorld(t, st, 1, "w1")
+			if _, err := st.RecordWorkerJobFailure(t.Context(), w.JobID, "w1", false, policy, time.Now().UTC()); err != nil {
+				t.Fatalf("RecordWorkerJobFailure: %v", err)
+			}
+			a := storetest.Lease(t, st, leaseReq(w.Tasks[0], "w1"))
+			record := func() error {
+				_, err := st.RecordWorkerJobFailure(t.Context(), w.JobID, "w1", false, policy, time.Now().UTC())
+				return err
+			}
+			succeed := func() error {
+				res, err := st.CompleteTaskAttempt(t.Context(), store.AttemptCompletion{
+					AttemptID: a.ID, TaskID: a.TaskID, TaskStatus: store.TaskStatusSucceeded,
+					AttemptStatus: store.AttemptStatusSucceeded, EndedAt: time.Now().UTC(),
+				})
+				if err == nil && !res.Applied {
+					err = fmt.Errorf("completion not applied: %+v", res)
+				}
+				return err
+			}
+			paused, competitor := record, succeed
+			p.atStatement("INSERT INTO job_worker_exclusions")
+			if !pauseFailure {
+				paused, competitor = succeed, record
+				p.atStatement("DELETE FROM job_worker_exclusions")
+			}
+			perr, cerr, waited := interleave(t, p, paused, competitor)
+			if perr != nil || cerr != nil {
+				t.Fatalf("paused err %v, competitor err %v", perr, cerr)
+			}
+			if !waited {
+				t.Error("the competitor did not wait for the paused operation: the job row was not held")
+			}
+			rows, err := st.ExclusionRows(t.Context(), w.JobID, "w1")
+			if err != nil {
+				t.Fatalf("ExclusionRows: %v", err)
+			}
+			if len(rows) > 1 || len(rows) == 1 && rows[0].Failures != 1 {
+				t.Fatalf("rows = %+v, want none or one holding a single failure", rows)
+			}
+		})
+	}
+}
+
+// TestRace_AutoDisableHoldsTheFarmCap: two quarantines in one farm with a cap of
+// one disable exactly one worker. The first is paused after it counted the
+// farm's auto-disabled workers (zero) and before it writes, holding the worker
+// and farm rows; the second must wait on the farm row, and then count the
+// first's write and refuse. Without the farm lock it would not wait, and would
+// disable a second worker on the stale count.
+func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
+	for name, open := range raceBackends() {
+		t.Run(name, func(t *testing.T) {
+			st, p := open(t)
+			farmID, _ := seedFarmQueueRace(t, st)
+			registerOnline(t, st, farmID, "w1", "w2")
+			p.atStatement("SET disabled = ?, disabled_auto")
+			var first, second bool
+			ferr, serr, waited := interleave(t, p,
+				func() (err error) {
+					first, err = st.AutoDisableWorker(t.Context(), "w1", farmID, "r", 1, time.Now().UTC())
+					return
+				},
+				func() (err error) {
+					second, err = st.AutoDisableWorker(t.Context(), "w2", farmID, "r", 1, time.Now().UTC())
+					return
+				})
+			if ferr != nil || serr != nil {
+				t.Fatalf("errors: first %v, second %v", ferr, serr)
+			}
+			if !waited {
+				t.Error("the competitor did not wait for the paused quarantine: the farm row was not held")
+			}
+			if !first || second {
+				t.Errorf("first disabled = %v, second = %v, want true and false", first, second)
+			}
+		})
+	}
+}
+
+// TestRace_OfflineWorkerDeleteIsAtomic: retention deletes an offline worker
+// and its job exclusions in one transaction. Paused between the two deletes,
+// the worker must still read as present: a delete committed on its own would
+// leave its exclusion rows behind if the second delete failed.
+func TestRace_OfflineWorkerDeleteIsAtomic(t *testing.T) {
+	for name, open := range raceBackends() {
+		t.Run(name, func(t *testing.T) {
+			st, p := open(t)
+			farmID, _ := seedFarmQueueRace(t, st)
+			old := time.Now().UTC().Add(-time.Hour)
+			if _, _, err := st.RegisterWorker(t.Context(), store.Worker{
+				ID: "off", FarmID: farmID, Hostname: "off", Status: store.WorkerStatusOffline, LastHeartbeatAt: &old,
+			}); err != nil {
+				t.Fatalf("RegisterWorker: %v", err)
+			}
+			p.atStatement("DELETE FROM job_worker_exclusions WHERE worker_id IN (")
+			var removed []store.Worker
+			perr, cerr, _ := interleave(t, p,
+				func() (err error) {
+					removed, err = st.DeleteOfflineWorkersBefore(t.Context(), time.Now().UTC())
+					return
+				},
+				func() error {
+					_, err := st.GetWorker(t.Context(), "off")
+					return err
+				})
+			if perr != nil {
+				t.Fatalf("DeleteOfflineWorkersBefore: %v", perr)
+			}
+			if cerr != nil {
+				t.Fatalf("GetWorker between the two deletes = %v, want the worker still there: the worker delete committed alone", cerr)
+			}
+			if len(removed) != 1 || removed[0].ID != "off" {
+				t.Fatalf("removed = %+v, want the offline worker", removed)
+			}
+			if _, err := st.GetWorker(t.Context(), "off"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("GetWorker after the delete = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+// raceBackends opens a store with a pause hook on each backend a forced
+// interleaving can run on: SQLite always, and PostgreSQL when it is
+// configured and SQI_TEST_PG_FORCE_TX_RETRY is off (see pgRace).
+func raceBackends() map[string]func(*testing.T) (store.Store, *pause) {
+	backends := map[string]func(*testing.T) (store.Store, *pause){
+		"sqlite": func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
+	}
+	if storetest.PostgresEnabled() && os.Getenv("SQI_TEST_PG_FORCE_TX_RETRY") != "1" {
+		backends["postgres"] = func(t *testing.T) (store.Store, *pause) { st, p := pgRace(t); return st, p }
+	}
+	return backends
 }

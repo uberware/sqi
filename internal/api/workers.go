@@ -126,6 +126,14 @@ type workerResponse struct {
 	Tags            map[string]string `json:"tags,omitempty"`
 	Status          string            `json:"status"`
 	Removable       bool              `json:"removable"`
+	// HealthReason is what the worker reports as wrong with itself, omitted
+	// while it reports itself healthy. DisabledReason, DisabledAuto and
+	// DisabledAt describe a disable: why, whether the server did it
+	// (quarantine) rather than an operator, and when.
+	HealthReason   string     `json:"health_reason,omitempty"`
+	DisabledReason string     `json:"disabled_reason,omitempty"`
+	DisabledAuto   bool       `json:"disabled_auto"`
+	DisabledAt     *time.Time `json:"disabled_at,omitempty"`
 	// PowerState is always present: awake for every worker no capacity
 	// group has moved. The power and machine fields below follow the same
 	// visibility as the rest of the response, as IPAddress does.
@@ -164,6 +172,23 @@ type workerDetailResponse struct {
 	// registration, never null.
 	Interfaces   []netInterfaceResponse `json:"interfaces"`
 	CurrentTasks []currentTaskResponse  `json:"current_tasks"`
+	// ExcludedJobs are the jobs that have excluded this worker after its
+	// repeated failures, always present. An entry whose ExcludedUntil has
+	// passed is probing: the worker may take one task of the job to show it
+	// is healthy again.
+	ExcludedJobs []excludedJobResponse `json:"excluded_jobs"`
+}
+
+// excludedJobResponse is one job's exclusion of a worker. FirstFailedAt is
+// when the worker's current run of failures at the job began, before the
+// exclusion it earned.
+type excludedJobResponse struct {
+	JobID           string    `json:"job_id"`
+	JobName         string    `json:"job_name"`
+	Failures        int       `json:"failures"`
+	ExcludedUntil   time.Time `json:"excluded_until"`
+	FirstExcludedAt time.Time `json:"first_excluded_at"`
+	FirstFailedAt   time.Time `json:"first_failed_at"`
 }
 
 // toWorkerDetailResponse converts wk into the detail wire type, with no
@@ -173,6 +198,7 @@ func toWorkerDetailResponse(wk store.Worker) workerDetailResponse {
 		workerResponse: toWorkerResponse(wk),
 		Interfaces:     toNetInterfaceResponses(wk.Interfaces),
 		CurrentTasks:   []currentTaskResponse{},
+		ExcludedJobs:   []excludedJobResponse{},
 	}
 }
 
@@ -288,6 +314,8 @@ func (h *workerHandler) getWorker(w http.ResponseWriter, r *http.Request) {
 		resp.CurrentTasks = h.visibleCurrentTasks(ctx, taskPage.Items)
 	}
 
+	resp.ExcludedJobs = h.excludedJobs(ctx, id)
+
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -335,8 +363,38 @@ func (h *workerHandler) visibleCurrentTasks(ctx context.Context, tasks []store.T
 
 // ── POST /api/v1/workers/{id}/disable ────────────────────────────────────────
 
+// maxDisableReasonLen bounds the reason an operator gives for a disable, in
+// bytes.
+const maxDisableReasonLen = store.MaxReasonBytes
+
+// maxDisableBodyBytes bounds the disable request body read: a reason at the
+// bound written entirely as six-byte \u escapes, the longest a byte of it can
+// take, plus room for the object and its whitespace.
+const maxDisableBodyBytes = 6*maxDisableReasonLen + 1024
+
+// decodeDisableReason reads the optional {"reason": string} body of a disable.
+// An empty body is no reason. problem is a 400 detail, or "".
+func decodeDisableReason(r *http.Request) (reason, problem string) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxDisableBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return "", ""
+		}
+		return "", "invalid JSON body"
+	}
+	if len(req.Reason) > maxDisableReasonLen {
+		return "", "reason is too long"
+	}
+	return req.Reason, ""
+}
+
 // disableWorker administratively pauses a worker so it receives no new task
-// assignments. A worker that is already disabled is accepted idempotently. The
+// assignments. The body may carry {"reason": string}, shown with the worker. A
+// worker that is already disabled is accepted idempotently. The
 // response carries the worker's effective status, disabled.
 func (h *workerHandler) disableWorker(w http.ResponseWriter, r *http.Request) {
 	h.setWorkerDisabled(w, r, true)
@@ -360,7 +418,16 @@ func (h *workerHandler) setWorkerDisabled(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
 
-	wk, err := h.store.SetWorkerDisabled(ctx, id, disabled)
+	var reason string
+	if disabled {
+		var problem string
+		if reason, problem = decodeDisableReason(r); problem != "" {
+			writeProblem(w, r, http.StatusBadRequest, problem)
+			return
+		}
+	}
+
+	wk, err := h.store.SetWorkerDisabled(ctx, id, disabled, reason)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "worker not found")
@@ -526,6 +593,10 @@ func toWorkerResponse(wk store.Worker) workerResponse {
 		Tags:            wk.Tags,
 		Status:          string(wk.EffectiveStatus()),
 		Removable:       wk.Removable(),
+		HealthReason:    wk.HealthReason,
+		DisabledReason:  wk.DisabledReason,
+		DisabledAuto:    wk.DisabledAuto,
+		DisabledAt:      wk.DisabledAt,
 		PowerState:      string(wk.EffectivePowerState()),
 		PowerStateAt:    wk.PowerStateAt,
 		PowerReason:     wk.PowerReason,

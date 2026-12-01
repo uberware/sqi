@@ -23,29 +23,39 @@ func TestReadyStepsQuery_WalksLeaseOrder(t *testing.T) {
 	db := openTestStoreWB(t).ReadDB()
 	for _, queues := range []int{0, 2} {
 		for _, after := range []bool{false, true} {
-			t.Run(fmt.Sprintf("queues=%d after=%v", queues, after), func(t *testing.T) {
-				args := []any{"farm", "farm", "now"}
-				for range queues {
-					args = append(args, "queue")
-				}
-				if after {
-					args = append(args, 50, 50, "c", "c", "j", 50, "c", "j", 1, 1, "s")
-				}
-				args = append(args, 64)
-				plan := queryPlan(t, db, sqlstore.ReadyStepsQuery(queues, after), args...)
-				shown := strings.Join(plan, "\n  ")
-				for _, want := range []string{"USING INDEX jobs_lease_order", "SEARCH s USING INDEX steps_job_id (job_id=?)", "tasks_ready_step"} {
-					if !slices.ContainsFunc(plan, func(row string) bool { return strings.Contains(row, want) }) {
-						t.Errorf("plan has no %q\nplan:\n  %s", want, shown)
+			for _, worker := range []bool{false, true} {
+				t.Run(fmt.Sprintf("queues=%d after=%v worker=%v", queues, after, worker), func(t *testing.T) {
+					args := []any{"farm", "farm", "now"}
+					if worker {
+						args = append(args, "now", "w", "w", "now")
 					}
-				}
-				for _, row := range plan {
-					if strings.HasPrefix(row, "SCAN ") && !strings.Contains(row, "jobs_lease_order") ||
-						strings.Contains(row, "jobs_queue_id") || row == "USE TEMP B-TREE FOR ORDER BY" {
-						t.Errorf("plan row %q reads or sorts more than the page\nplan:\n  %s", row, shown)
+					for range queues {
+						args = append(args, "queue")
 					}
-				}
-			})
+					if after {
+						args = append(args, 50, 50, "c", "c", "j", 50, "c", "j", 1, 1, "s")
+					}
+					args = append(args, 64)
+					plan := queryPlan(t, db, sqlstore.ReadyStepsQuery(queues, after, worker), args...)
+					shown := strings.Join(plan, "\n  ")
+					wants := []string{"USING INDEX jobs_lease_order", "SEARCH s USING INDEX steps_job_id (job_id=?)", "tasks_ready_step"}
+					if worker {
+						// The exclusion test is one primary-key seek per job.
+						wants = append(wants, "SEARCH x USING INDEX sqlite_autoindex_job_worker_exclusions_1 (job_id=? AND worker_id=?)")
+					}
+					for _, want := range wants {
+						if !slices.ContainsFunc(plan, func(row string) bool { return strings.Contains(row, want) }) {
+							t.Errorf("plan has no %q\nplan:\n  %s", want, shown)
+						}
+					}
+					for _, row := range plan {
+						if strings.HasPrefix(row, "SCAN ") && !strings.Contains(row, "jobs_lease_order") ||
+							strings.Contains(row, "jobs_queue_id") || row == "USE TEMP B-TREE FOR ORDER BY" {
+							t.Errorf("plan row %q reads or sorts more than the page\nplan:\n  %s", row, shown)
+						}
+					}
+				})
+			}
 		}
 	}
 }
@@ -84,28 +94,81 @@ func TestReadyTasksInStepQuery_UsesReadyStepIndex(t *testing.T) {
 	db := openTestStoreWB(t).ReadDB()
 	for _, declared := range []bool{false, true} {
 		for _, after := range []bool{false, true} {
-			t.Run(fmt.Sprintf("declared=%v after=%v", declared, after), func(t *testing.T) {
-				args := []any{"", "", "now", "step"}
-				if declared {
-					args = append(args, 2)
-				}
-				want := "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=?)"
-				if after {
-					args = append(args, "c", "id")
-					want = "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=? AND (created_at,id)>(?,?))"
-				}
-				args = append(args, 10)
-				plan := queryPlan(t, db, sqlstore.ReadyTasksInStepQuery(declared, after), args...)
-				shown := strings.Join(plan, "\n  ")
-				if !slices.Contains(plan, want) {
-					t.Errorf("plan has no %q\nplan:\n  %s", want, shown)
-				}
-				for _, row := range plan {
-					if strings.HasPrefix(row, "USE TEMP B-TREE") || strings.HasPrefix(row, "SCAN ") {
-						t.Errorf("plan row %q sorts or scans\nplan:\n  %s", row, shown)
+			for _, worker := range []bool{false, true} {
+				t.Run(fmt.Sprintf("declared=%v after=%v worker=%v", declared, after, worker), func(t *testing.T) {
+					args := []any{"", "", "now", "step"}
+					if declared {
+						args = append(args, 2)
 					}
-				}
-			})
+					if worker {
+						args = append(args, "now", "w")
+					}
+					want := "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=?)"
+					if after {
+						args = append(args, "c", "id")
+						want = "SEARCH t USING INDEX tasks_ready_step (step_id=? AND required_cores=? AND (created_at,id)>(?,?))"
+					}
+					args = append(args, 10)
+					plan := queryPlan(t, db, sqlstore.ReadyTasksInStepQuery(declared, after, worker), args...)
+					shown := strings.Join(plan, "\n  ")
+					if !slices.Contains(plan, want) {
+						t.Errorf("plan has no %q\nplan:\n  %s", want, shown)
+					}
+					for _, row := range plan {
+						if strings.HasPrefix(row, "USE TEMP B-TREE") || strings.HasPrefix(row, "SCAN ") {
+							t.Errorf("plan row %q sorts or scans\nplan:\n  %s", row, shown)
+						}
+					}
+				})
+			}
 		}
+	}
+}
+
+// TestListProbingJobsQuery_UsesWorkerIndex pins that a worker's probe-state
+// exclusions are read through job_worker_exclusions_worker (migration 00053),
+// not by reading every exclusion, and that the in-flight test of each is a
+// search of tasks_worker_open.
+func TestListProbingJobsQuery_UsesWorkerIndex(t *testing.T) {
+	db := openTestStoreWB(t).ReadDB()
+	plan := queryPlan(t, db, sqlstore.SQLListProbingJobs, "w", "now")
+	shown := strings.Join(plan, "\n  ")
+	for _, want := range []string{"USING INDEX job_worker_exclusions_worker (worker_id=?", "tasks_worker_open"} {
+		if !slices.ContainsFunc(plan, func(row string) bool { return strings.Contains(row, want) }) {
+			t.Errorf("plan has no %q\nplan:\n  %s", want, shown)
+		}
+	}
+	for _, row := range plan {
+		if strings.HasPrefix(row, "SCAN ") {
+			t.Errorf("plan row %q scans\nplan:\n  %s", row, shown)
+		}
+	}
+}
+
+// TestListExclusionsQueries_UseAnIndex pins that a job's exclusions are read
+// through the primary key and a worker's through job_worker_exclusions_worker,
+// each without scanning a table.
+func TestListExclusionsQueries_UseAnIndex(t *testing.T) {
+	db := openTestStoreWB(t).ReadDB()
+	for _, tc := range []struct {
+		name, query, want string
+		args              []any
+	}{
+		{"by job", sqlstore.SQLListJobExclusions, "sqlite_autoindex_job_worker_exclusions_1 (job_id=?", []any{"j"}},
+		{"by worker", sqlstore.SQLListWorkerExclusions, "job_worker_exclusions_worker (worker_id=?", []any{"w"}},
+		{"by worker since", sqlstore.SQLListWorkerExclusionsSince, "job_worker_exclusions_worker (worker_id=?", []any{"w", "t"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := queryPlan(t, db, tc.query, tc.args...)
+			shown := strings.Join(plan, "\n  ")
+			if !slices.ContainsFunc(plan, func(row string) bool { return strings.Contains(row, tc.want) }) {
+				t.Errorf("plan has no %q\nplan:\n  %s", tc.want, shown)
+			}
+			for _, row := range plan {
+				if strings.HasPrefix(row, "SCAN ") {
+					t.Errorf("plan row %q scans\nplan:\n  %s", row, shown)
+				}
+			}
+		})
 	}
 }

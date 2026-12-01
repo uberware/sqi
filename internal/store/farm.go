@@ -20,8 +20,18 @@ type Farm struct {
 	MaxAttempts       *int
 	RetryDelaySeconds *int
 	FailureLimit      *int
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// WorkerFailureLimit and WorkerFailureCooldownSeconds are the farm-level
+	// overrides for excluding a worker from a job after its failures there.
+	// Nil means "inherit".
+	WorkerFailureLimit           *int
+	WorkerFailureCooldownSeconds *int
+	// FailureAlertReason is why the farm's workers are failing across the
+	// board, empty when they are not; FailureAlertAt is when it was raised,
+	// nil when there is none.
+	FailureAlertReason string
+	FailureAlertAt     *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // FarmStore is the persistence interface for [Farm] records.
@@ -42,6 +52,16 @@ type FarmStore interface {
 	// Returns [ErrNotFound] if the farm does not exist, or [ErrConflict]
 	// if the new name is already taken.
 	UpdateFarm(ctx context.Context, farm Farm) (Farm, error)
+
+	// SetFarmFailureAlert records that the farm's workers are failing across
+	// the board, replacing any reason and stamping FailureAlertAt with now
+	// each time it is raised. Returns [ErrNotFound] if the farm does not exist.
+	SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error
+
+	// ClearFarmFailureAlert clears the farm's alert when it was last raised
+	// before quietSince, and reports whether it did. A farm with no alert, or
+	// one raised since, is left alone and returns false.
+	ClearFarmFailureAlert(ctx context.Context, farmID string, quietSince time.Time) (cleared bool, err error)
 
 	// DeleteFarm removes a farm by ID. Returns [ErrNotFound] if it does not
 	// exist, or [ErrConflict] while a queue, job or worker still references

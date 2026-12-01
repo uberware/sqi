@@ -154,6 +154,7 @@ function makeWorker(overrides: Partial<WorkerDetailType> = {}): WorkerDetailType
     registered_at: BASE_REGISTERED_AT,
     updated_at: '2024-01-01T10:00:00Z',
     current_tasks: [],
+    excluded_jobs: [],
     ...overrides,
   }
 }
@@ -931,6 +932,129 @@ describe('WorkerDetail', () => {
       expect(
         screen.queryByRole('button', { name: /Retry tasks failed on/ }),
       ).not.toBeInTheDocument()
+    })
+  })
+
+  describe('health, disable reason and exclusions', () => {
+    it('warns when the worker reports itself unhealthy', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ health_reason: 'scratch disk full' })))
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Reports itself unhealthy: scratch disk full')
+    })
+
+    it('shows no warning for a healthy worker', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker()))
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      await screen.findByRole('heading', { level: 2, name: 'render-node-01' })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('reads Auto-disabled with the server reason for a quarantined worker', async () => {
+      const reason = 'failed tasks of 3 jobs in 30m'
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            status: 'disabled',
+            disabled_auto: true,
+            disabled_reason: reason,
+            disabled_at: '2026-11-28T10:30:00Z',
+          }),
+        ),
+      )
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      expect((await screen.findAllByLabelText('Status: Auto-disabled')).length).toBeGreaterThan(0)
+      expect(screen.getByRole('alert')).toHaveTextContent(`Auto-disabled: ${reason}`)
+    })
+
+    it('shows an operator reason as Disabled', async () => {
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            status: 'disabled',
+            disabled_auto: false,
+            disabled_reason: 'GPU swap',
+          }),
+        ),
+      )
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      expect((await screen.findAllByLabelText('Status: Disabled')).length).toBeGreaterThan(0)
+      expect(screen.getByRole('alert')).toHaveTextContent('Disabled: GPU swap')
+    })
+
+    it('lists the jobs that excluded the worker, excluded or probing', async () => {
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            excluded_jobs: [
+              {
+                job_id: 'job-1',
+                job_name: 'Shot 010',
+                failures: 3,
+                excluded_until: '2099-01-01T11:00:00Z',
+                first_excluded_at: '2026-11-28T09:00:00Z',
+                first_failed_at: '2026-11-28T08:50:00Z',
+              },
+              {
+                job_id: 'job-2',
+                job_name: 'Shot 020',
+                failures: 4,
+                excluded_until: '2000-01-01T09:30:00Z',
+                first_excluded_at: '2026-11-28T08:00:00Z',
+                first_failed_at: '2026-11-28T07:50:00Z',
+              },
+            ],
+          }),
+        ),
+      )
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      expect(await screen.findByRole('heading', { name: 'Excluded from' })).toBeInTheDocument()
+      const first = screen.getByRole('link', { name: 'Shot 010' })
+      expect(first).toHaveAttribute('href', '/jobs/job-1')
+      expect(first.closest('li')).toHaveTextContent('3 failures')
+      expect(first.closest('li')).toHaveTextContent(/excluded until/)
+      const second = screen.getByRole('link', { name: 'Shot 020' })
+      expect(second.closest('li')).toHaveTextContent('4 failures')
+      expect(second.closest('li')).toHaveTextContent('probing')
+    })
+
+    it('omits the Excluded from section when no job excludes the worker', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker()))
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      await screen.findByRole('heading', { level: 2, name: 'render-node-01' })
+      expect(screen.queryByRole('heading', { name: 'Excluded from' })).not.toBeInTheDocument()
+    })
+
+    it('chooses Since its failures began in the retry dialog when jobs excluded the worker', async () => {
+      const worker = makeWorker({
+        excluded_jobs: [
+          {
+            job_id: 'job-1',
+            job_name: 'Shot 010',
+            failures: 3,
+            excluded_until: '2026-11-28T11:00:00Z',
+            first_excluded_at: '2026-11-28T09:00:00Z',
+            first_failed_at: '2026-11-28T08:50:00Z',
+          },
+        ],
+      })
+      fetchMock.mockImplementation((input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return Promise.resolve(
+          okJson(
+            url.includes('/retry-failed-tasks')
+              ? { tasks: 2, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }
+              : worker,
+          ),
+        )
+      })
+      render(<WorkerDetail />, { wrapper: Wrapper })
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Retry tasks failed on render-node-01' }),
+      )
+      expect(screen.getByLabelText('Since its failures began')).toBeChecked()
+      expect(await screen.findByText('2 tasks in 1 job')).toBeVisible()
     })
   })
 })

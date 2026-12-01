@@ -41,6 +41,7 @@ type Store struct {
 	brokerIdentity    string
 	leadership        leadershipState
 	workerJoinTokens  map[string]store.WorkerJoinToken
+	exclusions        map[exclusionKey]store.WorkerJobExclusion
 }
 
 var _ store.Store = (*Store)(nil)
@@ -70,6 +71,7 @@ func New() *Store {
 		apiKeys:           make(map[string]store.APIKey),
 		workerCredentials: make(map[string]store.WorkerCredential),
 		workerJoinTokens:  make(map[string]store.WorkerJoinToken),
+		exclusions:        make(map[exclusionKey]store.WorkerJobExclusion),
 	}
 }
 

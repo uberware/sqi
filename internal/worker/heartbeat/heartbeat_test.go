@@ -501,3 +501,32 @@ func TestPublisher_WithClockStampsHeartbeat(t *testing.T) {
 		}
 	})
 }
+
+// ── publish: health ───────────────────────────────────────────────────────────
+
+// healthStateSource is a StateSource that also implements HealthSource.
+type healthStateSource struct {
+	fakeStateSource
+
+	reason string
+}
+
+func (h *healthStateSource) HealthReason() string { return h.reason }
+
+// TestPublish_CarriesTheHealthReason verifies that a HealthSource's reason is
+// sent as unhealthy, and that a healthy one, or a source without HealthSource,
+// sends no unhealthy key.
+func TestPublish_CarriesTheHealthReason(t *testing.T) {
+	m := publishedHeartbeat(t, &healthStateSource{reason: "/mnt/projects: stat timed out after 5s"})
+	if got := m["unhealthy"]; got != "/mnt/projects: stat timed out after 5s" {
+		t.Errorf("unhealthy = %v, want the reason", got)
+	}
+	for name, state := range map[string]StateSource{
+		"healthy":          &healthStateSource{},
+		"no health source": &fakeStateSource{},
+	} {
+		if v, ok := publishedHeartbeat(t, state)["unhealthy"]; ok {
+			t.Errorf("%s: unhealthy present = %v, want omitted", name, v)
+		}
+	}
+}

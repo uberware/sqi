@@ -380,6 +380,7 @@ An empty `queues` list becomes one queue named `default`.
 | `queues` | empty | Queues the group leases from. Empty means every queue. |
 | `heartbeat` | `15s` | Heartbeat interval. |
 | `clock_skew` | `0` | Offsets the clock of every simulated worker in the group, positive or negative, at most 48 hours. It moves the timestamps on heartbeats, task status reports and log chunks only. Not allowed on a group with real workers. See [Chaos testing](chaos-testing.md#skewed-worker-clocks). |
+| `fail_rate` | `0` | The chance, from 0 to 1, that each attempt a simulated worker in the group runs fails at once, before the task class's own `fail_rate` applies. `1` makes the group a bad worker that fails everything it is given; see `chaos-bad-worker` and `chaos-all-workers-fail` in [Chaos testing](chaos-testing.md). |
 | `churn` | none | See below. |
 
 **Churn** applies per worker, as independent random events over the run:

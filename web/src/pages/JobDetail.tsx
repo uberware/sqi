@@ -41,6 +41,7 @@ import type { JobAction } from '@/lib/jobStatus'
 import TaskRunProgress from '@/components/TaskRunProgress'
 import { formatTimespan, formatDuration } from '@/lib/time'
 import { truncateId } from '@/lib/id'
+import { exclusionSummary } from '@/lib/exclusion'
 import { matchesSearch } from '@/utils/filterBySearch'
 import {
   TASK_STATUS_FILTERS,
@@ -1263,6 +1264,24 @@ function JobDetail({ jobId }: { jobId: string }) {
         anchorMs={job.received_at ?? jobUpdatedAt}
         now={now}
       />
+
+      {job.excluded_workers.length > 0 && (
+        <div className={styles.dependsOnSection}>
+          <h2 className={styles.sectionTitle}>Excluded workers</h2>
+          <ul className={styles.excludedList}>
+            {job.excluded_workers.map((w) => (
+              <li key={w.worker_id}>
+                <Link to={`/workers/${w.worker_id}`} className={styles.dependsOnLink}>
+                  {w.worker_name || w.worker_id}
+                </Link>
+                <span className={styles.excludedMeta}>
+                  {exclusionSummary(w.failures, w.excluded_until, now)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {job.depends_on !== undefined && job.depends_on.length > 0 && (
         <div className={styles.dependsOnSection}>

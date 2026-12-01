@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/store"
 )
 
 // TestWorkerBinaryStagingFailureReason starts a real worker with no staging
@@ -41,7 +43,7 @@ func TestWorkerBinaryStagingFailureReason(t *testing.T) {
 	if err := os.WriteFile(stagingCfg, []byte("staging:\n  defaults: false\n"), 0o600); err != nil {
 		t.Fatalf("write staging config: %v", err)
 	}
-	startRealWorkerWithOptions(t, ts, farmID, queueID, []string{"--config", stagingCfg}, nil)
+	startTwoRealWorkers(t, ts, farmID, queueID, []string{"--config", stagingCfg})
 
 	// A job requesting the stage_locally delivery. The command never runs: the
 	// worker fails the task before it runs because staging is unconfigured. A
@@ -139,7 +141,7 @@ func TestWorkerBinaryStagingFailureReason_MultipleAttempts(t *testing.T) {
 	if err := os.WriteFile(stagingCfg, []byte("staging:\n  defaults: false\n"), 0o600); err != nil {
 		t.Fatalf("write staging config: %v", err)
 	}
-	startRealWorkerWithOptions(t, ts, farmID, queueID, []string{"--config", stagingCfg}, nil)
+	startTwoRealWorkers(t, ts, farmID, queueID, []string{"--config", stagingCfg})
 
 	// Same stage_locally job as TestWorkerBinaryStagingFailureReason; the
 	// command never runs.
@@ -192,6 +194,11 @@ steps:
 	for i, a := range attempts.Items {
 		if a.Status != "failed" {
 			t.Errorf("task attempts[%d]: status = %q, want failed (item: %+v)", i, a.Status, a)
+		}
+		// A worker that has failed three tasks in a row as its own fault
+		// hands the task back, which records an attempt closed with this reason.
+		if a.Message == store.FailureReasonWorkerShutdown {
+			continue
 		}
 		if !strings.Contains(a.Message, "staging") {
 			t.Errorf("task attempts[%d]: message = %q, want it to mention %q (item: %+v)", i, a.Message, "staging", a)

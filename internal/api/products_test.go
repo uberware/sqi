@@ -7,6 +7,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -504,6 +505,44 @@ func TestProducts_SubmitWithRetryOverrides(t *testing.T) {
 	}
 	if job.FailureLimit == nil || *job.FailureLimit != 7 {
 		t.Errorf("failure_limit = %v, want 7", job.FailureLimit)
+	}
+}
+
+func TestProducts_SubmitWithWorkerFailureOverrides(t *testing.T) {
+	srv := newProductTestServer(t)
+	farmID, queueID := seedProductSubmitPrereqs(t, srv)
+	submit := func(extra map[string]any) *httptest.ResponseRecorder {
+		body := map[string]any{
+			"farm_id":    farmID,
+			"queue_id":   queueID,
+			"parameters": map[string]string{"Script": "print('hi')"},
+		}
+		maps.Copy(body, extra)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, newReq(t, http.MethodPost, "/api/v1/products/python/jobs", bytes.NewReader(jsonBody(t, body).Bytes())))
+		return rec
+	}
+
+	rec := submit(map[string]any{"worker_failure_limit": 0, "worker_failure_cooldown_seconds": 90})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var job jobResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if job.WorkerFailureLimit == nil || *job.WorkerFailureLimit != 0 ||
+		job.WorkerFailureCooldownSeconds == nil || *job.WorkerFailureCooldownSeconds != 90 {
+		t.Errorf("job = %v / %v, want 0 / 90", job.WorkerFailureLimit, job.WorkerFailureCooldownSeconds)
+	}
+
+	rec = submit(map[string]any{"worker_failure_limit": -1})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "worker_failure_limit must be >= 0 (0 turns exclusion off)") {
+		t.Errorf("negative limit: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = submit(map[string]any{"worker_failure_cooldown_seconds": 10})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "worker_failure_cooldown_seconds must be between 60 and 86400") {
+		t.Errorf("low cooldown: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

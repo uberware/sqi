@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -24,12 +25,13 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 	if s.cfg.UnschedulableGrace <= 0 {
 		return
 	}
-	cutoff := time.Now().UTC().Add(-s.cfg.UnschedulableGrace)
+	now := s.now().UTC()
+	cutoff := now.Add(-s.cfg.UnschedulableGrace)
 
 	// store.MaxLimit, not 0: ListReadyTasks treats a limit of 0 as "return zero
 	// rows", not "unlimited". store.MaxLimit is this package's "fetch
 	// effectively all" convention (e.g. checkStepCompletion).
-	ready, err := s.store.ListReadyTasks(ctx, s.cfg.FarmID, nil, time.Now().UTC(), store.MaxLimit)
+	ready, err := s.store.ListReadyTasks(ctx, s.cfg.FarmID, nil, now, store.MaxLimit)
 	if err != nil {
 		s.logger.WarnContext(ctx, "scheduler: unschedulable sweep: list ready tasks failed", slog.Any("error", err))
 		return
@@ -51,6 +53,7 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 	// storage locations are its own, and is evaluated by itself.
 	verdicts := map[stepCores]string{}
 	locs := newStorageLocations(s.store)
+	exclusions := map[string]map[string]time.Time{}
 	for _, task := range ready {
 		if s.deposed() {
 			return
@@ -71,7 +74,7 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 		}
 		reason, ok := verdicts[key]
 		if !ok {
-			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs)
+			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs, exclusions, now)
 			verdicts[key] = reason
 		}
 		s.applySchedulability(ctx, task, reason)
@@ -147,13 +150,17 @@ func (s *Scheduler) applySchedulability(ctx context.Context, task store.Task, re
 // otherwise eligible worker's compute location, as the lease does
 // ([storageRootBlock]), once per compute location.
 func (s *Scheduler) evaluateSchedulability(ctx context.Context, task store.Task, workers []store.Worker) string {
-	return s.evaluateSchedulabilityWith(ctx, task, workers, newStorageLocations(s.store))
+	return s.evaluateSchedulabilityWith(ctx, task, workers, newStorageLocations(s.store), nil, s.now().UTC())
 }
 
 // evaluateSchedulabilityWith is [Scheduler.evaluateSchedulability] reading
-// storage locations through locs, which a sweep shares across its tasks.
+// storage locations through locs, which a sweep shares across its tasks, and
+// judging exclusions at now, the sweep's instant. exclusions, when not nil,
+// holds each job's exclusions as [Scheduler.jobExclusions] read them, filled
+// as jobs are first read, so a sweep reads a job's once.
 func (s *Scheduler) evaluateSchedulabilityWith(
 	ctx context.Context, task store.Task, workers []store.Worker, locs *storageLocations,
+	exclusions map[string]map[string]time.Time, now time.Time,
 ) string {
 	if len(workers) == 0 && !s.hasWaitable() {
 		return "no online workers"
@@ -169,6 +176,15 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	job, err := s.store.GetJob(ctx, task.JobID)
 	if err != nil {
 		return unread
+	}
+	excluded, ok := exclusions[job.ID]
+	if !ok {
+		if excluded, err = s.jobExclusions(ctx, job.ID, now); err != nil {
+			return unread
+		}
+		if exclusions != nil {
+			exclusions[job.ID] = excluded
+		}
 	}
 	step, err := s.store.GetStep(ctx, task.StepID)
 	if err != nil {
@@ -191,7 +207,43 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	}
 
 	roots := newRootChecker(task, job, step, locs)
-	var lastReason string
+	found, lastReason, nextProbe := s.firstEligibleWorker(ctx, workers, job, step, pools, activeCounts, roots, excluded)
+	switch {
+	case found:
+		return "" // at least one eligible worker — schedulable
+	case !nextProbe.IsZero():
+		return wait(fmt.Sprintf("every eligible worker is excluded after repeated failures (next probe %s UTC)",
+			nextProbe.UTC().Format("15:04")))
+	default:
+		return wait("no eligible online worker: " + lastReason)
+	}
+}
+
+// jobExclusions returns when each worker jobID excludes stops being excluded,
+// by worker ID, leaving out the rows whose exclusion has ended by now (a
+// worker probing the job may lease it).
+func (s *Scheduler) jobExclusions(ctx context.Context, jobID string, now time.Time) (map[string]time.Time, error) {
+	rows, err := s.store.ListJobExclusions(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for _, r := range rows {
+		if r.ExcludedUntil.After(now) {
+			out[r.WorkerID] = *r.ExcludedUntil
+		}
+	}
+	return out, nil
+}
+
+// firstEligibleWorker reports whether one of workers may run the task, and
+// otherwise the reason the last worker tested may not and the earliest time a
+// worker otherwise eligible but excluded from the job (excluded) may probe it,
+// zero when there is none.
+func (s *Scheduler) firstEligibleWorker(
+	ctx context.Context, workers []store.Worker, job store.Job, step store.Step,
+	pools map[string]store.UsagePool, activeCounts map[string]int, roots *rootChecker, excluded map[string]time.Time,
+) (found bool, lastReason string, nextProbe time.Time) {
 	for _, w := range workers {
 		// Both tests must run: the lease gate withholds a job from a worker
 		// that fails workerCompatBlock (EXPR caps below this server's, or a
@@ -209,6 +261,10 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 			lastReason = reason
 			continue
 		}
+		if w.HealthReason != "" {
+			lastReason = "worker unhealthy: " + w.HealthReason
+			continue
+		}
 		if compatReason := workerCompatBlock(s.workerExprShortfall(w), w, job); compatReason != "" {
 			lastReason = compatReason
 			continue
@@ -217,9 +273,17 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 			lastReason = rootReason
 			continue
 		}
-		return "" // at least one eligible worker — schedulable
+		// A worker the job excludes is otherwise eligible: the task waits for
+		// its probe. A task's avoidance of one worker is not judged here.
+		if until, ok := excluded[w.ID]; ok {
+			if nextProbe.IsZero() || until.Before(nextProbe) {
+				nextProbe = until
+			}
+			continue
+		}
+		return true, "", time.Time{}
 	}
-	return wait("no eligible online worker: " + lastReason)
+	return false, lastReason, nextProbe
 }
 
 // onlineWorkers returns every online worker the scheduler's farm can dispatch

@@ -39,7 +39,7 @@ const (
 	refuseFarm  refusalKind = iota // the farm's concurrency cap is reached
 	refuseQueue                    // the queue is paused, gone or at its concurrency cap
 	refusePool                     // a usage pool (lowercased name) is full or not configured
-	refuseJob                      // the job is paused, terminal, moved or gone, or this worker's binary cannot run it
+	refuseJob                      // the job is paused, terminal, moved or gone, this worker's binary cannot run it, or it is probing this worker and its one task is taken or in flight
 	refuseStep                     // the step's assignment cannot be built for this worker
 )
 
@@ -85,6 +85,10 @@ type leaseWalk struct {
 	// refusedLocs holds the storage locations, by name, a task's own
 	// parameters named with no root for this worker.
 	refusedLocs map[string]bool
+	// probing holds the jobs, by ID, whose exclusion of this worker has
+	// ended with no probe in flight: the walk leases one task of each, then
+	// refuses the job ([leaseWalk.endProbe]).
+	probing map[string]bool
 	// lost counts the leases lost in a row anywhere in the walk, and rowLost
 	// those in the row being drained; a lease with any other outcome resets
 	// both.
@@ -125,6 +129,7 @@ func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
 		refused:       map[refusalKey]bool{},
 		passed:        map[refusalKey]bool{},
 		refusedLocs:   map[string]bool{},
+		probing:       map[string]bool{},
 		jobs:          map[string]store.Job{},
 		queues:        map[string]store.Queue{},
 		claimCounts:   map[string]int{},
@@ -160,10 +165,16 @@ const (
 // order ([store.TaskStore.ListReadySteps]), page by page, until the walk is
 // full, stops, fails or runs out of steps. The batch so far is w.batch
 // whatever it returns.
+//
+// The pages leave out the jobs that exclude the worker and the tasks that
+// avoid it; the walk adds only the probe's one-task cap ([leaseWalk.loadProbes]).
 func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
+	if err := w.loadProbes(ctx); err != nil {
+		return err
+	}
 	var after store.ReadyStepCursor
 	for limit := firstReadyStepPage; ; limit = min(2*limit, maxReadyStepPage) {
-		rows, err := w.s.store.ListReadySteps(ctx, farmID, w.worker.QueueIDs, w.now, after, limit)
+		rows, err := w.s.store.ListReadySteps(ctx, farmID, w.worker.QueueIDs, w.worker.ID, w.now, after, limit)
 		if err != nil {
 			return fmt.Errorf("lease: list ready steps: %w", err)
 		}
@@ -173,6 +184,35 @@ func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
 		}
 		after = rows[len(rows)-1].Cursor()
 	}
+}
+
+// loadProbes reads the jobs whose exclusion of the worker has ended without a
+// success since, which may each give it one task to probe the job: one whose
+// probe is already in flight is refused for the whole walk, and each other is
+// recorded in probing.
+func (w *leaseWalk) loadProbes(ctx context.Context) error {
+	probes, err := w.s.store.ListProbingJobs(ctx, w.worker.ID, w.now)
+	if err != nil {
+		return fmt.Errorf("lease: list probing jobs: %w", err)
+	}
+	for _, p := range probes {
+		if p.InFlight {
+			w.refuse(refuseJob, p.JobID)
+			continue
+		}
+		w.probing[p.JobID] = true
+	}
+	return nil
+}
+
+// endProbe refuses row's job and reports true when the job is probing the
+// worker, once one of its tasks has been leased: the probe is that task.
+func (w *leaseWalk) endProbe(row store.ReadyStep) bool {
+	if !w.probing[row.Step.JobID] {
+		return false
+	}
+	w.refuse(refuseJob, row.Step.JobID)
+	return true
 }
 
 // countSteps returns the number of steps rows holds; a step's rows are
@@ -420,7 +460,7 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		// reads. A page is fetched only after a full one: a short page is the end
 		// of the row.
 		limit = max(room, min(2*limit, maxReadyTaskPage))
-		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.now, after, limit)
+		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.worker.ID, w.now, after, limit)
 		if err != nil {
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}
@@ -540,6 +580,9 @@ func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowR
 			return leaseWalkStopped, fmt.Errorf("lease: fail undeliverable task %s: %w", task.ID, err)
 		}
 		w.settled++
+		if w.endProbe(row) {
+			return leaseRowRefused, nil
+		}
 		return w.stepAfterFailure(row, task), nil
 	}
 	payload, err := marshalAssignMsg(msg, attempt.ID, now)
@@ -548,6 +591,9 @@ func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowR
 	}
 	w.batch = append(w.batch, payload)
 	w.free -= coresCost(row.RequiredCores, w.worker)
+	if w.endProbe(row) {
+		return leaseRowRefused, nil
+	}
 	return leaseNext, nil
 }
 

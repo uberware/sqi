@@ -1099,6 +1099,71 @@ worker:
 
 ---
 
+## `health` — Worker health checks
+
+A worker that can no longer do its work should stop asking for it. While a
+required path is missing or unreachable, or after `fault_limit` failures in a
+row that are the worker's own (a session directory it cannot create, a file it
+cannot write, staging it cannot do), the worker asks for no work, hands
+back any assignment that arrives anyway, finishes the tasks it already holds
+and reports itself unhealthy, with the reason, on its heartbeat. The server
+leases it nothing while the reason is set. It recovers by itself: when every
+path passes again, or when `fault_cooldown` has passed. The unhealthy reason is
+shown on the worker page. With defaults nothing is checked and only the
+worker-fault count is active.
+
+| Key | Type | Default | Range | Env var |
+|---|---|---|---|---|
+| `health.required_paths` | `[]string` | `[]` (off) | — | `SQI_WORKER_HEALTH_REQUIRED_PATHS` (comma-separated) |
+| `health.check_interval` | duration | `30s` | `5s`–`10m` | `SQI_WORKER_HEALTH_CHECK_INTERVAL` |
+| `health.check_timeout` | duration | `5s` | `1s`–`check_interval` | `SQI_WORKER_HEALTH_CHECK_TIMEOUT` |
+| `health.fault_limit` | `int` | `3` | `>= 0` (`0` = off) | `SQI_WORKER_HEALTH_FAULT_LIMIT` |
+| `health.fault_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_WORKER_HEALTH_FAULT_COOLDOWN` |
+
+```yaml
+health:
+  required_paths: [/mnt/projects, /mnt/assets]
+  check_interval: 30s
+  check_timeout: 5s
+  fault_limit: 3
+  fault_cooldown: 10m
+```
+
+`required_paths` lists the directories the worker needs, usually the mounts its
+jobs read and write. Each must be an absolute path (on Windows a drive or UNC
+path, or one starting at the root of the current drive); a relative one fails
+startup naming it, since it would be checked against the worker's working
+directory. Each is checked with a stat and a directory read every
+`check_interval`. Until its first check returns the worker takes no work, but
+does not report itself unhealthy. The unhealthy reason for a path is `<path>: <error>`, for
+example `/mnt/projects: stat timed out after 5s`; for faults it is `<n> worker
+faults in a row`, for example `3 worker faults in a row`. The fault reason quotes
+no fault's message, because everyone who may read workers sees it and a
+message can name another owner's files; the last fault's message is in the
+worker's `WARN` line `workerhealth: worker faults in a row reached the limit`,
+as `last_fault` (see [Observability](observability.md)). A failing path
+outranks the fault verdict.
+
+**A hung mount.** A stale NFS or SMB mount hangs a stat rather than failing it.
+A check that takes longer than `check_timeout` counts as failed, and the path
+stays failed until a later check finishes cleanly within the timeout. At most
+one check per path is in flight, so a hung mount does not pile up threads
+however long it stays hung. The worker keeps leasing nothing meanwhile and
+keeps heartbeating.
+
+`fault_limit` counts consecutive worker faults; any other outcome resets the
+count. `0` turns the fault verdict off. Two worker faults are not counted,
+because a job can cause them on every worker: a task or environment program
+that will not start (a mistyped executable fails the same way everywhere), and
+a queue's run-as account the worker cannot resolve or log on as. They are still
+reported to the server as the worker's, which charges them to the job once a
+second worker reports one (see
+[What the server does by itself](operations.md#what-the-server-does-by-itself)),
+and they neither add to the count nor reset it. A malformed value fails startup naming it, like
+every `SQI_WORKER_*` variable.
+
+---
+
 ## `isolation` — Run-as-user task execution
 
 Runs job-supplied task and environment actions as the OS user configured on

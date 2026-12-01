@@ -197,6 +197,32 @@ type Config struct {
 	// can never isolate. See staging.WithIsolationCapable's doc for why this is
 	// a per-worker, not per-assignment, decision.
 	StagingIsolationCapable bool
+
+	// FaultObserver, when non-nil, is told the outcome of every attempt that
+	// ends "failed" or "succeeded", so a health monitor can tell the worker's
+	// own failures from the job's. A cancel, a shutdown reclaim and an
+	// ambiguous fault (a process or run-as-user account that would not start,
+	// see fault.Ambiguous) are not reported.
+	FaultObserver FaultObserver
+
+	// HealthGate, when non-nil, refuses work while the worker is unhealthy: an
+	// assignment dispatched while its Reason is not empty is handed back like
+	// one that arrives while the worker is stopping, and never started.
+	HealthGate HealthGate
+}
+
+// HealthGate reports why the worker should take no work, "" when it may (the
+// worker's health monitor).
+type HealthGate interface {
+	Reason() string
+}
+
+// FaultObserver receives the outcome of each finished attempt. workerFault is
+// true when the failure was certainly the worker's own, and reason is the
+// failure text ("" for a success). It is called on the goroutine that publishes
+// the outcome and must not block.
+type FaultObserver interface {
+	ObserveOutcome(workerFault bool, reason string)
 }
 
 // ── Internal types ────────────────────────────────────────────────────────────
@@ -338,7 +364,9 @@ func New(
 // Once ctx is done (SIGINT/SIGTERM, a service stop, a preemption notice), an
 // assignment is not started: it is reported "failed" with
 // [protocol.MessageWorkerShutdown] so the server reclaims it. Otherwise the rest
-// of a leased batch would enter its environments during the drain.
+// of a leased batch would enter its environments during the drain. An
+// assignment dispatched while [Config.HealthGate] reports a reason is handed
+// back the same way.
 //
 // A failed session setup is published as a terminal status (see
 // [Executor.publishSetupFailure]), so the server sees the actual reason rather
@@ -352,6 +380,11 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 
 	if ctx.Err() != nil {
 		return e.refuseStopping(ctx, msg)
+	}
+	if e.cfg.HealthGate != nil {
+		if reason := e.cfg.HealthGate.Reason(); reason != "" {
+			return e.refuseUnhealthy(ctx, msg, reason)
+		}
 	}
 
 	run := &taskRun{
@@ -422,16 +455,37 @@ func (e *Executor) failSetup(
 // with [protocol.MessageWorkerShutdown], releases the held
 // attempt, and returns an error for Dispatch to return.
 func (e *Executor) refuseStopping(ctx context.Context, msg *protocol.AssignMsg) error {
-	err := fmt.Errorf("executor: worker is stopping: %w", context.Cause(ctx))
 	e.logger.InfoContext(
 		ctx, "executor: worker is stopping — not starting task",
 		slog.String("task_id", msg.TaskID),
 		slog.String("attempt_id", msg.AttemptID),
 	)
-	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown)
+	e.handBack(msg)
+	return fmt.Errorf("executor: worker is stopping: %w", context.Cause(ctx))
+}
+
+// refuseUnhealthy ends an assignment that arrived while the worker is
+// unhealthy (a lease request already waiting on the server when it turned
+// unhealthy) the way [Executor.refuseStopping] does: it is handed back as a
+// reclaim, so the job is not charged for it.
+func (e *Executor) refuseUnhealthy(ctx context.Context, msg *protocol.AssignMsg, reason string) error {
+	e.logger.WarnContext(
+		ctx, "executor: worker is unhealthy — handing task back",
+		slog.String("task_id", msg.TaskID),
+		slog.String("attempt_id", msg.AttemptID),
+		slog.String("reason", reason),
+	)
+	e.handBack(msg)
+	return fmt.Errorf("executor: worker is unhealthy: %s", reason)
+}
+
+// handBack publishes "failed" with [protocol.MessageWorkerShutdown], which
+// the server treats as a reclaim, for an assignment nothing of which was
+// registered or started, then releases the held attempt.
+func (e *Executor) handBack(msg *protocol.AssignMsg) {
+	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown, nil)
 	// Released only after the status is published, as failSetup does.
 	e.release(msg.AttemptID)
-	return err
 }
 
 // Hold records attemptID as held by this worker from now until its task ends

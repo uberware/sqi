@@ -945,3 +945,101 @@ def test_job_note_absent_is_none() -> None:
     raw = load("job")
     raw.pop("note", None)
     assert Job.from_dict(raw).note is None
+
+
+# ── worker failure policy, exclusions and the farm alert ────────────
+
+
+def test_job_worker_failure_policy_parsed_and_defaults() -> None:
+    assert Job.from_dict(load("job")).worker_failure_limit is None
+    assert Job.from_dict(load("job")).worker_failure_cooldown_seconds is None
+    job = Job.from_dict(
+        dict(load("job"), worker_failure_limit=0, worker_failure_cooldown_seconds=120)
+    )
+    # 0 turns exclusion off and must survive as a real 0.
+    assert job.worker_failure_limit == 0
+    assert job.worker_failure_cooldown_seconds == 120
+
+
+def test_effective_retry_worker_failure_fields() -> None:
+    job = Job.from_dict(
+        dict(
+            load("job_detail"),
+            effective_retry={
+                "max_attempts": 3,
+                "retry_delay_seconds": 30,
+                "failure_limit": 0,
+                "worker_failure_limit": 3,
+                "worker_failure_cooldown_seconds": 600,
+            },
+        )
+    )
+    assert job.effective_retry is not None
+    assert job.effective_retry.worker_failure_limit == 3
+    assert job.effective_retry.worker_failure_cooldown_seconds == 600
+
+
+def test_effective_retry_older_payload_defaults_worker_fields() -> None:
+    job = Job.from_dict(
+        dict(
+            load("job_detail"),
+            effective_retry={"max_attempts": 3, "retry_delay_seconds": 30, "failure_limit": 0},
+        )
+    )
+    assert job.effective_retry is not None
+    assert job.effective_retry.worker_failure_limit == 0
+    assert job.effective_retry.worker_failure_cooldown_seconds == 0
+
+
+def test_job_excluded_workers_parsed() -> None:
+    job = Job.from_dict(
+        dict(
+            load("job_detail"),
+            excluded_workers=[
+                {
+                    "worker_id": "w1",
+                    "worker_name": "node-a",
+                    "failures": 3,
+                    "excluded_until": "2026-11-28T11:00:00Z",
+                }
+            ],
+        )
+    )
+    assert len(job.excluded_workers) == 1
+    entry = job.excluded_workers[0]
+    assert (entry.worker_id, entry.worker_name, entry.failures) == ("w1", "node-a", 3)
+    assert entry.excluded_until == datetime(2026, 11, 28, 11, 0, tzinfo=timezone.utc)
+
+
+def test_job_without_excluded_workers_defaults_to_empty() -> None:
+    assert Job.from_dict(load("job_detail")).excluded_workers == []
+
+
+def test_farm_failure_alert_and_worker_policy() -> None:
+    farm = Farm.from_dict(load("farm"))
+    assert farm.failure_alert_reason is None
+    assert farm.failure_alert_at is None
+    assert farm.worker_failure_limit is None
+    farm = Farm.from_dict(
+        dict(
+            load("farm"),
+            worker_failure_limit=4,
+            worker_failure_cooldown_seconds=900,
+            failure_alert_reason="farm-wide failures: 4 workers would be disabled (cap 2): a, b",
+            failure_alert_at="2026-11-28T10:00:00Z",
+        )
+    )
+    assert farm.worker_failure_limit == 4
+    assert farm.worker_failure_cooldown_seconds == 900
+    assert farm.failure_alert_reason is not None
+    assert farm.failure_alert_reason.startswith("farm-wide failures")
+    assert farm.failure_alert_at == datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
+
+
+def test_queue_worker_failure_policy() -> None:
+    assert Queue.from_dict(load("queue")).worker_failure_limit is None
+    queue = Queue.from_dict(
+        dict(load("queue"), worker_failure_limit=2, worker_failure_cooldown_seconds=300)
+    )
+    assert queue.worker_failure_limit == 2
+    assert queue.worker_failure_cooldown_seconds == 300

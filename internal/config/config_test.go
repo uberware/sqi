@@ -812,6 +812,117 @@ func TestValidate_DefaultFailureLimitZeroAllowed(t *testing.T) {
 	}
 }
 
+// ── Scheduler: worker-failure policy ─────────────────────────────────────────
+
+func TestDefaultConfig_WorkerFailureDefaults(t *testing.T) {
+	sc := config.DefaultConfig().Scheduler
+	if sc.DefaultWorkerFailureLimit != 2 {
+		t.Errorf("default_worker_failure_limit: got %d, want 2", sc.DefaultWorkerFailureLimit)
+	}
+	if sc.DefaultWorkerFailureCooldown != 10*time.Minute {
+		t.Errorf("default_worker_failure_cooldown: got %v, want 10m", sc.DefaultWorkerFailureCooldown)
+	}
+	if sc.WorkerFailureMaxCooldown != 4*time.Hour {
+		t.Errorf("worker_failure_max_cooldown: got %v, want 4h", sc.WorkerFailureMaxCooldown)
+	}
+	if sc.WorkerQuarantine.Jobs != 3 {
+		t.Errorf("worker_quarantine.jobs: got %d, want 3", sc.WorkerQuarantine.Jobs)
+	}
+	if sc.WorkerQuarantine.Window != 30*time.Minute {
+		t.Errorf("worker_quarantine.window: got %v, want 30m", sc.WorkerQuarantine.Window)
+	}
+	if sc.WorkerQuarantine.MaxFraction != 0.2 {
+		t.Errorf("worker_quarantine.max_fraction: got %v, want 0.2", sc.WorkerQuarantine.MaxFraction)
+	}
+	if errs := config.Validate(config.DefaultConfig()); len(errs) != 0 {
+		t.Errorf("defaults must validate, got %v", errs)
+	}
+}
+
+func TestLoad_WorkerFailureEnvOverride(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT", "5")
+	t.Setenv("SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN", "20m")
+	t.Setenv("SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN", "6h")
+	t.Setenv("SQI_SCHEDULER_WORKER_QUARANTINE_JOBS", "4")
+	t.Setenv("SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW", "45m")
+	t.Setenv("SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION", "0.5")
+
+	cfg, err := config.Load("", config.FlagOverrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	sc := cfg.Scheduler
+	if sc.DefaultWorkerFailureLimit != 5 || sc.DefaultWorkerFailureCooldown != 20*time.Minute ||
+		sc.WorkerFailureMaxCooldown != 6*time.Hour || sc.WorkerQuarantine.Jobs != 4 ||
+		sc.WorkerQuarantine.Window != 45*time.Minute || sc.WorkerQuarantine.MaxFraction != 0.5 {
+		t.Errorf("env not applied: %+v", sc)
+	}
+}
+
+func TestLoad_WorkerFailureFileOverride(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "sqi-server.yaml")
+	yaml := "scheduler:\n  default_worker_failure_limit: 0\n  default_worker_failure_cooldown: \"15m\"\n" +
+		"  worker_failure_max_cooldown: \"2h\"\n  worker_quarantine:\n    jobs: 0\n    window: \"1h\"\n    max_fraction: 1\n"
+	if err := os.WriteFile(f, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(f, config.FlagOverrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	sc := cfg.Scheduler
+	if sc.DefaultWorkerFailureLimit != 0 || sc.DefaultWorkerFailureCooldown != 15*time.Minute ||
+		sc.WorkerFailureMaxCooldown != 2*time.Hour || sc.WorkerQuarantine.Jobs != 0 ||
+		sc.WorkerQuarantine.Window != time.Hour || sc.WorkerQuarantine.MaxFraction != 1 {
+		t.Errorf("file not applied: %+v", sc)
+	}
+}
+
+func TestValidate_WorkerFailureRanges(t *testing.T) {
+	tests := []struct {
+		name   string
+		field  string
+		mutate func(*config.SchedulerConfig)
+		valid  bool
+	}{
+		{"limit negative", "scheduler.default_worker_failure_limit", func(s *config.SchedulerConfig) { s.DefaultWorkerFailureLimit = -1 }, false},
+		{"limit zero off", "scheduler.default_worker_failure_limit", func(s *config.SchedulerConfig) { s.DefaultWorkerFailureLimit = 0 }, true},
+		{"cooldown below 1m", "scheduler.default_worker_failure_cooldown", func(s *config.SchedulerConfig) { s.DefaultWorkerFailureCooldown = 59 * time.Second }, false},
+		{"cooldown 1m", "scheduler.default_worker_failure_cooldown", func(s *config.SchedulerConfig) { s.DefaultWorkerFailureCooldown = time.Minute }, true},
+		{"cooldown above 24h", "scheduler.default_worker_failure_cooldown", func(s *config.SchedulerConfig) {
+			s.DefaultWorkerFailureCooldown = 25 * time.Hour
+			s.WorkerFailureMaxCooldown = 24 * time.Hour
+		}, false},
+		{"max cooldown below cooldown", "scheduler.worker_failure_max_cooldown", func(s *config.SchedulerConfig) { s.WorkerFailureMaxCooldown = 5 * time.Minute }, false},
+		{"max cooldown equals cooldown", "scheduler.worker_failure_max_cooldown", func(s *config.SchedulerConfig) { s.WorkerFailureMaxCooldown = 10 * time.Minute }, true},
+		{"max cooldown above 24h", "scheduler.worker_failure_max_cooldown", func(s *config.SchedulerConfig) { s.WorkerFailureMaxCooldown = 25 * time.Hour }, false},
+		{"quarantine jobs negative", "scheduler.worker_quarantine.jobs", func(s *config.SchedulerConfig) { s.WorkerQuarantine.Jobs = -1 }, false},
+		{"quarantine jobs zero off", "scheduler.worker_quarantine.jobs", func(s *config.SchedulerConfig) { s.WorkerQuarantine.Jobs = 0 }, true},
+		{"window below 1m", "scheduler.worker_quarantine.window", func(s *config.SchedulerConfig) { s.WorkerQuarantine.Window = 30 * time.Second }, false},
+		{"window above 24h", "scheduler.worker_quarantine.window", func(s *config.SchedulerConfig) { s.WorkerQuarantine.Window = 25 * time.Hour }, false},
+		{"window 24h", "scheduler.worker_quarantine.window", func(s *config.SchedulerConfig) { s.WorkerQuarantine.Window = 24 * time.Hour }, true},
+		{"fraction zero", "scheduler.worker_quarantine.max_fraction", func(s *config.SchedulerConfig) { s.WorkerQuarantine.MaxFraction = 0 }, false},
+		{"fraction above 1", "scheduler.worker_quarantine.max_fraction", func(s *config.SchedulerConfig) { s.WorkerQuarantine.MaxFraction = 1.01 }, false},
+		{"fraction 1", "scheduler.worker_quarantine.max_fraction", func(s *config.SchedulerConfig) { s.WorkerQuarantine.MaxFraction = 1 }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			tt.mutate(&cfg.Scheduler)
+			found := false
+			for _, e := range config.Validate(cfg) {
+				if e.Field == tt.field {
+					found = true
+				}
+			}
+			if found == tt.valid {
+				t.Fatalf("field %s: valid=%v but error found=%v", tt.field, tt.valid, found)
+			}
+		})
+	}
+}
+
 // ── Auth: opt-in gate (file, env, flag) ──────────────────────────────────────
 
 func TestLoad_AuthEnabled_DefaultFalse(t *testing.T) {

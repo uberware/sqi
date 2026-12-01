@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
@@ -17,7 +18,8 @@ const workerCols = `
 	os, os_version, arch, version, cpu_count, ram_mb, gpu_info, tags, expr_limits, extensions, status,
 	last_heartbeat_at, registered_at, updated_at, instance_id, disabled, registration_broker_at,
 	heartbeat_broker_at, capacity_group_id, ephemeral,
-	power_state, power_state_at, power_reason, interfaces, cloud_instance_id, started_at`
+	power_state, power_state_at, power_reason, interfaces, cloud_instance_id, started_at,
+	health_reason, disabled_reason, disabled_auto, disabled_at`
 
 // sqlWorkerHasWorkInFlight is true when the worker row's id holds an assigned
 // or running task. It is a fragment for a WHERE clause over workers.
@@ -89,6 +91,7 @@ ON CONFLICT (id) DO UPDATE SET
 	interfaces        = CASE WHEN excluded.interfaces = '[]' THEN workers.interfaces ELSE excluded.interfaces END,
 	cloud_instance_id = CASE WHEN excluded.cloud_instance_id = '' THEN workers.cloud_instance_id
 	                         ELSE excluded.cloud_instance_id END,
+	health_reason     = '',
 	power_state_at    = CASE WHEN workers.power_state IN ('waking', 'asleep', 'wake_failed')
 	                         THEN excluded.updated_at ELSE workers.power_state_at END,
 	power_reason      = CASE WHEN workers.power_state IN ('waking', 'asleep', 'wake_failed')
@@ -103,9 +106,18 @@ RETURNING ` + workerCols
 	// registration with: the instance it last came from and its broker stamp.
 	sqlGetWorkerRegistration = `SELECT instance_id, registration_broker_at, power_state, power_state_at FROM workers WHERE id = ?`
 
+	// sqlSetWorkerDisabled writes an operator's disable or enable. Binds:
+	// disabled, disabled_auto, reason, disabled_at, updated_at, worker ID.
 	sqlSetWorkerDisabled = `
-UPDATE workers SET disabled = ?, updated_at = ? WHERE id = ?
+UPDATE workers SET disabled = ?, disabled_auto = ?, disabled_reason = ?, disabled_at = ?, updated_at = ? WHERE id = ?
 RETURNING ` + workerCols
+
+	// sqlDeleteWorkerExclusions deletes every job exclusion of a worker.
+	sqlDeleteWorkerExclusions = `DELETE FROM job_worker_exclusions WHERE worker_id = ?`
+
+	// sqlDeleteWorkersExclusionsIn deletes every job exclusion of the workers
+	// whose IDs complete its IN list.
+	sqlDeleteWorkersExclusionsIn = `DELETE FROM job_worker_exclusions WHERE worker_id IN (`
 
 	// sqlUpdateWorkerHeartbeat orders heartbeats by the broker's stamp, not by
 	// the time recorded: one stamped earlier than heartbeat_broker_at (a late
@@ -118,18 +130,22 @@ RETURNING ` + workerCols
 	// started_at takes the process-start estimate when it is earlier than the
 	// stored value or the stored value is NULL, unless the heartbeat's stamp
 	// is earlier than registration_broker_at; a NULL estimate keeps it. The stamp is bound three times (heartbeat_broker_at,
-	// the registration guard, the WHERE) and the estimate twice.
+	// the registration guard, the WHERE) and the estimate twice. The health
+	// reason is bound once, after them and before the id.
 	sqlUpdateWorkerHeartbeat = `
 UPDATE workers SET last_heartbeat_at = ?, updated_at = ?,
 	heartbeat_broker_at = COALESCE(?, heartbeat_broker_at),
 	started_at = CASE
 		WHEN ? < registration_broker_at THEN started_at
 		WHEN started_at IS NULL OR ? < started_at THEN COALESCE(?, started_at)
-		ELSE started_at END
+		ELSE started_at END,
+	health_reason = ?
 WHERE id = ? AND (heartbeat_broker_at IS NULL OR heartbeat_broker_at <= COALESCE(?, heartbeat_broker_at))
 RETURNING status, power_state`
 
 	sqlWorkerExists = `SELECT 1 FROM workers WHERE id = ?`
+
+	sqlWorkerHealthReason = `SELECT health_reason FROM workers WHERE id = ?`
 
 	// sqlListStaleWorkers lists the heartbeat sweep's candidates: online
 	// workers, disabled or not, whose heartbeat is older than the cutoff.
@@ -223,7 +239,8 @@ func scanWorker(row scanner) (store.Worker, error) {
 	var farmID, lastHeartbeat, registrationBroker, heartbeatBroker, capacityGroupID, powerAt, startedAt sql.NullString
 	var queueJSON, gpuJSON, tagsJSON, exprJSON, extJSON, ifaceJSON, status, powerState string
 	var registeredAt, updatedAt string
-	var disabled, ephemeral dbBool
+	var disabled, ephemeral, disabledAuto dbBool
+	var disabledAt sql.NullString
 
 	if err := row.Scan(
 		&w.ID, &farmID, &queueJSON, &w.Name, &w.Hostname, &w.IPAddress, &w.ComputeLocation,
@@ -231,6 +248,7 @@ func scanWorker(row scanner) (store.Worker, error) {
 		&lastHeartbeat, &registeredAt, &updatedAt, &w.InstanceID, &disabled, &registrationBroker,
 		&heartbeatBroker, &capacityGroupID, &ephemeral,
 		&powerState, &powerAt, &w.PowerReason, &ifaceJSON, &w.CloudInstanceID, &startedAt,
+		&w.HealthReason, &w.DisabledReason, &disabledAuto, &disabledAt,
 	); err != nil {
 		return store.Worker{}, err
 	}
@@ -248,6 +266,8 @@ func scanWorker(row scanner) (store.Worker, error) {
 	w.PowerState = store.PowerState(powerState)
 	w.PowerStateAt = nullTextToTime(powerAt)
 	w.StartedAt = nullTextToTime(startedAt)
+	w.DisabledAuto = bool(disabledAuto)
+	w.DisabledAt = nullTextToTime(disabledAt)
 
 	gpu, err := unmarshalJSON(gpuJSON, store.GPUInfo{})
 	if err != nil {
@@ -525,15 +545,46 @@ func (s *Store) ListWorkers(ctx context.Context, opts store.ListWorkersOptions) 
 }
 
 // SetWorkerDisabled implements [store.WorkerStore].
-func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool) (store.Worker, error) {
-	out, err := writeRow(ctx, s, "set worker disabled", scanWorker, s.stmtSetWorkerDisabled,
-		disabled, TimeText(time.Now().UTC()), id)
-	return out, mapErr(err)
+func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool, reason string) (store.Worker, error) {
+	now := time.Now().UTC()
+	at := sql.NullString{}
+	if disabled {
+		at = nullTimeToText(&now)
+	} else {
+		reason = ""
+	}
+	w, err := inTxValue(ctx, s, "set worker disabled", func(tx *dbTx) (store.Worker, txOutcome, error) {
+		if err := tx.lockAnchors(ctx, workerAnchor(id)); err != nil {
+			return store.Worker{}, txRollback, err
+		}
+		if disabled {
+			// Disabling a disabled worker keeps how and why it was disabled,
+			// so an auto-disable is not turned into an operator's.
+			cur, err := scanWorker(tx.QueryRowContext(ctx, sqlGetWorker, id))
+			if err != nil {
+				return store.Worker{}, txRollback, mapErr(err)
+			}
+			if cur.Disabled {
+				return cur, txRollback, nil
+			}
+		}
+		w, err := scanWorker(tx.QueryRowContext(ctx, sqlSetWorkerDisabled, disabled, false, reason, at, TimeText(now), id))
+		if err != nil {
+			return store.Worker{}, txRollback, mapErr(err)
+		}
+		if !disabled {
+			if _, err := tx.ExecContext(ctx, sqlDeleteWorkerExclusions, id); err != nil {
+				return store.Worker{}, txRollback, fmt.Errorf("store: delete exclusions of worker %s: %w", id, mapErr(err))
+			}
+		}
+		return w, txCommit, nil
+	})
+	return w, err
 }
 
 // UpdateWorkerHeartbeat implements [store.WorkerStore].
 func (s *Store) UpdateWorkerHeartbeat(
-	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time,
+	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 ) (store.HeartbeatOutcome, error) {
 	now, beat, stamp := TimeText(time.Now().UTC()), TimeText(at), nullTimeToText(brokerAt)
 	// An unstamped heartbeat cannot be ordered against the registration, so
@@ -549,11 +600,21 @@ func (s *Store) UpdateWorkerHeartbeat(
 	err := s.write(ctx, "update worker heartbeat", func(w writer) error {
 		out, unknown = store.HeartbeatOutcome{}, false
 		var status, power string
-		err := w.Stmt(ctx, s.stmtUpdateWorkerHeartbeat).QueryRowContext(ctx, beat, now, stamp, stamp, start, start, id, stamp).
+		// Read in the same write, just before it, so the outcome can say
+		// whether the reason changed without a second round trip from the
+		// caller. A concurrent heartbeat for the same worker can make the
+		// answer stale; the only consequence is a missed or repeated push.
+		var prior string
+		if err := w.QueryRowContext(ctx, sqlWorkerHealthReason, id).Scan(&prior); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		err := w.Stmt(ctx, s.stmtUpdateWorkerHeartbeat).
+			QueryRowContext(ctx, beat, now, stamp, stamp, start, start, healthReason, id, stamp).
 			Scan(&status, &power)
 		if err == nil {
 			out = store.HeartbeatOutcome{
 				Recorded: true, Status: store.WorkerStatus(status), PowerState: store.PowerState(power),
+				HealthChanged: prior != healthReason,
 			}
 			return nil
 		}
@@ -623,11 +684,24 @@ func (s *Store) CountIdleWorkers(ctx context.Context, farmID string) (int, error
 // [store.ErrNotFound]. A concurrent change between the two statements can only
 // move the answer between those two errors, never delete a row the rule refused.
 func (s *Store) DeleteWorkerIfRemovable(ctx context.Context, id string) error {
-	res, err := s.exec(ctx, "delete worker", sqlDeleteWorkerIfRemovable, id)
-	if err != nil {
-		return mapErr(err)
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
+	deleted, err := inTxValue(ctx, s, "delete worker", func(tx *dbTx) (bool, txOutcome, error) {
+		if err := tx.lockAnchors(ctx, workerAnchor(id)); err != nil {
+			return false, txRollback, err
+		}
+		res, err := tx.ExecContext(ctx, sqlDeleteWorkerIfRemovable, id)
+		if err != nil {
+			return false, txRollback, fmt.Errorf("store: delete worker %s: %w", id, mapErr(err))
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return false, txRollback, err
+		}
+		if _, err := tx.ExecContext(ctx, sqlDeleteWorkerExclusions, id); err != nil {
+			return false, txRollback, fmt.Errorf("store: delete exclusions of worker %s: %w", id, mapErr(err))
+		}
+		return true, txCommit, nil
+	})
+	if err != nil || deleted {
 		return err
 	}
 	if _, err := s.GetWorker(ctx, id); err != nil {
@@ -636,30 +710,55 @@ func (s *Store) DeleteWorkerIfRemovable(ctx context.Context, id string) error {
 	return store.ErrConflict
 }
 
+// deleteWorkersChunkSize is how many worker IDs one exclusion delete of
+// DeleteOfflineWorkersBefore binds, below the bind limit of either database.
+const deleteWorkersChunkSize = 1000
+
 // DeleteOfflineWorkersBefore implements [store.WorkerStore].
-// The deleted rows are read inside the write, before a fenced one commits.
+// The workers and their exclusions are deleted in one transaction, fenced or
+// not, so a failure leaves no exclusion row of a deleted worker behind. The
+// deleted rows are read in full before the exclusion deletes run, a chunk of
+// workers per statement.
 func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time) ([]store.Worker, error) {
-	var workers []store.Worker
-	err := s.write(ctx, "delete offline workers", func(w writer) error {
-		workers = nil
-		rows, err := w.Stmt(ctx, s.stmtDeleteOfflineWorkers).QueryContext(ctx, TimeText(cutoff))
+	return inTxValue(ctx, s, "delete offline workers", func(tx *dbTx) ([]store.Worker, txOutcome, error) {
+		workers, err := deleteOfflineWorkersTx(ctx, tx, s.stmtDeleteOfflineWorkers, cutoff)
 		if err != nil {
-			return mapErr(err)
+			return nil, txRollback, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			worker, err := scanWorker(rows)
-			if err != nil {
-				return err
+		for chunk := range slices.Chunk(workers, deleteWorkersChunkSize) {
+			placeholders := qmarks(len(chunk))
+			args := make([]any, len(chunk))
+			for i, worker := range chunk {
+				args[i] = worker.ID
 			}
-			workers = append(workers, worker)
+			if _, err := tx.ExecContext(ctx, sqlDeleteWorkersExclusionsIn+placeholders+")", args...); err != nil {
+				return nil, txRollback, mapErr(err)
+			}
 		}
-		return rows.Err()
+		return workers, txCommit, nil
 	})
+}
+
+// deleteOfflineWorkersTx runs stmt, sqlDeleteOfflineWorkersBefore, and
+// returns the deleted rows, closing the cursor before it returns.
+func deleteOfflineWorkersTx(ctx context.Context, tx *dbTx, stmt *dbStmt, cutoff time.Time) ([]store.Worker, error) {
+	rows, err := tx.Stmt(ctx, stmt).QueryContext(ctx, TimeText(cutoff))
 	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var workers []store.Worker
+	for rows.Next() {
+		worker, err := scanWorker(rows)
+		if err != nil {
+			return nil, err
+		}
+		workers = append(workers, worker)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return workers, nil
+	return workers, rows.Close()
 }
 
 // SetWorkerCapacityGroup implements [store.WorkerStore].
@@ -780,6 +879,9 @@ func deleteEphemeralWorkerTx(
 	}
 	if _, err := tx.ExecContext(ctx, sqlRevokeWorkerCredential, TimeText(now.UTC()), id); err != nil {
 		return store.Worker{}, false, fmt.Errorf("store: revoke credential of worker %s: %w", id, mapErr(err))
+	}
+	if _, err := tx.ExecContext(ctx, sqlDeleteWorkerExclusions, id); err != nil {
+		return store.Worker{}, false, fmt.Errorf("store: delete exclusions of worker %s: %w", id, mapErr(err))
 	}
 	return w, true, nil
 }

@@ -158,7 +158,7 @@ are equivalent. `None` filters are omitted from the request entirely.
 
 ## Submitting jobs
 
-`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, estimated_seconds=None, paused=False) -> Job`
+`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False) -> Job`
 
 The template may be a `str` (sent verbatim), a `pathlib.Path` (read from disk),
 or a `dict` (serialized to JSON). The `Content-Type` is chosen automatically —
@@ -189,6 +189,14 @@ and (as create/update fields) by `create_farm`/`create_queue`. The resolved
 policy is returned on `get_job` as `Job.effective_retry` (an
 `EffectiveRetryPolicy` with `max_attempts`/`retry_delay_seconds`/`failure_limit`),
 alongside `Job.failed_attempts` and, once a job is auto-parked, `Job.park_reason`.
+
+`worker_failure_limit` and `worker_failure_cooldown_seconds` are the matching
+overrides for [worker exclusion](operations.md#what-the-server-does-by-itself)
+(how many failures one worker may cause on a job before the job stops using it,
+`0` for never, and for how many seconds); they are accepted everywhere
+`failure_limit` is, and `EffectiveRetryPolicy` carries the resolved pair.
+`get_job` also returns `Job.excluded_workers` (`ExcludedWorker`: `worker_id`,
+`worker_name`, `failures`, `excluded_until`).
 
 ```python
 from pathlib import Path
@@ -278,7 +286,7 @@ for chunk in sqi.tail_task_logs(task_id, follow=True):
 | `list_workers(*, farm_id, queue_id, compute_location, status, sort_by, sort_dir, limit, offset) -> Page[Worker]` | One page of workers. `queue_id` keeps the workers whose `queue_ids` contain it. |
 | `iter_workers(...) -> Iterator[Worker]` | Auto-paged companion. |
 | `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks`. |
-| `disable_worker(worker_id) -> WorkerAction \| None` | Drain and stop new assignments. |
+| `disable_worker(worker_id, *, reason=None) -> WorkerAction \| None` | Drain and stop new assignments. `reason` is stored and shown on the worker page. |
 | `enable_worker(worker_id) -> WorkerAction \| None` | Re-enable a disabled worker. |
 | `retry_worker_failed_tasks(worker_id, since, *, dry_run=False) -> WorkerRetryResult` | Retry every task the worker failed since `since` (timezone-aware, else `ValueError`). `dry_run=True` previews. Jobs whose retry hit an error are in `failed_jobs`; repeating the call retries what is still failed. Needs `workers.manage`. |
 | `remove_worker(worker_id) -> None` | Hard-delete a worker record; `204` → `None`. Only offline workers, disabled or not, are removable; an online worker raises `ConflictError`. |
@@ -305,6 +313,13 @@ if result.failed_jobs:                  # job IDs whose retry hit an error on th
 `disable_worker`/`enable_worker` return a lightweight `WorkerAction` (`id`,
 `status`) — the server's response shape — rather than a full `Worker`.
 
+A `Worker` also carries `health_reason` (what the worker reports as wrong with
+itself, else `None`), `disabled_reason`, `disabled_auto` (the server disabled it
+after it failed several jobs) and `disabled_at`, and, from `get_worker`,
+`excluded_jobs` (`ExcludedJob`: `job_id`, `job_name`, `failures`,
+`excluded_until`, `first_excluded_at`, `first_failed_at`). A `Farm` carries `failure_alert_reason`
+and `failure_alert_at` while its failure alert is raised.
+
 ## Farm, queue, and resource CRUD
 
 Each resource family exposes the standard create/list/get/update/delete set.
@@ -313,8 +328,8 @@ reset, so pass every field you want to keep.
 
 | Family | Create | List | Get / Update / Delete |
 |---|---|---|---|
-| Farms | `create_farm(*, name, description=None, max_concurrent_tasks=0, max_attempts=None, retry_delay_seconds=None, failure_limit=None)` | `list_farms() -> list[Farm]`, `iter_farms()` | `get_farm`, `update_farm`, `delete_farm` |
-| Queues | `create_queue(*, farm_id, name, description=None, priority=0, max_concurrent_tasks=0, paused=False, max_attempts=None, retry_delay_seconds=None, failure_limit=None)` | `list_queues(*, farm_id, paused, sort_by, sort_dir, limit, offset, include_timing=False) -> Page[Queue]`, `iter_queues(...)` | `get_queue(queue_id, *, include_timing=False)`, `update_queue`, `delete_queue` |
+| Farms | `create_farm(*, name, description=None, max_concurrent_tasks=0, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None)` | `list_farms() -> list[Farm]`, `iter_farms()` | `get_farm`, `update_farm`, `delete_farm` |
+| Queues | `create_queue(*, farm_id, name, description=None, priority=0, max_concurrent_tasks=0, paused=False, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None)` | `list_queues(*, farm_id, paused, sort_by, sort_dir, limit, offset, include_timing=False) -> Page[Queue]`, `iter_queues(...)` | `get_queue(queue_id, *, include_timing=False)`, `update_queue`, `delete_queue` |
 | Storage locations | `create_storage_location(*, name, description=None, roots=None)` | `list_storage_locations() -> list[StorageLocation]`, `iter_storage_locations()` | `get_storage_location`, `update_storage_location`, `delete_storage_location` |
 | Compute locations | `create_compute_location(*, name, description=None)` | `list_compute_locations() -> list[ComputeLocation]`, `iter_compute_locations()` | `get_compute_location`, `update_compute_location`, `delete_compute_location` |
 | Usage pools | `create_usage_pool(*, name, max_concurrent, server_hint=None)` | `list_usage_pools() -> list[UsagePool]`, `iter_usage_pools()` | `get_usage_pool`, `update_usage_pool`, `delete_usage_pool` |
@@ -347,7 +362,7 @@ server's catalog. Eight methods cover them:
 | `update_product(name, *, template, format, title=None, description=None, category=None, version=None) -> Product` | Full PUT replacement of a custom product. |
 | `delete_product(name) -> None` | Delete a custom product; a built-in raises `SqiAuthError` (403). |
 | `get_product_parameters(name) -> list[ProductParameter]` | The parsed job parameters — type, default, allowed values, and `user_interface` hints. 404 → `NotFoundError`; an unparseable stored template → `ValidationError` (422). |
-| `submit_product_job(name, *, farm_id, queue_id, job_name=None, owner=None, submitter=None, priority=None, project=None, note=None, parameters=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, estimated_seconds=None, paused=False) -> Job` | Submit a job from a product. |
+| `submit_product_job(name, *, farm_id, queue_id, job_name=None, owner=None, submitter=None, priority=None, project=None, note=None, parameters=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False) -> Job` | Submit a job from a product. |
 
 ```python
 products = sqi.list_products()
@@ -411,7 +426,7 @@ returning the final `Job`. It raises `SqiTimeoutError` if `timeout` elapses
 first. `paused` is not terminal — pass a `timeout` if a job might
 be paused indefinitely.
 
-`submit_and_wait(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, depends_on=None, poll_interval=2.0, timeout=None) -> Job`
+`submit_and_wait(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, poll_interval=2.0, timeout=None) -> Job`
 composes `submit_job` + `wait_for_job` for the simplest pipeline script (a
 `depends_on`-blocked job polls through `blocked` → `pending` →
 `running` → terminal like any other):

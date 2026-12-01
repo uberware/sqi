@@ -55,7 +55,7 @@ func TestListReadySteps_EqualJobCreatedAtPages(t *testing.T) {
 				after store.ReadyStepCursor
 			)
 			for range 3 {
-				page, err := st.ListReadySteps(ctx, "tie-farm", nil, now, after, 1)
+				page, err := st.ListReadySteps(ctx, "tie-farm", nil, "", now, after, 1)
 				if err != nil {
 					t.Fatalf("ListReadySteps: %v", err)
 				}
