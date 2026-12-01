@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/worker/protocol"
+	"github.com/uberware/sqi/internal/worker/session"
 )
 
 // stallInterval is the sampling interval of the stall tests: with a stall
@@ -47,7 +48,8 @@ func needsCPUAccounting(t *testing.T) {
 func stallExecutor(t *testing.T, handler OutputHandler, hooks *stallHooks) (*Executor, *ackRecorder, *recordingObserver) {
 	t.Helper()
 	obs := &recordingObserver{}
-	e, rec := faultTestExecutor(t, Config{StallSampleInterval: stallInterval, FaultObserver: obs}, handler)
+	e, rec := faultTestExecutor(t, Config{StallSampleInterval: stallInterval, FaultObserver: obs}, handler,
+		session.WithStallSampleInterval(stallInterval))
 	e.stallHooks = hooks
 	return e, rec, obs
 }
@@ -264,5 +266,33 @@ func TestRunTask_CancelBeatsStall(t *testing.T) {
 	m := waitTerminal(t, rec)
 	if m.Status != "canceled" || m.Stalled {
 		t.Fatalf("terminal = %q %q (stalled %v), want canceled", m.Status, m.Message, m.Stalled)
+	}
+}
+
+// TestRunTask_OnEnterStallMarksStalled checks that an environment's onEnter
+// that stalls fails the task as stalled and the job's fault, before the task
+// runs.
+func TestRunTask_OnEnterStallMarksStalled(t *testing.T) {
+	needsCPUAccounting(t)
+	e, rec, obs := stallExecutor(t, DiscardOutput{}, nil)
+	enter := script("sleep 30", "Start-Sleep 30")
+	enter.StallTimeoutSeconds = 1
+	msg := faultAssign(script("exit 0", "exit 0"))
+	msg.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: enter}}
+
+	if err := e.Dispatch(context.Background(), msg); err != nil {
+		// Dispatch returns the setup failure it has published.
+		t.Logf("Dispatch: %v", err)
+	}
+	m := waitTerminal(t, rec)
+
+	if m.Status != "failed" || !m.Stalled || m.Fault != "" {
+		t.Fatalf("terminal = %q (stalled %v, fault %q), want failed, stalled and the job's fault", m.Status, m.Stalled, m.Fault)
+	}
+	if want := protocol.StallReason(time.Second); !strings.Contains(m.Message, want) {
+		t.Errorf("terminal message = %q, want it to contain %q", m.Message, want)
+	}
+	if seen := obs.all(); len(seen) != 1 || seen[0].workerFault {
+		t.Errorf("observer saw %+v, want one outcome that is not the worker's fault", seen)
 	}
 }

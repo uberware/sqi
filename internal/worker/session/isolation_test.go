@@ -186,7 +186,7 @@ func newTestSessionWithoutCredential(t *testing.T) *Session {
 // to prove the credential and the filtered base environment reach the process
 // launch.
 func (s *Session) runEnvironmentAction(ctx context.Context, action *protocol.Action) error {
-	return runAction(ctx, action, s.WorkDir, s.buildActionEnv(nil, nil), s.cred, s.ledger, s.ID, nopLogger(), nil)
+	return runAction(ctx, action, s.WorkDir, s.buildActionEnv(nil, nil), s.cred, s.ledger, s.ID, nopLogger(), 0, nil)
 }
 
 // testOnEnterAction returns a trivial, always-succeeding POSIX action

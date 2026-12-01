@@ -38,7 +38,7 @@ func TestRunAction_RecordsEnvironmentAction(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		result <- runAction(context.Background(), shAction(`echo "tok=$SQI_PROCESS_TREE"; sleep 1`, 0, nil),
-			t.TempDir(), nil, nil, l, "s1", nopLogger(), handler)
+			t.TempDir(), nil, nil, l, "s1", nopLogger(), 0, handler)
 	}()
 
 	var files []string

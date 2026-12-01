@@ -894,22 +894,11 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 // (nil, which never fires, without a timeout) and the function that stops it.
 // The watch also stops once the task's process has exited (exited closes) or
 // ctx ends. Once stop has returned the watch reads the tree no more, so the
-// tree may be released.
+// tree may be released ([stall.Start]).
 func (e *Executor) startStallWatch(
 	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
 	tree *proctree.Tree, act *stall.Activity, exited <-chan struct{},
 ) (stalled <-chan struct{}, stop func()) {
-	if action.StallTimeoutSeconds <= 0 {
-		return nil, func() {}
-	}
-	watchCtx, cancel := context.WithCancel(ctx)
-	go func() {
-		select {
-		case <-exited:
-			cancel()
-		case <-watchCtx.Done():
-		}
-	}()
 	cfg := stall.Config{
 		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
 		Interval: e.cfg.StallSampleInterval,
@@ -923,42 +912,7 @@ func (e *Executor) startStallWatch(
 	if e.stallHooks != nil {
 		cfg.Ticks = e.stallHooks.ticks
 	}
-	src := &stallSource{tree: tree}
-	stalled = stall.Watch(watchCtx, cfg, src, act)
-	return stalled, func() {
-		cancel()
-		src.close()
-	}
-}
-
-// errStallSourceClosed is what a closed [stallSource] returns.
-var errStallSourceClosed = errors.New("executor: the task's process tree has been released")
-
-// stallSource is the stall watch's view of a task's tree. close stops every
-// later read and waits for one in progress, so the tree can be released while
-// the watch goroutine may still be running: on Windows reading the tree's CPU
-// time and releasing it are not synchronized with each other.
-type stallSource struct {
-	mu     sync.Mutex
-	tree   stall.CPUSource
-	closed bool
-}
-
-// CPUTime reads the tree's CPU time, or fails once the source is closed.
-func (s *stallSource) CPUTime() (time.Duration, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return 0, errStallSourceClosed
-	}
-	return s.tree.CPUTime()
-}
-
-// close ends the reads of the tree, returning once no read is in progress.
-func (s *stallSource) close() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
+	return stall.Start(ctx, cfg, tree, act, exited)
 }
 
 // stallStop decides what a fired stall watch does. A task whose process has
