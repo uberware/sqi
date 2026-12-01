@@ -8,6 +8,13 @@ import (
 	"github.com/uberware/sqi/internal/store"
 )
 
+// The bounds of a stall timeout, a server default or an override, other than 0,
+// which turns stall detection off.
+const (
+	MinStallTimeout = time.Minute
+	MaxStallTimeout = 24 * time.Hour
+)
+
 // ResolveStallTimeout is how long a task may run using no CPU time and writing
 // no output before its worker kills and fails it, for a task of a job in queue
 // and farm: the queue's value, else the farm's, else def (the server default).

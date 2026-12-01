@@ -209,26 +209,6 @@ type updateQueueRequest struct {
 	RunAsGroup *string `json:"run_as_group,omitempty"`
 }
 
-// overridesProblem checks the retry-policy, worker-failure and stall-timeout
-// overrides, returning the problem detail for a 400 response or "" when valid.
-func (q createQueueRequest) overridesProblem() string {
-	return queueOverridesProblem(q.MaxAttempts, q.RetryDelaySeconds, q.FailureLimit,
-		q.WorkerFailureLimit, q.WorkerFailureCooldownSeconds, q.StallTimeoutSeconds)
-}
-
-// overridesProblem is [createQueueRequest.overridesProblem] for an update.
-func (q updateQueueRequest) overridesProblem() string {
-	return queueOverridesProblem(q.MaxAttempts, q.RetryDelaySeconds, q.FailureLimit,
-		q.WorkerFailureLimit, q.WorkerFailureCooldownSeconds, q.StallTimeoutSeconds)
-}
-
-func queueOverridesProblem(maxAttempts, retryDelay, failureLimit, workerFailureLimit, workerFailureCooldown, stallTimeout *int) string {
-	if problem := validateRetryOverrides(maxAttempts, retryDelay, failureLimit, workerFailureLimit, workerFailureCooldown); problem != "" {
-		return problem
-	}
-	return validateStallTimeout(stallTimeout)
-}
-
 // queueListResponse is the paginated result returned by GET /api/v1/queues.
 type queueListResponse struct {
 	Items  []queueItemResponse `json:"items"`
@@ -321,7 +301,8 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := req.overridesProblem(); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -510,7 +491,8 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := req.overridesProblem(); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}

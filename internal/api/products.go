@@ -398,7 +398,7 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, nil); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
