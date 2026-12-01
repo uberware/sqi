@@ -26,8 +26,9 @@ export interface StallTimeoutFieldProps {
   inputClassName?: string | undefined
 }
 
+/** Minutes text for seconds, to at most two decimal places (100 s is 1.67). */
 function toText(seconds: number | null): string {
-  return seconds === null ? '' : String(seconds / 60)
+  return seconds === null ? '' : String(Number((seconds / 60).toFixed(2)))
 }
 
 /** The seconds a minutes text stands for; empty or unparseable text inherits. */

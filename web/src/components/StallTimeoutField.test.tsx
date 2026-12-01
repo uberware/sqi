@@ -25,6 +25,15 @@ describe('StallTimeoutField', () => {
     expect(input).toHaveValue(10)
   })
 
+  it.each([
+    [100, 1.67],
+    [90, 1.5],
+  ])('shows a stored %i s to at most two decimal places', (seconds, minutes) => {
+    const { input } = renderField(seconds)
+    expect(input).toHaveValue(minutes)
+    expect(input).toHaveDisplayValue(String(minutes))
+  })
+
   it('reports minutes as seconds, empty as null and 0 as 0', () => {
     const { onChange, input } = renderField(null)
     fireEvent.change(input, { target: { value: '15' } })
