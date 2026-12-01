@@ -492,6 +492,14 @@ type SchedulerConfig struct {
 	// Env: SQI_SCHEDULER_RETRY_DELAY
 	RetryDelay time.Duration `yaml:"retry_delay"`
 
+	// DefaultStallTimeout is the server-level fallback for how long a task
+	// may run using no CPU time and writing no output before the worker kills
+	// and fails it as stalled. It is the bottom tier of the stall timeout
+	// (Queue -> Farm -> Server). 0 turns stall detection off. Valid: 0, or
+	// 1m to 24h. Default: 15m.
+	// Env: SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT
+	DefaultStallTimeout time.Duration `yaml:"default_stall_timeout"`
+
 	// DefaultFailureLimit is the server-level fallback default job-level
 	// failure ceiling. 0 = off (no auto-park). Default: 0.
 	// Env: SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT
@@ -1223,6 +1231,7 @@ func DefaultConfig() Config {
 			ReconcileGrace:            2 * time.Minute,
 			DefaultMaxAttempts:        3,
 			RetryDelay:                30 * time.Second,
+			DefaultStallTimeout:       15 * time.Minute,
 			DefaultFailureLimit:       0,
 
 			DefaultWorkerFailureLimit:    2,

@@ -35,7 +35,9 @@ func BuildAssignPayload(
 	attemptID string,
 	locStore store.StorageLocationStore,
 ) ([]byte, error) {
-	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, newStorageLocations(locStore))
+	// A stall timeout of 0 leaves it off: it is configuration, not part of the
+	// preset, and the goldens pin the argv a preset produces.
+	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, 0, newStorageLocations(locStore))
 	if err != nil {
 		return nil, err
 	}

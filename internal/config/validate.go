@@ -398,6 +398,16 @@ func validateScheduler(cfg SchedulerConfig) []ValidationError {
 			),
 		})
 	}
+	if cfg.DefaultStallTimeout != 0 && (cfg.DefaultStallTimeout < time.Minute || cfg.DefaultStallTimeout > 24*time.Hour) {
+		errs = append(errs, ValidationError{
+			Field: "scheduler.default_stall_timeout",
+			Message: fmt.Sprintf(
+				"must be 0 (stall detection off) or between 1m and 24h, got %s; "+
+					"set SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT or scheduler.default_stall_timeout",
+				cfg.DefaultStallTimeout,
+			),
+		})
+	}
 	if cfg.DefaultFailureLimit < 0 {
 		errs = append(errs, ValidationError{
 			Field: "scheduler.default_failure_limit",

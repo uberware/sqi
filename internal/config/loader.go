@@ -279,6 +279,7 @@ type fileConfig struct {
 		ReconcileGrace            *fileDuration `yaml:"reconcile_grace"`
 		DefaultMaxAttempts        *int          `yaml:"default_max_attempts"`
 		RetryDelay                *fileDuration `yaml:"retry_delay"`
+		DefaultStallTimeout       *fileDuration `yaml:"default_stall_timeout"`
 		DefaultFailureLimit       *int          `yaml:"default_failure_limit"`
 
 		DefaultWorkerFailureLimit    *int          `yaml:"default_worker_failure_limit"`
@@ -635,7 +636,7 @@ func mergeSchedulerGraceFile(cfg *Config, fc fileConfig) {
 }
 
 // mergeSchedulerRetryFile overlays the server-level retry-policy fields
-// (default_max_attempts, retry_delay, default_failure_limit) from fc onto
+// (default_max_attempts, retry_delay, default_stall_timeout, default_failure_limit) from fc onto
 // cfg. Split out of [mergeSchedulerFile] to keep its cyclomatic complexity
 // under the lint threshold.
 func mergeSchedulerRetryFile(cfg *Config, fc fileConfig) {
@@ -643,6 +644,7 @@ func mergeSchedulerRetryFile(cfg *Config, fc fileConfig) {
 		cfg.Scheduler.DefaultMaxAttempts = *fc.Scheduler.DefaultMaxAttempts
 	}
 	setIfNotNilDuration(&cfg.Scheduler.RetryDelay, fc.Scheduler.RetryDelay)
+	setIfNotNilDuration(&cfg.Scheduler.DefaultStallTimeout, fc.Scheduler.DefaultStallTimeout)
 	if fc.Scheduler.DefaultFailureLimit != nil {
 		cfg.Scheduler.DefaultFailureLimit = *fc.Scheduler.DefaultFailureLimit
 	}
@@ -990,6 +992,7 @@ func applyEnv(cfg *Config) error {
 	collect(envvar.Duration(&cfg.Scheduler.ReconcileGrace, "SQI_SCHEDULER_RECONCILE_GRACE"))
 	collect(envvar.Int(&cfg.Scheduler.DefaultMaxAttempts, "SQI_SCHEDULER_DEFAULT_MAX_ATTEMPTS"))
 	collect(envvar.Duration(&cfg.Scheduler.RetryDelay, "SQI_SCHEDULER_RETRY_DELAY"))
+	collect(envvar.Duration(&cfg.Scheduler.DefaultStallTimeout, "SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT"))
 	collect(envvar.Int(&cfg.Scheduler.DefaultFailureLimit, "SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT"))
 	collect(envvar.Int(&cfg.Scheduler.DefaultWorkerFailureLimit, "SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT"))
 	collect(envvar.Duration(&cfg.Scheduler.DefaultWorkerFailureCooldown, "SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN"))

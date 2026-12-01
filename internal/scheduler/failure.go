@@ -76,6 +76,13 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 	// chunk from here on — evict unconditionally, same as handleTaskTerminal.
 	s.attemptCache.evict(attempt.ID)
 
+	if firstClose && m.Stalled {
+		// Counted whether or not the failure was reclassified from a worker
+		// fault: the process was killed for stalling either way. Only the
+		// report that closed the attempt counts, so a redelivery cannot.
+		s.metrics.SchedulerTasksStalledTotal.WithLabelValues(job.QueueID).Inc()
+	}
+
 	if proceed, err := s.countFirstClose(ctx, firstClose, job, attempt, workerFault, reclassified, policy, m); err != nil || !proceed {
 		return err
 	}

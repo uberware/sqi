@@ -787,6 +787,90 @@ func TestValidate_RetryDelayZeroAllowed(t *testing.T) {
 	}
 }
 
+// ── Scheduler: default stall timeout ─────────────────────────────────────────
+
+func TestDefaultConfig_StallTimeoutDefault(t *testing.T) {
+	if got := config.DefaultConfig().Scheduler.DefaultStallTimeout; got != 15*time.Minute {
+		t.Errorf("scheduler.default_stall_timeout: got %v, want 15m", got)
+	}
+}
+
+func TestLoad_StallTimeoutEnvOverride(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT", "45m")
+
+	cfg, err := config.Load("", config.FlagOverrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Scheduler.DefaultStallTimeout; got != 45*time.Minute {
+		t.Errorf("scheduler.default_stall_timeout: got %v, want 45m", got)
+	}
+}
+
+func TestLoad_StallTimeoutFileOverride(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	f := filepath.Join(dir, "sqi-server.yaml")
+	if err := os.WriteFile(f, []byte("scheduler:\n  default_stall_timeout: \"30m\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(f, config.FlagOverrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Scheduler.DefaultStallTimeout; got != 30*time.Minute {
+		t.Errorf("scheduler.default_stall_timeout: got %v, want 30m", got)
+	}
+}
+
+func TestLoad_StallTimeoutMalformedEnvNamesVariable(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT", "soon")
+
+	_, err := config.Load("", config.FlagOverrides{})
+	if err == nil || !strings.Contains(err.Error(), "SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT") {
+		t.Fatalf("Load error = %v, want one naming SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT", err)
+	}
+}
+
+func TestValidate_DefaultStallTimeoutRange(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   time.Duration
+		wantErr bool
+	}{
+		{"zero turns it off", 0, false},
+		{"one minute", time.Minute, false},
+		{"default", 15 * time.Minute, false},
+		{"twenty-four hours", 24 * time.Hour, false},
+		{"thirty seconds", 30 * time.Second, true},
+		{"twenty-five hours", 25 * time.Hour, true},
+		{"negative", -time.Second, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Scheduler.DefaultStallTimeout = tc.value
+			var found *config.ValidationError
+			for _, e := range config.Validate(cfg) {
+				if e.Field == "scheduler.default_stall_timeout" {
+					found = &e
+				}
+			}
+			if (found != nil) != tc.wantErr {
+				t.Fatalf("validation error = %v, want error %v", found, tc.wantErr)
+			}
+			if found != nil &&
+				(!strings.Contains(found.Message, "SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT") ||
+					!strings.Contains(found.Message, "scheduler.default_stall_timeout")) {
+				t.Errorf("message %q must name the key and the environment variable", found.Message)
+			}
+		})
+	}
+}
+
 func TestValidate_DefaultFailureLimitNegativeRejected(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Scheduler.DefaultFailureLimit = -1
@@ -2955,6 +3039,7 @@ func TestLoad_RejectsAMalformedFileDuration(t *testing.T) {
 		{"scheduler:\n", "unschedulable_grace"},
 		{"scheduler:\n", "reconcile_grace"},
 		{"scheduler:\n", "retry_delay"},
+		{"scheduler:\n", "default_stall_timeout"},
 		{"openjd:\n", "expr_submission_deadline"},
 		{"auth:\n  session:\n", "ttl"},
 		{"auth:\n  ldap:\n", "timeout"},

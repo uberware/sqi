@@ -115,6 +115,7 @@ func DefaultConfig() Config {
 		ReconcileGrace:            2 * time.Minute,
 		DefaultMaxAttempts:        3,
 		RetryDelay:                30 * time.Second,
+		DefaultStallTimeout:       15 * time.Minute,
 		DefaultFailureLimit:       0,
 
 		DefaultWorkerFailureLimit:    2,
@@ -256,6 +257,12 @@ type Config struct {
 	// setting; only a negative value is coerced up to the [DefaultConfig]
 	// value in [New]. Default: 30 s.
 	RetryDelay time.Duration
+
+	// DefaultStallTimeout is the server-level fallback tier of the stall
+	// timeout (Queue -> Farm -> Server): how long a task may run using no CPU
+	// time and writing no output before its worker kills and fails it. 0 is
+	// a legitimate "off" setting and is not coerced in [New]. Default: 15 m.
+	DefaultStallTimeout time.Duration
 
 	// DefaultFailureLimit is the server-level fallback default job-level
 	// failure ceiling. 0 = off (no auto-park) and is a legitimate setting —

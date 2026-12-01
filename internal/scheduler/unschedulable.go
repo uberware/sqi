@@ -394,7 +394,7 @@ func (r *rootChecker) block(ctx context.Context, worker store.Worker) string {
 func storageRootBlock(
 	ctx context.Context, task store.Task, worker store.Worker, job store.Job, step store.Step, locs *storageLocations,
 ) string {
-	_, err := buildAssignMsg(ctx, task, worker, job, step, store.Queue{}, locs)
+	_, err := buildAssignMsg(ctx, task, worker, job, step, store.Queue{}, 0, locs)
 	if noRoot, ok := errors.AsType[*openjd.NoRootError](err); ok {
 		return noRoot.Error()
 	}
