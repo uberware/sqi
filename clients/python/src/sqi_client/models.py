@@ -1166,9 +1166,9 @@ class Farm:
     """Farm-level override for how long an excluded worker stays excluded from
     a job, in seconds. ``None`` means inherit."""
     stall_timeout_seconds: int | None = None
-    """Farm-level override for how long a running task may emit no output
-    before it is failed as stalled, in seconds: ``0`` turns detection off,
-    otherwise 60-86400. ``None`` means inherit (server default)."""
+    """Farm-level override for how long a running task may use no CPU time
+    and emit no output before it is failed as stalled, in seconds: ``0`` turns
+    detection off, otherwise 60-86400. ``None`` means inherit (server default)."""
     failure_alert_reason: str | None = None
     """Set while more of the farm's workers meet the auto-disable threshold than
     the cap lets the server disable, which points at the jobs or the farm
@@ -1232,9 +1232,9 @@ class Queue:
     """Queue-level override for how long an excluded worker stays excluded from
     a job, in seconds. ``None`` means inherit."""
     stall_timeout_seconds: int | None = None
-    """Queue-level override for how long a running task may emit no output
-    before it is failed as stalled, in seconds: ``0`` turns detection off,
-    otherwise 60-86400. ``None`` means inherit (farm -> server default)."""
+    """Queue-level override for how long a running task may use no CPU time
+    and emit no output before it is failed as stalled, in seconds: ``0`` turns
+    detection off, otherwise 60-86400. ``None`` means inherit (farm -> server default)."""
     unfinished_jobs: int | None = None
     """Number of unfinished jobs in the queue. ``None`` when the server omits
     the queue totals."""

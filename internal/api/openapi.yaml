@@ -1500,7 +1500,8 @@ components:
           nullable: true
           description: >-
             Farm-level override for how long, in seconds, a running task may
-            write no output before it counts as stalled. Between 60 and 86400,
+            use no CPU time and write no output before its worker kills it as
+            stalled. Between 60 and 86400,
             or 0 = off (no stall detection); 1 to 59 is refused. Absent or
             null = inherit (server default).
         failure_alert_reason:
@@ -1563,7 +1564,8 @@ components:
           nullable: true
           description: >-
             Farm-level override for how long, in seconds, a running task may
-            write no output before it counts as stalled. Between 60 and 86400,
+            use no CPU time and write no output before its worker kills it as
+            stalled. Between 60 and 86400,
             or 0 = off (no stall detection); 1 to 59 is refused. Absent or
             null = inherit (server default).
 
@@ -1616,7 +1618,8 @@ components:
           nullable: true
           description: >-
             Farm-level override for how long, in seconds, a running task may
-            write no output before it counts as stalled. Between 60 and 86400,
+            use no CPU time and write no output before its worker kills it as
+            stalled. Between 60 and 86400,
             or 0 = off (no stall detection); 1 to 59 is refused. Absent or
             null = inherit (server default).
 
@@ -1699,7 +1702,8 @@ components:
           nullable: true
           description: >-
             Queue-level override for how long, in seconds, a running task may
-            write no output before it counts as stalled. Between 60 and 86400,
+            use no CPU time and write no output before its worker kills it as
+            stalled. Between 60 and 86400,
             or 0 = off (no stall detection); 1 to 59 is refused. Absent or
             null = inherit (farm -> server default).
         run_as_user:
@@ -1777,7 +1781,8 @@ components:
           nullable: true
           description: >-
             Queue-level override for how long, in seconds, a running task may
-            write no output before it counts as stalled. Between 60 and 86400,
+            use no CPU time and write no output before its worker kills it as
+            stalled. Between 60 and 86400,
             or 0 = off (no stall detection); 1 to 59 is refused. Absent or
             null = inherit (farm -> server default).
         run_as_user:
@@ -1857,7 +1862,8 @@ components:
           nullable: true
           description: >-
             Queue-level override for how long, in seconds, a running task may
-            write no output before it counts as stalled. Between 60 and 86400,
+            use no CPU time and write no output before its worker kills it as
+            stalled. Between 60 and 86400,
             or 0 = off (no stall detection); 1 to 59 is refused. Absent or
             null = inherit (farm -> server default).
         run_as_user:

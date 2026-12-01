@@ -1542,6 +1542,65 @@ up to 2 more attempts. To turn auto-retry off, set
 
 ---
 
+## Stall detection
+
+A worker kills a running task whose process tree has used no CPU time and
+written no output for the stall timeout, and reports it `failed` with the
+reason `stalled: no CPU time or output for <timeout>`. The failure then goes
+through the retry policy like any other. Stall detection is **on by default**,
+with a timeout of 15 minutes. See [When a task hangs](operations.md#when-a-task-hangs)
+for what counts as a stall and what it cannot see.
+
+### `scheduler.default_stall_timeout`
+
+| | |
+|---|---|
+| **Type** | `duration` |
+| **Default** | `15m` |
+| **Range** | `0`, or `1m`–`24h` |
+| **Env var** | `SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT` |
+| **Since** | v0.5.0 |
+
+The server's default stall timeout, used for a task whose queue and farm set
+none. `0` turns stall detection off for those tasks. Any other value under one
+minute, or above 24 hours, fails start-up validation: the one-minute floor
+keeps a typo such as `15s` for `15m` from killing healthy work.
+
+```yaml
+scheduler:
+  default_stall_timeout: "15m"
+```
+
+### Farm and queue `stall_timeout_seconds`
+
+Farms and queues carry a nullable `stall_timeout_seconds`, set through their
+REST resources, the "Stall timeout (minutes)" field of the farm and queue
+forms in the web UI, and the `stall_timeout_seconds` keyword argument of the
+Python SDK's `create_farm`/`update_farm` and `create_queue`/`update_queue`:
+
+| Value | Meaning |
+|---|---|
+| `null` or omitted | Inherit: a queue inherits its farm's value, and a farm the server default |
+| `0` | Off for the farm's or queue's tasks |
+| `60`–`86400` | The timeout, in seconds |
+
+Any other value is refused with `400`. A task's timeout is its queue's value
+when set, else its farm's, else `scheduler.default_stall_timeout`; there is no
+per-job or per-step setting. So a queue's `0` turns detection off under a farm
+or server that has it on, and a queue's timeout turns it on under a farm set to
+`0`. The value is resolved when a task is leased and travels to the worker with
+the task, so a change applies to tasks leased after it, not to those already
+running.
+
+To turn stall detection off:
+
+- for the whole server, set `scheduler.default_stall_timeout: 0` (or
+  `SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT=0`), and leave `stall_timeout_seconds`
+  unset on farms and queues;
+- for one farm or queue, set its `stall_timeout_seconds` to `0`.
+
+---
+
 ## `discovery` — mDNS service advertisement
 
 ### `discovery.enabled`

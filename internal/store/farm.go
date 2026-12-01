@@ -21,8 +21,8 @@ type Farm struct {
 	RetryDelaySeconds *int
 	FailureLimit      *int
 	// StallTimeoutSeconds is the farm-level stall timeout: how long a task may
-	// write no output before the worker treats it as stalled. Nil means
-	// "inherit" (server default); 0 means off.
+	// use no CPU time and write no output before the worker treats it as
+	// stalled. Nil means "inherit" (server default); 0 means off.
 	StallTimeoutSeconds *int
 	// WorkerFailureLimit and WorkerFailureCooldownSeconds are the farm-level
 	// overrides for excluding a worker from a job after its failures there.

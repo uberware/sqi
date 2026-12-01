@@ -795,6 +795,25 @@ as query parameters of `POST /jobs` (and fields of `POST /products/{name}/jobs`)
 `worker_name`, `failures` and `excluded_until` (past `excluded_until` the worker
 is probing).
 
+`stall_timeout_seconds` is a nullable override on farms and queues only: how
+long, in seconds, a running task may use no CPU time and write no output
+before its worker kills it and fails it with the reason `stalled: no CPU time
+or output for <timeout>`. `0` turns stall detection off for the farm's or
+queue's tasks, `60`–`86400` sets the timeout, and anything else is a `400`.
+`null` or omitted inherits: a queue its farm's value, a farm the server's
+`scheduler.default_stall_timeout` (15 minutes unless configured). It is
+accepted on create and update of farms and queues, and returned by their `GET`
+when set; since `PUT` replaces the whole resource, a `PUT` that leaves it out
+returns the farm or queue to inheriting. Jobs have no stall setting. See [When
+a task hangs](operations.md#when-a-task-hangs).
+
+```sh
+# A queue for work that may legitimately sit idle and silent: no stall detection
+curl -s -X POST "$BASE/queues" \
+  -H "Content-Type: application/json" \
+  -d "{\"farm_id\":\"$FARM_ID\",\"name\":\"sims\",\"stall_timeout_seconds\":0}"
+```
+
 A worker's `queue_ids` are the queues from its `worker.queue_ids`
 configuration, and the only queues it is leased work from. An empty list means
 every queue in its farm. The `queue_id` filter returns the workers whose list

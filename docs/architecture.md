@@ -450,7 +450,7 @@ handleLeaseRequest(workerID, queueID)
   │
   └─ bus.Reply(batch []AssignMsg)
          Each AssignMsg includes: task/job/step/attempt IDs, resolved OnRun action
-         (command, args, timeout), embedded files, ordered environments, job and
+         (command, args, timeout, stall timeout), embedded files, ordered environments, job and
          task parameters, path map + path deliveries, compute location, and the
          isolation identity (username only — see docs/auth.md#task-isolation).
          It does NOT carry a session_id: the session is created worker-side and
@@ -606,6 +606,36 @@ wait lands after the terminal status, which ingest accepts.
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation
 does not reclaim an attempt whose terminal status is waiting for the stream.
+
+**Stall detection.** The lease walk resolves each task's stall timeout (the
+queue's `stall_timeout_seconds`, else the farm's, else
+`scheduler.default_stall_timeout`; `ResolveStallTimeout` in
+`internal/scheduler/stalltimeout.go`) and writes it into
+`Action.StallTimeoutSeconds` of the task's `onRun` and of every environment's
+`onEnter` and `onExit`, `0` meaning off. Each of those actions, once its
+process has started, gets one watcher from `internal/worker/stall`, started
+beside the action's OpenJD timeout by the executor (`onRun`,
+`internal/worker/executor/run.go`) and by the session (environment actions,
+`runAction` in `internal/worker/session/session.go`). The watcher samples
+every 30 s (`stall.DefaultInterval`): the tree's total CPU time from
+`proctree.Tree.CPUTime` (the job object's accounting on Windows; `utime +
+stime + cutime + cstime` of every process in the process group from `/proc` on
+Linux; not yet available on macOS, where a read fails) and the bytes read from
+the action's stdout and stderr pipes (`stall.Activity`). A sample is quiet when
+the CPU time grew by less than a hundredth of the interval and no byte arrived;
+`ceil(timeout / interval)` quiet samples in a row, after a first baseline
+sample, close the watcher's channel. Counting samples rather than wall time
+keeps a worker that wakes from sleep from killing every task at once, since a
+ticker fires once on wake. A failed read counts as activity. The wait selects
+on that channel beside the timeout, cancel and process exit (whichever comes
+first wins, a cancel taking precedence), kills the tree by the action's
+cancelation method and, for `onRun` or `onEnter`, reports `failed` with
+`protocol.StallReason` (`stalled: no CPU time or output for <timeout>`),
+`TaskStatusMsg.Stalled` set and no `fault`, so the server treats it as the
+job's failure. The server's failure handler counts a report with `Stalled` in
+`sqi_scheduler_task_stalls_total{queue}`, once per attempt, and otherwise
+handles it as any failure. Adding `StallTimeoutSeconds` and `Stalled` raised
+`ProtocolVersion` to `"11"`, since an older worker would ignore the timeout.
 
 **Worker shutdown order.** On SIGTERM the worker runs `DrainAndShutdown`
 (waiting up to the drain grace for tasks to finish, then interrupting the rest
