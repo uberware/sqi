@@ -17,10 +17,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -55,25 +52,6 @@ func stallServer(t *testing.T) *testServer {
 	})
 }
 
-// stallAttempt is the subset of one item of GET /api/v1/tasks/{id}/attempts
-// these tests read.
-type stallAttempt struct {
-	AttemptNumber int    `json:"attempt_number"`
-	Status        string `json:"status"`
-	WorkerID      string `json:"worker_id"`
-	Message       string `json:"message"`
-}
-
-// listStallAttempts returns the attempts of taskID, oldest first.
-func listStallAttempts(t *testing.T, ts *testServer, taskID string) []stallAttempt {
-	t.Helper()
-	var resp struct {
-		Items []stallAttempt `json:"items"`
-	}
-	mustDoJSONClient(t, clientFor(ts), http.MethodGet, apiURL(ts, "/api/v1/tasks/"+taskID+"/attempts"), nil, "", http.StatusOK, &resp)
-	return resp.Items
-}
-
 // cancelJobAtEnd cancels jobID when the test ends, so its sleeping task does
 // not outlive the assertions. A job already settled answers 409, which is
 // fine.
@@ -95,34 +73,9 @@ func cancelJobAtEnd(t *testing.T, ts *testServer, jobID string) {
 	})
 }
 
-// stallCount returns the value of sqi_scheduler_task_stalls_total for
-// queueID, and false when the server has not counted a stall in that queue.
-func stallCount(t *testing.T, ts *testServer, queueID string) (float64, bool) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, apiURL(ts, "/metrics"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := clientFor(ts).Do(req)
-	if err != nil {
-		t.Fatalf("GET /metrics: %v", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefix := `sqi_scheduler_task_stalls_total{queue="` + queueID + `"} `
-	for line := range strings.SplitSeq(string(body), "\n") {
-		if v, ok := strings.CutPrefix(line, prefix); ok {
-			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-			if err != nil {
-				t.Fatalf("parse %q: %v", line, err)
-			}
-			return f, true
-		}
-	}
-	return 0, false
+// stallSeries is the series of sqi_scheduler_task_stalls_total for queueID.
+func stallSeries(queueID string) string {
+	return `sqi_scheduler_task_stalls_total{queue="` + queueID + `"}`
 }
 
 // TestStall_SilentTaskIsFailedAndRetried runs a task that sleeps silently for
@@ -143,10 +96,10 @@ func TestStall_SilentTaskIsFailedAndRetried(t *testing.T) {
 	taskID := firstTaskID(t, ts, jobID)
 	want := protocol.StallReason(time.Minute)
 
-	var attempts []stallAttempt
+	var attempts []attemptSummary
 	deadline := time.Now().Add(4 * time.Minute)
 	for {
-		attempts = listStallAttempts(t, ts, taskID)
+		attempts = taskAttempts(t, ts, taskID)
 		if len(attempts) >= 2 {
 			break
 		}
@@ -176,7 +129,7 @@ func TestStall_SilentTaskIsFailedAndRetried(t *testing.T) {
 	// attempt, so the metric can trail the attempt list by a moment.
 	deadline = time.Now().Add(10 * time.Second)
 	for {
-		n, ok := stallCount(t, ts, queueID)
+		n, ok := scrapeMetric(t, ts, stallSeries(queueID))
 		if ok && n == 1 {
 			break
 		}
@@ -238,10 +191,10 @@ func TestStall_QueueZeroTurnsItOff(t *testing.T) {
 	if task := getTaskDetail(t, ts, taskID); task.Status != "running" || task.FailedAttempts != 0 {
 		t.Fatalf("task = %+v after 120 s, want still running with no failed attempt", task)
 	}
-	if attempts := listStallAttempts(t, ts, taskID); len(attempts) != 1 || attempts[0].Status != "running" {
+	if attempts := taskAttempts(t, ts, taskID); len(attempts) != 1 || attempts[0].Status != "running" {
 		t.Fatalf("attempts = %+v, want one, still running", attempts)
 	}
-	if n, ok := stallCount(t, ts, queue.ID); ok && n != 0 {
+	if n, ok := scrapeMetric(t, ts, stallSeries(queue.ID)); ok && n != 0 {
 		t.Errorf("sqi_scheduler_task_stalls_total{queue=%q} = %v, want no stall counted", queue.ID, n)
 	}
 }
