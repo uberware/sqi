@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1313,10 +1314,7 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 // first's write and refuse. Without the farm lock it would not wait, and would
 // disable a second worker on the stale count.
 func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
-	for name, open := range map[string]func(*testing.T) (store.Store, *pause){
-		"sqlite":   func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
-		"postgres": func(t *testing.T) (store.Store, *pause) { st, p := pgRace(t); return st, p },
-	} {
+	for name, open := range raceBackends() {
 		t.Run(name, func(t *testing.T) {
 			st, p := open(t)
 			farmID, _ := seedFarmQueueRace(t, st)
@@ -1350,10 +1348,7 @@ func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 // the worker must still read as present: a delete committed on its own would
 // leave its exclusion rows behind if the second delete failed.
 func TestRace_OfflineWorkerDeleteIsAtomic(t *testing.T) {
-	for name, open := range map[string]func(*testing.T) (store.Store, *pause){
-		"sqlite":   func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
-		"postgres": func(t *testing.T) (store.Store, *pause) { st, p := pgRace(t); return st, p },
-	} {
+	for name, open := range raceBackends() {
 		t.Run(name, func(t *testing.T) {
 			st, p := open(t)
 			farmID, _ := seedFarmQueueRace(t, st)
@@ -1388,4 +1383,17 @@ func TestRace_OfflineWorkerDeleteIsAtomic(t *testing.T) {
 			}
 		})
 	}
+}
+
+// raceBackends opens a store with a pause hook on each backend a forced
+// interleaving can run on: SQLite always, and PostgreSQL when it is
+// configured and SQI_TEST_PG_FORCE_TX_RETRY is off (see pgRace).
+func raceBackends() map[string]func(*testing.T) (store.Store, *pause) {
+	backends := map[string]func(*testing.T) (store.Store, *pause){
+		"sqlite": func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
+	}
+	if storetest.PostgresEnabled() && os.Getenv("SQI_TEST_PG_FORCE_TX_RETRY") != "1" {
+		backends["postgres"] = func(t *testing.T) (store.Store, *pause) { st, p := pgRace(t); return st, p }
+	}
+	return backends
 }
