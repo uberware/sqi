@@ -718,6 +718,19 @@ when the server started has no series. The report shows `-` for a queue's end
 depth and no finding reads it, so a queue's end depth in the report does not
 show whether the queue is stuck or drained; read the series in `series.csv`.
 
+### Lease walks
+
+`sched.lease_walks` is the sum of the server's `sqi_scheduler_lease_walks_total`
+(cumulative, unit `walks`), `sched.lease_walks{trigger}` is the same counter for
+one trigger (`fresh`, `broadcast`, `handoff`, `sweep`), and
+`sched.lease_handoffs{event}` is `sqi_scheduler_lease_handoffs_total` for one
+event (`started`, `passed`, `stopped`, `pending_recorded`, `pending_consumed`,
+`pending_dropped`). `summary.md` has a "Lease walks" section after Throughput
+with the walks at the end of the run, the walks per finished task (the last
+`sched.lease_walks` point divided by the `tasks.terminal` total) and the same
+per trigger. The section is left out when the server exposes no lease-walk
+counter, and the per-task figure is `-` when no task finished.
+
 ### Comparing runs
 
 ```sh

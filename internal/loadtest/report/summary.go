@@ -49,6 +49,7 @@ func writeSummary(w io.Writer, r *Record) error {
 	summaryHeader(&b, r)
 	summaryValidity(&b, r)
 	summaryThroughput(&b, r)
+	summaryLeaseWalks(&b, r)
 	summaryLatency(&b, r)
 	summaryResources(&b, r)
 	summaryGrowth(&b, r)
@@ -149,6 +150,56 @@ func summaryThroughput(b *strings.Builder, r *Record) {
 			in, rate = strconv.FormatInt(r.inWindow(k, steady), 10), strconv.FormatFloat(v, 'f', 2, 64)
 		}
 		fmt.Fprintf(b, "| %s | %d | %s | %s |\n", k, r.Counters[k], in, rate)
+	}
+	b.WriteString("\n")
+}
+
+// leaseWalkPrefix names the per-trigger lease-walk series.
+const leaseWalkPrefix = "sched.lease_walks{"
+
+// seriesLast returns the value of a series' last point.
+func seriesLast(s *measure.Series) (float64, bool) {
+	if s == nil || len(s.Points) == 0 {
+		return 0, false
+	}
+	return s.Points[len(s.Points)-1].V, true
+}
+
+// summaryLeaseWalks reports the lease walks the scheduler made, in total and
+// per finished task. It writes nothing when the server exposed no lease-walk
+// counter.
+func summaryLeaseWalks(b *strings.Builder, r *Record) {
+	total, ok := seriesLast(findSeries(r, "sched.lease_walks"))
+	if !ok {
+		return
+	}
+	terminal := r.Counters[CounterTasksTerminal]
+	perTask := func(v float64) string {
+		if terminal <= 0 {
+			return "-"
+		}
+		return strconv.FormatFloat(v/float64(terminal), 'f', 2, 64)
+	}
+	b.WriteString("## Lease walks\n\n")
+	fmt.Fprintf(b, "%.0f walks over the run, %s walks per finished task (%d tasks finished).\n\n", total, perTask(total), terminal)
+	var rows []string
+	for i := range r.Series {
+		name := r.Series[i].Name
+		if !strings.HasPrefix(name, leaseWalkPrefix) || !strings.HasSuffix(name, "}") {
+			continue
+		}
+		if v, ok := seriesLast(findSeries(r, name)); ok {
+			trigger := strings.TrimSuffix(strings.TrimPrefix(name, leaseWalkPrefix), "}")
+			rows = append(rows, fmt.Sprintf("| %s | %.0f | %s |\n", cellReplacer.Replace(trigger), v, perTask(v)))
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	slices.Sort(rows)
+	b.WriteString("| Trigger | Walks | Per finished task |\n|---|---:|---:|\n")
+	for _, row := range rows {
+		b.WriteString(row)
 	}
 	b.WriteString("\n")
 }

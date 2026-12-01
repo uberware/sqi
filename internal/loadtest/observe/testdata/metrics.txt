@@ -266,6 +266,15 @@ sqi_http_requests_total{method="POST",path="/api/v1/usage-pools",status_code="20
 # HELP sqi_scheduler_idle_workers Current number of online workers with no active (assigned or running) task, partitioned by farm ID.
 # TYPE sqi_scheduler_idle_workers gauge
 sqi_scheduler_idle_workers{farm=""} 0
+# HELP sqi_scheduler_lease_handoffs_total Lease-wake hand-off events, by event.
+# TYPE sqi_scheduler_lease_handoffs_total counter
+sqi_scheduler_lease_handoffs_total{event="passed"} 4
+sqi_scheduler_lease_handoffs_total{event="started"} 6
+# HELP sqi_scheduler_lease_walks_total Lease walks, by trigger and outcome.
+# TYPE sqi_scheduler_lease_walks_total counter
+sqi_scheduler_lease_walks_total{outcome="blocked",trigger="broadcast"} 5
+sqi_scheduler_lease_walks_total{outcome="leased",trigger="broadcast"} 2
+sqi_scheduler_lease_walks_total{outcome="leased",trigger="fresh"} 3
 # HELP sqi_scheduler_queue_depth Current number of ready tasks waiting for assignment, partitioned by queue name. Excludes tasks in retry backoff, tasks on a paused queue, and tasks under a paused, parked or terminal job.
 # TYPE sqi_scheduler_queue_depth gauge
 sqi_scheduler_queue_depth{queue="68217730-1642-4621-88a3-af59439ab1bc"} 1
