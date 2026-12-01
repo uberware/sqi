@@ -45,8 +45,8 @@ func (t *Tree) CPUTime() (time.Duration, error) {
 // when the worker is root, from whom /proc hides nothing. The one member this
 // misses is a process that switches itself to another account on such a
 // host: its time is not counted.
-func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (uint64, error) {
-	var ticks uint64
+func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (int64, error) {
+	var ticks int64
 	for _, pid := range pids {
 		fields, err := read(pid)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) || errors.Is(err, fs.ErrPermission) {
@@ -62,9 +62,12 @@ func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (u
 			continue
 		}
 		for _, i := range [...]int{statUTime, statSTime, statCUTime, statCSTime} {
-			n, err := strconv.ParseUint(fields[i], 10, 64)
+			n, err := strconv.ParseInt(fields[i], 10, 64)
 			if err != nil {
 				return 0, fmt.Errorf("process %d: malformed stat: %w", pid, err)
+			}
+			if n < 0 {
+				return 0, fmt.Errorf("process %d: malformed stat: negative time %d", pid, n)
 			}
 			ticks += n
 		}
