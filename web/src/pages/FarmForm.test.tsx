@@ -200,3 +200,76 @@ describe('FarmForm worker-failure overrides', () => {
     expect(body).not.toHaveProperty('worker_failure_cooldown_seconds')
   })
 })
+
+describe('FarmForm stall timeout', () => {
+  const farm = {
+    id: 'farm-1',
+    name: 'render',
+    description: 'main',
+    max_concurrent_tasks: 4,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+
+  function sentBody(method: string): Record<string, unknown> {
+    const call = fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === method,
+    )
+    if (!call) throw new Error(`expected a ${method} call`)
+    return JSON.parse((call[1] as RequestInit).body as string) as Record<string, unknown>
+  }
+
+  it.each([
+    [null, null],
+    ['15', 900],
+    ['0', 0],
+  ] as const)('sends %s minutes as %s', async (typed, want) => {
+    fetchMock.mockResolvedValue(ok({ id: 'farm-1' }))
+    renderAt('/farms/new')
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'render' } })
+    expect(screen.getByLabelText(/stall timeout/i)).toHaveAttribute(
+      'placeholder',
+      'Inherit server default',
+    )
+    if (typed !== null) {
+      fireEvent.change(screen.getByLabelText(/stall timeout/i), { target: { value: typed } })
+    }
+    fireEvent.click(screen.getByRole('button', { name: /create farm/i }))
+    await waitFor(() => expect(screen.getByText('farm list')).toBeInTheDocument())
+    expect(sentBody('POST')).toHaveProperty('stall_timeout_seconds', want)
+  })
+
+  it('blocks submit with an error when the value is above a day', () => {
+    renderAt('/farms/new')
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'render' } })
+    fireEvent.change(screen.getByLabelText(/stall timeout/i), { target: { value: '2000' } })
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create farm/i })).toBeDisabled()
+  })
+
+  it('shows the stored value in minutes and sends it back unchanged', async () => {
+    fetchMock.mockResolvedValueOnce(ok({ ...farm, stall_timeout_seconds: 600 }))
+    renderAt('/farms/farm-1/edit')
+
+    fireEvent.change(await screen.findByDisplayValue('main'), { target: { value: 'renamed' } })
+    expect(screen.getByLabelText(/stall timeout/i)).toHaveValue(10)
+    fetchMock.mockResolvedValueOnce(ok(farm))
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('farm list')).toBeInTheDocument())
+    expect(sentBody('PUT')).toHaveProperty('stall_timeout_seconds', 600)
+  })
+
+  it('sends null when an inheriting farm is saved untouched', async () => {
+    fetchMock.mockResolvedValueOnce(ok(farm))
+    renderAt('/farms/farm-1/edit')
+
+    await screen.findByDisplayValue('main')
+    expect(screen.getByLabelText(/stall timeout/i)).toHaveValue(null)
+    fetchMock.mockResolvedValueOnce(ok(farm))
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('farm list')).toBeInTheDocument())
+    expect(sentBody('PUT')).toHaveProperty('stall_timeout_seconds', null)
+  })
+})

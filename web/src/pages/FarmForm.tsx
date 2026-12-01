@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import PageHeader from '@/components/PageHeader'
 import RetryPolicyFields from '@/components/RetryPolicyFields'
+import StallTimeoutField from '@/components/StallTimeoutField'
+import { stallTimeoutError } from '@/lib/stallTimeout'
 import { useToast } from '@/components/Toast'
 import { useGetFarm } from '@/api/queries'
 import { EMPTY_RETRY_VALUES, parseRetryValues, retryFormValues } from '@/lib/retryPolicy'
@@ -21,6 +23,7 @@ interface Defaults {
   description: string
   maxConcurrent: string
   retry: RetryFormValues
+  stallTimeoutSeconds: number | null
 }
 
 interface InnerProps {
@@ -41,9 +44,10 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
   const [retry, setRetry] = useState(defaults.retry)
   const setRetryField = (field: RetryField, value: string) =>
     setRetry((r) => ({ ...r, [field]: value }))
+  const [stallTimeout, setStallTimeout] = useState(defaults.stallTimeoutSeconds)
 
   const isPending = createFarm.isPending || updateFarm.isPending
-  const canSubmit = name.trim().length > 0 && !isPending
+  const canSubmit = name.trim().length > 0 && stallTimeoutError(stallTimeout) === null && !isPending
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -53,6 +57,7 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
       description: description.trim(),
       max_concurrent_tasks: Math.trunc(Number(maxConcurrent) || 0),
       ...retryOverrides(parseRetryValues(retry)),
+      stall_timeout_seconds: stallTimeout,
     }
     try {
       if (mode === 'create') {
@@ -127,6 +132,15 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
           inputClassName={styles.input}
         />
 
+        <StallTimeoutField
+          value={stallTimeout}
+          onChange={setStallTimeout}
+          inheritLabel="Inherit server default"
+          fieldClassName={styles.field}
+          labelClassName={styles.label}
+          inputClassName={styles.input}
+        />
+
         <div className={styles.footer}>
           <button type="submit" className={styles.submitBtn} disabled={!canSubmit}>
             {mode === 'create' ? 'Create Farm' : 'Save'}
@@ -161,6 +175,7 @@ export default function FarmForm({ mode }: Props) {
           description: data.description ?? '',
           maxConcurrent: String(data.max_concurrent_tasks),
           retry: retryFormValues(data),
+          stallTimeoutSeconds: data.stall_timeout_seconds ?? null,
         }}
       />
     )
@@ -175,6 +190,7 @@ export default function FarmForm({ mode }: Props) {
         description: '',
         maxConcurrent: '0',
         retry: EMPTY_RETRY_VALUES,
+        stallTimeoutSeconds: null,
       }}
     />
   )
