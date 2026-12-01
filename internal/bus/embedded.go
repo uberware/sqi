@@ -311,6 +311,7 @@ func (e *Embedded) Start(ctx context.Context) error {
 			Account: DefaultAccount,
 			UserTTL: e.cfg.Auth.UserTTL,
 			Lookup:  e.cfg.Auth.Lookup,
+			Now:     e.cfg.Auth.Now,
 			Logger:  e.logger,
 		})
 		if err != nil {
