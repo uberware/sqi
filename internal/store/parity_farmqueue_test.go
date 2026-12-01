@@ -482,3 +482,60 @@ func TestParity_DeleteFarmStillReferenced(t *testing.T) {
 		})
 	}
 }
+
+// TestParity_StallTimeout pins the farm and queue stall timeout through create,
+// read and update: nil (inherit), 0 (off) and a positive value each read back
+// as written, and an update that omits it clears it, like the retry fields.
+func TestParity_StallTimeout(t *testing.T) {
+	zero, nine := 0, 900
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			for _, tc := range []struct {
+				name string
+				v    *int
+			}{{"nil", nil}, {"zero", &zero}, {"900", &nine}} {
+				t.Run(tc.name, func(t *testing.T) {
+					farm, err := st.CreateFarm(ctx, store.Farm{ID: uuid.NewString(), Name: "f-" + tc.name, StallTimeoutSeconds: tc.v})
+					if err != nil || !intsEqual(farm.StallTimeoutSeconds, tc.v) {
+						t.Fatalf("CreateFarm = (%v, %v), want stall timeout %v", farm.StallTimeoutSeconds, err, tc.v)
+					}
+					if got := mustGetFarm(t, st, farm.ID); !intsEqual(got.StallTimeoutSeconds, tc.v) {
+						t.Errorf("GetFarm stall timeout = %v, want %v", got.StallTimeoutSeconds, tc.v)
+					}
+					queue, err := st.CreateQueue(ctx, store.Queue{ID: uuid.NewString(), FarmID: farm.ID, Name: "q", StallTimeoutSeconds: tc.v})
+					if err != nil || !intsEqual(queue.StallTimeoutSeconds, tc.v) {
+						t.Fatalf("CreateQueue = (%v, %v), want stall timeout %v", queue.StallTimeoutSeconds, err, tc.v)
+					}
+					gq, err := st.GetQueue(ctx, queue.ID)
+					if err != nil || !intsEqual(gq.StallTimeoutSeconds, tc.v) {
+						t.Errorf("GetQueue = (%v, %v), want stall timeout %v", gq.StallTimeoutSeconds, err, tc.v)
+					}
+					page, err := st.ListQueues(ctx, store.ListQueuesOptions{FarmID: farm.ID})
+					if err != nil || len(page.Items) != 1 || !intsEqual(page.Items[0].StallTimeoutSeconds, tc.v) {
+						t.Errorf("ListQueues = (%+v, %v), want stall timeout %v", page.Items, err, tc.v)
+					}
+
+					// Update to each of the other values, then to nil.
+					for _, next := range []*int{&nine, &zero, nil} {
+						farm.StallTimeoutSeconds, queue.StallTimeoutSeconds = next, next
+						uf, err := st.UpdateFarm(ctx, farm)
+						if err != nil || !intsEqual(uf.StallTimeoutSeconds, next) {
+							t.Fatalf("UpdateFarm = (%v, %v), want stall timeout %v", uf.StallTimeoutSeconds, err, next)
+						}
+						if got := mustGetFarm(t, st, farm.ID); !intsEqual(got.StallTimeoutSeconds, next) {
+							t.Errorf("GetFarm after update = %v, want %v", got.StallTimeoutSeconds, next)
+						}
+						uq, err := st.UpdateQueue(ctx, queue)
+						if err != nil || !intsEqual(uq.StallTimeoutSeconds, next) {
+							t.Fatalf("UpdateQueue = (%v, %v), want stall timeout %v", uq.StallTimeoutSeconds, err, next)
+						}
+						if gq, err := st.GetQueue(ctx, queue.ID); err != nil || !intsEqual(gq.StallTimeoutSeconds, next) {
+							t.Errorf("GetQueue after update = (%v, %v), want %v", gq.StallTimeoutSeconds, err, next)
+						}
+					}
+				})
+			}
+		})
+	}
+}

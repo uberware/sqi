@@ -45,6 +45,10 @@ type Queue struct {
 	MaxAttempts       *int
 	RetryDelaySeconds *int
 	FailureLimit      *int
+	// StallTimeoutSeconds is the queue-level stall timeout: how long a task may
+	// write no output before the worker treats it as stalled. Nil means
+	// "inherit" (Farm -> server default); 0 means off.
+	StallTimeoutSeconds *int
 	// WorkerFailureLimit and WorkerFailureCooldownSeconds are the queue-level
 	// overrides for excluding a worker from a job after its failures there.
 	// Nil means "inherit".
