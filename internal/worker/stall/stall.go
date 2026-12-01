@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
+	"sync"
 	"time"
 )
 
@@ -36,7 +38,9 @@ const errorsBeforeWarning = 3
 
 // CPUSource reads the total CPU time used by a task's process tree.
 // *proctree.Tree satisfies it. The sum is not monotonic, because a member
-// reaped outside the group drops out of it.
+// reaped outside the group drops out of it. A source that returns an error
+// wrapping [errors.ErrUnsupported] cannot read CPU time on this platform: the
+// watch ends at its first read.
 type CPUSource interface {
 	CPUTime() (time.Duration, error)
 }
@@ -64,8 +68,10 @@ type Config struct {
 
 // Watch samples the task's CPU and output on every tick and returns a channel
 // that is closed once, when the tree has been quiet for Timeout. The goroutine
-// exits when ctx ends or after the channel closes. With a Timeout of zero or
-// less it returns a nil channel, which never fires.
+// exits when ctx ends, after the channel closes, or at the first read of a cpu
+// that is unsupported on this platform, which is logged once per process at
+// INFO. With a Timeout of zero or less it returns a nil channel, which never
+// fires.
 //
 // The first tick records a baseline and is not a sample. Every later tick is
 // one sample, however late it arrives.
@@ -100,14 +106,14 @@ func run(ctx context.Context, cfg Config, w *watcher, stalled chan<- struct{}) {
 			return
 		case <-ticks:
 		}
-		fired := w.tick()
+		fired, done := w.tick()
 		if fired {
 			close(stalled)
 		}
 		if cfg.afterTick != nil {
 			cfg.afterTick()
 		}
-		if fired {
+		if fired || done {
 			return
 		}
 	}
@@ -144,27 +150,43 @@ func newWatcher(cfg Config, cpu CPUSource, act *Activity) *watcher {
 	}
 }
 
-// tick handles one sampling tick and reports whether the tree has stalled.
-func (w *watcher) tick() bool {
+// tick handles one sampling tick and reports whether the tree has stalled,
+// and whether the watch is over because the platform cannot read CPU time.
+func (w *watcher) tick() (fired, done bool) {
 	cur, err := w.cpu.CPUTime()
+	if errors.Is(err, errors.ErrUnsupported) {
+		logUnsupported(w.cfg.Logger)
+		return false, true
+	}
 	bytes := w.act.Bytes()
 	moved := w.observe(cur, err, bytes)
 	if !w.started {
 		w.started = true
-		return false
+		return false, false
 	}
 	if moved {
 		w.quiet = 0
 		w.maxDelta = 0
 		w.lastActive = time.Now()
-		return false
+		return false, false
 	}
 	w.quiet++
 	if w.quiet < w.needed {
-		return false
+		return false, false
 	}
 	w.logStall()
-	return true
+	return true, false
+}
+
+// unsupportedOnce makes the line saying the platform cannot read CPU time
+// appear once per worker process, not once per action.
+var unsupportedOnce = new(sync.Once)
+
+func logUnsupported(logger *slog.Logger) {
+	unsupportedOnce.Do(func() {
+		logger.LogAttrs(context.Background(), slog.LevelInfo,
+			"stall detection unavailable on this platform", slog.String("os", runtime.GOOS))
+	})
 }
 
 // observe folds one reading into the state and reports whether the tree showed

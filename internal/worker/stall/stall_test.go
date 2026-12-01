@@ -4,8 +4,11 @@ package stall
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -351,4 +354,40 @@ func TestWatch_StopsOnContextDone(t *testing.T) {
 		t.Fatal("watcher goroutine did not exit after the context ended")
 	}
 	h.wantOpen("canceled")
+}
+
+// TestWatch_UnsupportedPlatformEndsTheWatch checks that a CPU source that
+// cannot read CPU time on this platform ends the watch at its first read,
+// without firing, and that the one INFO line saying so is logged once per
+// process, not once per watch.
+func TestWatch_UnsupportedPlatformEndsTheWatch(t *testing.T) {
+	saved := unsupportedOnce
+	unsupportedOnce = new(sync.Once)
+	t.Cleanup(func() { unsupportedOnce = saved })
+
+	const msg = "stall detection unavailable on this platform"
+	var infos []string
+	for i := range 2 {
+		cpu := &fakeCPU{script: []reading{{err: fmt.Errorf("read: %w", errors.ErrUnsupported)}}}
+		h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpu, &Activity{})
+		h.tick()
+		select {
+		case <-h.exited:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("watch %d kept running on an unsupported platform", i)
+		}
+		h.wantOpen("unsupported platform")
+		if got := h.log.messages(slog.LevelWarn); len(got) != 0 {
+			t.Errorf("watch %d logged WARN lines %q", i, got)
+		}
+		infos = append(infos, h.log.messages(slog.LevelInfo)...)
+		if i == 0 {
+			if got := h.log.attrs(msg)["os"].String(); got != runtime.GOOS {
+				t.Errorf("os = %q, want %q", got, runtime.GOOS)
+			}
+		}
+	}
+	if len(infos) != 1 || infos[0] != msg {
+		t.Fatalf("INFO lines across two watches = %q, want %q once", infos, msg)
+	}
 }
