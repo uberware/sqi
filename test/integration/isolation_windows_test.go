@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -980,6 +981,74 @@ func TestIsolationWindowsSystem_EnvironmentActionStartsSuspendedAsTargetUser(t *
 	}
 }
 
+// TestIsolationWindowsSystem_StallDetectedForOtherAccount proves the stall
+// watch reads the CPU time of a task running under the target account's logon
+// token. The task prints its PID and sleeps, idle and silent, with a one-second
+// stall timeout; it must be killed and failed as stalled. A watch that could
+// not read the job object's accounting would fail open and never fire.
+func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
+	requireHarness(t)
+	user := os.Getenv("SQI_TEST_ISOLATION_USER_A")
+	logger := slog.New(slog.DiscardHandler)
+
+	provider, err := isolation.NewProvider(isolation.Config{Provider: "logon_user", CredentialStore: harnessStore(t)})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	mgr := session.NewManager(filepath.Join(t.TempDir(), "sessions"), false, provider,
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
+	statuses := &statusRecorder{}
+	lines := &lineRecorder{}
+	ex := executor.New(status.New(statuses, status.Config{WorkerID: "w-isolation"}, logger),
+		mgr, metrics.New(), lines,
+		executor.Config{KillGracePeriod: time.Second, StallSampleInterval: 100 * time.Millisecond}, logger)
+
+	msg := &protocol.AssignMsg{
+		Version:   protocol.ProtocolVersion,
+		Type:      protocol.TypeAssign,
+		JobID:     "job-isolated-stall",
+		TaskID:    "task-isolated-stall",
+		AttemptID: "attempt-1",
+		OnRun: &protocol.Action{
+			Command:             "powershell",
+			Args:                []string{"-NoProfile", "-NonInteractive", "-Command", "$PID; Start-Sleep 300"},
+			StallTimeoutSeconds: 1,
+		},
+		Isolation: &protocol.IsolationSpec{User: user},
+	}
+	if err := ex.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	// The session's cleanup (directory removal, profile unload) runs after
+	// the terminal status, so wait for the task goroutine before the test's
+	// temporary directories are removed.
+	t.Cleanup(func() { ex.DrainAndShutdown(30 * time.Second) })
+	got := statuses.waitTerminalStatus(t, time.Minute)
+	if want := protocol.StallReason(time.Second); got.Status != "failed" || got.Message != want || !got.Stalled {
+		t.Fatalf("task ended %q %q (stalled %v), want failed %q stalled; output: %q",
+			got.Status, got.Message, got.Stalled, want, lines.all())
+	}
+
+	var pid uint64
+	for _, l := range lines.all() {
+		if n, err := strconv.ParseUint(strings.TrimSpace(l), 10, 32); err == nil {
+			pid = n
+			break
+		}
+	}
+	if pid == 0 {
+		t.Fatalf("the task printed no PID; output: %q", lines.all())
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return // the process is gone
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // test cleanup
+	if ev, err := windows.WaitForSingleObject(h, 5000); err != nil || ev != windows.WAIT_OBJECT_0 {
+		t.Errorf("process %d of the stalled task is still running (wait = %#x, %v)", pid, ev, err)
+	}
+}
+
 // statusRecorder is the NATS side of a [status.Publisher]: it keeps each
 // status a task reports, with its message.
 type statusRecorder struct {
@@ -990,6 +1059,7 @@ type statusRecorder struct {
 type reportedStatus struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`
+	Stalled bool   `json:"stalled"`
 }
 
 func (r *statusRecorder) Publish(_ string, data []byte) error {
@@ -1012,13 +1082,21 @@ func (r *statusRecorder) PublishAcked(_ context.Context, subj string, data []byt
 // and its message.
 func (r *statusRecorder) waitTerminal(t *testing.T, timeout time.Duration) (status, message string) {
 	t.Helper()
+	s := r.waitTerminalStatus(t, timeout)
+	return s.Status, s.Message
+}
+
+// waitTerminalStatus returns the first terminal status reported within
+// timeout.
+func (r *statusRecorder) waitTerminalStatus(t *testing.T, timeout time.Duration) reportedStatus {
+	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		r.mu.Lock()
 		for _, s := range r.statuses {
 			if s.Status == "succeeded" || s.Status == "failed" || s.Status == "canceled" {
 				r.mu.Unlock()
-				return s.Status, s.Message
+				return s
 			}
 		}
 		r.mu.Unlock()
@@ -1027,7 +1105,7 @@ func (r *statusRecorder) waitTerminal(t *testing.T, timeout time.Duration) (stat
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t.Fatalf("no terminal status within %s; saw %v", timeout, r.statuses)
-	return "", ""
+	return reportedStatus{}
 }
 
 // lineRecorder is an [executor.OutputHandler] that keeps a task's output.
