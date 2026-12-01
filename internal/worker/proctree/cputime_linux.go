@@ -23,16 +23,34 @@ func (t *Tree) CPUTime() (time.Duration, error) {
 	if t == nil || t.proc == nil || t.proc.Process == nil {
 		return 0, errors.New("proctree: the tree has no process")
 	}
-	leader := t.proc.Process.Pid
 	pids, err := listProcs()
 	if err != nil {
 		return 0, fmt.Errorf("list processes: %w", err)
 	}
+	ticks, err := groupTicks(t.proc.Process.Pid, pids, readStat)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(ticks) * time.Second / userHZ, nil
+}
+
+// groupTicks sums the user, system and waited-for children's times, in clock
+// ticks, of the processes among pids whose process group is leader, reading
+// each one's stat fields with read.
+//
+// A process whose stat cannot be read for lack of permission is skipped, as
+// one that has exited is. Under hidepid=1 or systemd's ProtectProc=noaccess,
+// /proc denies a worker other accounts' processes, and none of those is a
+// member: a task runs as the worker's account, or as another account only
+// when the worker is root, from whom /proc hides nothing. The one member this
+// misses is a process that switches itself to another account on such a
+// host: its time is not counted.
+func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (uint64, error) {
 	var ticks uint64
 	for _, pid := range pids {
-		fields, err := readStat(pid)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-			continue // exited since the listing
+		fields, err := read(pid)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) || errors.Is(err, fs.ErrPermission) {
+			continue // exited since the listing, or not readable by this worker
 		}
 		if err != nil {
 			return 0, fmt.Errorf("process %d: %w", pid, err)
@@ -51,5 +69,5 @@ func (t *Tree) CPUTime() (time.Duration, error) {
 			ticks += n
 		}
 	}
-	return time.Duration(ticks) * time.Second / userHZ, nil
+	return ticks, nil
 }
