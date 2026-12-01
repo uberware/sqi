@@ -284,14 +284,17 @@ func startTestBrokerWithTTL(t *testing.T, enrolled *enrolment, userTTL time.Dura
 // place.
 func startTestBrokerAt(t *testing.T, addr, dataDir string, enrolled *enrolment, userTTL time.Duration) *bus.Embedded {
 	t.Helper()
+	return startTestBrokerAuth(t, addr, dataDir, bus.AuthConfig{Enabled: true, UserTTL: userTTL, Lookup: enrolled.lookup})
+}
+
+// startTestBrokerAuth is [startTestBrokerAt] with the whole auth
+// configuration, for a test that sets the callout's clock.
+func startTestBrokerAuth(t *testing.T, addr, dataDir string, auth bus.AuthConfig) *bus.Embedded {
+	t.Helper()
 	b := bus.NewEmbedded(bus.EmbeddedConfig{
 		Addr:    addr,
 		DataDir: dataDir,
-		Auth: bus.AuthConfig{
-			Enabled: true,
-			UserTTL: userTTL,
-			Lookup:  enrolled.lookup,
-		},
+		Auth:    auth,
 	}, slog.New(slog.DiscardHandler))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -850,14 +853,18 @@ func TestConnect_RefusalThenUnreachableThenBackDoesNotSpin(t *testing.T) {
 	}
 }
 
-// TestConnect_RepeatedExpiryWithoutReconnectGivesUp covers a broker that sees
-// every freshly issued user JWT as already expired, as clock skew past
-// nats.auth.user_ttl would make it. The worker connects to a healthy broker,
-// which is then replaced on the same address by one issuing JWTs with a 1ns
-// lifetime, so each reconnect is refused as expired before it is CONNECTED.
-// Only the first expiry is routine; the rest are refusals, so the worker
-// gives up after the grace.
-func TestConnect_RepeatedExpiryWithoutReconnectGivesUp(t *testing.T) {
+// TestConnect_ClockSkewPastUserTTLGivesUp covers a broker whose auth callout
+// runs on a clock trailing the broker's by more than nats.auth.user_ttl, so
+// every user JWT it issues has already expired when the broker checks it. The
+// worker connects to a healthy broker, which is then replaced on the same
+// address by a skewed one. Each reconnect is refused before it is CONNECTED,
+// so the worker gives up after the grace.
+//
+// The JWT's expiry is in whole seconds, so a short user_ttl does not make a
+// broker refuse every JWT: one checked in the second it was issued is
+// accepted, briefly CONNECTED, and ends the refusal streak. The skew is set
+// on the callout's clock instead, an hour past the TTL.
+func TestConnect_ClockSkewPastUserTTLGivesUp(t *testing.T) {
 	seed, pub, enrolled := enrolledWorker(t)
 	addr := net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
 	dataDir := t.TempDir() + "/nats"
@@ -870,13 +877,22 @@ func TestConnect_RepeatedExpiryWithoutReconnectGivesUp(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 	defer nc.Close()
+	reconnected := nc.StatusChanged(nats.CONNECTED)
+	defer nc.RemoveStatusListener(reconnected)
 
 	healthy.Shutdown()
-	startTestBrokerAt(t, addr, dataDir, enrolled, time.Nanosecond)
+	startTestBrokerAuth(t, addr, dataDir, bus.AuthConfig{
+		Enabled: true,
+		UserTTL: time.Hour,
+		Lookup:  enrolled.lookup,
+		Now:     func() time.Time { return time.Now().Add(-2 * time.Hour) },
+	})
 	skewedSince := time.Now()
 
 	select {
 	case <-closedCh:
+	case <-reconnected:
+		t.Fatalf("the skewed broker accepted a reconnect; logs:\n%s", logs)
 	case <-time.After(15 * time.Second):
 		t.Fatalf("worker never gave up on a broker refusing every reconnect as expired; logs:\n%s", logs)
 	}
