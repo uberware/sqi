@@ -85,6 +85,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Download Go modules
+        shell: bash
+        run: bash scripts/go-mod-download.sh
+
       # The duration is read from the environment, never interpolated into the
       # script. Only whole hours, minutes and seconds are accepted (90m, 5h,
       # 5h30m, 1h15m30s); anything else, or more than 5h30m, fails the job
@@ -209,6 +213,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Download Go modules
+        shell: bash
+        run: bash scripts/go-mod-download.sh
+
       # The library says which scenarios apply to each OS and store (the
       # POSIX-only stalls are not run on Windows, the database faults need
       # PostgreSQL). Without --container the chaos-disk-* scenarios, which run
@@ -251,6 +259,10 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Download Go modules
+        shell: bash
+        run: bash scripts/go-mod-download.sh
 
       # `make chaos` exits non-zero when its scenario fails, an advisory one
       # included, so its status is not what fails the job: the next step reads
@@ -343,6 +355,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Download Go modules
+        shell: bash
+        run: bash scripts/go-mod-download.sh
+
       # As in `chaos`: the next step, not make's status, decides what fails the
       # job.
       - name: Run the chaos test
@@ -403,6 +419,10 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Download Go modules
+        shell: bash
+        run: bash scripts/go-mod-download.sh
 
       - name: Run the chaos container target
         shell: bash
@@ -470,6 +490,10 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Download Go modules
+        shell: bash
+        run: bash scripts/go-mod-download.sh
 
       # Git Bash. The runner image is not guaranteed to carry GNU make, so
       # without it the same go test line as the Makefile's `chaos` target runs
