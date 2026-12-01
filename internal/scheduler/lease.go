@@ -304,10 +304,17 @@ func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, ins
 // (the loser then reads the committed cores the winner already claimed).
 // Requests for different workers proceed in parallel.
 func (s *Scheduler) selectLeaseBatchLocked(ctx context.Context, worker store.Worker) ([][]byte, error) {
+	batch, _, err := s.selectLeaseBatchVerdict(ctx, worker)
+	return batch, err
+}
+
+// selectLeaseBatchVerdict is selectLeaseBatchLocked that also returns why the
+// walk ended ([leaseVerdict]).
+func (s *Scheduler) selectLeaseBatchVerdict(ctx context.Context, worker store.Worker) ([][]byte, leaseVerdict, error) {
 	mu := s.workerLeaseLock(worker.ID)
 	mu.Lock()
 	defer mu.Unlock()
-	return s.selectLeaseBatch(ctx, worker)
+	return s.leaseBatch(ctx, worker)
 }
 
 // workerLeaseLock returns the per-worker mutex for lease selection, creating it
@@ -342,17 +349,25 @@ func marshalLeaseReply(batch [][]byte) []byte {
 // is the job's, and in both cases the walk continues past it; a store read
 // failure stops the walk.
 func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) ([][]byte, error) {
+	batch, _, err := s.leaseBatch(ctx, worker)
+	return batch, err
+}
+
+// leaseBatch is selectLeaseBatch that also returns why the walk ended
+// ([leaseVerdict]): busy when the worker has no free cores, failed with any
+// error.
+func (s *Scheduler) leaseBatch(ctx context.Context, worker store.Worker) ([][]byte, leaseVerdict, error) {
 	full := worker.CPUCount
 	if full <= 0 {
 		full = 1 // a worker advertising no cores can still run one undeclared task
 	}
 	committed, err := s.store.CommittedCores(ctx, worker.ID, full)
 	if err != nil {
-		return nil, fmt.Errorf("lease: committed cores for %s: %w", worker.ID, err)
+		return nil, leaseVerdict{failed: true}, fmt.Errorf("lease: committed cores for %s: %w", worker.ID, err)
 	}
 	free := full - committed
 	if free <= 0 {
-		return nil, nil
+		return nil, leaseVerdict{busy: true}, nil
 	}
 
 	walk := s.newLeaseWalk(worker, free)
@@ -364,7 +379,7 @@ func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) (
 		farmID = worker.FarmID
 	}
 	err = walk.walk(ctx, farmID)
-	return walk.batch, err
+	return walk.batch, walk.verdict(ctx, err), err
 }
 
 // logLeaseRefused records why [store.TaskStore.LeaseTask] did not lease a task.
