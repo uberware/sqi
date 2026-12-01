@@ -53,6 +53,9 @@ type farmResponse struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may print
+	// nothing before it counts as stalled. Nil means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 
 	// FailureAlertReason says why the farm's workers are failing across the
 	// board, omitted when they are not; FailureAlertAt is when it was raised.
@@ -72,6 +75,9 @@ type createFarmRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may print
+	// nothing before it counts as stalled. Nil means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 }
 
 // updateFarmRequest is the body accepted by PUT /api/v1/farms/{id}.
@@ -86,6 +92,9 @@ type updateFarmRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may print
+	// nothing before it counts as stalled. Nil means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 }
 
 // ── POST /api/v1/farms ────────────────────────────────────────────────────────
@@ -108,6 +117,10 @@ func (h *farmHandler) createFarm(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
+	if problem := validateStallTimeout(req.StallTimeoutSeconds); problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
 
 	now := time.Now().UTC()
 	farm := store.Farm{
@@ -123,6 +136,7 @@ func (h *farmHandler) createFarm(w http.ResponseWriter, r *http.Request) {
 
 		WorkerFailureLimit:           req.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          req.StallTimeoutSeconds,
 	}
 
 	created, err := h.store.CreateFarm(ctx, farm)
@@ -200,6 +214,10 @@ func (h *farmHandler) updateFarm(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
+	if problem := validateStallTimeout(req.StallTimeoutSeconds); problem != "" {
+		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
 
 	farm := store.Farm{
 		ID:                 id,
@@ -212,6 +230,7 @@ func (h *farmHandler) updateFarm(w http.ResponseWriter, r *http.Request) {
 
 		WorkerFailureLimit:           req.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          req.StallTimeoutSeconds,
 	}
 
 	updated, err := h.store.UpdateFarm(ctx, farm)
@@ -271,6 +290,7 @@ func toFarmResponse(f store.Farm) farmResponse {
 
 		WorkerFailureLimit:           f.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: f.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          f.StallTimeoutSeconds,
 		FailureAlertReason:           f.FailureAlertReason,
 		FailureAlertAt:               f.FailureAlertAt,
 	}

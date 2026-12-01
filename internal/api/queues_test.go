@@ -14,6 +14,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1165,5 +1166,91 @@ func TestQueueRetryOverrides_Rejected(t *testing.T) {
 				t.Errorf("body %q does not contain %q", rr.Body.String(), tt.want)
 			}
 		})
+	}
+}
+
+// TestQueueStallTimeout round-trips stall_timeout_seconds through create and
+// update (a PUT replaces it, so an omitted key clears it like the retry
+// fields) and rejects out-of-range values on both.
+func TestQueueStallTimeout(t *testing.T) {
+	st := fake.New()
+	defer st.Close()
+	farm, seeded := seedFarmAndQueue(t, st)
+	r := newQueueRouter(st)
+
+	ptr := func(v int) *int { return &v }
+	cases := []struct {
+		name string
+		body map[string]any
+		want *int
+	}{
+		{"set", map[string]any{"stall_timeout_seconds": 900}, ptr(900)},
+		{"off", map[string]any{"stall_timeout_seconds": 0}, ptr(0)},
+		{"absent", map[string]any{}, nil},
+	}
+	for _, tc := range cases {
+		t.Run("create "+tc.name, func(t *testing.T) {
+			body := map[string]any{"farm_id": farm.ID, "name": "stall-create-" + tc.name}
+			maps.Copy(body, tc.body)
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, http.MethodPost, "/api/v1/queues", jsonBody(t, body)))
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("want 201, got %d: %s", rr.Code, rr.Body)
+			}
+			var resp queueResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if !intPtrEq(resp.StallTimeoutSeconds, tc.want) {
+				t.Errorf("response stall_timeout_seconds = %v, want %v", resp.StallTimeoutSeconds, tc.want)
+			}
+			stored, err := st.GetQueue(t.Context(), resp.ID)
+			if err != nil {
+				t.Fatalf("GetQueue: %v", err)
+			}
+			if !intPtrEq(stored.StallTimeoutSeconds, tc.want) {
+				t.Errorf("stored stall timeout = %v, want %v", stored.StallTimeoutSeconds, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range cases {
+		t.Run("update "+tc.name, func(t *testing.T) {
+			body := map[string]any{"farm_id": farm.ID, "name": seeded.Name}
+			maps.Copy(body, tc.body)
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, http.MethodPut, "/api/v1/queues/"+seeded.ID, jsonBody(t, body)))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("want 200, got %d: %s", rr.Code, rr.Body)
+			}
+			var resp queueResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if !intPtrEq(resp.StallTimeoutSeconds, tc.want) {
+				t.Errorf("response stall_timeout_seconds = %v, want %v", resp.StallTimeoutSeconds, tc.want)
+			}
+			stored, err := st.GetQueue(t.Context(), seeded.ID)
+			if err != nil {
+				t.Fatalf("GetQueue: %v", err)
+			}
+			if !intPtrEq(stored.StallTimeoutSeconds, tc.want) {
+				t.Errorf("stored stall timeout = %v, want %v", stored.StallTimeoutSeconds, tc.want)
+			}
+		})
+	}
+
+	for _, v := range []int{30, 59, 90000, -1} {
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			url := "/api/v1/queues"
+			if method == http.MethodPut {
+				url += "/" + seeded.ID
+			}
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, method, url, jsonBody(t, map[string]any{"farm_id": farm.ID, "name": "stall-bad", "stall_timeout_seconds": v})))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), stallTimeoutProblem) {
+				t.Errorf("%s stall_timeout_seconds=%d: code %d body %q, want 400 containing %q", method, v, rr.Code, rr.Body, stallTimeoutProblem)
+			}
+		}
 	}
 }

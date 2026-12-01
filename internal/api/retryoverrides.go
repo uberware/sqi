@@ -43,6 +43,28 @@ func validateRetryOverrides(maxAttempts, retryDelaySeconds, failureLimit, worker
 	return ""
 }
 
+// Bounds of stall_timeout_seconds on a farm or queue: 0 turns stall detection
+// off, otherwise the value must lie within these.
+const (
+	minStallTimeoutSeconds = 60
+	maxStallTimeoutSeconds = 86400
+)
+
+// validateStallTimeout checks the optional stall_timeout_seconds field of a
+// farm or queue write. Nil means "inherit" and is valid, 0 means off, and
+// anything else must be within [minStallTimeoutSeconds, maxStallTimeoutSeconds].
+// Returns "" when valid, else the problem detail for a 400 response.
+func validateStallTimeout(v *int) string {
+	if v == nil || *v == 0 {
+		return ""
+	}
+	if *v < minStallTimeoutSeconds || *v > maxStallTimeoutSeconds {
+		return fmt.Sprintf("stall_timeout_seconds must be 0 (off) or between %d and %d",
+			minStallTimeoutSeconds, maxStallTimeoutSeconds)
+	}
+	return ""
+}
+
 // intQueryParam names an optional integer query parameter and where
 // [parseOptionalIntsQuery] stores it.
 type intQueryParam struct {

@@ -75,6 +75,9 @@ type queueResponse struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may print
+	// nothing before it counts as stalled. Nil means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup are the OS identity tasks in this queue execute
 	// as. Nil RunAsUser means no isolation: tasks run as the worker's own
 	// user. Setting either requires the isolation.manage permission.
@@ -165,6 +168,9 @@ type createQueueRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may print
+	// nothing before it counts as stalled. Nil means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup set the queue's OS identity. Setting either
 	// requires the isolation.manage permission (admin only) — see
 	// requireIsolationManage.
@@ -187,6 +193,9 @@ type updateQueueRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may print
+	// nothing before it counts as stalled. Nil means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup set the queue's OS identity. Setting either
 	// requires the isolation.manage permission (admin only); see
 	// requireIsolationManage. A key omitted from the body preserves the stored
@@ -195,6 +204,26 @@ type updateQueueRequest struct {
 	// after the fact, defeating the create-side check.
 	RunAsUser  *string `json:"run_as_user,omitempty"`
 	RunAsGroup *string `json:"run_as_group,omitempty"`
+}
+
+// overridesProblem checks the retry-policy, worker-failure and stall-timeout
+// overrides, returning the problem detail for a 400 response or "" when valid.
+func (q createQueueRequest) overridesProblem() string {
+	return queueOverridesProblem(q.MaxAttempts, q.RetryDelaySeconds, q.FailureLimit,
+		q.WorkerFailureLimit, q.WorkerFailureCooldownSeconds, q.StallTimeoutSeconds)
+}
+
+// overridesProblem is [createQueueRequest.overridesProblem] for an update.
+func (q updateQueueRequest) overridesProblem() string {
+	return queueOverridesProblem(q.MaxAttempts, q.RetryDelaySeconds, q.FailureLimit,
+		q.WorkerFailureLimit, q.WorkerFailureCooldownSeconds, q.StallTimeoutSeconds)
+}
+
+func queueOverridesProblem(maxAttempts, retryDelay, failureLimit, workerFailureLimit, workerFailureCooldown, stallTimeout *int) string {
+	if problem := validateRetryOverrides(maxAttempts, retryDelay, failureLimit, workerFailureLimit, workerFailureCooldown); problem != "" {
+		return problem
+	}
+	return validateStallTimeout(stallTimeout)
 }
 
 // queueListResponse is the paginated result returned by GET /api/v1/queues.
@@ -289,8 +318,7 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
+	if problem := req.overridesProblem(); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -327,6 +355,7 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 
 		WorkerFailureLimit:           req.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          req.StallTimeoutSeconds,
 		RunAsUser:                    req.RunAsUser,
 		RunAsGroup:                   req.RunAsGroup,
 	}
@@ -478,8 +507,7 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
+	if problem := req.overridesProblem(); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -527,6 +555,7 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 
 		WorkerFailureLimit:           req.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          req.StallTimeoutSeconds,
 		RunAsUser:                    req.RunAsUser,
 		RunAsGroup:                   req.RunAsGroup,
 		PreserveRunAsUser:            !userSet,
@@ -631,6 +660,7 @@ func toQueueResponse(qu store.Queue) queueResponse {
 
 		WorkerFailureLimit:           qu.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: qu.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          qu.StallTimeoutSeconds,
 		RunAsUser:                    qu.RunAsUser,
 		RunAsGroup:                   qu.RunAsGroup,
 	}
