@@ -1229,6 +1229,7 @@ class SqiClient:
         failure_limit: int | None = None,
         worker_failure_limit: int | None = None,
         worker_failure_cooldown_seconds: int | None = None,
+        stall_timeout_seconds: int | None = None,
     ) -> Farm:
         """Create a farm and return it.
 
@@ -1251,6 +1252,10 @@ class SqiClient:
             worker_failure_cooldown_seconds: Farm-level override for how long
                 an excluded worker stays excluded from a job, in seconds.
                 Omitted means inherit (server default).
+            stall_timeout_seconds: Farm-level override for how long a running
+                task may emit no output before it is failed as stalled, in
+                seconds; ``0`` turns detection off, otherwise 60-86400.
+                Omitted means inherit (server default).
         """
         return self._farms.create(
             _farm_body(
@@ -1262,6 +1267,7 @@ class SqiClient:
                 failure_limit,
                 worker_failure_limit,
                 worker_failure_cooldown_seconds,
+                stall_timeout_seconds,
             )
         )
 
@@ -1289,6 +1295,7 @@ class SqiClient:
         failure_limit: int | None = None,
         worker_failure_limit: int | None = None,
         worker_failure_cooldown_seconds: int | None = None,
+        stall_timeout_seconds: int | None = None,
     ) -> Farm:
         """Replace a farm's mutable fields (PUT, full replacement) and return it.
 
@@ -1296,8 +1303,8 @@ class SqiClient:
         its default (e.g. an omitted ``description``) is cleared, not preserved.
         This applies to the retry-policy overrides too: an omitted
         ``max_attempts``/``retry_delay_seconds``/``failure_limit`` (and the
-        ``worker_failure_*`` pair) is cleared back to "inherit", not left
-        unchanged.
+        ``worker_failure_*`` pair and ``stall_timeout_seconds``) is cleared back
+        to "inherit", not left unchanged.
         """
         return self._farms.update(
             farm_id,
@@ -1310,6 +1317,7 @@ class SqiClient:
                 failure_limit,
                 worker_failure_limit,
                 worker_failure_cooldown_seconds,
+                stall_timeout_seconds,
             ),
         )
 
@@ -1333,6 +1341,7 @@ class SqiClient:
         failure_limit: int | None = None,
         worker_failure_limit: int | None = None,
         worker_failure_cooldown_seconds: int | None = None,
+        stall_timeout_seconds: int | None = None,
     ) -> Queue:
         """Create a queue within a farm and return it.
 
@@ -1359,6 +1368,10 @@ class SqiClient:
             worker_failure_cooldown_seconds: Queue-level override for how long
                 an excluded worker stays excluded from a job, in seconds.
                 Omitted means inherit (farm -> server default).
+            stall_timeout_seconds: Queue-level override for how long a running
+                task may emit no output before it is failed as stalled, in
+                seconds; ``0`` turns detection off, otherwise 60-86400.
+                Omitted means inherit (farm -> server default).
         """
         return self._queues.create(
             _queue_body(
@@ -1373,6 +1386,7 @@ class SqiClient:
                 failure_limit,
                 worker_failure_limit,
                 worker_failure_cooldown_seconds,
+                stall_timeout_seconds,
             )
         )
 
@@ -1464,6 +1478,7 @@ class SqiClient:
         failure_limit: int | None = None,
         worker_failure_limit: int | None = None,
         worker_failure_cooldown_seconds: int | None = None,
+        stall_timeout_seconds: int | None = None,
     ) -> Queue:
         """Replace a queue's mutable fields (PUT, full replacement) and return it.
 
@@ -1472,8 +1487,8 @@ class SqiClient:
         passed) is reset, not preserved — pass every field you want to keep.
         This applies to the retry-policy overrides too: an omitted
         ``max_attempts``/``retry_delay_seconds``/``failure_limit`` (and the
-        ``worker_failure_*`` pair) is cleared back to "inherit", not left
-        unchanged.
+        ``worker_failure_*`` pair and ``stall_timeout_seconds``) is cleared back
+        to "inherit", not left unchanged.
         """
         return self._queues.update(
             queue_id,
@@ -1489,6 +1504,7 @@ class SqiClient:
                 failure_limit,
                 worker_failure_limit,
                 worker_failure_cooldown_seconds,
+                stall_timeout_seconds,
             ),
         )
 
@@ -2131,6 +2147,7 @@ def _farm_body(
     failure_limit: int | None = None,
     worker_failure_limit: int | None = None,
     worker_failure_cooldown_seconds: int | None = None,
+    stall_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"name": name, "max_concurrent_tasks": max_concurrent_tasks}
     if description is not None:
@@ -2142,6 +2159,7 @@ def _farm_body(
         failure_limit,
         worker_failure_limit,
         worker_failure_cooldown_seconds,
+        stall_timeout_seconds,
     )
     return body
 
@@ -2158,6 +2176,7 @@ def _queue_body(
     failure_limit: int | None = None,
     worker_failure_limit: int | None = None,
     worker_failure_cooldown_seconds: int | None = None,
+    stall_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "farm_id": farm_id,
@@ -2175,6 +2194,7 @@ def _queue_body(
         failure_limit,
         worker_failure_limit,
         worker_failure_cooldown_seconds,
+        stall_timeout_seconds,
     )
     return body
 
@@ -2186,6 +2206,7 @@ def _add_retry_policy(
     failure_limit: int | None,
     worker_failure_limit: int | None = None,
     worker_failure_cooldown_seconds: int | None = None,
+    stall_timeout_seconds: int | None = None,
 ) -> None:
     """Add the retry-policy override keys to a farm/queue request body.
 
@@ -2203,6 +2224,8 @@ def _add_retry_policy(
         body["worker_failure_limit"] = worker_failure_limit
     if worker_failure_cooldown_seconds is not None:
         body["worker_failure_cooldown_seconds"] = worker_failure_cooldown_seconds
+    if stall_timeout_seconds is not None:
+        body["stall_timeout_seconds"] = stall_timeout_seconds
 
 
 def _storage_body(
