@@ -1263,7 +1263,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork(t *testing.T) {
 	}
 
 	// While it is parked the worker deregisters, which returns its task to
-	// ready, and the reclaim wakes every parked request.
+	// ready, and a broadcast wakes the parked request.
 	reclaimed, offlined, err := st.OfflineWorker(t.Context(), w.ID, "", time.Now().UTC())
 	if err != nil || !offlined || len(reclaimed) != 1 {
 		t.Fatalf("OfflineWorker = (%d reclaimed, %v, %v), want (1, true, nil)", len(reclaimed), offlined, err)

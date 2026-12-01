@@ -722,7 +722,7 @@ show whether the queue is stuck or drained; read the series in `series.csv`.
 
 `sched.lease_walks` is the sum of the server's `sqi_scheduler_lease_walks_total`
 (cumulative, unit `walks`), `sched.lease_walks{trigger}` is the same counter for
-one trigger (`fresh`, `broadcast`, `handoff`, `sweep`), and
+one trigger (`fresh`, `broadcast`, `handoff`, `sweep`, `new_work`), and
 `sched.lease_handoffs{event}` is `sqi_scheduler_lease_handoffs_total` for one
 event (`started`, `passed`, `stopped`, `pending_recorded`, `pending_consumed`,
 `pending_dropped`). `summary.md` has a "Lease walks" section after Throughput

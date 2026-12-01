@@ -23,6 +23,9 @@ const (
 	handoffTerminal handoffOrigin = iota
 	// handoffSweep is a chain started by the heartbeat sweep.
 	handoffSweep
+	// handoffNewWork is a chain started by tasks made ready (a submission, a
+	// dependency promotion, a retry, a reclaim).
+	handoffNewWork
 )
 
 // handoff is one chain of hand-off wakes for a queue. It wakes parked requests
@@ -125,9 +128,11 @@ func (k *keyWaiters) len() int { return k.idle.n + k.busy.n }
 //     every request parked on the key, busy or not.
 //   - A hand-off ([waiterRegistry.handOff]) wakes a few requests on a chain's
 //     keys: the finishing worker's request first, then the longest-parked
-//     requests that are not busy, never one the chain has already woken. When
-//     nothing is parked on its keys, the chain is kept as a pending hand-off
-//     that the next request to park on one of them consumes.
+//     requests that are not busy, never one the chain has already woken. A
+//     chain for freed capacity starts with one wake, a chain for new work with
+//     one per task made ready. When nothing is parked on its keys, the chain
+//     is kept as a pending hand-off that the next request to park on one of
+//     them consumes.
 //
 // A woken request is removed from the registry before it is signaled. Safe for
 // concurrent use.
@@ -298,9 +303,9 @@ func (r *waiterRegistry) notify(queueID string) {
 }
 
 // notifyAll wakes every parked request on every key. Used for infrequent bulk
-// events (e.g. offline-worker reclaim) where the affected queues are not known;
-// a broadcast is acceptable because a missed wake is only a leaseHoldTimeout
-// latency issue.
+// events where the affected queues are not known (an offline worker's
+// reclaimed tasks whose job could not be read); a broadcast is acceptable
+// because a missed wake is only a leaseHoldTimeout latency issue.
 func (r *waiterRegistry) notifyAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

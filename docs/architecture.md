@@ -458,19 +458,27 @@ handleLeaseRequest(workerID, queueID)
          travels back on the task-status message.
 ```
 
-A parked request is woken in one of two ways, by what made work leasable.
-**New work** wakes every request parked on the queue and on the wildcard key
-(where workers with no queues park): a job submitted, resumed or released from
-its dependencies, a queue unpaused, a step's dependents promoted, a task
-retried, or a task reclaimed from a stale assignment or an offline worker.
-**Freed capacity** starts a hand-off chain on the queue, which wakes one
-request at a time. Two events start one: a task's terminal report, which frees
-the worker's cores and the attempt's usage-pool slots, and the heartbeat sweep,
-which starts one chain on every queue with leasable ready tasks. A terminal
-report's chain wakes the finishing worker's own parked request first, on
-whichever key it is parked, since that worker's cores just freed. Otherwise,
-and for the sweep, a chain wakes the longest-parked request on the queue's key
-or the wildcard key whose worker is not busy. A request is busy when its walk
+A parked request is woken in one of three ways, by what made work leasable.
+**New work of a known size** starts a hand-off chain on the queue that wakes
+one parked request per task made ready at once, from the queue's key and the
+wildcard key (where workers with no queues park): a job submitted, a step's
+dependents promoted, a job or task retried, a failed task requeued after its
+backoff, a worker fault's task requeued, or a task reclaimed from a stale
+assignment, an offline worker or a restarted one (one chain per queue, for the
+reclaimed tasks of that queue's jobs; if a job cannot be read, every parked
+request is woken instead). With fewer requests parked than tasks it wakes them
+all, and with none parked the chain is kept pending as below. **New work of
+unknown size** is a broadcast that wakes every request parked on the queue and
+on the wildcard key: a job resumed or released from its dependencies, or a
+queue unpaused. **Freed capacity** starts a hand-off chain on the queue, which
+wakes one request at a time. Two events start one: a task's terminal report,
+which frees the worker's cores and the attempt's usage-pool slots, and the
+heartbeat sweep, which starts one chain on every queue with leasable ready
+tasks. A terminal report's chain wakes the finishing worker's own parked
+request first, on whichever key it is parked, since that worker's cores just
+freed. Otherwise, and for the sweep and new work, a chain wakes the
+longest-parked request on the queue's key or the wildcard key whose worker is
+not busy. A request is busy when its walk
 found the worker with no free cores; a chain passes over it, because its cores
 free only through its own terminal report, a reclaim or its hold running out.
 A chain never wakes the same request twice. When nothing at all is parked on

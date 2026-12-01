@@ -1999,10 +1999,10 @@ func (s *Scheduler) announceReaped(ctx context.Context, reclaimed []store.Task) 
 }
 
 // notifyTaskReclaimed announces a task a reclaim returned to ready and wakes
-// the lease waiters on its job's queue.
+// one lease request for it on its job's queue.
 func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, now time.Time) {
 	s.notifyTaskReady(task, now)
-	s.notifyQueueForJob(ctx, task.JobID)
+	s.wakeJobQueueForTasks(ctx, task.JobID, 1)
 }
 
 // notifyTaskReady announces that task returned to ready at now.
@@ -2301,21 +2301,61 @@ func (s *Scheduler) reclaimOfflineWorkerTasks(ctx context.Context, workerID, hos
 		slog.String("hostname", hostname),
 		slog.Int("tasks_reclaimed", len(reclaimed)),
 	)
-	// Reclaimed tasks are back to ready but there are no job IDs to scope a
-	// per-queue wake, so wake every waiter and parked workers re-lease promptly.
-	s.waiters.notifyAll()
+	s.wakeForReclaimed(ctx, reclaimed)
 }
 
-// WakeQueue wakes any parked lease waiters on queueID. Called by the API job
-// handler after a successful submission so newly-ready tasks are leased without
-// waiting out the long-poll hold. It also wakes queue-unaffiliated workers
-// parked under [bus.WildcardQueueToken], since they are eligible for any queue's
-// work.
+// wakeForReclaimed wakes, on each queue, one parked lease request per task
+// reclaimed from that queue's jobs ([Scheduler.WakeQueueForTasks]), reading
+// each job once. If a job cannot be read, the queue of its tasks is unknown,
+// and every parked request is woken instead.
+func (s *Scheduler) wakeForReclaimed(ctx context.Context, reclaimed []store.Task) {
+	perJob := make(map[string]int)
+	for _, task := range reclaimed {
+		perJob[task.JobID]++
+	}
+	perQueue := make(map[string]int)
+	for jobID, n := range perJob {
+		job, err := s.store.GetJob(ctx, jobID)
+		if err != nil {
+			s.waiters.notifyAll()
+			return
+		}
+		perQueue[job.QueueID] += n
+	}
+	for queueID, n := range perQueue {
+		s.WakeQueueForTasks(queueID, n)
+	}
+}
+
+// WakeQueue wakes every lease request parked on queueID, and every one parked
+// under [bus.WildcardQueueToken] by queue-unaffiliated workers, which are
+// eligible for any queue's work. It is the wake for new work whose amount the
+// caller does not know: a job resumed or released from its dependencies, a
+// queue unpaused, a retry of a worker's failures whose re-gate failed after
+// its write. A caller that knows how many tasks it made ready calls
+// [Scheduler.WakeQueueForTasks] instead.
 func (s *Scheduler) WakeQueue(queueID string) {
 	s.waiters.notify(queueID)
 	if queueID != bus.WildcardQueueToken {
 		s.waiters.notify(bus.WildcardQueueToken)
 	}
+}
+
+// WakeQueueForTasks wakes lease requests for tasks newly made ready in
+// queueID: it starts a hand-off chain that wakes up to tasks parked requests
+// on queueID and the wildcard key at once, longest-parked first and passing
+// over busy ones, and each woken request passes the chain on as its walk's
+// verdict calls for ([Scheduler.passHandoff]), so work only some workers can
+// take still reaches them. With nothing parked on those keys, the chain is
+// kept for the next request to park there. tasks <= 0 wakes nothing. Called by
+// the API after a submission, and by the scheduler's own promotion, retry,
+// requeue and reclaim paths.
+func (s *Scheduler) WakeQueueForTasks(queueID string, tasks int) {
+	if tasks <= 0 {
+		return
+	}
+	s.countHandoffs("started", 1)
+	s.waiters.handOff(newHandoff(queueID, handoffNewWork), "", tasks)
 }
 
 // WakeWorker wakes the lease requests a worker that may not take new work
@@ -2329,15 +2369,19 @@ func (s *Scheduler) WakeWorker(workerID string) {
 	s.disabledWaiters.notify(workerID)
 }
 
-// notifyQueueForJob wakes any parked lease waiters on the job's queue (and any
-// queue-unaffiliated workers). If the job cannot be read no wake is sent, and
-// parked requests lease its work when they re-ask after leaseHoldTimeout.
-func (s *Scheduler) notifyQueueForJob(ctx context.Context, jobID string) {
+// wakeJobQueueForTasks wakes lease requests for tasks of jobID newly made
+// ready ([Scheduler.WakeQueueForTasks] on the job's queue). If the job cannot
+// be read no wake is sent, and the heartbeat sweep's chain or the parked
+// requests' hold leases its work.
+func (s *Scheduler) wakeJobQueueForTasks(ctx context.Context, jobID string, tasks int) {
+	if tasks <= 0 {
+		return
+	}
 	job, err := s.store.GetJob(ctx, jobID)
 	if err != nil {
 		return
 	}
-	s.WakeQueue(job.QueueID)
+	s.WakeQueueForTasks(job.QueueID, tasks)
 }
 
 // handOffQueue starts a hand-off chain on queueID for capacity that was freed:

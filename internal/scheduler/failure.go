@@ -182,7 +182,7 @@ func (s *Scheduler) tryWorkerFault(
 	s.logger.InfoContext(ctx, "scheduler: worker fault — task returned to ready, no attempt used",
 		slog.String("task_id", m.TaskID), slog.String("worker_id", attempt.WorkerID))
 	s.notifyTaskReady(task, time.Now().UTC())
-	s.WakeQueue(job.QueueID)
+	s.WakeQueueForTasks(job.QueueID, 1)
 	return m, false, true, nil
 }
 
@@ -409,14 +409,15 @@ func (s *Scheduler) failureReportStillCurrent(ctx context.Context, taskID, attem
 	return latest.ID == attemptID, nil
 }
 
-// scheduleRetryWake wakes the task's queue once its backoff delay elapses so a
-// parked worker re-leases promptly. The heartbeat sweep is the authoritative
+// scheduleRetryWake wakes one lease request on the task's queue
+// ([Scheduler.WakeQueueForTasks]) once its backoff delay elapses so a parked
+// worker re-leases promptly. The heartbeat sweep is the authoritative
 // (restart-safe) wake; this AfterFunc is a latency optimization. Timers are
 // tracked in retryWakeTimers (each removes itself on fire) so shutdown can
 // stop the stragglers instead of leaving them alive past [Run].
 func (s *Scheduler) scheduleRetryWake(queueID string, delay time.Duration) {
 	if delay <= 0 {
-		s.WakeQueue(queueID)
+		s.WakeQueueForTasks(queueID, 1)
 		return
 	}
 	if s.ctx.Err() != nil {
@@ -430,7 +431,7 @@ func (s *Scheduler) scheduleRetryWake(queueID string, delay time.Duration) {
 		s.retryWakeMu.Lock()
 		delete(s.retryWakeTimers, t)
 		s.retryWakeMu.Unlock()
-		s.WakeQueue(queueID)
+		s.WakeQueueForTasks(queueID, 1)
 	})
 	s.retryWakeTimers[t] = struct{}{}
 }

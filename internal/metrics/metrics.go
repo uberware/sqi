@@ -103,8 +103,8 @@ type Metrics struct {
 
 	// SchedulerLeaseWalks counts lease walks (the scheduler's reads of the
 	// ready work for one lease request), by trigger (fresh, broadcast,
-	// handoff, sweep) and outcome (leased, blocked, worker_specific, busy,
-	// error).
+	// handoff, sweep, new_work) and outcome (leased, blocked,
+	// worker_specific, busy, error).
 	SchedulerLeaseWalks *prometheus.CounterVec
 
 	// SchedulerLeaseHandoffs counts hand-off wakes of parked lease requests,
@@ -325,7 +325,7 @@ func New() *Metrics {
 				Namespace: "sqi",
 				Subsystem: "scheduler",
 				Name:      "lease_walks_total",
-				Help:      "Lease walks over the ready work, partitioned by trigger (fresh, broadcast, handoff, sweep) and outcome (leased, blocked, worker_specific, busy, error).",
+				Help:      "Lease walks over the ready work, partitioned by trigger (fresh, broadcast, handoff, sweep, new_work) and outcome (leased, blocked, worker_specific, busy, error).",
 			},
 			[]string{"trigger", "outcome"},
 		),
@@ -639,7 +639,7 @@ func New() *Metrics {
 		m.SchedulerWorkerReregisterRequests.WithLabelValues(outcome)
 	}
 	// And each lease walk trigger and outcome, and each hand-off event.
-	for _, trigger := range []string{"fresh", "broadcast", "handoff", "sweep"} {
+	for _, trigger := range []string{"fresh", "broadcast", "handoff", "sweep", "new_work"} {
 		for _, outcome := range []string{"leased", "blocked", "worker_specific", "busy", "error"} {
 			m.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)
 		}

@@ -15,7 +15,8 @@ import (
 // [store.StepStatusCompleted] to [store.StepStatusReady], then transitions
 // all of that step's [store.TaskStatusPending] tasks to [store.TaskStatusReady].
 //
-// It returns the number of steps newly promoted to ready.
+// It returns the number of steps newly promoted to ready and the number of
+// tasks those promotions made ready.
 //
 // Calling ResolveDependencies is idempotent: steps that are already past
 // pending are skipped. It is typically invoked by the scheduler immediately
@@ -28,16 +29,15 @@ import (
 // ResolveDependencies makes a single pass through the step list.
 // Call it again if the first pass unblocked a step whose promotion might
 // unblock further steps in the same job.
-func ResolveDependencies(ctx context.Context, st store.Store, jobID string) (int, error) {
-	steps, err := st.ListSteps(ctx, jobID)
+func ResolveDependencies(ctx context.Context, st store.Store, jobID string) (steps, tasks int, err error) {
+	all, err := st.ListSteps(ctx, jobID)
 	if err != nil {
-		return 0, fmt.Errorf("openjd: resolve deps for job %s: list steps: %w", jobID, err)
+		return 0, 0, fmt.Errorf("openjd: resolve deps for job %s: list steps: %w", jobID, err)
 	}
 
-	statusByName := stepStatusByName(steps)
+	statusByName := stepStatusByName(all)
 
-	var promoted int
-	for _, step := range steps {
+	for _, step := range all {
 		if step.Status != store.StepStatusPending {
 			continue
 		}
@@ -50,16 +50,17 @@ func ResolveDependencies(ctx context.Context, st store.Store, jobID string) (int
 		// one guarded transaction. A step another writer already moved (for
 		// example canceled by a job cancel) is not revived: the store declines
 		// and it is not counted.
-		released, _, err := st.ReleaseStep(ctx, step.ID, time.Now().UTC())
+		released, readied, err := st.ReleaseStep(ctx, step.ID, time.Now().UTC())
 		if err != nil {
-			return promoted, fmt.Errorf("openjd: resolve deps for job %s: release step %s: %w", jobID, step.ID, err)
+			return steps, tasks, fmt.Errorf("openjd: resolve deps for job %s: release step %s: %w", jobID, step.ID, err)
 		}
 		if released {
-			promoted++
+			steps++
+			tasks += len(readied)
 		}
 	}
 
-	return promoted, nil
+	return steps, tasks, nil
 }
 
 // stepStatusByName builds a name→status lookup over steps, used for dependency

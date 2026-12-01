@@ -203,6 +203,7 @@ func TestNew_ServesLeaseWakeMetrics(t *testing.T) {
 		`sqi_scheduler_lease_walks_total{outcome="blocked",trigger="fresh"} 0`,
 		`sqi_scheduler_lease_walks_total{outcome="worker_specific",trigger="sweep"} 0`,
 		`sqi_scheduler_lease_walks_total{outcome="busy",trigger="broadcast"} 0`,
+		`sqi_scheduler_lease_walks_total{outcome="leased",trigger="new_work"} 0`,
 		`sqi_scheduler_lease_walks_total{outcome="error",trigger="fresh"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="passed"} 2`,
 		`sqi_scheduler_lease_handoffs_total{event="started"} 0`,

@@ -156,6 +156,7 @@ const (
 	leaseTriggerBroadcast = "broadcast"
 	leaseTriggerHandoff   = "handoff"
 	leaseTriggerSweep     = "sweep"
+	leaseTriggerNewWork   = "new_work"
 )
 
 // parkLeaseRequest parks request p until deadline, walking again each time it
@@ -193,11 +194,14 @@ func (s *Scheduler) parkLeaseRequest(
 // wakeTrigger is the walk trigger for a request woken by h: a broadcast when
 // h is nil, otherwise the event that started h's chain.
 func wakeTrigger(h *handoff) string {
-	switch {
-	case h == nil:
+	if h == nil {
 		return leaseTriggerBroadcast
-	case h.origin() == handoffSweep:
+	}
+	switch h.origin() {
+	case handoffSweep:
 		return leaseTriggerSweep
+	case handoffNewWork:
+		return leaseTriggerNewWork
 	default:
 		return leaseTriggerHandoff
 	}

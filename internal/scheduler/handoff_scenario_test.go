@@ -4,6 +4,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,10 +17,12 @@ import (
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
-// These scenarios drive the two capacity-freed wake sites end to end: a
-// worker's terminal report ([Scheduler.handleTaskTerminal]) and the heartbeat
-// sweep's depth gauge ([Scheduler.refreshQueueDepthGauge]), each against lease
-// requests parked through [Scheduler.handleLeaseRequest].
+// These scenarios drive the wake sites end to end against lease requests
+// parked through [Scheduler.handleLeaseRequest]: the two capacity-freed ones,
+// a worker's terminal report ([Scheduler.handleTaskTerminal]) and the
+// heartbeat sweep's depth gauge ([Scheduler.refreshQueueDepthGauge]), the
+// bounded new-work wake ([Scheduler.WakeQueueForTasks]) and the broadcast
+// ([Scheduler.WakeQueue]).
 
 // eachHandoffBackend runs scenario once per store backend (the fake, SQLite,
 // and PostgreSQL when configured), as a subtest named for the backend, with a
@@ -302,15 +305,15 @@ func TestHandoffScenario_MixedFarmReachesEligibleWorker(t *testing.T) {
 	})
 }
 
-// TestHandoffScenario_FanOutOnPromotion: a finished task that promotes a wide
-// dependent step reaches every parked worker at once, since a promotion is
-// new work and wakes every waiter.
+// TestHandoffScenario_FanOutOnPromotion: a finished task that promotes a
+// dependent step of six tasks wakes six parked workers at once through a
+// new-work chain, and every task is leased within a second.
 func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
-		twoCores := func(w *store.Worker) { w.CPUCount = 2 }
-		seedWalkFarm(t, wc, twoCores)
+		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
+		seedWalkFarm(t, wc, oneCore)
 		workers := []string{"w1", "w2", "w3", "w4", "w5", "w6"}
-		registerWalkWorkers(t, wc, twoCores, workers[1:]...)
+		registerWalkWorkers(t, wc, oneCore, workers[1:]...)
 
 		one := 1
 		sub := store.JobSubmission{Job: store.Job{
@@ -327,7 +330,7 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 			ID: uuid.NewString(), JobID: sub.Job.ID, StepID: first.ID, Name: "t",
 			Status: store.TaskStatusRunning, Parameters: map[string]string{}, RequiredCores: &one,
 		})
-		for range 12 {
+		for range workers {
 			sub.Tasks = append(sub.Tasks, store.Task{
 				ID: uuid.NewString(), JobID: sub.Job.ID, StepID: second.ID, Name: "t",
 				Status: store.TaskStatusPending, Parameters: map[string]string{}, RequiredCores: &one,
@@ -344,12 +347,18 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 				if res.err != nil {
 					t.Fatal(res.err)
 				}
-				if len(res.ids) != 2 {
-					t.Errorf("%s leased %d tasks, want 2", id, len(res.ids))
+				if len(res.ids) != 1 {
+					t.Errorf("%s leased %d tasks, want 1", id, len(res.ids))
 				}
 			case <-deadline:
 				t.Fatalf("%s got no work within a second of the promotion", id)
 			}
+		}
+		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != len(workers) {
+			t.Errorf("new-work walks that leased = %d, want %d", got, len(workers))
+		}
+		if got := walksBy(s, leaseTriggerBroadcast); got != 0 {
+			t.Errorf("broadcast walks = %d, want 0", got)
 		}
 	})
 }
@@ -405,9 +414,10 @@ func TestHandoffScenario_SweepRestartsAStoppedChain(t *testing.T) {
 	})
 }
 
-// TestHandoffScenario_NewWorkStillBroadcasts: a submission's wake reaches
-// every parked worker.
-func TestHandoffScenario_NewWorkStillBroadcasts(t *testing.T) {
+// TestHandoffScenario_BroadcastReachesEveryWorker: a broadcast, the wake
+// left for sites that know no task count (a job resumed, a queue unpaused),
+// reaches every parked worker.
+func TestHandoffScenario_BroadcastReachesEveryWorker(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		seedWalkFarm(t, wc, nil)
 		workers := []string{"w1", "w2", "w3", "w4", "w5"}
@@ -429,4 +439,123 @@ func TestHandoffScenario_NewWorkStillBroadcasts(t *testing.T) {
 			assertNoReply(t, ch, id+"'s request")
 		}
 	})
+}
+
+// numberedWorkers returns "w1" through "w<n>".
+func numberedWorkers(n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("w%d", i+1)
+	}
+	return ids
+}
+
+// TestHandoffScenario_SubmissionWakesOnePerReadyTask: a submission of three
+// ready tasks wakes three of ten idle parked workers, not all ten, and the
+// three tasks are leased within a second. Each woken one-core worker that
+// leases ends full and passes the chain to two more, so the chain walks at
+// most three plus six times.
+func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
+		seedWalkFarm(t, wc, oneCore)
+		workers := numberedWorkers(10)
+		registerWalkWorkers(t, wc, oneCore, workers[1:]...)
+		replies := parkAll(t, s, workers...)
+		ids := submitReadyIn(t, wc, "q1", ones(3), nil)
+
+		s.WakeQueueForTasks("q1", len(ids))
+		awaitLeased(t, replies, len(ids), time.Second)
+		waitParked(t, s.waiters, len(workers)-len(ids))
+		time.Sleep(50 * time.Millisecond)
+		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != 3 {
+			t.Errorf("new-work walks that leased = %d, want 3", got)
+		}
+		if got := walksBy(s, leaseTriggerNewWork); got < 3 || got > 3+2*3 {
+			t.Errorf("new-work walks = %d, want 3 to 9", got)
+		}
+		if got := walksBy(s, leaseTriggerBroadcast); got != 0 {
+			t.Errorf("broadcast walks = %d, want 0", got)
+		}
+	})
+}
+
+// TestHandoffScenario_NewWorkFindsTheOneWorkerThatFits: the five
+// longest-parked workers run the wrong OS for a one-task submission; its
+// one-task wake passes from each to the next until the one matching worker,
+// parked last, leases the task within a second.
+func TestHandoffScenario_NewWorkFindsTheOneWorkerThatFits(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		windows := func(w *store.Worker) { w.OS = "windows" }
+		seedWalkFarm(t, wc, windows)
+		workers := numberedWorkers(6)
+		registerWalkWorkers(t, wc, windows, workers[1:5]...)
+		registerWalkWorker(t, wc, workers[5], nil)
+		replies := parkAll(t, s, workers...)
+		ids := submitReadyIn(t, wc, "q1", ones(1), onLinuxOnly)
+
+		s.WakeQueueForTasks("q1", len(ids))
+		res := awaitLease(t, replies["w6"], time.Second)
+		if len(res.ids) != 1 || res.ids[0] != ids[0] {
+			t.Fatalf("w6 leased %v, want %v", res.ids, ids)
+		}
+		waitParked(t, s.waiters, 5)
+		if got := walksOf(s, leaseTriggerNewWork, "worker_specific"); got != 5 {
+			t.Errorf("new-work walks passing over the task for the walker's OS = %d, want 5", got)
+		}
+		for _, id := range workers[:5] {
+			assertNoReply(t, replies[id], id+"'s request")
+		}
+	})
+}
+
+// TestHandoffScenario_NewWorkFansOutToEveryIdleWorker: fifty ready tasks wake
+// all ten idle parked workers in the first round, before any woken walk could
+// pass the chain on.
+func TestHandoffScenario_NewWorkFansOutToEveryIdleWorker(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		seedWalkFarm(t, wc, nil)
+		workers := numberedWorkers(10)
+		registerWalkWorkers(t, wc, nil, workers[1:]...)
+		replies := parkAll(t, s, workers...)
+		submitReadyIn(t, wc, "q1", ones(50), nil)
+
+		s.WakeQueueForTasks("q1", 50)
+		if got := parkedOn(s.waiters, "q1"); got != 0 {
+			t.Fatalf("requests still parked right after the wake = %d, want 0", got)
+		}
+		awaitLeased(t, replies, 40, 5*time.Second)
+		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != len(workers) {
+			t.Errorf("new-work walks that leased = %d, want %d", got, len(workers))
+		}
+		if got := handoffEvents(s, "started"); got != 1 {
+			t.Errorf(`hand-offs{event="started"} = %d, want 1`, got)
+		}
+	})
+}
+
+// awaitLeased waits until the replies that arrive within the given time
+// lease want tasks in all, and fails if they do not. A request that replies is
+// removed from replies.
+func awaitLeased(t *testing.T, replies map[string]<-chan leaseOutcome, want int, within time.Duration) {
+	t.Helper()
+	leased := 0
+	deadline := time.Now().Add(within)
+	for leased < want {
+		for id, ch := range replies {
+			select {
+			case res := <-ch:
+				if res.err != nil {
+					t.Fatal(res.err)
+				}
+				delete(replies, id)
+				leased += len(res.ids)
+			default:
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d tasks leased within %v", leased, want, within)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

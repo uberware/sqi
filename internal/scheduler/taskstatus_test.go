@@ -769,13 +769,19 @@ func TestProcessTaskStatus_SucceededStep_UnblocksDependentStep(t *testing.T) {
 	}
 }
 
-// handedOffOn reports whether a hand-off chain was started on queueID: with
-// nothing parked, the chain is kept pending on the queue's key.
+// handedOffOn reports whether a capacity hand-off chain was started on
+// queueID: with nothing parked, the chain is kept pending on the queue's key.
 func handedOffOn(s *Scheduler, queueID string) bool {
+	return pendingFrom(s, queueID, handoffTerminal)
+}
+
+// pendingFrom reports whether a chain started by origin on queueID is kept
+// pending on the queue's key.
+func pendingFrom(s *Scheduler, queueID string, origin handoffOrigin) bool {
 	s.waiters.mu.Lock()
 	defer s.waiters.mu.Unlock()
 	for _, h := range s.waiters.pending[queueID] {
-		if h.queue() == queueID {
+		if h.queue() == queueID && h.origin() == origin {
 			return true
 		}
 	}
@@ -795,11 +801,10 @@ func TestProcessTaskStatus_WakesParkedLeasesAfterDependentStepIsReady(t *testing
 	st := &finalizeObserverSt{Store: inner}
 	s := newStatusTestScheduler(st)
 	s.ctx = t.Context()
-	before := s.waiters.ticket("queue-1")
 	released, wokeBeforeRelease := false, false
 	st.onRelease = func() {
 		released = true
-		wokeBeforeRelease = s.waiters.ticket("queue-1") != before || handedOffOn(s, "queue-1")
+		wokeBeforeRelease = pendingFrom(s, "queue-1", handoffNewWork) || handedOffOn(s, "queue-1")
 	}
 
 	s.handleTaskStatusMessage(succeededMsg(t, task1.ID, g.attempts[task1.ID].ID))
@@ -810,8 +815,8 @@ func TestProcessTaskStatus_WakesParkedLeasesAfterDependentStepIsReady(t *testing
 	if wokeBeforeRelease {
 		t.Error("queue woken before the dependent step was promoted to ready")
 	}
-	if s.waiters.ticket("queue-1") == before {
-		t.Error("queue not woken after the dependent step was promoted")
+	if !pendingFrom(s, "queue-1", handoffNewWork) {
+		t.Error("no new-work wake after the dependent step was promoted")
 	}
 	if !handedOffOn(s, "queue-1") {
 		t.Error("no hand-off started after the task completed")
