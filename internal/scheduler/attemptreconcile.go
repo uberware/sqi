@@ -348,7 +348,7 @@ func (s *Scheduler) countCancelResent(cause string) {
 // the same reclaim as a worker-shutdown report (handleTaskShutdown): no retry
 // consumed, no failure counted.
 func (s *Scheduler) reclaimUnreportedAttempt(ctx context.Context, a store.OpenAttempt, now time.Time) {
-	reclaimed, err := s.reclaimAttempt(ctx, a.AttemptID, a.TaskID, now)
+	reclaimed, err := s.reclaimAttempt(ctx, a.AttemptID, a.WorkerID, a.TaskID, now)
 	if reclaimed {
 		s.metrics.SchedulerTasksReconciled.Inc()
 		s.logger.WarnContext(ctx, "scheduler: reclaimed an attempt its worker no longer reports",

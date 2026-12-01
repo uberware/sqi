@@ -463,11 +463,13 @@ func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
 		registerWalkWorkers(t, wc, oneCore, workers[1:]...)
 		replies := parkAll(t, s, workers...)
 		ids := submitReadyIn(t, wc, "q1", ones(3), nil)
+		base := wc.walks()
 
 		s.WakeQueueForTasks("q1", len(ids))
 		awaitLeased(t, replies, len(ids), time.Second)
+		waitWalks(t, wc, base+9)
+		settleWalks(t, wc, base+9)
 		waitParked(t, s.waiters, len(workers)-len(ids))
-		time.Sleep(50 * time.Millisecond)
 		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != 3 {
 			t.Errorf("new-work walks that leased = %d, want 3", got)
 		}

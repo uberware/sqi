@@ -591,7 +591,7 @@ func (s *Scheduler) propagateStepDependencies(ctx context.Context, jobID string,
 			)
 		}
 		// Wake one parked lease request per task the promotion made ready.
-		s.wakeJobQueueForTasks(ctx, jobID, tasks)
+		s.wakeJobQueueForTasks(ctx, jobID, "", tasks)
 		return nil
 	}
 

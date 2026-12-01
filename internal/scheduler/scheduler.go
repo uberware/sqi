@@ -1994,15 +1994,29 @@ func (s *Scheduler) announceReaped(ctx context.Context, reclaimed []store.Task) 
 
 	now := time.Now().UTC()
 	for _, task := range reclaimed {
-		s.notifyTaskReclaimed(ctx, task, now)
+		s.notifyTaskReclaimed(ctx, task, s.reapedFrom(ctx, task.ID), now)
 	}
 }
 
+// reapedFrom returns the worker a reaped task was leased to: the worker of its
+// latest attempt, which the reap closed. The reap clears the task's own
+// worker. It returns "" when the attempt cannot be read.
+func (s *Scheduler) reapedFrom(ctx context.Context, taskID string) string {
+	a, err := s.store.LatestTaskAttempt(ctx, taskID)
+	if err != nil {
+		return ""
+	}
+	return a.WorkerID
+}
+
 // notifyTaskReclaimed announces a task a reclaim returned to ready and wakes
-// one lease request for it on its job's queue.
-func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, now time.Time) {
+// one lease request for it on its job's queue, workerID's first when it has
+// one parked, busy or not: the task's cores were counted against that worker
+// until now, and it may be the only one that can take the task. workerID is
+// the worker the task was taken from, or "" when it is not known.
+func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, workerID string, now time.Time) {
 	s.notifyTaskReady(task, now)
-	s.wakeJobQueueForTasks(ctx, task.JobID, 1)
+	s.wakeJobQueueForTasks(ctx, task.JobID, workerID, 1)
 }
 
 // notifyTaskReady announces that task returned to ready at now.
@@ -2351,11 +2365,17 @@ func (s *Scheduler) WakeQueue(queueID string) {
 // the API after a submission, and by the scheduler's own promotion, retry,
 // requeue and reclaim paths.
 func (s *Scheduler) WakeQueueForTasks(queueID string, tasks int) {
+	s.wakeQueueForTasks(queueID, "", tasks)
+}
+
+// wakeQueueForTasks is [Scheduler.WakeQueueForTasks] that wakes preferWorker's
+// parked request first, busy or not, when it has one ("" for none).
+func (s *Scheduler) wakeQueueForTasks(queueID, preferWorker string, tasks int) {
 	if tasks <= 0 {
 		return
 	}
 	s.countHandoffs("started", 1)
-	s.waiters.handOff(newHandoff(queueID, handoffNewWork), "", tasks)
+	s.waiters.handOff(newHandoff(queueID, handoffNewWork), preferWorker, tasks)
 }
 
 // WakeWorker wakes the lease requests a worker that may not take new work
@@ -2370,10 +2390,10 @@ func (s *Scheduler) WakeWorker(workerID string) {
 }
 
 // wakeJobQueueForTasks wakes lease requests for tasks of jobID newly made
-// ready ([Scheduler.WakeQueueForTasks] on the job's queue). If the job cannot
-// be read no wake is sent, and the heartbeat sweep's chain or the parked
-// requests' hold leases its work.
-func (s *Scheduler) wakeJobQueueForTasks(ctx context.Context, jobID string, tasks int) {
+// ready ([Scheduler.wakeQueueForTasks] on the job's queue, preferring
+// preferWorker's request). If the job cannot be read no wake is sent, and the
+// heartbeat sweep's chain or the parked requests' hold leases its work.
+func (s *Scheduler) wakeJobQueueForTasks(ctx context.Context, jobID, preferWorker string, tasks int) {
 	if tasks <= 0 {
 		return
 	}
@@ -2381,7 +2401,7 @@ func (s *Scheduler) wakeJobQueueForTasks(ctx context.Context, jobID string, task
 	if err != nil {
 		return
 	}
-	s.WakeQueueForTasks(job.QueueID, tasks)
+	s.wakeQueueForTasks(job.QueueID, preferWorker, tasks)
 }
 
 // handOffQueue starts a hand-off chain on queueID for capacity that was freed:

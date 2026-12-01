@@ -73,6 +73,10 @@ func TestWakeQueueForTasks_WakesAtMostNIdle(t *testing.T) {
 	}
 
 	empty := newMetricsScheduler(newCheckedFake(t), &recordBus{}, "f1")
+	empty.WakeQueueForTasks("q1", 0)
+	if got := handoffEvents(empty, "pending_recorded") + handoffEvents(empty, "started"); got != 0 {
+		t.Errorf(`hand-offs{event="pending_recorded"} + {event="started"} after a zero-task wake with nothing parked = %d, want 0`, got)
+	}
 	empty.WakeQueueForTasks("q1", 2)
 	if got := handoffEvents(empty, "pending_recorded"); got != 1 {
 		t.Errorf(`hand-offs{event="pending_recorded"} with nothing parked = %d, want 1`, got)
@@ -178,5 +182,68 @@ func TestReclaimOfflineWorkerTasks_BroadcastsWhenAJobCannotBeRead(t *testing.T) 
 	}
 	if got := handoffEvents(s, "started"); got != 0 {
 		t.Errorf(`hand-offs{event="started"} = %d, want 0`, got)
+	}
+}
+
+// TestWakeQueueForTasks_WakeBetweenReadAndParkWithOnlyBusyParked covers a
+// lease request whose walk read the store before a submission committed and
+// that parks after the submission's wake, while only a busy request was
+// parked: the wake is kept pending, and the request takes it as it parks and
+// leases the task at once rather than after its hold.
+func TestWakeQueueForTasks_WakeBetweenReadAndParkWithOnlyBusyParked(t *testing.T) {
+	inner := newCheckedFake(t)
+	st := &readBeforeCommitStore{Store: inner}
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	s.ctx = ctx
+	s.leaseHoldTimeout = 5 * time.Second
+	seedWalkFarm(t, inner, func(w *store.Worker) { w.CPUCount = 1 })
+	holdOne(t, inner, "q1", nil, store.LeaseRequest{WorkerID: "w1"}, true)
+	registerWalkWorker(t, inner, "w2", nil)
+	busy := requestLease(s, "w1", "q1")
+	waitParked(t, s.waiters, 1)
+	ids := submitReadyIn(t, inner, "q1", ones(1), nil)
+	st.afterRead = func() { s.WakeQueueForTasks("q1", len(ids)) }
+
+	res := awaitLease(t, requestLease(s, "w2", "q1"), 5*time.Second)
+	if len(res.ids) != 1 || res.ids[0] != ids[0] {
+		t.Fatalf("w2 leased %v after %v, want %v", res.ids, res.took, ids)
+	}
+	if res.took >= time.Second {
+		t.Errorf("w2 replied after %v, want well under its %v hold", res.took, s.leaseHoldTimeout)
+	}
+	if got := handoffEvents(s, "pending_recorded"); got != 1 {
+		t.Errorf(`hand-offs{event="pending_recorded"} = %d, want 1`, got)
+	}
+	if got := handoffEvents(s, "pending_consumed"); got != 1 {
+		t.Errorf(`hand-offs{event="pending_consumed"} = %d, want 1`, got)
+	}
+	assertNoReply(t, busy, "w1's busy request")
+}
+
+// TestReapedTask_WakesTheWorkerItWasLeasedTo pins that a reclaimed task's wake
+// goes first to the worker it was taken from, although that worker parked
+// busy: the task's cores were counted against it, and it may be the only
+// worker that can take the task.
+func TestReapedTask_WakesTheWorkerItWasLeasedTo(t *testing.T) {
+	for name, st := range raceBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			job, task, _ := seedStaleAssignment(t, st, statusTestWorkerID, nil)
+			s := newStatusTestScheduler(st)
+			s.ctx = t.Context()
+			s.cfg.AssignedTaskTimeout = time.Minute
+			idle := parkRaw(t, s, job.QueueID, false, 1)
+			holder := startPark(t.Context(), t, s.waiters, parkSpec{
+				reqID: s.waiters.newRequestID(), key: job.QueueID, workerID: statusTestWorkerID, busy: true,
+			}, 2)
+
+			s.reapStaleAssignedTasks(t.Context())
+			if got := mustTaskOf(t, st, task.ID).Status; got != store.TaskStatusReady {
+				t.Fatalf("task = %q, want ready after the reap", got)
+			}
+			expectNewWorkWake(t, "the holding worker's request", holder)
+			expectStillParked(t, "the idle request", idle)
+		})
 	}
 }

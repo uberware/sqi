@@ -150,9 +150,11 @@ func (s *Scheduler) regateRetried(ctx context.Context, jobID string, revived []s
 	}
 
 	// Wake one parked lease request per task made ready: the revived tasks and
-	// those the re-gate promoted. A revived task under a pending step that the
-	// re-gate then promoted is counted twice, which only wakes one more.
-	s.wakeJobQueueForTasks(ctx, jobID, len(revived)+promoted)
+	// those the re-gate promoted. The sum is an upper bound, which only wakes a
+	// few requests more than needed: it also counts revived tasks that
+	// CancelDependents canceled again or that stay pending, and counts twice a
+	// revived task that the re-gate then promoted.
+	s.wakeJobQueueForTasks(ctx, jobID, "", len(revived)+promoted)
 
 	s.logger.InfoContext(ctx, "scheduler: retry complete",
 		slog.String("job_id", jobID), slog.Int("tasks_revived", len(revived)))

@@ -480,10 +480,15 @@ freed. Otherwise, and for the sweep and new work, a chain wakes the
 longest-parked request on the queue's key or the wildcard key whose worker is
 not busy. A request is busy when its walk
 found the worker with no free cores; a chain passes over it, because its cores
-free only through its own terminal report, a reclaim or its hold running out.
-A chain never wakes the same request twice. When nothing at all is parked on
-the two keys, the chain is kept as a pending hand-off (at most four per key)
-that the next request to park there takes at once instead of sleeping.
+free only through its own terminal report or a reclaim of its task, both of
+which wake its own parked request first, or through a reclaim of all its tasks
+when it goes offline, or its hold running out. A chain never wakes the same
+request twice. When nothing at all is parked on the two keys, the chain is
+kept as a pending hand-off (at most four per key) that the next request to
+park there takes at once instead of sleeping. A new-work chain whose first
+wake finds only busy or already-woken requests is kept pending as well, and
+only a request that is not busy takes it, so a request that read the store
+just before the work was committed and parks just after leases it at once.
 
 The woken request walks, and passes the chain on by what its walk found. A walk
 that leased tasks and ran out of free cores or reply room passes it to two more
@@ -514,7 +519,8 @@ per hold, and every heartbeat-sweep tick (15 s) starts a chain on every queue
 with leasable work, so work a hand-off misses waits at most one tick:
 
 - a chain that finds only busy requests, or requests it has already woken,
-  parked on its keys wakes no one and is not kept pending;
+  parked on its keys wakes no one and is not kept pending (except a new-work
+  chain's first wake);
 - a chain kept pending on the job's queue and the wildcard key is not taken by
   the finishing worker's next request when that parks on another queue's key;
 - a walk that sees no work because the only ready task avoids the walking

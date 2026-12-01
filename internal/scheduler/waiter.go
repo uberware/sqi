@@ -38,6 +38,7 @@ type handoff struct {
 	keys    []string
 	visited map[uint64]struct{}
 	pending bool // recorded as pending on at least one key
+	started bool // handOff has run for it at least once
 }
 
 // newHandoff starts a chain for queueID. Its keys are queueID and the wildcard
@@ -130,9 +131,11 @@ func (k *keyWaiters) len() int { return k.idle.n + k.busy.n }
 //     keys: the finishing worker's request first, then the longest-parked
 //     requests that are not busy, never one the chain has already woken. A
 //     chain for freed capacity starts with one wake, a chain for new work with
-//     one per task made ready. When nothing is parked on its keys, the chain
-//     is kept as a pending hand-off that the next request to park on one of
-//     them consumes.
+//     one per task made ready. A chain that wakes no one is kept as a pending
+//     hand-off, which the next request to park on one of its keys consumes,
+//     when nothing at all is parked on its keys; a new-work chain's first wake
+//     is also kept when only busy or already-woken requests are parked there,
+//     and only a request that is not busy consumes a new-work chain.
 //
 // A woken request is removed from the registry before it is signaled. Safe for
 // concurrent use.
@@ -216,7 +219,7 @@ func (r *waiterRegistry) park(ctx context.Context, p parkSpec, t waitTicket, tim
 		r.mu.Unlock()
 		return true, nil
 	}
-	if h := r.takePendingLocked(p.key, p.reqID); h != nil {
+	if h := r.takePendingLocked(p.key, p.reqID, p.busy); h != nil {
 		consumed := r.onConsumed
 		r.mu.Unlock()
 		runHook(consumed)
@@ -331,8 +334,8 @@ func (r *waiterRegistry) broadcastLocked(key string) {
 // When preferWorker has a request parked on any key that h has not visited,
 // that request is woken first, busy or not. The rest are the longest-parked
 // requests on h's keys that are neither busy nor visited by h. When it wakes
-// none and nothing at all is parked on h's keys, h is recorded as pending on
-// each of its keys with room, for the next request to park there.
+// none, h is recorded as pending on each of its keys with room, for the next
+// request to park there ([waiterRegistry.keepPendingLocked] says when).
 func (r *waiterRegistry) handOff(h *handoff, preferWorker string, n int) int {
 	if n <= 0 {
 		return 0
@@ -352,12 +355,28 @@ func (r *waiterRegistry) handOff(h *handoff, preferWorker string, n int) int {
 		woken++
 	}
 	var hook func()
-	if woken == 0 && !r.anyParkedLocked(h.keys) {
+	if woken == 0 && r.keepPendingLocked(h) {
 		hook = r.recordPendingLocked(h)
 	}
+	h.started = true
 	r.mu.Unlock()
 	runHook(hook)
 	return woken
+}
+
+// keepPendingLocked reports whether chain h, having woken no one, is kept
+// pending. Any chain is kept when nothing at all is parked on its keys. A
+// new-work chain's first wake is kept whatever is parked: a request that read
+// the store before the work was committed and parks after this wake would
+// otherwise sleep its whole hold beside the work, while the busy requests
+// parked meanwhile cannot take it. A later pass, and a capacity or sweep
+// chain, is not kept while busy or visited requests are parked: on a busy farm
+// every busy worker's next park would take it and pass it on again.
+func (r *waiterRegistry) keepPendingLocked(h *handoff) bool {
+	if h.from == handoffNewWork && !h.started {
+		return true
+	}
+	return !r.anyParkedLocked(h.keys)
 }
 
 // preferredLocked returns workerID's longest-parked request, on any key, that
@@ -442,11 +461,15 @@ func (r *waiterRegistry) recordPendingLocked(h *handoff) func() {
 }
 
 // takePendingLocked consumes the oldest hand-off pending on key that has not
-// visited reqID: it is removed from every key and marked as visiting reqID.
-// Returns nil when there is none.
-func (r *waiterRegistry) takePendingLocked(key string, reqID uint64) *handoff {
+// visited reqID, passing over new-work chains when the request is busy, since
+// a worker with no free cores cannot take new work: it is removed from every
+// key and marked as visiting reqID. Returns nil when there is none.
+func (r *waiterRegistry) takePendingLocked(key string, reqID uint64, busy bool) *handoff {
 	for _, h := range r.pending[key] {
 		if _, seen := h.visited[reqID]; seen {
+			continue
+		}
+		if busy && h.from == handoffNewWork {
 			continue
 		}
 		for _, k := range h.keys {

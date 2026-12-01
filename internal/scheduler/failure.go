@@ -285,7 +285,7 @@ func (s *Scheduler) noteExclusion(
 // applies first does the work; the other finds the attempt closed and does
 // nothing, so both orders end in the same state.
 func (s *Scheduler) handleTaskShutdown(ctx context.Context, attempt store.TaskAttempt, m protocol.TaskStatusMsg) error {
-	reclaimed, err := s.reclaimAttempt(ctx, attempt.ID, m.TaskID, time.Now().UTC())
+	reclaimed, err := s.reclaimAttempt(ctx, attempt.ID, attempt.WorkerID, m.TaskID, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -299,13 +299,16 @@ func (s *Scheduler) handleTaskShutdown(ctx context.Context, attempt store.TaskAt
 	return nil
 }
 
-// reclaimAttempt closes attemptID as a worker shutdown and hands its task back
-// to ready, then does what every reclaim needs after it: evicts the attempt's
-// cached owner (closed either way, by this reclaim or meanwhile by a report, a
-// cancel or the offline sweep, so it can receive no further log chunk) and
-// notifies the task's return. reclaimed is false when the attempt was already
-// closed; it stays true when only the follow-up read fails.
-func (s *Scheduler) reclaimAttempt(ctx context.Context, attemptID, taskID string, now time.Time) (reclaimed bool, err error) {
+// reclaimAttempt closes attemptID, workerID's, as a worker shutdown and hands
+// its task back to ready, then does what every reclaim needs after it: evicts
+// the attempt's cached owner (closed either way, by this reclaim or meanwhile
+// by a report, a cancel or the offline sweep, so it can receive no further log
+// chunk) and notifies the task's return, waking workerID's parked request
+// first. reclaimed is false when the attempt was already closed; it stays true
+// when only the follow-up read fails.
+func (s *Scheduler) reclaimAttempt(
+	ctx context.Context, attemptID, workerID, taskID string, now time.Time,
+) (reclaimed bool, err error) {
 	reclaimed, err = s.store.ReclaimTaskAttempt(ctx, attemptID, taskID, now)
 	if err != nil {
 		return false, err
@@ -318,7 +321,7 @@ func (s *Scheduler) reclaimAttempt(ctx context.Context, attemptID, taskID string
 	if err != nil {
 		return true, fmt.Errorf("read reclaimed task: %w", err)
 	}
-	s.notifyTaskReclaimed(ctx, task, now)
+	s.notifyTaskReclaimed(ctx, task, workerID, now)
 	return true, nil
 }
 

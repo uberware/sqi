@@ -503,3 +503,40 @@ func TestHandoff_CtxCancelRemovesTheWaiter(t *testing.T) {
 		})
 	}
 }
+
+// TestHandoff_NewWorkKeptPendingPastBusyRequests pins the pending rule for a
+// new-work chain: its first wake is kept pending when it wakes no one, even
+// with busy requests parked; a busy request parking does not take it, an idle
+// one does; and a later pass of the same chain that wakes no one keeps nothing,
+// as for every other chain.
+func TestHandoff_NewWorkKeptPendingPastBusyRequests(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	hooks := countHooks(r)
+	busy := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A", busy: true}, 1)
+
+	h := newHandoff("q", handoffNewWork)
+	if got := r.handOff(h, "", 1); got != 0 {
+		t.Fatalf("handOff with only a busy request parked = %d, want 0", got)
+	}
+	if recorded, _, _ := hooks.get(); recorded != 1 {
+		t.Fatalf("pending recorded = %d, want 1", recorded)
+	}
+
+	woken, by := r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "B", busy: true}, r.ticket("q"), 50*time.Millisecond)
+	if woken || by != nil {
+		t.Fatalf("busy park = (%v, %p), want (false, nil): a busy request does not take new work's wake", woken, by)
+	}
+	woken, by = r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "C"}, r.ticket("q"), 5*time.Second)
+	if !woken || by != h {
+		t.Fatalf("idle park = (%v, %p), want (true, %p)", woken, by, h)
+	}
+
+	if got := r.handOff(h, "", 1); got != 0 {
+		t.Fatalf("pass with only a busy request parked = %d, want 0", got)
+	}
+	if recorded, consumed, _ := hooks.get(); recorded != 1 || consumed != 1 {
+		t.Errorf("hooks recorded, consumed = %d, %d; want 1, 1", recorded, consumed)
+	}
+	expectStillParked(t, "A", busy)
+}

@@ -459,8 +459,11 @@ shows that pairing on the task log page when the task log is empty.
 
 A worker asks for work with a lease request. The scheduler walks the ready work
 for it, and a request that finds nothing parks for up to 30 s, walking again
-each time it is woken. A broadcast (a resumed job or queue, a released job)
-wakes every request parked on a queue. A hand-off wakes one request (cores
+each time it is woken. A broadcast wakes every request parked on a queue: a
+resumed job or queue, a released job, a retry of a worker's failures whose
+re-gate fails after its write, and the tasks reclaimed from an offline or
+restarted worker when one of their jobs cannot be read (then every request on
+every queue). A hand-off wakes one request (cores
 freed by a finished task, or the heartbeat sweep), or one per task made ready
 (new work: a submission, a promotion, a retry, a reclaim), and each woken
 request passes the wake on to zero, one or two more by what its walk found. See
@@ -471,7 +474,7 @@ is the walks per finished task.
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `sqi_scheduler_lease_walks_total` | counter | `trigger`, `outcome` | Lease walks. `trigger` is `fresh` (a new request), `broadcast` (a request woken by a broadcast, or a disabled worker's request woken by its enable), `handoff` (woken by a hand-off from a finished task), `sweep` (woken by a hand-off from the heartbeat sweep) or `new_work` (woken by a hand-off for tasks made ready: a submission, a dependency promotion, a retry, a requeue or a reclaim). `outcome` is `leased` (the walk leased tasks), `blocked` (it found nothing any worker could take: no ready work, or work held back by a full usage pool, a paused or full queue, a full farm or a paused job), `worker_specific` (it passed over work for a reason of this worker's own, such as its OS, tags, cores or an exclusion), `busy` (the worker had no free cores) or `error` (a store error or a fenced write; this includes a walk that leased tasks and then could not read the worker's exclusions, whose tasks are still delivered). |
+| `sqi_scheduler_lease_walks_total` | counter | `trigger`, `outcome` | Lease walks. `trigger` is `fresh` (a new request), `broadcast` (a request woken by a broadcast, as listed above, or a disabled worker's request woken by its enable), `handoff` (woken by a hand-off from a finished task), `sweep` (woken by a hand-off from the heartbeat sweep) or `new_work` (woken by a hand-off for tasks made ready: a submission, a dependency promotion, a retry, a requeue or a reclaim). `outcome` is `leased` (the walk leased tasks), `blocked` (it found nothing any worker could take: no ready work, or work held back by a full usage pool, a paused or full queue, a full farm or a paused job), `worker_specific` (it passed over work for a reason of this worker's own, such as its OS, tags, cores or an exclusion), `busy` (the worker had no free cores) or `error` (a store error or a fenced write; this includes a walk that leased tasks and then could not read the worker's exclusions, whose tasks are still delivered). |
 | `sqi_scheduler_lease_handoffs_total` | counter | `event` | Hand-off wakes. `started` counts chains started, `passed` the parked requests a woken request passed its wake on to, `stopped` the chains a woken request ended because its walk found nothing another waiter could take, `pending_recorded` the hand-offs kept for the next request to park because none was parked, `pending_consumed` those a request took as it parked, and `pending_dropped` those dropped because the queue already held four (the heartbeat sweep starts a new chain within about 15 s). |
 
 ---
