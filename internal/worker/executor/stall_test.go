@@ -92,6 +92,13 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 		t.Errorf("observer saw %+v, want one outcome that is not the worker's fault", seen)
 	}
 
+	wantPrintedPIDGone(t, out)
+}
+
+// wantPrintedPIDGone checks that the process whose PID the task printed on its
+// first output line is no longer running.
+func wantPrintedPIDGone(t *testing.T, out *recordingHandler) {
+	t.Helper()
 	out.mu.Lock()
 	lines := append([]string(nil), out.lines...)
 	out.mu.Unlock()
@@ -105,6 +112,28 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	if !processGone(pid, 5*time.Second) {
 		t.Errorf("process %d of the stalled task is still running", pid)
 	}
+}
+
+// TestRunTask_DescendantHoldingOutputStalls checks that a task whose launcher
+// exits while an idle, silent child keeps its output open is stopped as
+// stalled, with the child: the watch covers the tree until the whole tree has
+// finished, not only until the top process exits.
+func TestRunTask_DescendantHoldingOutputStalls(t *testing.T) {
+	needsCPUAccounting(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("PowerShell has no plain way to leave a child holding its output after it exits")
+	}
+	out := &recordingHandler{}
+	e, rec, _ := stallExecutor(t, out, nil)
+	action := script(`sleep 30 & echo "$!"; exit 0`, "")
+	action.StallTimeoutSeconds = 1
+
+	m := runStallTask(t, e, rec, action)
+
+	if want := protocol.StallReason(time.Second); m.Status != "failed" || m.Message != want || !m.Stalled {
+		t.Fatalf("terminal = %q %q (stalled %v), want failed %q as stalled", m.Status, m.Message, m.Stalled, want)
+	}
+	wantPrintedPIDGone(t, out)
 }
 
 // expectRuns runs action with a stall timeout of 1 s and checks that it

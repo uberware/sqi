@@ -321,8 +321,9 @@ type stallHooks struct {
 	// ticks, when not nil, replaces the watcher's sampling ticker.
 	ticks <-chan time.Time
 	// fired, when not nil, runs when the watcher fires, before the executor
-	// acts on it. exited is closed once the task's process has exited.
-	fired func(exited <-chan struct{})
+	// acts on it. treeDone is closed once the task's process tree has
+	// finished.
+	fired func(treeDone <-chan struct{})
 }
 
 // New creates a ready-to-use Executor.

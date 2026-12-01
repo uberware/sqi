@@ -854,10 +854,15 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	}()
 
 	// Wait for the process, then end the scanners and wait for them, so every
-	// line read reaches the handler before the result is reported.
+	// line read reaches the handler before the result is reported. treeDone
+	// closes once out.Wait returns: the process has exited and so has every
+	// member of its tree, or the output has closed. Until then the task is
+	// still running, so the stall watch keeps watching it.
 	waitDone := make(chan error, 1)
+	treeDone := make(chan struct{})
 	go func() {
 		stillOpen, waitErr := out.Wait(tree.Alive)
+		close(treeDone)
 		readWg.Wait()
 		if stillOpen {
 			e.logger.WarnContext(ctx,
@@ -869,7 +874,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 
 	// Stopped by this defer, which runs before the deferred Release above: the
 	// watch reads the tree's CPU time, which must not race the release.
-	stalled, stopWatch := e.startStallWatch(ctx, msg, action, tree, act, out.Exited())
+	stalled, stopWatch := e.startStallWatch(ctx, msg, action, tree, act, treeDone)
 	defer stopWatch()
 
 	var taskTimeout time.Duration
@@ -882,9 +887,9 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// default; NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify
 	// period).
 	if taskTimeout > 0 {
-		return e.waitWithTimeout(ctx, tree, run, waitDone, out.Exited(), stalled, startedAt, pid, taskTimeout, action.Cancelation)
+		return e.waitWithTimeout(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, taskTimeout, action.Cancelation)
 	}
-	return e.waitForCompletion(ctx, tree, run, waitDone, out.Exited(), stalled, startedAt, pid, action.Cancelation)
+	return e.waitForCompletion(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, action.Cancelation)
 }
 
 // ── Stall watch ───────────────────────────────────────────────────────────────
@@ -892,12 +897,12 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 // startStallWatch starts watching the task's tree for a stall when the action
 // has a stall timeout, and returns the channel the watch closes when it fires
 // (nil, which never fires, without a timeout) and the function that stops it.
-// The watch also stops once the task's process has exited (exited closes) or
+// The watch also stops once the task's tree has finished (treeDone closes) or
 // ctx ends. Once stop has returned the watch reads the tree no more, so the
 // tree may be released ([stall.Start]).
 func (e *Executor) startStallWatch(
 	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
-	tree *proctree.Tree, act *stall.Activity, exited <-chan struct{},
+	tree *proctree.Tree, act *stall.Activity, treeDone <-chan struct{},
 ) (stalled <-chan struct{}, stop func()) {
 	cfg := stall.Config{
 		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
@@ -912,21 +917,22 @@ func (e *Executor) startStallWatch(
 	if e.stallHooks != nil {
 		cfg.Ticks = e.stallHooks.ticks
 	}
-	return stall.Start(ctx, cfg, tree, act, exited)
+	return stall.Start(ctx, cfg, tree, act, treeDone)
 }
 
-// stallStop decides what a fired stall watch does. A task whose process has
-// already exited is not stopped (ok is false), so its exit is reported. A task
-// whose context has ended is stopped as canceled: a cancel and the shutdown
-// drain take precedence over a stall. Any other is stopped as stalled.
-func (e *Executor) stallStop(ctx context.Context, exited <-chan struct{}) (cause stopCause, ok bool) {
+// stallStop decides what a fired stall watch does. A task whose tree has
+// already finished (treeDone is closed) is not stopped (ok is false), so its
+// exit is reported. A task whose context has ended is stopped as canceled: a
+// cancel and the shutdown drain take precedence over a stall. Any other is
+// stopped as stalled.
+func (e *Executor) stallStop(ctx context.Context, treeDone <-chan struct{}) (cause stopCause, ok bool) {
 	if e.stallHooks != nil && e.stallHooks.fired != nil {
-		e.stallHooks.fired(exited)
+		e.stallHooks.fired(treeDone)
 	}
 	// select chooses at random among ready cases, so the exit may have come
 	// first even though the stall was chosen.
 	select {
-	case <-exited:
+	case <-treeDone:
 		return stopNone, false
 	default:
 	}
@@ -941,14 +947,14 @@ func (e *Executor) stallStop(ctx context.Context, exited <-chan struct{}) (cause
 // waitForCompletion blocks until the process exits normally, ctx is canceled
 // or the stall watch fires (stalled closes). cancelation is the OpenJD
 // Action.cancelation method honored when the process must be forcibly
-// terminated. exited closes once the process has exited, before waitDone
-// reports it after the output drain.
+// terminated. treeDone closes once the process and its tree have finished,
+// before waitDone reports it after the output drain.
 func (e *Executor) waitForCompletion(
 	ctx context.Context,
 	tree *proctree.Tree,
 	run *taskRun,
 	waitDone <-chan error,
-	exited, stalled <-chan struct{},
+	treeDone, stalled <-chan struct{},
 	startedAt time.Time,
 	pid int,
 	cancelation *protocol.CancelationMethod,
@@ -961,7 +967,7 @@ func (e *Executor) waitForCompletion(
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
 		case <-stalled:
 			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, exited); ok {
+			if cause, ok := e.stallStop(ctx, treeDone); ok {
 				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
 			}
 		}
@@ -971,14 +977,15 @@ func (e *Executor) waitForCompletion(
 // waitWithTimeout blocks until the process exits, the per-task timeout
 // elapses, ctx is canceled or the stall watch fires (stalled closes) —
 // whichever comes first. cancelation is the OpenJD Action.cancelation method
-// honored when the process must be forcibly terminated. exited closes once
-// the process has exited, before waitDone reports it after the output drain.
+// honored when the process must be forcibly terminated. treeDone closes once
+// the process and its tree have finished, before waitDone reports it after
+// the output drain.
 func (e *Executor) waitWithTimeout(
 	ctx context.Context,
 	tree *proctree.Tree,
 	run *taskRun,
 	waitDone <-chan error,
-	exited, stalled <-chan struct{},
+	treeDone, stalled <-chan struct{},
 	startedAt time.Time,
 	pid int,
 	timeout time.Duration,
@@ -997,7 +1004,7 @@ func (e *Executor) waitWithTimeout(
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
 		case <-stalled:
 			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, exited); ok {
+			if cause, ok := e.stallStop(ctx, treeDone); ok {
 				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
 			}
 		}
