@@ -51,16 +51,6 @@ func startPowerShell(t *testing.T, script string) (*Tree, io.WriteCloser, *bufio
 	return tree, stdin, bufio.NewReader(stdout)
 }
 
-// cpuTime reads tree's CPU time, failing the test on an error.
-func cpuTime(t *testing.T, tree *Tree) time.Duration {
-	t.Helper()
-	d, err := tree.CPUTime()
-	if err != nil {
-		t.Fatalf("CPUTime: %v", err)
-	}
-	return d
-}
-
 // waitReady blocks until the script has printed "ready", which it does once
 // PowerShell's own start-up is over, then settles the start-up's tail.
 func waitReady(t *testing.T, out *bufio.Reader) {
@@ -72,25 +62,26 @@ func waitReady(t *testing.T, out *bufio.Reader) {
 	time.Sleep(500 * time.Millisecond)
 }
 
-const busyScript = "'ready'\nwhile ($true) {}\n"
+const (
+	busyScript    = "'ready'\nwhile ($true) {}\n"
+	blockedScript = "'ready'\nStart-Sleep 60\n"
+)
 
 func TestCPUTime_BusyProcessMoves(t *testing.T) {
+	t.Parallel()
 	tree, _, out := startPowerShell(t, busyScript)
 	waitReady(t, out)
-	first := cpuTime(t, tree)
-	time.Sleep(500 * time.Millisecond)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, 0, 500*time.Millisecond)
 	if second <= first {
 		t.Fatalf("a busy process's CPU time did not move: %v then %v", first, second)
 	}
 }
 
 func TestCPUTime_BlockedProcessIsFlat(t *testing.T) {
-	tree, _, out := startPowerShell(t, "'ready'\nStart-Sleep 60\n")
+	t.Parallel()
+	tree, _, out := startPowerShell(t, blockedScript)
 	waitReady(t, out)
-	first := cpuTime(t, tree)
-	time.Sleep(2 * time.Second)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, 0, 2*time.Second)
 	if d := second - first; d < 0 || d >= 50*time.Millisecond {
 		t.Fatalf("a blocked process used %v of CPU time over 2 s; want under 50ms (%v then %v)", d, first, second)
 	}
@@ -129,15 +120,44 @@ $null = [Console]::In.ReadLine()
 }
 
 // TestCPUTime_UnitsMatchWallClock pins the 100 ns conversion: one busy process
-// uses about one second of CPU time per second of wall clock.
+// uses about one second of CPU time per second of wall clock. Like
+// TestCPUTime_IncludesExitedChild it is not parallel: it needs a whole core.
 func TestCPUTime_UnitsMatchWallClock(t *testing.T) {
 	tree, _, out := startPowerShell(t, busyScript)
 	waitReady(t, out)
-	time.Sleep(time.Second)
-	first := cpuTime(t, tree)
-	time.Sleep(2 * time.Second)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, time.Second, 2*time.Second)
 	if d := second - first; d < time.Second || d > 2500*time.Millisecond {
 		t.Fatalf("a busy process used %v of CPU time over 2 s of wall clock; want 1s to 2.5s", d)
+	}
+}
+
+// TestCPUTime_FailsAfterRelease checks that a read of a tree's CPU time racing
+// its release either completes first or fails, never touching a closed job
+// handle, and that a read after the release fails.
+func TestCPUTime_FailsAfterRelease(t *testing.T) {
+	t.Parallel()
+	tree, _, out := startPowerShell(t, blockedScript)
+	waitReady(t, out)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				tree.CPUTime() //nolint:errcheck // racing the release; the race detector judges it
+			}
+		}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := tree.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	close(stop)
+	<-done
+	if _, err := tree.CPUTime(); err == nil {
+		t.Fatal("CPUTime after Release succeeded, want an error")
 	}
 }

@@ -4,27 +4,9 @@
 
 package executor
 
-import (
-	"time"
+import "golang.org/x/sys/windows"
 
-	"golang.org/x/sys/windows"
-)
-
-// processGone reports whether process pid has exited, or no longer exists,
-// within d.
-func processGone(pid int, d time.Duration) bool {
-	deadline := time.Now().Add(d)
-	for {
-		if exited(pid) {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
+// exited reports whether process pid has exited, or no longer exists.
 func exited(pid int) bool {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
 	if err != nil {

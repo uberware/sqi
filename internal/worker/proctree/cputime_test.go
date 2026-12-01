@@ -46,24 +46,12 @@ func startSh(t *testing.T, script string, args ...string) (*Tree, io.WriteCloser
 	return tree, stdin, bufio.NewReader(stdout)
 }
 
-// cpuTime reads tree's CPU time, failing the test on an error.
-func cpuTime(t *testing.T, tree *Tree) time.Duration {
-	t.Helper()
-	d, err := tree.CPUTime()
-	if err != nil {
-		t.Fatalf("CPUTime: %v", err)
-	}
-	return d
-}
-
 const busyLoop = "while :; do :; done"
 
 func TestCPUTime_BusyProcessMoves(t *testing.T) {
+	t.Parallel()
 	tree, _, _ := startSh(t, busyLoop)
-	time.Sleep(200 * time.Millisecond)
-	first := cpuTime(t, tree)
-	time.Sleep(500 * time.Millisecond)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, 200*time.Millisecond, 500*time.Millisecond)
 	if second <= first {
 		t.Fatalf("a busy process's CPU time did not move: %v then %v", first, second)
 	}
@@ -72,15 +60,13 @@ func TestCPUTime_BusyProcessMoves(t *testing.T) {
 // TestCPUTime_BlockedProcessIsFlat: a shell blocked opening a FIFO nobody
 // writes to is the stand-in for a task hung on a dead mount.
 func TestCPUTime_BlockedProcessIsFlat(t *testing.T) {
+	t.Parallel()
 	fifo := filepath.Join(t.TempDir(), "fifo")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
 	}
 	tree, _, _ := startSh(t, `cat < "$1"`, fifo)
-	time.Sleep(300 * time.Millisecond)
-	first := cpuTime(t, tree)
-	time.Sleep(2 * time.Second)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, 300*time.Millisecond, 2*time.Second)
 	if d := second - first; d < 0 || d >= 20*time.Millisecond {
 		t.Fatalf("a blocked process used %v of CPU time over 2 s; want under 20ms (%v then %v)", d, first, second)
 	}
@@ -88,11 +74,9 @@ func TestCPUTime_BlockedProcessIsFlat(t *testing.T) {
 
 // TestCPUTime_SumsWholeGroup: the leader is idle, waiting for its child.
 func TestCPUTime_SumsWholeGroup(t *testing.T) {
+	t.Parallel()
 	tree, _, _ := startSh(t, `sh -c "`+busyLoop+`" & wait`)
-	time.Sleep(300 * time.Millisecond)
-	first := cpuTime(t, tree)
-	time.Sleep(500 * time.Millisecond)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, 300*time.Millisecond, 500*time.Millisecond)
 	if second <= first {
 		t.Fatalf("the group's CPU time did not move while a child was busy: %v then %v", first, second)
 	}
@@ -119,13 +103,11 @@ func TestCPUTime_IncludesReapedChild(t *testing.T) {
 }
 
 // TestCPUTime_UnitsMatchWallClock pins the clock-tick conversion: one busy
-// process uses about one second of CPU time per second of wall clock.
+// process uses about one second of CPU time per second of wall clock. Like
+// TestCPUTime_IncludesReapedChild it is not parallel: it needs a whole core.
 func TestCPUTime_UnitsMatchWallClock(t *testing.T) {
 	tree, _, _ := startSh(t, busyLoop)
-	time.Sleep(300 * time.Millisecond)
-	first := cpuTime(t, tree)
-	time.Sleep(2 * time.Second)
-	second := cpuTime(t, tree)
+	first, second := sampleDelta(t, tree, 300*time.Millisecond, 2*time.Second)
 	if d := second - first; d < time.Second || d > 2500*time.Millisecond {
 		t.Fatalf("a busy process used %v of CPU time over 2 s of wall clock; want 1s to 2.5s", d)
 	}
