@@ -57,7 +57,14 @@ func (failingOutput) TakeFailReason(string) (string, bool)                      
 func faultTestExecutor(t *testing.T, cfg Config, handler OutputHandler) (*Executor, *ackRecorder) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	mgr := session.NewManager(filepath.Join(newTraversableSessionDataDir(t), "sessions"), false, isolation.NewFake(nil),
+	// An isolated row needs a session root every account can traverse, which
+	// newTraversableSessionDataDir makes under /tmp. Windows has no /tmp, and
+	// its rows run no isolated assignment.
+	dataDir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		dataDir = newTraversableSessionDataDir(t)
+	}
+	mgr := session.NewManager(filepath.Join(dataDir, "sessions"), false, isolation.NewFake(nil),
 		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
 	rec := &ackRecorder{}
 	e := New(status.New(rec, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), handler, cfg, logger)
