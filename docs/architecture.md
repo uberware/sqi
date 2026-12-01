@@ -450,9 +450,10 @@ handleLeaseRequest(workerID, queueID)
   │
   └─ bus.Reply(batch []AssignMsg)
          Each AssignMsg includes: task/job/step/attempt IDs, resolved OnRun action
-         (command, args, timeout, stall timeout), embedded files, ordered environments, job and
-         task parameters, path map + path deliveries, compute location, and the
-         isolation identity (username only — see docs/auth.md#task-isolation).
+         (command, args, timeout, stall timeout), embedded files, ordered
+         environments, job and task parameters, path map + path deliveries,
+         compute location, and the isolation identity (username only — see
+         docs/auth.md#task-isolation).
          It does NOT carry a session_id: the session is created worker-side and
          travels back on the task-status message.
 ```

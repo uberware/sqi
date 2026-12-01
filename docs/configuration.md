@@ -1548,8 +1548,9 @@ A worker kills a running task whose process tree has used no CPU time and
 written no output for the stall timeout, and reports it `failed` with the
 reason `stalled: no CPU time or output for <timeout>`. The failure then goes
 through the retry policy like any other. Stall detection is **on by default**,
-with a timeout of 15 minutes. See [When a task hangs](operations.md#when-a-task-hangs)
-for what counts as a stall and what it cannot see.
+with a timeout of 15 minutes. See
+[When a task hangs](operations.md#when-a-task-hangs) for what counts as a stall
+and what it cannot see.
 
 ### `scheduler.default_stall_timeout`
 

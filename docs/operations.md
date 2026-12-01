@@ -2354,11 +2354,11 @@ seconds at a one-minute timeout).
   on a dialog or on an unresponsive network mount uses next to none.
 - **Why 1% and not "any".** A blocked application's idle background threads
   still tick: a hung `hython` measured up to 78 ms of CPU time per 30
-  seconds, which "any change" would read as alive forever. Real work, including the host
-  process of a GPU render, uses whole seconds in the same window. The threshold
-  is fixed. A task that really works at under 1% of a core and prints nothing
-  for the whole timeout cannot be told from a hung one: run it in a queue with
-  a longer `stall_timeout_seconds`, or `0`.
+  seconds, which "any change" would read as alive forever. Real work,
+  including the host process of a GPU render, uses whole seconds in the same
+  window. The threshold is fixed. A task that really works at under 1% of a
+  core and prints nothing for the whole timeout cannot be told from a hung
+  one: run it in a queue with a longer `stall_timeout_seconds`, or `0`.
 - **Output is the second signal.** It covers work done outside the task's
   process tree, which the CPU count cannot see: the `container` built-in (the
   `docker` client is idle while the container works), a render that hands its
@@ -2377,7 +2377,7 @@ The worker kills the task as it kills one that reaches its OpenJD `timeout`,
 by the action's `cancelation` method (`NOTIFY_THEN_TERMINATE` included), and
 reports it `failed` with the reason:
 
-```
+```text
 stalled: no CPU time or output for 15m0s
 ```
 
@@ -2399,9 +2399,9 @@ precedence over both.
 toward the job's `failure_limit`, and counts toward the job's exclusion of the
 worker (see [What the server does by itself](#what-the-server-does-by-itself)).
 So, with exclusion on (the default), the retry avoids the worker the task just
-stalled on when another worker can take it, and a second stall of the same job on that worker (with the
-default `worker_failure_limit` of 2) excludes the worker from the job for the
-cooldown. A stall adds no retry rules of its own.
+stalled on when another worker can take it, and a second stall of the same job
+on that worker (with the default `worker_failure_limit` of 2) excludes the
+worker from the job for the cooldown. A stall adds no retry rules of its own.
 
 **Environment actions are watched too.** An environment's `onEnter` and
 `onExit` actions have the same stall timeout as the task. A stalled `onEnter`
@@ -2431,8 +2431,8 @@ running is not.
   `health.required_paths` check (see
   [`health`](worker-configuration.md#health--worker-health-checks)), which
   stops a worker taking work while a path it needs does not answer. Stall
-  detection catches the hang once a task is running, and a dialog no path
-  check would notice. The two complement each other.
+  detection catches a hang once a task is running, including a dialog, which
+  no path check would notice. The two complement each other.
 
 When a task stalls, look at what it was waiting for: the worker's mounts, a
 license, a dialog on the worker's desktop. If a whole class of work is
