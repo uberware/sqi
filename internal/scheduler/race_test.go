@@ -374,9 +374,7 @@ func parkWaiter(t *testing.T, s *Scheduler, queueID string) <-chan bool {
 	go func() { woke <- s.waiters.wait(t.Context(), queueID, 30*time.Second) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters[queueID])
-		s.waiters.mu.Unlock()
+		parked := parkedOn(s.waiters, queueID)
 		if parked > 0 {
 			return woke
 		}

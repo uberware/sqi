@@ -4,8 +4,12 @@ package scheduler
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/bus"
 )
 
 func TestWaiterRegistry_WakeOnNotify(t *testing.T) {
@@ -100,5 +104,402 @@ func TestWaiterRegistry_NotifyAllWakesEveryQueue(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatalf("%s waiter did not return after notifyAll", name)
 		}
+	}
+}
+
+// parkedOn returns how many requests are parked on key.
+func parkedOn(r *waiterRegistry, key string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kw := r.parked[key]
+	if kw == nil {
+		return 0
+	}
+	return kw.len()
+}
+
+// waitParked polls until exactly n requests are parked in r.
+func waitParked(t *testing.T, r *waiterRegistry, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r.mu.Lock()
+		got := 0
+		for _, kw := range r.parked {
+			got += kw.len()
+		}
+		r.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("parked requests = %d, want %d", got, n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+type parkResult struct {
+	woken bool
+	by    *handoff
+}
+
+// startPark parks p in a goroutine with a ticket taken now and waits until the
+// registry holds want parked requests, so the order of startPark calls is the
+// FIFO order.
+func startPark(ctx context.Context, t *testing.T, r *waiterRegistry, p parkSpec, want int) <-chan parkResult {
+	t.Helper()
+	out := make(chan parkResult, 1)
+	ticket := r.ticket(p.key)
+	go func() {
+		woken, by := r.park(ctx, p, ticket, time.Minute)
+		out <- parkResult{woken, by}
+	}()
+	waitParked(t, r, want)
+	return out
+}
+
+// expectWoken fails unless ch reports a wake by want (nil for a broadcast).
+func expectWoken(t *testing.T, name string, ch <-chan parkResult, want *handoff) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if !got.woken || got.by != want {
+			t.Fatalf("%s: park = (%v, %p), want (true, %p)", name, got.woken, got.by, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: park did not return", name)
+	}
+}
+
+// expectStillParked fails if ch reports anything within 50 ms.
+func expectStillParked(t *testing.T, name string, ch <-chan parkResult) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		t.Fatalf("%s: park returned (%v, %p), want it still parked", name, got.woken, got.by)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// hookCounts counts the pending hand-off hooks of a registry.
+type hookCounts struct {
+	mu                          sync.Mutex
+	recorded, consumed, dropped int
+}
+
+func countHooks(r *waiterRegistry) *hookCounts {
+	c := &hookCounts{}
+	bump := func(n *int) func() {
+		return func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			*n++
+		}
+	}
+	r.setPendingHooks(bump(&c.recorded), bump(&c.consumed), bump(&c.dropped))
+	return c
+}
+
+func (c *hookCounts) get() (recorded, consumed, dropped int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recorded, c.consumed, c.dropped
+}
+
+func TestHandoff_Keys(t *testing.T) {
+	tests := []struct {
+		queue string
+		want  []string
+	}{
+		{"q", []string{"q", bus.WildcardQueueToken}},
+		{bus.WildcardQueueToken, []string{bus.WildcardQueueToken}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.queue, func(t *testing.T) {
+			h := newHandoff(tt.queue, handoffSweep)
+			if !slices.Equal(h.keys, tt.want) {
+				t.Errorf("keys = %v, want %v", h.keys, tt.want)
+			}
+			if h.queue() != tt.queue || h.origin() != handoffSweep {
+				t.Errorf("queue, origin = %q, %v; want %q, %v", h.queue(), h.origin(), tt.queue, handoffSweep)
+			}
+		})
+	}
+}
+
+func TestHandoff_WakesLongestParkedFirstAcrossKeys(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	a := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, 1)
+	b := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "B"}, 2)
+	c := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "C"}, 3)
+
+	h := newHandoff("q", handoffTerminal)
+	if got := r.handOff(h, "", 1); got != 1 {
+		t.Fatalf("first handOff = %d, want 1", got)
+	}
+	expectWoken(t, "A", a, h)
+	waitParked(t, r, 2)
+
+	if got := r.handOff(h, "", 1); got != 1 {
+		t.Fatalf("second handOff = %d, want 1", got)
+	}
+	expectWoken(t, "B", b, h)
+	expectStillParked(t, "C", c)
+}
+
+func TestHandoff_SkipsBusyAndVisited(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	hooks := countHooks(r)
+	a := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A", busy: true}, 1)
+	bID := r.newRequestID()
+	b := startPark(ctx, t, r, parkSpec{reqID: bID, key: "q", workerID: "B"}, 2)
+
+	h := newHandoff("q", handoffTerminal)
+	if got := r.handOff(h, "", 1); got != 1 {
+		t.Fatalf("handOff = %d, want 1", got)
+	}
+	expectWoken(t, "B", b, h)
+
+	b = startPark(ctx, t, r, parkSpec{reqID: bID, key: "q", workerID: "B"}, 2)
+	if got := r.handOff(h, "", 1); got != 0 {
+		t.Fatalf("handOff with only busy and visited parked = %d, want 0", got)
+	}
+	if recorded, _, _ := hooks.get(); recorded != 0 {
+		t.Fatalf("pending recorded = %d, want 0 while requests are parked", recorded)
+	}
+
+	c := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "C"}, 3)
+	expectStillParked(t, "C before the hand-off", c)
+	if got := r.handOff(h, "", 1); got != 1 {
+		t.Fatalf("handOff after C parked = %d, want 1", got)
+	}
+	expectWoken(t, "C", c, h)
+	expectStillParked(t, "A", a)
+	expectStillParked(t, "B", b)
+}
+
+func TestHandoff_PrefersFinishingWorkerOnAnyKey(t *testing.T) {
+	tests := []struct {
+		name string
+		// visitW wakes W with the chain first, so W re-parks visited.
+		visitW bool
+		prefer string
+		want   string
+	}{
+		{"preferred busy on another key", false, "W", "W"},
+		{"preferred not parked falls back to the longest-parked", false, "Z", "X"},
+		{"preferred already visited falls back to the longest-parked", true, "W", "X"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newWaiterRegistry()
+			h := newHandoff("q", handoffTerminal)
+			wID := r.newRequestID()
+			if tt.visitW {
+				w := startPark(ctx, t, r, parkSpec{reqID: wID, key: "r", workerID: "W"}, 1)
+				if got := r.handOff(h, "W", 1); got != 1 {
+					t.Fatalf("visiting handOff = %d, want 1", got)
+				}
+				expectWoken(t, "W visited", w, h)
+			}
+			parked := map[string]<-chan parkResult{
+				"X": startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "X"}, 1),
+			}
+			parked["W"] = startPark(ctx, t, r, parkSpec{reqID: wID, key: "r", workerID: "W", busy: true}, 2)
+
+			if got := r.handOff(h, tt.prefer, 1); got != 1 {
+				t.Fatalf("handOff = %d, want 1", got)
+			}
+			for name, ch := range parked {
+				if name == tt.want {
+					expectWoken(t, name, ch, h)
+				} else {
+					expectStillParked(t, name, ch)
+				}
+			}
+		})
+	}
+}
+
+func TestHandoff_PendingConsumedOnceAtPark(t *testing.T) {
+	tests := []struct {
+		name          string
+		first, second string
+	}{
+		{"queue key then wildcard", "q", bus.WildcardQueueToken},
+		{"wildcard then queue key", bus.WildcardQueueToken, "q"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newWaiterRegistry()
+			hooks := countHooks(r)
+			h := newHandoff("q", handoffTerminal)
+			if got := r.handOff(h, "", 1); got != 0 {
+				t.Fatalf("handOff with nobody parked = %d, want 0", got)
+			}
+
+			start := time.Now()
+			woken, by := r.park(context.Background(), parkSpec{reqID: r.newRequestID(), key: tt.first}, r.ticket(tt.first), 5*time.Second)
+			if !woken || by != h {
+				t.Fatalf("first park = (%v, %p), want (true, %p)", woken, by, h)
+			}
+			if took := time.Since(start); took > time.Second {
+				t.Fatalf("first park took %v, want an immediate return", took)
+			}
+
+			woken, by = r.park(context.Background(), parkSpec{reqID: r.newRequestID(), key: tt.second}, r.ticket(tt.second), 50*time.Millisecond)
+			if woken || by != nil {
+				t.Fatalf("second park = (%v, %p), want (false, nil)", woken, by)
+			}
+			if recorded, consumed, dropped := hooks.get(); recorded != 1 || consumed != 1 || dropped != 0 {
+				t.Errorf("hooks recorded, consumed, dropped = %d, %d, %d; want 1, 1, 0", recorded, consumed, dropped)
+			}
+		})
+	}
+}
+
+func TestHandoff_PendingNotConsumedByVisitedRequest(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	h := newHandoff("q", handoffTerminal)
+	reqID := r.newRequestID()
+	rch := startPark(ctx, t, r, parkSpec{reqID: reqID, key: "q"}, 1)
+	if got := r.handOff(h, "", 1); got != 1 {
+		t.Fatalf("handOff = %d, want 1", got)
+	}
+	expectWoken(t, "R", rch, h)
+
+	if got := r.handOff(h, "", 1); got != 0 {
+		t.Fatalf("handOff with nobody parked = %d, want 0", got)
+	}
+	woken, by := r.park(context.Background(), parkSpec{reqID: reqID, key: "q"}, r.ticket("q"), 50*time.Millisecond)
+	if woken || by != nil {
+		t.Fatalf("visited re-park = (%v, %p), want (false, nil)", woken, by)
+	}
+	woken, by = r.park(context.Background(), parkSpec{reqID: r.newRequestID(), key: "q"}, r.ticket("q"), 5*time.Second)
+	if !woken || by != h {
+		t.Fatalf("fresh park = (%v, %p), want (true, %p)", woken, by, h)
+	}
+}
+
+func TestHandoff_PendingCap(t *testing.T) {
+	r := newWaiterRegistry()
+	hooks := countHooks(r)
+	const chains = 6
+	hs := make([]*handoff, chains)
+	for i := range hs {
+		hs[i] = newHandoff("q", handoffSweep)
+		if got := r.handOff(hs[i], "", 1); got != 0 {
+			t.Fatalf("handOff %d = %d, want 0", i, got)
+		}
+	}
+	for i := range chains {
+		woken, by := r.park(context.Background(), parkSpec{reqID: r.newRequestID(), key: "q"}, r.ticket("q"), 50*time.Millisecond)
+		if i < maxPendingHandoffs {
+			if !woken || by != hs[i] {
+				t.Fatalf("park %d = (%v, %p), want (true, %p)", i, woken, by, hs[i])
+			}
+			continue
+		}
+		if woken || by != nil {
+			t.Fatalf("park %d = (%v, %p), want (false, nil) past the cap", i, woken, by)
+		}
+	}
+	recorded, consumed, dropped := hooks.get()
+	if recorded != maxPendingHandoffs || consumed != maxPendingHandoffs || dropped != chains-maxPendingHandoffs {
+		t.Errorf("hooks recorded, consumed, dropped = %d, %d, %d; want %d, %d, %d",
+			recorded, consumed, dropped, maxPendingHandoffs, maxPendingHandoffs, chains-maxPendingHandoffs)
+	}
+}
+
+func TestHandoff_BroadcastStillWakesEveryoneAndClosesTheRace(t *testing.T) {
+	tests := []struct {
+		name string
+		wake func(r *waiterRegistry)
+	}{
+		{"notify", func(r *waiterRegistry) { r.notify("q") }},
+		{"notifyAll", func(r *waiterRegistry) { r.notifyAll() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newWaiterRegistry()
+			idle := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, 1)
+			busy := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "B", busy: true}, 2)
+			plain := make(chan bool, 1)
+			go func() { plain <- r.wait(ctx, "q", time.Minute) }()
+			waitParked(t, r, 3)
+
+			ticket := r.ticket("q")
+			tt.wake(r)
+			expectWoken(t, "idle", idle, nil)
+			expectWoken(t, "busy", busy, nil)
+			select {
+			case got := <-plain:
+				if !got {
+					t.Fatal("plain wait returned false, want true")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("plain wait did not return")
+			}
+			waitParked(t, r, 0)
+
+			start := time.Now()
+			woken, by := r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q"}, ticket, 5*time.Second)
+			if !woken || by != nil {
+				t.Fatalf("park with a stale ticket = (%v, %p), want (true, nil)", woken, by)
+			}
+			if took := time.Since(start); took > time.Second {
+				t.Fatalf("park with a stale ticket took %v, want an immediate return", took)
+			}
+		})
+	}
+}
+
+func TestHandoff_CtxCancelRemovesTheWaiter(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		cancel  bool
+	}{
+		{"ctx canceled", time.Minute, true},
+		{"timeout", 50 * time.Millisecond, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := newWaiterRegistry()
+			h := newHandoff("q", handoffTerminal)
+			out := make(chan parkResult, 1)
+			ticket := r.ticket("q")
+			go func() {
+				woken, by := r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, ticket, tt.timeout)
+				out <- parkResult{woken, by}
+			}()
+			if tt.cancel {
+				waitParked(t, r, 1)
+				if !r.hasUnvisited(h, "q") {
+					t.Fatal("hasUnvisited before the cancel = false, want true")
+				}
+				cancel()
+			}
+			select {
+			case got := <-out:
+				if got.woken || got.by != nil {
+					t.Fatalf("park = (%v, %p), want (false, nil)", got.woken, got.by)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("park did not return")
+			}
+			if r.hasUnvisited(h, "q") {
+				t.Error("hasUnvisited after the park ended = true, want false")
+			}
+			waitParked(t, r, 0)
+		})
 	}
 }

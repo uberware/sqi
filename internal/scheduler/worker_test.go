@@ -650,9 +650,7 @@ func TestParkedLeaseFromASupersededProcessGetsNoWork(t *testing.T) {
 			go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 			deadline := time.Now().Add(5 * time.Second)
 			for {
-				s.waiters.mu.Lock()
-				parked := len(s.waiters.waiters["q1"])
-				s.waiters.mu.Unlock()
+				parked := parkedOn(s.waiters, "q1")
 				if parked > 0 {
 					break
 				}
@@ -825,9 +823,7 @@ func TestEnablingAWorkerWakesItsHeldLease(t *testing.T) {
 		go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			s.disabledWaiters.mu.Lock()
-			parked := len(s.disabledWaiters.waiters[w.ID])
-			s.disabledWaiters.mu.Unlock()
+			parked := parkedOn(s.disabledWaiters, w.ID)
 			if parked > 0 {
 				return done
 			}
@@ -904,9 +900,7 @@ func TestParkedLeaseOfAWorkerDisabledMeanwhileGetsNoWork(t *testing.T) {
 	go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters["q1"])
-		s.waiters.mu.Unlock()
+		parked := parkedOn(s.waiters, "q1")
 		if parked > 0 {
 			break
 		}
@@ -1254,9 +1248,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork(t *testing.T) {
 	go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters["q1"])
-		s.waiters.mu.Unlock()
+		parked := parkedOn(s.waiters, "q1")
 		if parked > 0 {
 			break
 		}
@@ -1338,9 +1330,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineWhileLeasingGetsNoWork(t *testing.T) {
 				go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					s.waiters.mu.Lock()
-					parked := len(s.waiters.waiters["q1"])
-					s.waiters.mu.Unlock()
+					parked := parkedOn(s.waiters, "q1")
 					if parked > 0 {
 						break
 					}

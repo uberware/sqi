@@ -215,7 +215,7 @@ func TestStop_ParkedLeaseAnsweredEmpty(t *testing.T) {
 	go func() {
 		replies <- handler(w.ID, bus.WildcardQueueToken, leaseRequestBody(t, w.ID))
 	}()
-	waitParked(t, s, bus.WildcardQueueToken)
+	waitParked(t, s.waiters, 1)
 
 	stopped := time.Now()
 	s.Stop()

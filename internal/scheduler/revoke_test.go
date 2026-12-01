@@ -49,9 +49,7 @@ func parkLeaseRequest(t *testing.T, s *Scheduler, workerID string) <-chan []byte
 	go func() { done <- s.handleLeaseRequest(workerID, "q1", req) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters["q1"])
-		s.waiters.mu.Unlock()
+		parked := parkedOn(s.waiters, "q1")
 		if parked > 0 {
 			return done
 		}
@@ -223,9 +221,7 @@ func TestRegistrationWakesARevokedWorkersHeldRequest(t *testing.T) {
 	go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.disabledWaiters.mu.Lock()
-		held := len(s.disabledWaiters.waiters[w.ID])
-		s.disabledWaiters.mu.Unlock()
+		held := parkedOn(s.disabledWaiters, w.ID)
 		if held > 0 {
 			break
 		}
