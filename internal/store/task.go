@@ -101,6 +101,12 @@ type Task struct {
 	// RetryAfter, when non-nil and in the future, holds the task in the ready
 	// queue until the backoff delay elapses. Nil means immediately eligible.
 	RetryAfter *time.Time
+
+	// AvoidWorkerID and AvoidWorkerUntil keep a retried task off the worker
+	// whose fault failed it until the instant passes. Empty and nil when the
+	// task avoids no worker.
+	AvoidWorkerID    string
+	AvoidWorkerUntil *time.Time
 }
 
 // FailureSummary aggregates a job's failed tasks by [Task.FailureReason],
@@ -318,7 +324,9 @@ type TaskStore interface {
 	//     assigned or running: a task already holding the status is a no-op
 	//     (Applied), anything else (ready, pending, or another terminal status)
 	//     is Rejected;
-	//  5. stamp c.FailureReason when the task ends up holding c.TaskStatus.
+	//  5. stamp c.FailureReason when the task ends up holding c.TaskStatus;
+	//  6. for an applied success, delete the attempt's worker's exclusion row
+	//     for the task's job ([ExclusionStore]): the worker can run the job.
 	// Steps 1 and 2 commit even when step 3 or 4 rejects the report, so a
 	// canceled task's late report never leaks a usage slot. Step 3 is what
 	// stops a superseded attempt's late report (its attempt reaped or its
@@ -376,7 +384,8 @@ type TaskStore interface {
 	//   3. step order ascending (earlier steps in a job run before later ones),
 	//   4. task creation time ascending (stable tiebreaker within a step).
 	//
-	// The farm and queue filters apply before limit.
+	// The farm and queue filters apply before limit. It applies no per-worker
+	// filter: neither a job's exclusion of a worker nor a task's avoidance of one.
 	ListReadyTasks(ctx context.Context, farmID string, queueIDs []string, now time.Time, limit int) ([]Task, error)
 
 	// ListTasksFailedOnWorker returns up to limit tasks in [TaskStatusFailed]
@@ -456,7 +465,14 @@ type TaskStore interface {
 	// walks the jobs in that order and stops at the page's end, so its cost
 	// follows the steps it returns and the jobs ahead of them, not the farm's
 	// ready tasks; no task row is loaded.
-	ListReadySteps(ctx context.Context, farmID string, queueIDs []string, now time.Time, after ReadyStepCursor, limit int) ([]ReadyStep, error)
+	//
+	// A non-empty workerID lists only the work that worker may lease: a job
+	// that excludes it until after now ([ExclusionStore]) is left out, and so
+	// is a ready task whose AvoidWorkerID is workerID while AvoidWorkerUntil is
+	// after now, so a step (or a reservation of one) whose leasable ready tasks
+	// all avoid the worker is not listed. Both filters apply before limit. ""
+	// applies neither.
+	ListReadySteps(ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after ReadyStepCursor, limit int) ([]ReadyStep, error)
 
 	// ListReadyStepDemand counts the leasable ready tasks of a farm ("" = every
 	// farm), under [ListReadySteps]'s eligibility, by step and declared core
@@ -470,8 +486,10 @@ type TaskStore interface {
 	// ListReadyTasksInStep returns up to limit leasable ready tasks of one step
 	// at one declared reservation (0 = undeclared), under [ListReadyTasks]'s
 	// eligibility, ordered by creation time then ID, starting after the cursor
-	// (the zero [TaskCursor] starts at the first task).
-	ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after TaskCursor, limit int) ([]Task, error)
+	// (the zero [TaskCursor] starts at the first task). A non-empty workerID
+	// leaves out, before limit, the tasks that avoid that worker until after
+	// now (see [ListReadySteps]); "" leaves out none.
+	ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, workerID string, now time.Time, after TaskCursor, limit int) ([]Task, error)
 
 	// CancelJobExecution cancels a job's work in one transaction (invariant I3),
 	// in this statement order:
@@ -671,7 +689,34 @@ type TaskStore interface {
 	// It acts only while attemptID is the task's latest attempt, so a reclaim
 	// and a new lease landing between RecordTaskFailure and this call leave the
 	// new lease alone. The task's job-row anchor is taken first.
-	RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, now time.Time) (bool, error)
+	//
+	// It also sets the task's avoidance: AvoidWorkerID becomes the worker of
+	// attemptID and AvoidWorkerUntil avoidUntil, so the walk does not offer
+	// the task back to that worker before then. A zero avoidUntil clears any
+	// avoidance the task held.
+	RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error)
+
+	// RecordWorkerFault closes attemptID as failed with message, releases its
+	// claims and returns taskID to [TaskStatusReady] with no RetryAfter and no
+	// worker avoidance, all in one transaction. A failure the worker blames on
+	// itself is not the task's: neither the task's nor the job's FailedAttempts
+	// is incremented.
+	//
+	// firstClose reports that this call closed the attempt, so a redelivery
+	// reports false. requeued reports that the task was returned to ready,
+	// guarded as [RequeueTaskForRetry] is: the task must be assigned or
+	// running and attemptID its latest attempt, else the call is a no-op
+	// (false, false) that leaves a newer lease alone; a redelivery whose first
+	// delivery closed the attempt but did not requeue still requeues. The
+	// task's job-row anchor is taken first. Returns [ErrNotFound] when the
+	// task does not exist.
+	//
+	// When this call closes the attempt, the same transaction also counts the
+	// failure, as a worker fault, toward the job's exclusion of the attempt's
+	// worker, as [ExclusionStore.RecordWorkerJobFailure] does under p, so the
+	// task is never ready again before the exclusion it earns is recorded.
+	// ex is that call's result, and the zero value when firstClose is false.
+	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p ExclusionPolicy, now time.Time) (requeued, firstClose bool, ex ExclusionUpdate, err error)
 }
 
 // ListTasksOptions filters and orders [TaskStore.ListTasks] results.

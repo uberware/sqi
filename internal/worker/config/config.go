@@ -79,7 +79,62 @@ type WorkerConfig struct {
 	// Expr bounds what one assignment may spend evaluating OpenJD EXPR
 	// expressions on this host.
 	Expr ExprConfig `yaml:"expr"`
+
+	// Health stops the worker asking for work while a storage path it needs
+	// is missing, or after repeated failures that are its own.
+	Health HealthConfig `yaml:"health"`
 }
+
+// HealthConfig configures the worker's own health checks
+// (internal/worker/workerhealth). While a check fails the worker asks for no
+// work, hands back an assignment that arrives anyway, and reports the reason
+// on its heartbeat. It recovers by itself.
+type HealthConfig struct {
+	// RequiredPaths are directories that must be reachable for this worker to
+	// take work, usually the mounts its jobs read and write. Each is checked
+	// with a stat and a directory read every CheckInterval. Empty (the
+	// default) checks nothing.
+	// Env: SQI_WORKER_HEALTH_REQUIRED_PATHS (comma-separated)
+	RequiredPaths []string `yaml:"required_paths"`
+
+	// CheckInterval is how often every required path is checked.
+	// Env: SQI_WORKER_HEALTH_CHECK_INTERVAL
+	CheckInterval time.Duration `yaml:"check_interval"`
+
+	// CheckTimeout is how long one path check may take before the path counts
+	// as failed. A stale NFS or SMB mount hangs rather than failing; the hung
+	// check is left behind, and the path stays failed until a later check
+	// finishes within the timeout.
+	// Env: SQI_WORKER_HEALTH_CHECK_TIMEOUT
+	CheckTimeout time.Duration `yaml:"check_timeout"`
+
+	// FaultLimit is how many failures in a row that are the worker's own make
+	// it unhealthy for FaultCooldown. Any other outcome resets the count. 0
+	// turns the fault count off.
+	// Env: SQI_WORKER_HEALTH_FAULT_LIMIT
+	FaultLimit int `yaml:"fault_limit"`
+
+	// FaultCooldown is how long the worker stays unhealthy after FaultLimit
+	// faults in a row, before it takes work again.
+	// Env: SQI_WORKER_HEALTH_FAULT_COOLDOWN
+	FaultCooldown time.Duration `yaml:"fault_cooldown"`
+}
+
+// Defaults and bounds of the health block.
+const (
+	DefaultHealthCheckInterval = 30 * time.Second
+	MinHealthCheckInterval     = 5 * time.Second
+	MaxHealthCheckInterval     = 10 * time.Minute
+
+	DefaultHealthCheckTimeout = 5 * time.Second
+	MinHealthCheckTimeout     = time.Second
+
+	DefaultHealthFaultLimit = 3
+
+	DefaultHealthFaultCooldown = 10 * time.Minute
+	MinHealthFaultCooldown     = time.Minute
+	MaxHealthFaultCooldown     = 24 * time.Hour
+)
 
 // ExprConfig is the operator-facing form of internal/worker/fmtres's
 // ExprLimits: the five numbers that bound phase-3 (task-execution-time) OpenJD
@@ -777,6 +832,12 @@ func Default() WorkerConfig {
 			AssignmentRetainedBytes: DefaultWorkerExprAssignmentRetainedBytes,
 			LetRetainedBytes:        DefaultWorkerExprLetRetainedBytes,
 		},
+		Health: HealthConfig{
+			CheckInterval: DefaultHealthCheckInterval,
+			CheckTimeout:  DefaultHealthCheckTimeout,
+			FaultLimit:    DefaultHealthFaultLimit,
+			FaultCooldown: DefaultHealthFaultCooldown,
+		},
 	}
 }
 
@@ -968,7 +1029,18 @@ func applyEnv(cfg *WorkerConfig) error {
 	applyCapabilitiesEnv(&cfg.Capabilities)
 	applyIsolationEnv(&cfg.Isolation, collect)
 	applyExprEnv(&cfg.Expr, collect)
+	applyHealthEnv(&cfg.Health, collect)
 	return errors.Join(errs...)
+}
+
+// applyHealthEnv overlays the SQI_WORKER_HEALTH_* variables onto c. [Validate]
+// still judges the range of whatever value results.
+func applyHealthEnv(c *HealthConfig, collect func(error)) {
+	envvar.StringSlice(&c.RequiredPaths, "SQI_WORKER_HEALTH_REQUIRED_PATHS")
+	collect(envvar.Duration(&c.CheckInterval, "SQI_WORKER_HEALTH_CHECK_INTERVAL"))
+	collect(envvar.Duration(&c.CheckTimeout, "SQI_WORKER_HEALTH_CHECK_TIMEOUT"))
+	collect(envvar.Int(&c.FaultLimit, "SQI_WORKER_HEALTH_FAULT_LIMIT"))
+	collect(envvar.Duration(&c.FaultCooldown, "SQI_WORKER_HEALTH_FAULT_COOLDOWN"))
 }
 
 // applyExprEnv overlays the SQI_WORKER_EXPR_* variables onto c. [Validate]
@@ -1164,6 +1236,7 @@ func Validate(cfg WorkerConfig) []ValidationError {
 	errs = append(errs, validateCloudInstanceID(cfg.Worker.CloudInstanceID)...)
 	errs = append(errs, validatePower(cfg.Worker.Power)...)
 	errs = append(errs, validateExpr(cfg.Expr)...)
+	errs = append(errs, validateHealth(cfg.Health)...)
 	errs = append(errs, validateQueueIDs(cfg.Worker.QueueIDs)...)
 	errs = append(errs, validateCommands(cfg.Worker.Commands)...)
 	errs = append(errs, validateNATSTLSMode(cfg.NATS)...)
@@ -1226,6 +1299,52 @@ func validatePower(p PowerConfig) []ValidationError {
 		}
 	}
 	return errs
+}
+
+// validateHealth validates the health block: each duration in its range, the
+// timeout no longer than the interval, a non-negative fault limit, and no
+// blank or relative required path.
+func validateHealth(h HealthConfig) []ValidationError {
+	var errs []ValidationError
+	outOfRange := func(field string, v, lo, hi time.Duration, hiName string) {
+		if v >= lo && v <= hi {
+			return
+		}
+		errs = append(errs, ValidationError{
+			Field:   field,
+			Message: fmt.Sprintf("%s is out of range; must be between %s and %s", v, lo, hiName),
+		})
+	}
+	outOfRange("health.check_interval", h.CheckInterval, MinHealthCheckInterval, MaxHealthCheckInterval, MaxHealthCheckInterval.String())
+	outOfRange("health.check_timeout", h.CheckTimeout, MinHealthCheckTimeout, h.CheckInterval,
+		fmt.Sprintf("health.check_interval (%s)", h.CheckInterval))
+	if h.FaultLimit < 0 {
+		errs = append(errs, ValidationError{
+			Field:   "health.fault_limit",
+			Message: fmt.Sprintf("%d is negative; must be 0 (off) or more", h.FaultLimit),
+		})
+	}
+	outOfRange("health.fault_cooldown", h.FaultCooldown, MinHealthFaultCooldown, MaxHealthFaultCooldown, MaxHealthFaultCooldown.String())
+	for i, p := range h.RequiredPaths {
+		field := fmt.Sprintf("health.required_paths[%d]", i)
+		switch {
+		case strings.TrimSpace(p) == "":
+			errs = append(errs, ValidationError{Field: field, Message: "must not be blank"})
+		case !isRootedPath(p):
+			errs = append(errs, ValidationError{
+				Field:   field,
+				Message: fmt.Sprintf("%q is relative; must be an absolute path, since a relative one is checked against the worker's working directory", p),
+			})
+		}
+	}
+	return errs
+}
+
+// isRootedPath reports whether p is absolute, or on Windows starts at the root
+// of the current drive (\mnt\x or /mnt/x), as opposed to being relative to the
+// working directory.
+func isRootedPath(p string) bool {
+	return filepath.IsAbs(p) || os.IsPathSeparator(p[0])
 }
 
 // validateCommands rejects a worker.commands entry that could never resolve,

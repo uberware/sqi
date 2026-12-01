@@ -420,3 +420,75 @@ def test_remove_worker_missing_raises_not_found(make_client: ClientFactory) -> N
 
     with pytest.raises(NotFoundError):
         client.remove_worker("nope")
+
+
+# ── health, auto-disable and exclusions ─────────────────────────────
+
+
+def test_worker_health_and_disable_fields_parse() -> None:
+    worker = Worker.from_dict(
+        _worker(
+            "w1",
+            status="disabled",
+            health_reason="scratch disk full",
+            disabled_reason="failed tasks of 3 jobs in 1h",
+            disabled_auto=True,
+            disabled_at="2026-11-28T09:30:00Z",
+        )
+    )
+    assert worker.health_reason == "scratch disk full"
+    assert worker.disabled_reason == "failed tasks of 3 jobs in 1h"
+    assert worker.disabled_auto is True
+    assert worker.disabled_at == datetime(2026, 11, 28, 9, 30, tzinfo=timezone.utc)
+
+
+def test_worker_older_payload_without_health_fields_parses() -> None:
+    worker = Worker.from_dict(_worker("w1"))
+    assert worker.health_reason is None
+    assert worker.disabled_reason is None
+    assert worker.disabled_auto is False
+    assert worker.disabled_at is None
+    assert worker.excluded_jobs == []
+
+
+def test_worker_detail_excluded_jobs_parse() -> None:
+    worker = Worker.from_dict(
+        _worker(
+            "w1",
+            excluded_jobs=[
+                {
+                    "job_id": "j1",
+                    "job_name": "Shot 010",
+                    "failures": 3,
+                    "excluded_until": "2026-11-28T11:00:00Z",
+                    "first_excluded_at": "2026-11-28T09:00:00Z",
+                    "first_failed_at": "2026-11-28T08:40:00Z",
+                },
+                "not-an-object",
+            ],
+        )
+    )
+    assert len(worker.excluded_jobs) == 1
+    job = worker.excluded_jobs[0]
+    assert (job.job_id, job.job_name, job.failures) == ("j1", "Shot 010", 3)
+    assert job.excluded_until == datetime(2026, 11, 28, 11, 0, tzinfo=timezone.utc)
+    assert job.first_excluded_at == datetime(2026, 11, 28, 9, 0, tzinfo=timezone.utc)
+    assert job.first_failed_at == datetime(2026, 11, 28, 8, 40, tzinfo=timezone.utc)
+
+
+@respx.mock
+def test_disable_worker_sends_the_reason(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_WORKERS_URL}/w1/disable").mock(
+        return_value=httpx.Response(200, json={"id": "w1", "status": "disabled"})
+    )
+    make_client().disable_worker("w1", reason="GPU swap")
+    assert json.loads(route.calls.last.request.content) == {"reason": "GPU swap"}
+
+
+@respx.mock
+def test_disable_worker_without_a_reason_sends_no_body(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_WORKERS_URL}/w1/disable").mock(
+        return_value=httpx.Response(200, json={"id": "w1", "status": "disabled"})
+    )
+    make_client().disable_worker("w1")
+    assert route.calls.last.request.content == b""

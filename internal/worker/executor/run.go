@@ -17,6 +17,7 @@ import (
 
 	"github.com/uberware/sqi/internal/openjd/logprogress"
 	"github.com/uberware/sqi/internal/worker/envutil"
+	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/pathmap"
@@ -241,7 +242,7 @@ func (e *Executor) runTask(
 			slog.Int("pid", result.PID),
 			slog.Duration("duration", result.duration()),
 		)
-		e.publishTerminal(msg, sess.ID, "failed", &exitCode, openjdFailReason, lp, result)
+		e.publishTerminal(msg, sess.ID, "failed", &exitCode, openjdFailReason, nil, lp, result)
 
 	case result.Canceled:
 		// Task was killed due to context cancellation: by the shutdown drain
@@ -258,7 +259,7 @@ func (e *Executor) runTask(
 			slog.Int("pid", result.PID),
 			slog.Duration("duration", result.duration()),
 		)
-		e.publishTerminal(msg, sess.ID, status, nil, reason, lp, result)
+		e.publishTerminal(msg, sess.ID, status, nil, reason, nil, lp, result)
 
 	case result.TimedOut:
 		// Per-task timeout exceeded.
@@ -274,7 +275,7 @@ func (e *Executor) runTask(
 			slog.Int("timeout_seconds", msg.OnRun.TimeoutSeconds),
 			slog.Duration("duration", result.duration()),
 		)
-		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, lp, result)
+		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, nil, lp, result)
 
 	case result.Err != nil:
 		// Process failed to start or produced an unexpected wait error.
@@ -291,7 +292,7 @@ func (e *Executor) runTask(
 			slog.String("session_id", sess.ID),
 			slog.Any("error", result.Err),
 		)
-		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, lp, result)
+		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, result.Err, lp, result)
 
 	case result.ExitCode != 0:
 		// Non-zero exit code → failure.
@@ -307,7 +308,7 @@ func (e *Executor) runTask(
 			slog.Int("pid", result.PID),
 			slog.Duration("duration", result.duration()),
 		)
-		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, lp, result)
+		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, nil, lp, result)
 
 	case checkFailed:
 		// The process would have succeeded, but its output failed the step's
@@ -333,7 +334,7 @@ func (e *Executor) endedByOnRunGuard(ctx context.Context, msg *protocol.AssignMs
 			slog.String("attempt_id", msg.AttemptID),
 		)
 		zero := 0
-		e.publishEnded(msg, sessID, "succeeded", &zero, "")
+		e.publishEnded(msg, sessID, "succeeded", &zero, "", nil)
 		return true
 	}
 
@@ -342,7 +343,7 @@ func (e *Executor) endedByOnRunGuard(ctx context.Context, msg *protocol.AssignMs
 			ctx, "executor: OnRun.Command is empty — failing task",
 			slog.String("task_id", msg.TaskID),
 		)
-		e.failPreExec(msg, sessID, failed, "task has an empty command")
+		e.failPreExec(msg, sessID, failed, errors.New("task has an empty command"))
 		return true
 	}
 	return false
@@ -367,7 +368,7 @@ func (e *Executor) stoppedBeforeStart(
 		slog.String("session_id", sessID),
 		slog.String("status", status),
 	)
-	e.publishEnded(msg, sessID, status, nil, reason)
+	e.publishEnded(msg, sessID, status, nil, reason, nil)
 	return true
 }
 
@@ -416,7 +417,7 @@ func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMs
 		slog.Int("pid", result.PID),
 		slog.Duration("duration", result.duration()),
 	)
-	e.publishTerminal(msg, sessID, "succeeded", &zero, "", lp, result)
+	e.publishTerminal(msg, sessID, "succeeded", &zero, "", nil, lp, result)
 }
 
 // failLogChecks publishes the terminal "failed" status for a task whose process
@@ -434,13 +435,15 @@ func (e *Executor) failLogChecks(ctx context.Context, msg *protocol.AssignMsg, s
 		slog.Int("pid", result.PID),
 		slog.Duration("duration", result.duration()),
 	)
-	e.publishTerminal(msg, sessID, "failed", &exitCode, reason, lp, result)
+	e.publishTerminal(msg, sessID, "failed", &exitCode, reason, nil, lp, result)
 }
 
 // publishTerminal publishes a task's terminal status and records it in the
-// task metrics under the same status label.
-func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, lp *int, result processResult) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, lp, result.EndedAt)
+// task metrics under the same status label. cause is the failure's error, nil
+// for none; it carries the fault ([faultOf]).
+func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, result processResult) {
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), lp, result.EndedAt)
+	e.observeOutcome(status, reason, cause)
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.m.ExecDuration.WithLabelValues(status).Observe(result.duration().Seconds())
 }
@@ -570,11 +573,12 @@ func preExecExitCode() *int {
 }
 
 // failPreExec publishes the terminal "failed" status for a pre-execution
-// failure (exit code -1) and marks the task failed. Callers log their own
+// failure (exit code -1), with err's text as the reason and its fault
+// ([faultOf]), and marks the task failed. Callers log their own
 // context-specific message before calling.
-func (e *Executor) failPreExec(msg *protocol.AssignMsg, sessID string, failed *bool, reason string) {
+func (e *Executor) failPreExec(msg *protocol.AssignMsg, sessID string, failed *bool, err error) {
 	*failed = true
-	e.publishEnded(msg, sessID, "failed", preExecExitCode(), reason)
+	e.publishEnded(msg, sessID, "failed", preExecExitCode(), err.Error(), err)
 }
 
 // publishSetupFailure publishes the outcome of a run whose session could not be
@@ -583,11 +587,11 @@ func (e *Executor) failPreExec(msg *protocol.AssignMsg, sessID string, failed *b
 // the messages carry no session ID.
 func (e *Executor) publishSetupFailure(msg *protocol.AssignMsg, runCtx context.Context, err error) {
 	if runCtx.Err() == nil {
-		e.publishEnded(msg, "", "failed", preExecExitCode(), err.Error())
+		e.publishEnded(msg, "", "failed", preExecExitCode(), err.Error(), err)
 		return
 	}
 	status, reason := e.stopOutcome()
-	e.publishEnded(msg, "", status, nil, reason)
+	e.publishEnded(msg, "", status, nil, reason, nil)
 }
 
 // stopOutcome returns the terminal status and reason for a run whose context
@@ -602,7 +606,8 @@ func (e *Executor) stopOutcome() (status, reason string) {
 
 // publishEnded publishes status for a task that ended without a process
 // result, and records it in the task metrics under status. A nil exitCode
-// reports none.
+// reports none. cause is the failure's error, nil for none; it carries the
+// fault ([faultOf]).
 //
 // No "running" is sent first: the server moves an assigned task straight to
 // its terminal status (store.ValidateTaskTransition), and the publisher drops
@@ -611,9 +616,38 @@ func (e *Executor) stopOutcome() (status, reason string) {
 // dispatch) a second ack timeout while JetStream is down. Terminal waits at
 // most one and leaves a report the stream has not acknowledged to retry in the
 // background.
-func (e *Executor) publishEnded(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, nil, time.Now())
+func (e *Executor) publishEnded(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error) {
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), nil, time.Now())
 	e.m.TasksTotal.WithLabelValues(status).Inc()
+	e.observeOutcome(status, reason, cause)
+}
+
+// faultOf is the fault a failure's error reports: [protocol.FaultWorker] when
+// it was marked as the worker's ([fault.Worker]), "" otherwise and for nil.
+func faultOf(err error) string {
+	if fault.IsWorker(err) {
+		return protocol.FaultWorker
+	}
+	return ""
+}
+
+// observeOutcome reports a terminal "failed" or "succeeded" to the configured
+// [FaultObserver]. A cancel, and a shutdown reclaim, are not outcomes of the
+// worker's health and are not reported. Nor is an ambiguous fault
+// ([fault.Ambiguous]): a job whose command is missing everywhere would
+// otherwise make every worker that ran it unhealthy. The server, which sees
+// the outcome on every worker, decides whose fault it was.
+func (e *Executor) observeOutcome(status, reason string, cause error) {
+	if e.cfg.FaultObserver == nil {
+		return
+	}
+	if status != "failed" && status != "succeeded" {
+		return
+	}
+	if status == "failed" && (reason == protocol.MessageWorkerShutdown || fault.IsAmbiguous(cause)) {
+		return
+	}
+	e.cfg.FaultObserver.ObserveOutcome(fault.IsWorker(cause), reason)
 }
 
 // failResolution publishes the terminal "failed" status for a task that could
@@ -627,7 +661,7 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 		slog.String("attempt_id", msg.AttemptID),
 		slog.Any("error", err),
 	)
-	e.failPreExec(msg, sess.ID, failed, err.Error())
+	e.failPreExec(msg, sess.ID, failed, err)
 }
 
 // ── execProcess ──────────────────────────────────────────────────────────────
@@ -679,8 +713,11 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// applied after proctree.Configure because isolation.Apply keeps the
 	// SysProcAttr fields already set, such as Setpgid, and would not see ones
 	// set later.
+	// A credential that will not apply, and a process that will not start,
+	// are ambiguous faults: the job (its queue's account, a missing
+	// executable) fails the same way on every worker.
 	if err := applyCredential(cmd, sess.Credential()); err != nil {
-		return earlyResult(fmt.Errorf("apply run-as-user credential: %w", err), time.Time{})
+		return earlyResult(fault.Ambiguous(fmt.Errorf("apply run-as-user credential: %w", err)), time.Time{})
 	}
 
 	// Merge the session's dynamic environment (accumulated from openjd_env /
@@ -713,7 +750,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// UnrealTraceServer.
 	out, err := procout.Start(cmd)
 	if err != nil {
-		return earlyResult(fmt.Errorf("start %q: %w", action.Command, err), startedAt)
+		return earlyResult(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err)), startedAt)
 	}
 
 	// Place the process (and, on Windows, everything it spawns) under
@@ -732,7 +769,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		if killErr := out.Abort(); killErr != nil {
 			e.logger.WarnContext(context.Background(), "executor: kill process after supervise failure", slog.Any("error", killErr))
 		}
-		return earlyResult(fmt.Errorf("supervise task process tree: %w", err), startedAt)
+		return earlyResult(fault.Worker(fmt.Errorf("supervise task process tree: %w", err)), startedAt)
 	}
 	label := proctree.Label{Kind: "task", AttemptID: msg.AttemptID, TaskID: msg.TaskID, SessionID: sess.ID}
 	if err := tree.Track(sess.Ledger(), label); err != nil {
@@ -1146,7 +1183,7 @@ func (e *Executor) preExecValidate(
 			slog.String("attempt_id", msg.AttemptID),
 			slog.Any("error", err),
 		)
-		e.failPreExec(msg, sess.ID, failed, "invalid SQI_LOG_CHECKS pattern: "+err.Error())
+		e.failPreExec(msg, sess.ID, failed, fmt.Errorf("invalid SQI_LOG_CHECKS pattern: %w", err))
 		return nil, false
 	}
 	if e.guardUnstagedS3(ctx, msg, sess.ID, resolvedRun, resolvedEnvVars, failed) {
@@ -1164,7 +1201,7 @@ func (e *Executor) preExecValidate(
 			slog.String("attempt_id", msg.AttemptID),
 			slog.Any("error", err),
 		)
-		e.failPreExec(msg, sess.ID, failed, err.Error())
+		e.failPreExec(msg, sess.ID, failed, err)
 		return nil, false
 	}
 	return checker, true
@@ -1195,7 +1232,7 @@ func (e *Executor) guardUnstagedS3(
 		slog.String("attempt_id", msg.AttemptID),
 		slog.String("path", p),
 	)
-	e.failPreExec(msg, sessID, failed, fmt.Sprintf(
+	e.failPreExec(msg, sessID, failed, fmt.Errorf(
 		"resolved path %q is an object-store URI but stage_locally is not enabled for this job; "+
 			"enable the SQI_PATH_TRANSLATION stage_locally delivery or use a filesystem/mounted root", p,
 	))
@@ -1258,13 +1295,13 @@ func (e *Executor) buildEffectiveLookup(
 
 	if hasDelivery(msg.PathDeliveries, "stage_locally") {
 		if !e.stager.Configured() {
-			e.failPreExec(msg, sessID, failed, "worker not configured for staging (set staging.scratch_dir and staging.sync_command, or enable staging.defaults)")
+			e.failPreExec(msg, sessID, failed, fault.Worker(errors.New("worker not configured for staging (set staging.scratch_dir and staging.sync_command, or enable staging.defaults)")))
 			return nil, "", false
 		}
 		var stErr error
 		stagingRules, scratchDir, stErr = e.stager.StageIn(ctx, msg.JobID, msg.AttemptID, msg.Staging, cred)
 		if stErr != nil {
-			e.failPreExec(msg, sessID, failed, stErr.Error())
+			e.failPreExec(msg, sessID, failed, fault.Worker(stErr))
 			return nil, "", false
 		}
 	}
@@ -1272,13 +1309,13 @@ func (e *Executor) buildEffectiveLookup(
 	effectiveRules := append(append([]protocol.PathMapRule{}, stagingRules...), msg.PathMap...)
 	lookup, err := pathmap.NewLookup(effectiveRules)
 	if err != nil {
-		e.failPreExec(msg, sessID, failed, err.Error())
+		e.failPreExec(msg, sessID, failed, err)
 		return nil, scratchDir, false
 	}
 
 	if len(stagingRules) > 0 && hasDelivery(msg.PathDeliveries, "translation_file") {
 		if werr := pathmap.WritePathMappingFile(workDir, effectiveRules); werr != nil {
-			e.failPreExec(msg, sessID, failed, werr.Error())
+			e.failPreExec(msg, sessID, failed, fault.Worker(werr))
 			return nil, scratchDir, false
 		}
 	}
@@ -1306,8 +1343,7 @@ func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, se
 	)
 	*failed = true
 	minusOne := -1
-	e.statusPub.Terminal(msg, sessID, "failed", &minusOne, soErr.Error(), nil, time.Now())
-	e.m.TasksTotal.WithLabelValues("failed").Inc()
+	e.publishEnded(msg, sessID, "failed", &minusOne, soErr.Error(), nil)
 	return false
 }
 

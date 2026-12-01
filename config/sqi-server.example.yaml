@@ -372,6 +372,38 @@ scheduler:
   # Type: int   Env: SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT
   default_failure_limit: 0
 
+  # How many times one worker may fail a job's tasks before it is excluded
+  # from that job. 0 turns exclusion off. Farms, queues and jobs may override
+  # it (worker_failure_limit).
+  # Type: int   Env: SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT
+  default_worker_failure_limit: 2
+
+  # How long an excluded worker stays excluded from the job. 1m to 24h.
+  # Overridable per farm, queue and job (worker_failure_cooldown_seconds).
+  # Type: duration   Env: SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN
+  default_worker_failure_cooldown: "10m"
+
+  # Ceiling on the cooldown as repeat exclusions of one worker from one job
+  # lengthen it. From default_worker_failure_cooldown to 24h.
+  # Type: duration   Env: SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN
+  worker_failure_max_cooldown: "4h"
+
+  # Disabling a worker that keeps being excluded from jobs. Server-level only.
+  worker_quarantine:
+    # Distinct jobs a worker must be excluded from, within window, to be
+    # disabled. 0 turns quarantine off.
+    # Type: int   Env: SQI_SCHEDULER_WORKER_QUARANTINE_JOBS
+    jobs: 3
+
+    # Span over which exclusions are counted. 1m to 24h.
+    # Type: duration   Env: SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW
+    window: "30m"
+
+    # Largest share of the farm's workers quarantine may disable. Greater
+    # than 0, at most 1.
+    # Type: float   Env: SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION
+    max_fraction: 0.2
+
 # ── mDNS service discovery ────────────────────────────────────────────────────
 discovery:
   # When true, sqi-server broadcasts a _sqi._tcp mDNS record so that workers

@@ -118,9 +118,11 @@ type jobResponse struct {
 	// MaxAttempts, RetryDelaySeconds, and FailureLimit are the configured
 	// per-job retry-policy overrides. Nil means inherit (queue -> farm ->
 	// server default).
-	MaxAttempts       *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit      *int `json:"failure_limit,omitempty"`
+	MaxAttempts                  *int `json:"max_attempts,omitempty"`
+	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
+	FailureLimit                 *int `json:"failure_limit,omitempty"`
+	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
+	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// EstimatedSeconds is the submitter's estimate of total task run time (not
 	// wall-clock). ProductName and ProductVersion name the product the job was
 	// submitted from.
@@ -173,6 +175,10 @@ type jobDetailResponse struct {
 	// job -> queue -> farm -> server-default inheritance. Omitted only when
 	// the queue or farm lookup fails.
 	EffectiveRetry *effectiveRetryResponse `json:"effective_retry,omitempty"`
+	// ExcludedWorkers are the workers this job has excluded after their
+	// repeated failures, always present. An entry whose ExcludedUntil has
+	// passed is probing.
+	ExcludedWorkers []excludedWorkerResponse `json:"excluded_workers"`
 }
 
 // effectiveRetryResponse is the resolved (non-nullable) retry policy included
@@ -181,6 +187,11 @@ type effectiveRetryResponse struct {
 	MaxAttempts       int `json:"max_attempts"`
 	RetryDelaySeconds int `json:"retry_delay_seconds"`
 	FailureLimit      int `json:"failure_limit"`
+
+	// WorkerFailureLimit is how many failures one worker may cause on the job
+	// before it is excluded from it; 0 means exclusion is off.
+	WorkerFailureLimit           int `json:"worker_failure_limit"`
+	WorkerFailureCooldownSeconds int `json:"worker_failure_cooldown_seconds"`
 }
 
 // failureSummaryResponse is the JSON representation of [store.FailureSummary],
@@ -275,9 +286,11 @@ type patchJobRequest struct {
 	Action string `json:"action,omitempty"`
 	// MaxAttempts, RetryDelaySeconds, and FailureLimit update the job's retry
 	// policy overrides when non-nil.
-	MaxAttempts       *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit      *int `json:"failure_limit,omitempty"`
+	MaxAttempts                  *int `json:"max_attempts,omitempty"`
+	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
+	FailureLimit                 *int `json:"failure_limit,omitempty"`
+	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
+	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// EstimatedSeconds sets the run-time estimate; null clears it, omitting the
 	// key leaves it unchanged.
 	EstimatedSeconds optionalInt `json:"estimated_seconds,omitzero"`
@@ -355,19 +368,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	maxAttempts, retryDelaySeconds, failureLimit, problem := parseRetryOverridesQuery(r.URL.Query())
-	if problem != "" {
-		writeProblem(w, r, http.StatusBadRequest, problem)
-		return
-	}
-
-	estimatedSeconds, problem := parseEstimatedSecondsQuery(r.URL.Query())
-	if problem != "" {
-		writeProblem(w, r, http.StatusBadRequest, problem)
-		return
-	}
-
-	paused, problem := parsePausedQuery(r.URL.Query())
+	ov, problem := parseSubmitOverrides(r.URL.Query())
 	if problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
@@ -396,13 +397,17 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		Project:           r.URL.Query().Get("project"),
 		Note:              note,
 		Parameters:        parseParamQueryParams(r.URL.Query()),
-		MaxAttempts:       maxAttempts,
-		RetryDelaySeconds: retryDelaySeconds,
-		FailureLimit:      failureLimit,
-		EstimatedSeconds:  estimatedSeconds,
-		DependsOn:         r.URL.Query()["depends_on"],
-		Paused:            paused,
-		Deadline:          exprDeadlineAt(h.exprDeadline),
+		MaxAttempts:       ov.maxAttempts,
+		RetryDelaySeconds: ov.retryDelaySeconds,
+		FailureLimit:      ov.failureLimit,
+
+		WorkerFailureLimit:           ov.workerFailureLimit,
+		WorkerFailureCooldownSeconds: ov.workerFailureCooldown,
+
+		EstimatedSeconds: ov.estimatedSeconds,
+		DependsOn:        r.URL.Query()["depends_on"],
+		Paused:           ov.paused,
+		Deadline:         exprDeadlineAt(h.exprDeadline),
 	}
 
 	result, err := h.submitter.Submit(ctx, string(body), storeFormat, opts)
@@ -434,13 +439,46 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 	// Wake any workers parked on this queue so the new ready tasks are leased
 	// promptly rather than after the long-poll hold elapses. A paused job has
 	// nothing to lease.
-	if !paused {
+	if !ov.paused {
 		h.sched.WakeQueue(result.Job.QueueID)
 	}
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, opts.DependsOn, "jobs")
 
 	writeJSON(w, http.StatusCreated, toJobResponse(respJob))
+}
+
+// submitOverrides are the optional per-job values of a submission's query: the
+// retry and worker-failure policy overrides, the estimate and the paused flag.
+type submitOverrides struct {
+	maxAttempts, retryDelaySeconds, failureLimit *int
+	workerFailureLimit, workerFailureCooldown    *int
+	estimatedSeconds                             *int
+	paused                                       bool
+}
+
+// parseSubmitOverrides reads them, returning a problem string for the first
+// malformed one.
+func parseSubmitOverrides(q url.Values) (ov submitOverrides, problem string) {
+	if problem = parseOptionalIntsQuery(
+		q,
+		intQueryParam{"max_attempts", &ov.maxAttempts},
+		intQueryParam{"retry_delay_seconds", &ov.retryDelaySeconds},
+		intQueryParam{"failure_limit", &ov.failureLimit},
+		intQueryParam{"worker_failure_limit", &ov.workerFailureLimit},
+		intQueryParam{"worker_failure_cooldown_seconds", &ov.workerFailureCooldown},
+	); problem != "" {
+		return ov, problem
+	}
+	if problem = validateRetryOverrides(ov.maxAttempts, ov.retryDelaySeconds, ov.failureLimit,
+		ov.workerFailureLimit, ov.workerFailureCooldown); problem != "" {
+		return ov, problem
+	}
+	if ov.estimatedSeconds, problem = parseEstimatedSecondsQuery(q); problem != "" {
+		return ov, problem
+	}
+	ov.paused, problem = parsePausedQuery(q)
+	return ov, problem
 }
 
 // parsePausedQuery reads the optional paused query parameter. Any value
@@ -699,6 +737,7 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 
 		ProgressPercent: eta.ProgressPercent(taskCounts, runningProgress),
 	}
+	resp.ExcludedWorkers = h.excludedWorkers(ctx, id)
 	now := time.Now().UTC()
 	resp.remainingResponse = remainingFor(h.jobTimings(ctx, nonTerminalIDs(job)), job, now)
 
@@ -710,6 +749,9 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 			MaxAttempts:       policy.MaxAttempts,
 			RetryDelaySeconds: int(policy.RetryDelay / time.Second),
 			FailureLimit:      policy.FailureLimit,
+
+			WorkerFailureLimit:           policy.WorkerFailureLimit,
+			WorkerFailureCooldownSeconds: int(policy.WorkerFailureCooldown / time.Second),
 		}
 	}
 
@@ -898,7 +940,8 @@ func (h *jobHandler) validateQueueMove(w http.ResponseWriter, r *http.Request, q
 // override fields and applies the present ones to job. On an out-of-range
 // value it writes the 400 response and reports false.
 func applyRetryOverridePatch(w http.ResponseWriter, r *http.Request, req *patchJobRequest, job *store.Job) bool {
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return false
 	}
@@ -910,6 +953,12 @@ func applyRetryOverridePatch(w http.ResponseWriter, r *http.Request, req *patchJ
 	}
 	if req.FailureLimit != nil {
 		job.FailureLimit = req.FailureLimit
+	}
+	if req.WorkerFailureLimit != nil {
+		job.WorkerFailureLimit = req.WorkerFailureLimit
+	}
+	if req.WorkerFailureCooldownSeconds != nil {
+		job.WorkerFailureCooldownSeconds = req.WorkerFailureCooldownSeconds
 	}
 	if !req.EstimatedSeconds.Set {
 		return true
@@ -1250,9 +1299,12 @@ func toJobResponse(j store.Job) jobResponse {
 		MaxAttempts:       j.MaxAttempts,
 		RetryDelaySeconds: j.RetryDelaySeconds,
 		FailureLimit:      j.FailureLimit,
-		EstimatedSeconds:  j.EstimatedSeconds,
-		ProductName:       j.ProductName,
-		ProductVersion:    j.ProductVersion,
+
+		WorkerFailureLimit:           j.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
+		EstimatedSeconds:             j.EstimatedSeconds,
+		ProductName:                  j.ProductName,
+		ProductVersion:               j.ProductVersion,
 	}
 }
 

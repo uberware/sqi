@@ -566,3 +566,20 @@
 .bulkRetryBtn {
   composes: toneBtn warning from '../styles/toneButton.module.css';
 }
+
+/* ── Excluded workers ────────────────────────────────────────────────────────── */
+
+.excludedList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.excludedMeta {
+  margin-left: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}

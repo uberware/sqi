@@ -639,4 +639,24 @@ describe('Dashboard', () => {
       })
     })
   })
+
+  describe('farm failure alert', () => {
+    it('shows the alert reason of a farm that has one', async () => {
+      const reason = 'farm-wide failures: 4 workers would be disabled (cap 2): a, b, c, d'
+      mockDashboardFetches({ farms: [makeFarm({ failure_alert_reason: reason })] })
+      render(<Dashboard />, { wrapper: Wrapper })
+      // The not-yet-connected socket raises its own alert; the farm's is the other.
+      await waitFor(() =>
+        expect(screen.getAllByRole('alert').map((a) => a.textContent)).toContain(reason),
+      )
+    })
+
+    it('shows no alert when no farm has one', async () => {
+      mockDashboardFetches({ farms: [makeFarm()] })
+      render(<Dashboard />, { wrapper: Wrapper })
+      await waitFor(() => screen.getByTestId('workers-card'))
+      expect(screen.queryByRole('alert', { name: /farm-wide/ })).not.toBeInTheDocument()
+      expect(screen.queryByText(/farm-wide/)).not.toBeInTheDocument()
+    })
+  })
 })

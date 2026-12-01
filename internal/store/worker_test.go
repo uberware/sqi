@@ -236,7 +236,7 @@ func TestUpdateWorkerHeartbeat_StartedAtFromUptime(t *testing.T) {
 			}
 			beat := func(stamp, start *time.Time) *time.Time {
 				t.Helper()
-				if _, err := st.UpdateWorkerHeartbeat(t.Context(), fixtureWorkerID, time.Now().UTC(), stamp, start); err != nil {
+				if _, err := st.UpdateWorkerHeartbeat(t.Context(), fixtureWorkerID, time.Now().UTC(), stamp, start, ""); err != nil {
 					t.Fatalf("UpdateWorkerHeartbeat(stamp %v, start %v): %v", stamp, start, err)
 				}
 				return mustWorker(t, st, fixtureWorkerID).StartedAt
@@ -368,19 +368,19 @@ func TestSetWorkerDisabled(t *testing.T) {
 			g := seedGraph(t, st, graphOpts{})
 			seedWorker(t, st, g.Farm.ID, store.WorkerStatusOffline, now)
 
-			w, err := st.SetWorkerDisabled(ctx, fixtureWorkerID, true)
+			w, err := st.SetWorkerDisabled(ctx, fixtureWorkerID, true, "")
 			if err != nil || !w.Disabled || w.Status != store.WorkerStatusOffline {
 				t.Fatalf("disable = (%q disabled=%v, %v), want offline disabled", w.Status, w.Disabled, err)
 			}
 			wantWorker(t, st, store.WorkerStatusOffline, true, "after disable")
-			if w, err = st.SetWorkerDisabled(ctx, fixtureWorkerID, true); err != nil || !w.Disabled {
+			if w, err = st.SetWorkerDisabled(ctx, fixtureWorkerID, true, ""); err != nil || !w.Disabled {
 				t.Fatalf("disable again = (disabled=%v, %v), want idempotent", w.Disabled, err)
 			}
-			if w, err = st.SetWorkerDisabled(ctx, fixtureWorkerID, false); err != nil || w.Disabled {
+			if w, err = st.SetWorkerDisabled(ctx, fixtureWorkerID, false, ""); err != nil || w.Disabled {
 				t.Fatalf("enable = (disabled=%v, %v), want cleared", w.Disabled, err)
 			}
 			wantWorker(t, st, store.WorkerStatusOffline, false, "after enable")
-			if _, err := st.SetWorkerDisabled(ctx, "nope", true); !errors.Is(err, store.ErrNotFound) {
+			if _, err := st.SetWorkerDisabled(ctx, "nope", true, ""); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("SetWorkerDisabled(unknown) = %v, want ErrNotFound", err)
 			}
 		})
@@ -404,7 +404,7 @@ func TestListWorkers_FiltersByEffectiveStatus(t *testing.T) {
 					t.Fatalf("RegisterWorker(%s): %v", id, err)
 				}
 				if disabled {
-					if _, err := st.SetWorkerDisabled(ctx, id, true); err != nil {
+					if _, err := st.SetWorkerDisabled(ctx, id, true, ""); err != nil {
 						t.Fatalf("SetWorkerDisabled(%s): %v", id, err)
 					}
 				}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/uberware/sqi/internal/auth/oidc"
 	"github.com/uberware/sqi/internal/auth/policy"
@@ -405,6 +406,46 @@ func validateScheduler(cfg SchedulerConfig) []ValidationError {
 				cfg.DefaultFailureLimit,
 			),
 		})
+	}
+	return append(errs, validateWorkerFailure(cfg)...)
+}
+
+// validateWorkerFailure checks the worker-failure exclusion defaults and the
+// quarantine block.
+func validateWorkerFailure(cfg SchedulerConfig) []ValidationError {
+	var errs []ValidationError
+	add := func(field, env, msg string, got any) {
+		errs = append(errs, ValidationError{
+			Field:   field,
+			Message: fmt.Sprintf("%s, got %v; set %s or %s", msg, got, env, field),
+		})
+	}
+	const minCool, maxCool = time.Minute, 24 * time.Hour
+	if cfg.DefaultWorkerFailureLimit < 0 {
+		add("scheduler.default_worker_failure_limit", "SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT",
+			"must be >= 0 (0 turns worker exclusion off)", cfg.DefaultWorkerFailureLimit)
+	}
+	if cfg.DefaultWorkerFailureCooldown < minCool || cfg.DefaultWorkerFailureCooldown > maxCool {
+		add("scheduler.default_worker_failure_cooldown", "SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN",
+			"must be between 1m and 24h", cfg.DefaultWorkerFailureCooldown)
+	}
+	if cfg.WorkerFailureMaxCooldown < cfg.DefaultWorkerFailureCooldown || cfg.WorkerFailureMaxCooldown > maxCool {
+		add("scheduler.worker_failure_max_cooldown", "SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN",
+			fmt.Sprintf("must be between scheduler.default_worker_failure_cooldown (%s) and 24h", cfg.DefaultWorkerFailureCooldown),
+			cfg.WorkerFailureMaxCooldown)
+	}
+	q := cfg.WorkerQuarantine
+	if q.Jobs < 0 {
+		add("scheduler.worker_quarantine.jobs", "SQI_SCHEDULER_WORKER_QUARANTINE_JOBS",
+			"must be >= 0 (0 turns worker quarantine off)", q.Jobs)
+	}
+	if q.Window < minCool || q.Window > maxCool {
+		add("scheduler.worker_quarantine.window", "SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW",
+			"must be between 1m and 24h", q.Window)
+	}
+	if !(q.MaxFraction > 0 && q.MaxFraction <= 1) {
+		add("scheduler.worker_quarantine.max_fraction", "SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION",
+			"must be greater than 0 and at most 1", q.MaxFraction)
 	}
 	return errs
 }

@@ -165,6 +165,16 @@ type Worker struct {
 	// independent of Status: a disabled worker still goes online and offline,
 	// and stays disabled through both.
 	Disabled bool
+	// DisabledReason says why the worker is disabled, empty when it is not or
+	// no reason was recorded. DisabledAuto is true when the server disabled
+	// it (quarantine) rather than an operator; DisabledAt is when, nil when
+	// it is not disabled.
+	DisabledReason string
+	DisabledAuto   bool
+	DisabledAt     *time.Time
+	// HealthReason is what the worker itself reports as wrong, empty while it
+	// reports itself healthy.
+	HealthReason string
 	// CapacityGroupID is the capacity group the worker belongs to, or empty
 	// for none. Only [WorkerStore.SetWorkerCapacityGroup] and
 	// [WorkerStore.DeleteEphemeralWorker] write it; a registration never does.
@@ -257,6 +267,9 @@ type HeartbeatOutcome struct {
 	Status WorkerStatus
 	// PowerState is the worker's power state after the write.
 	PowerState PowerState
+	// HealthChanged is true when the heartbeat changed the worker's stored
+	// HealthReason (set, cleared or replaced).
+	HealthChanged bool
 }
 
 // EffectiveStatus is the status the API and the worker gauge report:
@@ -285,10 +298,11 @@ func (w Worker) EffectivePowerState() PowerState {
 }
 
 // MayTakeNewWork reports whether the worker may be leased new work: it is not
-// disabled, and not a capacity-group member that is retiring or asleep. The
+// disabled, not reporting a health reason (see [Worker.HealthReason]), and not
+// a capacity-group member that is retiring or asleep. The
 // SQL stores' lease guard restates this rule, since SQL cannot call Go.
 func (w Worker) MayTakeNewWork() bool {
-	return !w.Disabled && w.PowerState != PowerRetiring && w.PowerState != PowerAsleep
+	return !w.Disabled && w.HealthReason == "" && w.PowerState != PowerRetiring && w.PowerState != PowerAsleep
 }
 
 // Removable reports whether the worker may be hard-deleted. This is the one
@@ -375,11 +389,39 @@ type WorkerStore interface {
 	ListWorkers(ctx context.Context, opts ListWorkersOptions) (Page[Worker], error)
 
 	// SetWorkerDisabled sets or clears the worker's [Worker.Disabled] flag,
-	// updates UpdatedAt and returns the stored worker. It is the admin
-	// enable/disable path and the only writer of the flag; it never changes
-	// the worker's liveness. Setting the value the flag already holds is not an
-	// error. Returns [ErrNotFound] if the worker does not exist.
-	SetWorkerDisabled(ctx context.Context, id string, disabled bool) (Worker, error)
+	// updates UpdatedAt and returns the stored worker. It is the operator
+	// enable/disable path; it never changes the worker's liveness. Disabling
+	// records reason, clears [Worker.DisabledAuto] and stamps
+	// [Worker.DisabledAt]. Enabling clears all three and deletes the worker's
+	// job exclusions, in one transaction. Setting the value the flag already
+	// holds is not an error; disabling a disabled worker writes nothing, so it
+	// keeps the DisabledAuto, reason and time of the disable it already has.
+	// Returns [ErrNotFound] if the worker does not exist.
+	SetWorkerDisabled(ctx context.Context, id string, disabled bool, reason string) (Worker, error)
+
+	// AutoDisableWorker disables workerID on the server's own account, for
+	// reason, stamping [Worker.DisabledAuto] and [Worker.DisabledAt]. It
+	// writes nothing and returns false when the worker is already disabled or
+	// when maxAuto workers that can run farmID's jobs (those of farmID and
+	// those with no farm, which so count toward every farm's cap) are already
+	// auto-disabled, so the cap holds however many callers race. It locks the
+	// worker and then the farm.
+	// Returns [ErrNotFound] if the worker does not exist.
+	AutoDisableWorker(ctx context.Context, workerID, farmID, reason string, maxAuto int, now time.Time) (disabled bool, err error)
+
+	// CountQuarantineEligibleWorkers counts the workers a farm's quarantine
+	// cap is a share of: online workers that can run farmID's jobs (those of
+	// farmID and those with no farm, as [Worker.InFarm] reads it) and serve
+	// queueID ([Worker.ServesQueue]), enabled or disabled by the server. A
+	// worker an operator disabled is not counted.
+	CountQuarantineEligibleWorkers(ctx context.Context, farmID, queueID string) (int, error)
+
+	// ListQuarantineCandidates returns, in one query, the enabled online
+	// workers that can run farmID's jobs and serve queueID (as
+	// [WorkerStore.CountQuarantineEligibleWorkers] reads both) and that
+	// minJobs or more jobs have excluded since, counted as
+	// [ExclusionStore.ListWorkerExclusionsSince] lists them. Ordered by ID.
+	ListQuarantineCandidates(ctx context.Context, farmID, queueID string, since time.Time, minJobs int) ([]Worker, error)
 
 	// SetWorkerCapacityGroup makes the worker a member of the capacity group
 	// groupID, marked ephemeral or not, updates UpdatedAt and returns the
@@ -438,7 +480,14 @@ type WorkerStore interface {
 	// earlier than the worker's RegistrationBrokerAt: such a heartbeat may
 	// come from the process a restart replaced, whose estimate would undo the
 	// restart's StartedAt.
-	UpdateWorkerHeartbeat(ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time) (HeartbeatOutcome, error)
+	//
+	// healthReason is what the worker reports as wrong with itself, empty when
+	// it reports nothing. A recorded heartbeat stores it as the worker's
+	// HealthReason, so a later healthy heartbeat clears it, and the outcome's
+	// HealthChanged says whether the stored value changed.
+	UpdateWorkerHeartbeat(
+		ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
+	) (HeartbeatOutcome, error)
 
 	// ListStaleWorkers returns workers whose last heartbeat is older than
 	// before and whose status is [WorkerStatusOnline], disabled or not (a dead

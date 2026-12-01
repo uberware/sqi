@@ -16,13 +16,15 @@ import (
 const taskCols = `
 	id, job_id, step_id, name, parameters, status,
 	assigned_worker_id, assigned_at, created_at, updated_at, required_cores,
-	unschedulable_reason, failed_attempts, retry_after, failure_reason`
+	unschedulable_reason, failed_attempts, retry_after, failure_reason,
+	avoid_worker_id, avoid_worker_until`
 
 // taskColsT is taskCols qualified by the alias t, for queries that join tasks.
 const taskColsT = `
 	t.id, t.job_id, t.step_id, t.name, t.parameters, t.status,
 	t.assigned_worker_id, t.assigned_at, t.created_at, t.updated_at, t.required_cores,
-	t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason`
+	t.unschedulable_reason, t.failed_attempts, t.retry_after, t.failure_reason,
+	t.avoid_worker_id, t.avoid_worker_until`
 
 // taskInsertColumns is how many values one task's insert binds: the "?" count
 // of [sqlTaskRowPlaceholders].
@@ -247,8 +249,14 @@ ORDER BY j.priority DESC, j.created_at ASC, j.id ASC, s.step_order ASC, s.id ASC
 	// applies the backoff, so they agree exactly when every ready task, and so
 	// every leasable one, has the same reservation.
 	//
-	// Binds: farm ID twice ('' = all farms), now; then the queue IDs and the
-	// cursor (sqlListReadyStepsAfter) when given; then the limit
+	// sqlListReadyStepsScope ends inside the EXISTS, so a page for a worker
+	// can add sqlReadyTaskNotAvoided to the task test before
+	// sqlListReadyStepsExistsEnd closes it, then sqlReadyStepJobNotExcluding.
+	//
+	// Binds: farm ID twice ('' = all farms), now; for a worker, now and the
+	// worker (sqlReadyTaskNotAvoided), then the worker and now
+	// (sqlReadyStepJobNotExcluding); then the queue IDs and the cursor
+	// (sqlListReadyStepsAfter) when given; then the limit
 	// (sqlListReadyStepsOrder).
 	sqlListReadyStepsScope = `
 SELECT ` + stepColsS + `,
@@ -263,7 +271,23 @@ WHERE  q.id = j.queue_id
   AND  s.job_id = j.id
   AND  (? = '' OR j.farm_id = ?)
   AND  ` + sqlLeasableJob + `
-  AND  EXISTS (SELECT 1 FROM tasks t WHERE t.step_id = s.id AND ` + sqlLeasableTask + `)`
+  AND  EXISTS (SELECT 1 FROM tasks t WHERE t.step_id = s.id AND ` + sqlLeasableTask
+
+	sqlListReadyStepsExistsEnd = `)`
+
+	// sqlReadyTaskNotAvoided leaves out a task that avoids the worker until
+	// after now, over the alias t. It is a row filter on the tasks the read
+	// already reaches through tasks_ready_step, like the retry_after test.
+	// Binds: now, worker.
+	sqlReadyTaskNotAvoided = `
+  AND  (t.avoid_worker_until IS NULL OR t.avoid_worker_until <= ? OR t.avoid_worker_id <> ?)`
+
+	// sqlReadyStepJobNotExcluding leaves out a step whose job excludes the
+	// worker until after now: one primary-key seek of job_worker_exclusions
+	// per job the walk reaches. Binds: worker, now.
+	sqlReadyStepJobNotExcluding = `
+  AND  NOT EXISTS (SELECT 1 FROM job_worker_exclusions x
+                   WHERE x.job_id = j.id AND x.worker_id = ? AND x.excluded_until > ?)`
 
 	// sqlListReadyStepsQueues narrows sqlListReadyStepsScope to a queue list,
 	// followed by qmarks for the IN list. The "|| ''" keeps the test off
@@ -293,14 +317,18 @@ LIMIT ?`
 	// sqlReadyStepReservations lists the declared reservations (0 =
 	// undeclared) among one step's leasable ready tasks, ascending, for a step
 	// whose ready tasks do not all share one (see sqlListReadyStepsScope). The
-	// job and queue were judged by the page that listed the step. Binds: step
-	// ID, now.
+	// job and queue were judged by the page that listed the step. A read for
+	// a worker adds sqlReadyTaskNotAvoided before sqlReadyStepReservationsGroup,
+	// so it lists only the reservations that still hold a task the worker may
+	// take. Binds: step ID, now, then for a worker now and the worker.
 	sqlReadyStepReservations = `
 SELECT COALESCE(t.required_cores, 0)
 FROM   tasks t
 WHERE  t.step_id = ?
   AND  t.status = 'ready'
-  AND  (t.retry_after IS NULL OR t.retry_after <= ?)
+  AND  (t.retry_after IS NULL OR t.retry_after <= ?)`
+
+	sqlReadyStepReservationsGroup = `
 GROUP BY COALESCE(t.required_cores, 0)
 ORDER BY 1`
 
@@ -312,8 +340,9 @@ ORDER BY 1`
 	// (sqlReadyTasksAfter) when there is one, and sqlListReadyTasksInStepOrder.
 	// The cursor is a row-value comparison so it is a range on the index: a
 	// page starts at the cursor instead of reading past every task before it.
+	// A page for a worker adds sqlReadyTaskNotAvoided after the reservation.
 	// Binds: farm ID twice (always ''), now, step ID, [reservation,]
-	// [created_at, id,] limit.
+	// [now, worker,] [created_at, id,] limit.
 	sqlListReadyTasksInStepScope = `
 SELECT ` + taskColsT + `
 ` + sqlLeasableReadyScope + `
@@ -417,10 +446,10 @@ WHERE  t.id = ?`
 
 	// sqlCloseAttemptAsFailed closes a running attempt as failed, stamping
 	// ended_at, and coalescing exit_code/session_id/message so a nil exit code
-	// or empty session/message leaves the existing value intact. The
-	// `status = 'running'` guard makes this a no-op (0 rows) on a redelivery
-	// whose attempt is already terminal — the signal RecordTaskFailure uses to
-	// avoid double-counting.
+	// or empty session/message leaves the existing value intact, and returns
+	// the attempt's worker. The `status = 'running'` guard makes this a no-op
+	// (no row) on a redelivery whose attempt is already terminal — the signal
+	// RecordTaskFailure uses to avoid double-counting.
 	sqlCloseAttemptAsFailed = `
 UPDATE task_attempts
 SET    status = 'failed',
@@ -428,11 +457,12 @@ SET    status = 'failed',
        exit_code = COALESCE(?, exit_code),
        session_id = COALESCE(NULLIF(?, ''), session_id),
        message = COALESCE(NULLIF(?, ''), message)
-WHERE  id = ? AND status = 'running'`
+WHERE  id = ? AND status = 'running'
+RETURNING worker_id`
 
 	sqlRecordTaskFailure = `
 UPDATE tasks SET failed_attempts = failed_attempts + 1, updated_at = ?
-WHERE id = ? RETURNING failed_attempts, job_id`
+WHERE id = ? RETURNING failed_attempts`
 
 	sqlIncrementJobFailure = `
 UPDATE jobs SET failed_attempts = failed_attempts + 1, updated_at = ?
@@ -458,10 +488,33 @@ WHERE  t.id = ?`
 	// need not still be running: a crash-recovery redelivery finds it already
 	// closed as failed by the first delivery, yet still the latest, and must
 	// requeue.
+	//
+	// It sets the avoidance too: avoid_worker_until to its bind (NULL for
+	// none) and avoid_worker_id to the worker of the attempt its bind names,
+	// '' when that names none, which the caller passes for no avoidance. The
+	// guard proves the attempt is the task's latest.
+	//
+	// Binds: retry_after, updated_at, avoid_worker_until, the avoided attempt
+	// ('' for none), the task, then sqlIsLatestAttempt's attempt, task, task.
 	sqlRequeueTaskForRetry = `
 UPDATE tasks
 SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
-    retry_after = ?, updated_at = ?, failure_reason = ''
+    retry_after = ?, updated_at = ?, failure_reason = '',
+    avoid_worker_until = ?,
+    avoid_worker_id = COALESCE((SELECT a.worker_id FROM task_attempts a WHERE a.id = ?), '')
+WHERE id = ? AND status IN ('assigned', 'running')
+  AND (` + sqlIsLatestAttempt + `)`
+
+	// sqlRequeueTaskForWorkerFault is sqlRequeueTaskForRetry for a worker
+	// fault: no backoff, and the avoidance left as it is, so a worker fault
+	// on one worker keeps the avoidance an earlier job failure set on another.
+	//
+	// Binds: updated_at, the task, then sqlIsLatestAttempt's attempt, task,
+	// task.
+	sqlRequeueTaskForWorkerFault = `
+UPDATE tasks
+SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
+    retry_after = NULL, updated_at = ?, failure_reason = ''
 WHERE id = ? AND status IN ('assigned', 'running')
   AND (` + sqlIsLatestAttempt + `)`
 
@@ -519,12 +572,13 @@ func scanTask(row scanner) (store.Task, error) {
 	var assignedWorkerID, assignedAt sql.NullString
 	var createdAt, updatedAt string
 	var reqCores sql.NullInt64
-	var retryAfter sql.NullString
+	var retryAfter, avoidUntil sql.NullString
 
 	if err := row.Scan(
 		&t.ID, &t.JobID, &t.StepID, &t.Name, &paramsJSON, &status,
 		&assignedWorkerID, &assignedAt, &createdAt, &updatedAt, &reqCores,
 		&t.UnschedulableReason, &t.FailedAttempts, &retryAfter, &t.FailureReason,
+		&t.AvoidWorkerID, &avoidUntil,
 	); err != nil {
 		return store.Task{}, err
 	}
@@ -535,6 +589,7 @@ func scanTask(row scanner) (store.Task, error) {
 	t.CreatedAt = mustTime(createdAt)
 	t.UpdatedAt = mustTime(updatedAt)
 	t.RetryAfter = nullTextToTime(retryAfter)
+	t.AvoidWorkerUntil = nullTextToTime(avoidUntil)
 	if reqCores.Valid {
 		v := int(reqCores.Int64)
 		t.RequiredCores = &v
@@ -914,23 +969,27 @@ func (x *readyStepRow) decode() (store.ReadyStep, error) {
 
 // ListReadySteps implements [store.TaskStore].
 func (s *Store) ListReadySteps(
-	ctx context.Context, farmID string, queueIDs []string, now time.Time, after store.ReadyStepCursor, limit int,
+	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {
 	nowText := TimeText(now.UTC())
-	args := append([]any{farmID, farmID, nowText}, stringArgs(queueIDs)...)
+	args := []any{farmID, farmID, nowText}
+	if workerID != "" {
+		args = append(args, nowText, workerID, workerID, nowText)
+	}
+	args = append(args, stringArgs(queueIDs)...)
 	if after.JobID != "" {
 		p, c := after.JobPriority, TimeText(after.JobCreatedAt)
 		args = append(args, p, p, c, c, after.JobID, p, c, after.JobID, after.StepOrder, after.StepOrder, after.StepID)
 	}
 	args = append(args, limit)
 
-	steps, err := s.readyStepsPage(ctx, readyStepsQuery(len(queueIDs), after.JobID != ""), args)
+	steps, err := s.readyStepsPage(ctx, readyStepsQuery(len(queueIDs), after.JobID != "", workerID != ""), args)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]store.ReadyStep, 0, len(steps))
 	for _, st := range steps {
-		cores, err := s.readyStepReservations(ctx, st, nowText)
+		cores, err := s.readyStepReservations(ctx, st, workerID, nowText)
 		if err != nil {
 			return nil, err
 		}
@@ -944,9 +1003,15 @@ func (s *Store) ListReadySteps(
 }
 
 // readyStepsQuery is the ListReadySteps page query for a list of n queue IDs
-// (0 = no queue filter), continuing after a cursor when after is set.
-func readyStepsQuery(n int, after bool) string {
+// (0 = no queue filter), continuing after a cursor when after is set, and
+// filtered for one worker's exclusions and avoidances when worker is set.
+func readyStepsQuery(n int, after, worker bool) string {
 	query := sqlListReadyStepsScope
+	if worker {
+		query += sqlReadyTaskNotAvoided + sqlListReadyStepsExistsEnd + sqlReadyStepJobNotExcluding
+	} else {
+		query += sqlListReadyStepsExistsEnd
+	}
 	if n > 0 {
 		// qmarks holds only "?" marks; every queue ID is bound.
 		query += sqlListReadyStepsQueues + qmarks(n) + ")"
@@ -958,12 +1023,15 @@ func readyStepsQuery(n int, after bool) string {
 }
 
 // readyTasksInStepQuery is the ListReadyTasksInStep query for a declared
-// reservation (declared) or an undeclared one, continuing after a cursor when
-// after is set.
-func readyTasksInStepQuery(declared, after bool) string {
+// reservation (declared) or an undeclared one, leaving out the tasks that avoid
+// the worker when worker is set, continuing after a cursor when after is set.
+func readyTasksInStepQuery(declared, after, worker bool) string {
 	query := sqlListReadyTasksInStepScope + sqlReadyTasksUndeclared
 	if declared {
 		query = sqlListReadyTasksInStepScope + sqlReadyTasksDeclared
+	}
+	if worker {
+		query += sqlReadyTaskNotAvoided
 	}
 	if after {
 		query += sqlReadyTasksAfter
@@ -1010,17 +1078,24 @@ func (s *Store) readyStepsPage(ctx context.Context, query string, args []any) ([
 }
 
 // readyStepReservations returns the declared reservations (0 = undeclared)
-// among st's leasable ready tasks, ascending. When every ready task of the
-// step has the same one, the page's bounds name it; otherwise the step's
-// leasable ready tasks are grouped by reservation.
-func (s *Store) readyStepReservations(ctx context.Context, st pagedStep, nowText string) ([]int, error) {
+// among st's leasable ready tasks, ascending, and for a worker ("" = none)
+// only among those that do not avoid it. When every ready task of the step
+// has the same one, the page's bounds name it: the page listed the step only
+// for a task the worker may take, which has that reservation. Otherwise the
+// step's leasable ready tasks are grouped by reservation.
+func (s *Store) readyStepReservations(ctx context.Context, st pagedStep, workerID, nowText string) ([]int, error) {
 	switch {
 	case st.undeclared && !st.minCores.Valid:
 		return []int{0}, nil
 	case !st.undeclared && st.minCores.Valid && st.minCores.Int64 == st.maxCores.Int64:
 		return []int{int(st.minCores.Int64)}, nil
 	}
-	rows, err := s.r.QueryContext(ctx, sqlReadyStepReservations, st.Step.ID, nowText)
+	query, args := sqlReadyStepReservations+sqlReadyStepReservationsGroup, []any{st.Step.ID, nowText}
+	if workerID != "" {
+		query = sqlReadyStepReservations + sqlReadyTaskNotAvoided + sqlReadyStepReservationsGroup
+		args = append(args, nowText, workerID)
+	}
+	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -1062,17 +1137,23 @@ func (s *Store) ListReadyStepDemand(ctx context.Context, farmID string, now time
 }
 
 // ListReadyTasksInStep implements [store.TaskStore].
-func (s *Store) ListReadyTasksInStep(ctx context.Context, stepID string, requiredCores int, now time.Time, after store.TaskCursor, limit int) ([]store.Task, error) {
-	args := []any{"", "", TimeText(now.UTC()), stepID}
+func (s *Store) ListReadyTasksInStep(
+	ctx context.Context, stepID string, requiredCores int, workerID string, now time.Time, after store.TaskCursor, limit int,
+) ([]store.Task, error) {
+	nowText := TimeText(now.UTC())
+	args := []any{"", "", nowText, stepID}
 	if requiredCores != 0 {
 		args = append(args, requiredCores)
+	}
+	if workerID != "" {
+		args = append(args, nowText, workerID)
 	}
 	hasCursor := !after.CreatedAt.IsZero() || after.ID != ""
 	if hasCursor {
 		args = append(args, TimeText(after.CreatedAt), after.ID)
 	}
 	args = append(args, limit)
-	query := readyTasksInStepQuery(requiredCores != 0, hasCursor)
+	query := readyTasksInStepQuery(requiredCores != 0, hasCursor, workerID != "")
 	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
@@ -1287,6 +1368,52 @@ func (s *Store) CommittedCores(ctx context.Context, workerID string, fullMachine
 	return n, mapErr(err)
 }
 
+// closeFailedAttemptTx closes attemptID as failed if it is still running,
+// then releases every claim it holds (invariant I3). The release is
+// unconditional, so a redelivery is also safe; the UPDATE is a no-op when
+// nothing is active. closed reports that this call closed the attempt, and
+// workerID is then the attempt's worker. endedText stamps the attempt and
+// serverText the claims' released_at.
+func closeFailedAttemptTx(
+	ctx context.Context, tx *dbTx, attemptID string, exitCode *int, sessionID, message, endedText, serverText string,
+) (workerID string, closed bool, err error) {
+	err = tx.QueryRowContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID).Scan(&workerID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return "", false, mapErr(err)
+	default:
+		closed = true
+	}
+	if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
+		return "", false, mapErr(err)
+	}
+	return workerID, closed, nil
+}
+
+// requeueTaskTx runs sqlRequeueTaskForRetry, reporting whether it returned
+// the task to ready. avoidAttempt is empty for no avoidance.
+func requeueTaskTx(
+	ctx context.Context, tx *dbTx, taskID, attemptID string, retryAfter, avoidUntil sql.NullString, avoidAttempt, updatedText string,
+) (bool, error) {
+	return execRequeueTx(ctx, tx, sqlRequeueTaskForRetry,
+		retryAfter, updatedText, avoidUntil, avoidAttempt, taskID, attemptID, taskID, taskID)
+}
+
+// execRequeueTx runs a requeue statement, reporting whether it returned the
+// task to ready.
+func execRequeueTx(ctx context.Context, tx *dbTx, query string, args ...any) (bool, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // RecordTaskFailure implements [store.TaskStore].
 //
 // The attempt close, task increment, and job increment run inside a single
@@ -1322,25 +1449,16 @@ func (s *Store) RecordTaskFailure(
 	}
 	r, err := inTxValue(ctx, s, "record task failure", func(tx *dbTx) (result, txOutcome, error) {
 		var out result
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		jobID, err := lockTaskJobTx(ctx, tx, taskID)
+		if err != nil {
 			return result{}, txRollback, err // no such task => ErrNotFound
 		}
-
-		res, err := tx.ExecContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID)
-		if err != nil {
-			return result{}, txRollback, mapErr(err)
-		}
-		closed, err := res.RowsAffected()
+		_, closed, err := closeFailedAttemptTx(ctx, tx, attemptID, exitCode, sessionID, message, endedText, serverText)
 		if err != nil {
 			return result{}, txRollback, err
 		}
-		// Invariant I3: a closed attempt holds no claims. Released unconditionally,
-		// so a redelivery is also safe; the UPDATE is a no-op when nothing is active.
-		if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
-			return result{}, txRollback, mapErr(err)
-		}
 
-		if closed == 0 {
+		if !closed {
 			// Redelivery (or unknown attempt): the attempt is already terminal, so
 			// do not re-count. Return the current counters so the caller's decision
 			// is identical to the first delivery. No matching task ⇒ ErrNotFound.
@@ -1351,8 +1469,7 @@ func (s *Store) RecordTaskFailure(
 		}
 
 		// First close of this attempt: count the failure exactly once.
-		var jobID string
-		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.taskFailed, &jobID); err != nil {
+		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.taskFailed); err != nil {
 			return result{}, txRollback, mapErr(err)
 		}
 		if err = tx.QueryRowContext(ctx, sqlIncrementJobFailure, serverText, jobID).Scan(&out.jobFailed); err != nil {
@@ -1364,6 +1481,55 @@ func (s *Store) RecordTaskFailure(
 	return r.taskFailed, r.jobFailed, r.firstClose, err
 }
 
+// RecordWorkerFault implements [store.TaskStore]: the attempt close and claim
+// release of RecordTaskFailure without its counters, the exclusion count of
+// RecordWorkerJobFailure when this call closed the attempt, then the requeue of
+// RequeueTaskForRetry with no backoff and the task's avoidance left as it is,
+// in one transaction under the task's job-row anchor. The requeue guard runs
+// whether or not this call closed the attempt, so a crash-recovery redelivery
+// still requeues. now is the worker's reported time and stamps only the
+// attempt, as for RecordTaskFailure; everything else takes server time.
+func (s *Store) RecordWorkerFault(
+	ctx context.Context,
+	attemptID, taskID string,
+	exitCode *int,
+	sessionID, message string,
+	p store.ExclusionPolicy,
+	now time.Time,
+) (requeued, firstClose bool, ex store.ExclusionUpdate, err error) {
+	endedText := TimeText(now.UTC())
+	serverNow := time.Now().UTC()
+	serverText := TimeText(serverNow)
+
+	type result struct {
+		requeued, firstClose bool
+		ex                   store.ExclusionUpdate
+	}
+	r, err := inTxValue(ctx, s, "record worker fault", func(tx *dbTx) (result, txOutcome, error) {
+		jobID, err := lockTaskJobTx(ctx, tx, taskID)
+		if err != nil {
+			return result{}, txRollback, err // no such task => ErrNotFound
+		}
+		workerID, closed, err := closeFailedAttemptTx(ctx, tx, attemptID, exitCode, sessionID, message, endedText, serverText)
+		if err != nil {
+			return result{}, txRollback, err
+		}
+		var out result
+		if closed {
+			if out.ex, err = recordWorkerJobFailureTx(ctx, tx, jobID, workerID, true, p, serverNow); err != nil {
+				return result{}, txRollback, err
+			}
+			out.firstClose = true
+		}
+		if out.requeued, err = execRequeueTx(ctx, tx, sqlRequeueTaskForWorkerFault,
+			serverText, taskID, attemptID, taskID, taskID); err != nil {
+			return result{}, txRollback, err
+		}
+		return out, txCommit, nil
+	})
+	return r.requeued, r.firstClose, r.ex, err
+}
+
 // RequeueTaskForRetry implements [store.TaskStore]. Zero rows (task missing,
 // no longer assigned/running, or attemptID not the task's latest attempt) is a
 // no-op reported as false, not an error, so a stale redelivery never naks into
@@ -1372,23 +1538,22 @@ func (s *Store) RecordTaskFailure(
 // Anchor: the task's job row, so the latest-attempt check in the guard cannot
 // be overtaken by a lease committing a new attempt (a lease holds the job row
 // shared).
-func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, now time.Time) (bool, error) {
+func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error) {
+	avoidAttempt, until := "", sql.NullString{}
+	if !avoidUntil.IsZero() {
+		avoidAttempt, until = attemptID, nullTimeToText(&avoidUntil)
+	}
 	return inTxValue(ctx, s, "requeue task for retry", func(tx *dbTx) (bool, txOutcome, error) {
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		if _, err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return false, txRollback, nil // missing task: a no-op, not an error
 			}
 			return false, txRollback, err
 		}
-		res, err := tx.ExecContext(ctx, sqlRequeueTaskForRetry,
-			TimeText(retryAfter.UTC()), TimeText(now.UTC()), taskID, attemptID, taskID, taskID)
-		if err != nil {
-			return false, txRollback, mapErr(err)
-		}
-		n, err := res.RowsAffected()
+		requeued, err := requeueTaskTx(ctx, tx, taskID, attemptID, nullTimeToText(&retryAfter), until, avoidAttempt, TimeText(now.UTC()))
 		if err != nil {
 			return false, txRollback, err
 		}
-		return n > 0, txCommit, nil
+		return requeued, txCommit, nil
 	})
 }

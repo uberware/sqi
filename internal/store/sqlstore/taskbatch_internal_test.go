@@ -21,7 +21,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING 
 	id, job_id, step_id, name, parameters, status,
 	assigned_worker_id, assigned_at, created_at, updated_at, required_cores,
-	unschedulable_reason, failed_attempts, retry_after, failure_reason`
+	unschedulable_reason, failed_attempts, retry_after, failure_reason,
+	avoid_worker_id, avoid_worker_until`
 	if sqlInsertTask != want {
 		t.Errorf("sqlInsertTask changed:\n got %q\nwant %q", sqlInsertTask, want)
 	}

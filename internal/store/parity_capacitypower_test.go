@@ -314,7 +314,7 @@ func TestParity_MarkWaking(t *testing.T) {
 				powerSeed{"w-other-group", off, f.other.ID, store.PowerAsleep, old},
 			)
 			capacityWorker(t, st, f.farm.ID, "w-loose", "w-loose", off, time.Now())
-			if _, err := st.SetWorkerDisabled(t.Context(), "w-disabled", true); err != nil {
+			if _, err := st.SetWorkerDisabled(t.Context(), "w-disabled", true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			before := powerSnapshot(t, st, "w-online", "w-disabled", "w-retiring", "w-waking", "w-other-group", "w-loose")
@@ -428,7 +428,7 @@ func TestParity_BeginRetirement(t *testing.T) {
 			powerMember(t, st, f.farm.ID, f.group.ID, "w-retiring", on, false)
 			powerMember(t, st, f.farm.ID, f.group.ID, "w-idle", on, true)
 			capacityWorker(t, st, f.farm.ID, "w-loose", "w-loose", on, time.Now())
-			if _, err := st.SetWorkerDisabled(ctx, "w-disabled", true); err != nil {
+			if _, err := st.SetWorkerDisabled(ctx, "w-disabled", true, ""); err != nil {
 				t.Fatalf("SetWorkerDisabled: %v", err)
 			}
 			injectPower(t, st, "w-retiring", store.PowerRetiring, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond))

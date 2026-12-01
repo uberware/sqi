@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/uberware/sqi/internal/worker/protocol"
@@ -26,6 +27,14 @@ type Config struct {
 	// work back from a restarted process until its registration has landed.
 	// Empty sends none.
 	InstanceID string
+	// Gate, when non-nil, holds the loop back: while its Reason is not empty
+	// no queue requests work (the worker's health monitor).
+	Gate Gate
+}
+
+// Gate reports why the worker should take no work, "" when it may.
+type Gate interface {
+	Reason() string
 }
 
 // Transport sends a lease request and returns the server's reply bytes.
@@ -62,6 +71,14 @@ type Loop struct {
 	dispatch  Dispatcher
 	cfg       Config
 	logger    *slog.Logger
+	// gateWait is how long a queue waits before looking at the gate again
+	// while it is closed.
+	gateWait time.Duration
+
+	// gateMu protects gateReason, the gate verdict last logged, so a change
+	// is logged once however many queues see it.
+	gateMu     sync.Mutex
+	gateReason string
 }
 
 // New builds a Loop. A nil logger is replaced with a discard logger.
@@ -72,7 +89,7 @@ func New(t Transport, d Dispatcher, cfg Config, logger *slog.Logger) *Loop {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Loop{transport: t, dispatch: d, cfg: cfg, logger: logger}
+	return &Loop{transport: t, dispatch: d, cfg: cfg, logger: logger, gateWait: time.Second}
 }
 
 // Run blocks until ctx is canceled, running one request loop per queue.
@@ -100,13 +117,18 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 		if ctx.Err() != nil {
 			return
 		}
+		if l.gateClosed(ctx) {
+			// Unhealthy: ask for nothing, look again shortly.
+			if !pause(ctx, l.gateWait) {
+				return
+			}
+			continue
+		}
 		data, err := l.transport.RequestLease(ctx, l.cfg.WorkerID, queueID, reqBytes, l.cfg.RequestTimeout)
 		if err != nil {
 			// No server / timeout / transient: brief backoff, then re-request.
-			select {
-			case <-ctx.Done():
+			if !pause(ctx, time.Second) {
 				return
-			case <-time.After(time.Second):
 			}
 			continue
 		}
@@ -137,6 +159,37 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			}
 		}
 	}
+}
+
+// pause waits d, returning false early when ctx is done.
+func pause(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// gateClosed reports whether the gate holds the loop back, logging each
+// change of its verdict once.
+func (l *Loop) gateClosed(ctx context.Context) bool {
+	if l.cfg.Gate == nil {
+		return false
+	}
+	reason := l.cfg.Gate.Reason()
+	l.gateMu.Lock()
+	changed := reason != l.gateReason
+	l.gateReason = reason
+	l.gateMu.Unlock()
+	if changed {
+		if reason != "" {
+			l.logger.WarnContext(ctx, "lease: worker is unhealthy, not requesting work", slog.String("reason", reason))
+		} else {
+			l.logger.InfoContext(ctx, "lease: worker is healthy again, requesting work")
+		}
+	}
+	return reason != ""
 }
 
 // decodeAssignment unmarshals one assignment from a lease reply and verifies

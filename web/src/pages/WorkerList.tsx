@@ -8,8 +8,10 @@ import IconButton from '@/components/IconButton'
 import FilterToolbar from '@/components/FilterToolbar'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
+import ReasonBadge from '@/components/ReasonBadge'
 import { Pause, Play, Trash } from '@/components/icons'
 import ErrorBanner from '@/components/ErrorBanner'
+import FarmAlertBanner from '@/components/FarmAlertBanner'
 import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
 import RefreshControls from '@/components/RefreshControls'
@@ -325,6 +327,8 @@ export default function WorkerList() {
         searchLabel="Search workers"
       />
 
+      <FarmAlertBanner />
+
       {isError && (
         <ErrorBanner>
           Failed to load workers: {error instanceof Error ? error.message : 'Unknown error'}
@@ -384,6 +388,13 @@ export default function WorkerList() {
                   </td>
                   <td>
                     <Link to={`/workers/${worker.id}`}>{worker.name || worker.hostname}</Link>
+                    {worker.health_reason && (
+                      <ReasonBadge
+                        label="Unhealthy"
+                        reason={worker.health_reason}
+                        className={styles.unhealthy ?? ''}
+                      />
+                    )}
                   </td>
                   <td>
                     <CopyableId id={worker.id} />
@@ -392,7 +403,10 @@ export default function WorkerList() {
                     <span className={styles.metaText}>{worker.compute_location ?? '—'}</span>
                   </td>
                   <td>
-                    <StatusBadge status={worker.status} />
+                    <StatusBadge
+                      status={worker.status}
+                      autoDisabled={worker.disabled_auto === true}
+                    />
                   </td>
                   <td>
                     <span className={styles.metaText}>

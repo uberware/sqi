@@ -9,6 +9,7 @@ import {
   fetchDeleteProduct,
   fetchSubmitProductJob,
   fetchSetJobNote,
+  retryOverrides,
 } from './mutations'
 import type { ProductInput } from './mutations'
 import { apiFetch } from './client'
@@ -265,5 +266,14 @@ describe('fetchSubmitProductJob', () => {
     })
     const body = JSON.parse((vi.mocked(apiFetch).mock.calls[0]?.[1] as RequestInit).body as string)
     expect(body).not.toHaveProperty('depends_on')
+  })
+})
+
+describe('retryOverrides', () => {
+  it('keeps the set overrides, omits unset ones and drops unknown keys', () => {
+    const input = { max_attempts: 3, failure_limit: undefined, worker_failure_limit: 0, bogus: 9 }
+    const out = retryOverrides(input)
+    expect(out).toEqual({ max_attempts: 3, worker_failure_limit: 0 })
+    expect(out).not.toHaveProperty('bogus')
   })
 })

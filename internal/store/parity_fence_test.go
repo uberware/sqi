@@ -209,7 +209,7 @@ var singleStatementWrites = []fenceCase{
 		},
 		op: func(ctx context.Context, st store.Store, f fenceFixture) error {
 			now := time.Now().UTC()
-			_, err := st.UpdateWorkerHeartbeat(ctx, f.workerID, now, &now, nil)
+			_, err := st.UpdateWorkerHeartbeat(ctx, f.workerID, now, &now, nil, "")
 			return err
 		},
 		observe: func(t *testing.T, st store.Store, f fenceFixture) string {
@@ -334,7 +334,7 @@ func TestParity_Fence_IgnoredWorkerWritesStillFence(t *testing.T) {
 			if err := reg(ctx, later); err != nil {
 				t.Fatalf("register: %v", err)
 			}
-			if _, err := st.UpdateWorkerHeartbeat(ctx, "w-fence-order", later, &later, nil); err != nil {
+			if _, err := st.UpdateWorkerHeartbeat(ctx, "w-fence-order", later, &later, nil, ""); err != nil {
 				t.Fatalf("heartbeat: %v", err)
 			}
 			stale, current := takeOver(t, st)
@@ -346,11 +346,11 @@ func TestParity_Fence_IgnoredWorkerWritesStillFence(t *testing.T) {
 			}{
 				{"stale registration", func(c context.Context) error { return reg(c, earlier) }, store.ErrStaleRegistration},
 				{"earlier-stamped heartbeat", func(c context.Context) error {
-					_, err := st.UpdateWorkerHeartbeat(c, "w-fence-order", later, &earlier, nil)
+					_, err := st.UpdateWorkerHeartbeat(c, "w-fence-order", later, &earlier, nil, "")
 					return err
 				}, nil},
 				{"unknown worker heartbeat", func(c context.Context) error {
-					_, err := st.UpdateWorkerHeartbeat(c, "w-ghost", later, nil, nil)
+					_, err := st.UpdateWorkerHeartbeat(c, "w-ghost", later, nil, nil, "")
 					return err
 				}, store.ErrNotFound},
 			}
@@ -515,6 +515,8 @@ var fenceReadOnly = []string{
 	"RunningProgressByJob",
 	"RunningProgressByJobs",
 	"JobTimings", "QueueJobTimings",
+	"CountJobFaultWorkers", "ListJobExclusions", "ListProbingJobs", "ListWorkerExclusions", "ListWorkerExclusionsSince",
+	"CountQuarantineEligibleWorkers", "ListQuarantineCandidates",
 }
 
 // fenceMutator builds, with a plain context, the rows one store write needs,
@@ -946,6 +948,26 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"RecordWorkerFault": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusRunning)
+		task := g.Tasks["a"][0]
+		return func(ctx context.Context) error {
+			requeued, first, _, err := st.RecordWorkerFault(ctx, g.Attempts[task.ID].ID, task.ID, nil, "", "boom",
+				store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}, time.Now().UTC())
+			if err == nil && (!requeued || !first) {
+				return errors.New("RecordWorkerFault did not close and requeue")
+			}
+			return err
+		}
+	},
+	"RecordWorkerJobFailure": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusReady)
+		p := store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}
+		return func(ctx context.Context) error {
+			_, err := st.RecordWorkerJobFailure(ctx, g.Job.ID, fixtureWorkerID, true, p, time.Now().UTC())
+			return err
+		}
+	},
 	"RequeueTaskForRetry": func(t *testing.T, st store.Store) func(context.Context) error {
 		g := fenceLiveJob(t, st, store.TaskStatusReady)
 		task := g.Tasks["a"][0]
@@ -954,7 +976,7 @@ var fenceMutators = map[string]fenceMutator{
 			t.Fatalf("RecordTaskFailure = (first %v, %v)", first, err)
 		}
 		return func(ctx context.Context) error {
-			ok, err := st.RequeueTaskForRetry(ctx, task.ID, a.ID, time.Now().UTC(), time.Now().UTC())
+			ok, err := st.RequeueTaskForRetry(ctx, task.ID, a.ID, time.Now().UTC(), time.Time{}, time.Now().UTC())
 			if err == nil && !ok {
 				return errors.New("RequeueTaskForRetry requeued nothing")
 			}
@@ -1057,10 +1079,39 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"AutoDisableWorker": func(t *testing.T, st store.Store) func(context.Context) error {
+		w := fenceWorker(t, st, store.WorkerStatusOnline, time.Now())
+		return func(ctx context.Context) error {
+			ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "fenced", 5, time.Now().UTC())
+			if err == nil && !ok {
+				return errors.New("AutoDisableWorker disabled nothing")
+			}
+			return err
+		}
+	},
+	"SetFarmFailureAlert": func(t *testing.T, st store.Store) func(context.Context) error {
+		farm := fenceFarm(t, st)
+		return func(ctx context.Context) error {
+			return st.SetFarmFailureAlert(ctx, farm.ID, "fenced", time.Now().UTC())
+		}
+	},
+	"ClearFarmFailureAlert": func(t *testing.T, st store.Store) func(context.Context) error {
+		farm := fenceFarm(t, st)
+		if err := st.SetFarmFailureAlert(t.Context(), farm.ID, "x", time.Now().Add(-time.Hour).UTC()); err != nil {
+			t.Fatalf("SetFarmFailureAlert: %v", err)
+		}
+		return func(ctx context.Context) error {
+			ok, err := st.ClearFarmFailureAlert(ctx, farm.ID, time.Now().UTC())
+			if err == nil && !ok {
+				return errors.New("ClearFarmFailureAlert cleared nothing")
+			}
+			return err
+		}
+	},
 	"SetWorkerDisabled": func(t *testing.T, st store.Store) func(context.Context) error {
 		w := fenceWorker(t, st, store.WorkerStatusOnline, time.Now())
 		return func(ctx context.Context) error {
-			_, err := st.SetWorkerDisabled(ctx, w.ID, true)
+			_, err := st.SetWorkerDisabled(ctx, w.ID, true, "")
 			return err
 		}
 	},
@@ -1184,7 +1235,7 @@ var fenceMutators = map[string]fenceMutator{
 		w := fenceWorker(t, st, store.WorkerStatusOnline, time.Now().Add(-time.Hour))
 		return func(ctx context.Context) error {
 			now := time.Now().UTC()
-			_, err := st.UpdateWorkerHeartbeat(ctx, w.ID, now, &now, nil)
+			_, err := st.UpdateWorkerHeartbeat(ctx, w.ID, now, &now, nil, "")
 			return err
 		}
 	},

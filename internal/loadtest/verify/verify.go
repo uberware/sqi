@@ -57,13 +57,16 @@ const (
 	NameCaps             = "caps"
 	NameSubmissionAtomic = "submission-atomic"
 
-	// Package chaos reports these five, from the stopped server's store and
-	// the real tasks' markers.
+	// Package chaos reports these, from the stopped server's store and the
+	// real tasks' markers.
 	NameStoreIntegrity     = "store-integrity"
 	NameExecutionsRecorded = "executions-recorded"
 	NameNoOrphans          = "no-orphans"
 	NameSingleWriter       = "single-writer"
 	NameReclaims           = "reclaims"
+	NameFailedAttempts     = "failed-attempts"
+	NameAutoDisabled       = "auto-disabled"
+	NameFailureAlert       = "failure-alert"
 
 	// Package chaos also reports these, from the stopped server's store and
 	// the server's log.
@@ -84,6 +87,7 @@ func Names() []string {
 		NameTerminal, NameOutcomes, NameSingleAttempt, NameLogs, NameWorkersConverge, NameCaps,
 		NameSubmissionAtomic,
 		NameExecutionsRecorded, NameStoreIntegrity, NameNoOrphans, NameSingleWriter, NameReclaims,
+		NameFailedAttempts, NameAutoDisabled, NameFailureAlert,
 		NameRevoked, NameSkewWarning, NameAttemptOrder, NameDiskFull,
 	}
 }

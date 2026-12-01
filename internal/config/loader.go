@@ -280,6 +280,15 @@ type fileConfig struct {
 		DefaultMaxAttempts        *int          `yaml:"default_max_attempts"`
 		RetryDelay                *fileDuration `yaml:"retry_delay"`
 		DefaultFailureLimit       *int          `yaml:"default_failure_limit"`
+
+		DefaultWorkerFailureLimit    *int          `yaml:"default_worker_failure_limit"`
+		DefaultWorkerFailureCooldown *fileDuration `yaml:"default_worker_failure_cooldown"`
+		WorkerFailureMaxCooldown     *fileDuration `yaml:"worker_failure_max_cooldown"`
+		WorkerQuarantine             *struct {
+			Jobs        *int          `yaml:"jobs"`
+			Window      *fileDuration `yaml:"window"`
+			MaxFraction *float64      `yaml:"max_fraction"`
+		} `yaml:"worker_quarantine"`
 	} `yaml:"scheduler"`
 
 	Discovery *struct {
@@ -613,6 +622,7 @@ func mergeSchedulerFile(cfg *Config, fc fileConfig) {
 	}
 	mergeSchedulerGraceFile(cfg, fc)
 	mergeSchedulerRetryFile(cfg, fc)
+	mergeSchedulerWorkerFailureFile(cfg, fc)
 }
 
 // mergeSchedulerGraceFile overlays the sweep grace periods
@@ -635,6 +645,26 @@ func mergeSchedulerRetryFile(cfg *Config, fc fileConfig) {
 	setIfNotNilDuration(&cfg.Scheduler.RetryDelay, fc.Scheduler.RetryDelay)
 	if fc.Scheduler.DefaultFailureLimit != nil {
 		cfg.Scheduler.DefaultFailureLimit = *fc.Scheduler.DefaultFailureLimit
+	}
+}
+
+// mergeSchedulerWorkerFailureFile overlays the worker-failure policy keys
+// (the exclusion defaults and the quarantine block) from fc onto cfg.
+func mergeSchedulerWorkerFailureFile(cfg *Config, fc fileConfig) {
+	sc := fc.Scheduler
+	if sc.DefaultWorkerFailureLimit != nil {
+		cfg.Scheduler.DefaultWorkerFailureLimit = *sc.DefaultWorkerFailureLimit
+	}
+	setIfNotNilDuration(&cfg.Scheduler.DefaultWorkerFailureCooldown, sc.DefaultWorkerFailureCooldown)
+	setIfNotNilDuration(&cfg.Scheduler.WorkerFailureMaxCooldown, sc.WorkerFailureMaxCooldown)
+	if q := sc.WorkerQuarantine; q != nil {
+		if q.Jobs != nil {
+			cfg.Scheduler.WorkerQuarantine.Jobs = *q.Jobs
+		}
+		setIfNotNilDuration(&cfg.Scheduler.WorkerQuarantine.Window, q.Window)
+		if q.MaxFraction != nil {
+			cfg.Scheduler.WorkerQuarantine.MaxFraction = *q.MaxFraction
+		}
 	}
 }
 
@@ -961,6 +991,12 @@ func applyEnv(cfg *Config) error {
 	collect(envvar.Int(&cfg.Scheduler.DefaultMaxAttempts, "SQI_SCHEDULER_DEFAULT_MAX_ATTEMPTS"))
 	collect(envvar.Duration(&cfg.Scheduler.RetryDelay, "SQI_SCHEDULER_RETRY_DELAY"))
 	collect(envvar.Int(&cfg.Scheduler.DefaultFailureLimit, "SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT"))
+	collect(envvar.Int(&cfg.Scheduler.DefaultWorkerFailureLimit, "SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT"))
+	collect(envvar.Duration(&cfg.Scheduler.DefaultWorkerFailureCooldown, "SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN"))
+	collect(envvar.Duration(&cfg.Scheduler.WorkerFailureMaxCooldown, "SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN"))
+	collect(envvar.Int(&cfg.Scheduler.WorkerQuarantine.Jobs, "SQI_SCHEDULER_WORKER_QUARANTINE_JOBS"))
+	collect(envvar.Duration(&cfg.Scheduler.WorkerQuarantine.Window, "SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW"))
+	collect(envvar.Float64(&cfg.Scheduler.WorkerQuarantine.MaxFraction, "SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION"))
 
 	collect(envvar.Bool(&cfg.Discovery.Enabled, "SQI_DISCOVERY_ENABLED"))
 	envvar.String(&cfg.Discovery.InstanceName, "SQI_DISCOVERY_INSTANCE_NAME")

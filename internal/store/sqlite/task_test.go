@@ -293,7 +293,7 @@ func TestRecordTaskFailure_CountsEachAttempt(t *testing.T) {
 	}
 
 	// The task goes back to ready with its backoff elapsed, and is leased again.
-	if requeued, err := s.RequeueTaskForRetry(ctx, "t1", a1.ID, now.Add(-time.Minute), now); err != nil || !requeued {
+	if requeued, err := s.RequeueTaskForRetry(ctx, "t1", a1.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !requeued {
 		t.Fatalf("RequeueTaskForRetry: requeued=%v err=%v", requeued, err)
 	}
 	a2 := leaseTask(t, s, "t1", "w1")
@@ -408,7 +408,7 @@ func TestRequeueTaskForRetry_ResetsAssignment(t *testing.T) {
 	att := leaseTask(t, s, "t1", "w1")
 
 	future := now.Add(30 * time.Second)
-	if requeued, err := s.RequeueTaskForRetry(ctx, "t1", att.ID, future, now); err != nil || !requeued {
+	if requeued, err := s.RequeueTaskForRetry(ctx, "t1", att.ID, future, time.Time{}, now); err != nil || !requeued {
 		t.Fatalf("requeue: requeued=%v err=%v", requeued, err)
 	}
 	got, err := s.GetTask(ctx, "t1")
@@ -444,7 +444,7 @@ func TestRequeueTaskForRetry_ClearsFailureReason(t *testing.T) {
 		t.Fatalf("leased task = (%+v, %v), want the seeded failure reason kept", got, err)
 	}
 
-	if requeued, err := s.RequeueTaskForRetry(ctx, "t1", att.ID, now.Add(30*time.Second), now); err != nil || !requeued {
+	if requeued, err := s.RequeueTaskForRetry(ctx, "t1", att.ID, now.Add(30*time.Second), time.Time{}, now); err != nil || !requeued {
 		t.Fatalf("RequeueTaskForRetry: requeued=%v err=%v", requeued, err)
 	}
 
@@ -485,7 +485,7 @@ func TestRequeueTaskForRetry_GuardedToInFlight(t *testing.T) {
 	}
 	seed.Submit(t, s)
 
-	if requeued, err := s.RequeueTaskForRetry(ctx, "missing", "no-attempt", now.Add(time.Second), now); err != nil || requeued {
+	if requeued, err := s.RequeueTaskForRetry(ctx, "missing", "no-attempt", now.Add(time.Second), time.Time{}, now); err != nil || requeued {
 		t.Fatalf("missing task: requeued=%v err=%v, want false,nil", requeued, err)
 	}
 
@@ -493,7 +493,7 @@ func TestRequeueTaskForRetry_GuardedToInFlight(t *testing.T) {
 		t.Run(string(tc.status), func(t *testing.T) {
 			id := "t" + string(rune('1'+i))
 
-			requeued, err := s.RequeueTaskForRetry(ctx, id, "no-attempt", now.Add(time.Second), now)
+			requeued, err := s.RequeueTaskForRetry(ctx, id, "no-attempt", now.Add(time.Second), time.Time{}, now)
 			if err != nil || requeued {
 				t.Fatalf("requeued=%v err=%v, want false,nil", requeued, err)
 			}

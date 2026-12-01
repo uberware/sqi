@@ -21,7 +21,7 @@ import (
 // boolColumns are the SQLite INTEGER columns PostgreSQL holds as BOOLEAN.
 var boolColumns = map[string]bool{
 	"queues.paused": true, "users.disabled": true, "workers.disabled": true,
-	"capacity_groups.enabled": true, "workers.ephemeral": true, "jobs.dependency_hold": true,
+	"capacity_groups.enabled": true, "workers.ephemeral": true, "jobs.dependency_hold": true, "workers.disabled_auto": true,
 }
 
 type column struct {

@@ -147,9 +147,9 @@ type reclaimBeforeRequeueStore struct {
 	hook *once
 }
 
-func (s *reclaimBeforeRequeueStore) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, now time.Time) (bool, error) {
+func (s *reclaimBeforeRequeueStore) RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error) {
 	s.hook.fire()
-	return s.Store.RequeueTaskForRetry(ctx, taskID, attemptID, retryAfter, now)
+	return s.Store.RequeueTaskForRetry(ctx, taskID, attemptID, retryAfter, avoidUntil, now)
 }
 
 // TestRequeueAfterReleaseLeavesTheNewLease pins that an offline reclaim and a

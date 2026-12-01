@@ -155,6 +155,12 @@ func serve(ctx context.Context, overrides config.FlagOverrides) error {
 	schedCfg.DefaultMaxAttempts = cfg.Scheduler.DefaultMaxAttempts
 	schedCfg.RetryDelay = cfg.Scheduler.RetryDelay
 	schedCfg.DefaultFailureLimit = cfg.Scheduler.DefaultFailureLimit
+	schedCfg.DefaultWorkerFailureLimit = cfg.Scheduler.DefaultWorkerFailureLimit
+	schedCfg.DefaultWorkerFailureCooldown = cfg.Scheduler.DefaultWorkerFailureCooldown
+	schedCfg.WorkerFailureMaxCooldown = cfg.Scheduler.WorkerFailureMaxCooldown
+	schedCfg.QuarantineJobs = cfg.Scheduler.WorkerQuarantine.Jobs
+	schedCfg.QuarantineWindow = cfg.Scheduler.WorkerQuarantine.Window
+	schedCfg.QuarantineMaxFraction = cfg.Scheduler.WorkerQuarantine.MaxFraction
 
 	srv := server.New(serverConfig(cfg, schedCfg), logger, diagBuf)
 	if err := srv.Run(ctx); err != nil {

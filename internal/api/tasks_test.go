@@ -506,7 +506,7 @@ func TestGetTaskAttempts(t *testing.T) {
 			"worker not configured for staging", failedAt); err != nil {
 			t.Fatalf("RecordTaskFailure: %v", err)
 		}
-		if requeued, err := st.RequeueTaskForRetry(ctx, tk.ID, attempt1.ID, failedAt, failedAt); err != nil || !requeued {
+		if requeued, err := st.RequeueTaskForRetry(ctx, tk.ID, attempt1.ID, failedAt, time.Time{}, failedAt); err != nil || !requeued {
 			t.Fatalf("RequeueTaskForRetry: requeued=%v err=%v", requeued, err)
 		}
 
@@ -886,7 +886,7 @@ func failWithProgress(t *testing.T, st *fake.Store, task store.Task, a store.Tas
 	if _, _, _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
-	if ok, err := st.RequeueTaskForRetry(t.Context(), task.ID, a.ID, now.Add(-time.Minute), now); err != nil || !ok {
+	if ok, err := st.RequeueTaskForRetry(t.Context(), task.ID, a.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !ok {
 		t.Fatalf("RequeueTaskForRetry = (%v, %v)", ok, err)
 	}
 }

@@ -69,6 +69,7 @@ type Store interface {
 	BrokerStateStore
 	LeadershipStore
 	TimingStore
+	ExclusionStore
 	io.Closer
 }
 

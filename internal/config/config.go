@@ -496,6 +496,48 @@ type SchedulerConfig struct {
 	// failure ceiling. 0 = off (no auto-park). Default: 0.
 	// Env: SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT
 	DefaultFailureLimit int `yaml:"default_failure_limit"`
+
+	// DefaultWorkerFailureLimit is the server-level fallback for how many
+	// times one worker may fail a job's tasks before it is excluded from that
+	// job. 0 = off. Bottom tier of the Server -> Farm -> Queue -> Job
+	// cascade. Default: 2.
+	// Env: SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT
+	DefaultWorkerFailureLimit int `yaml:"default_worker_failure_limit"`
+
+	// DefaultWorkerFailureCooldown is how long a worker stays excluded from a
+	// job after reaching the limit, at the server tier of the same cascade.
+	// Range 1m-24h. Default: 10m.
+	// Env: SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN
+	DefaultWorkerFailureCooldown time.Duration `yaml:"default_worker_failure_cooldown"`
+
+	// WorkerFailureMaxCooldown caps the cooldown as repeated exclusions of
+	// the same worker from the same job lengthen it. From the cooldown to
+	// 24h. Default: 4h.
+	// Env: SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN
+	WorkerFailureMaxCooldown time.Duration `yaml:"worker_failure_max_cooldown"`
+
+	// WorkerQuarantine controls disabling a worker excluded from several jobs.
+	// Server-level only; farms, queues and jobs cannot override it.
+	WorkerQuarantine WorkerQuarantineConfig `yaml:"worker_quarantine"`
+}
+
+// WorkerQuarantineConfig controls when a worker that keeps being excluded
+// from jobs is disabled.
+type WorkerQuarantineConfig struct {
+	// Jobs is the number of distinct jobs a worker must be excluded from,
+	// within Window, to be disabled. 0 = off. Default: 3.
+	// Env: SQI_SCHEDULER_WORKER_QUARANTINE_JOBS
+	Jobs int `yaml:"jobs"`
+
+	// Window is the span over which exclusions are counted. Range 1m-24h.
+	// Default: 30m.
+	// Env: SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW
+	Window time.Duration `yaml:"window"`
+
+	// MaxFraction caps the share of the farm's workers that quarantine may
+	// disable. In (0, 1]. Default: 0.2.
+	// Env: SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION
+	MaxFraction float64 `yaml:"max_fraction"`
 }
 
 // DiscoveryConfig controls mDNS service advertisement.
@@ -1182,6 +1224,15 @@ func DefaultConfig() Config {
 			DefaultMaxAttempts:        3,
 			RetryDelay:                30 * time.Second,
 			DefaultFailureLimit:       0,
+
+			DefaultWorkerFailureLimit:    2,
+			DefaultWorkerFailureCooldown: 10 * time.Minute,
+			WorkerFailureMaxCooldown:     4 * time.Hour,
+			WorkerQuarantine: WorkerQuarantineConfig{
+				Jobs:        3,
+				Window:      30 * time.Minute,
+				MaxFraction: 0.2,
+			},
 		},
 		Discovery: DiscoveryConfig{
 			Enabled:      true,

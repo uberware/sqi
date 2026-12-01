@@ -160,7 +160,7 @@ func FailAndRequeue(t testing.TB, st store.Store, req store.LeaseRequest, retryA
 	if _, _, first, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", now); err != nil || !first {
 		t.Fatalf("RecordTaskFailure %s = (first %v, %v), want the first close", a.ID, first, err)
 	}
-	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, retryAfter, now); err != nil || !ok {
+	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, retryAfter, time.Time{}, now); err != nil || !ok {
 		t.Fatalf("RequeueTaskForRetry %s = (%v, %v), want requeued", a.TaskID, ok, err)
 	}
 	return a
@@ -189,6 +189,26 @@ func InjectorFor(t testing.TB, st store.Store) Injector {
 		t.Fatalf("store %T has no injectors; pass the concrete store, not a wrapper", st)
 	}
 	return inj
+}
+
+// ExclusionRows returns st's exclusion rows of jobID and workerID, either ""
+// for every one, ordered by job ID then worker ID, including the rows whose
+// failures have not reached an exclusion, failing the test on error or when st
+// is not a concrete store. store.Store reads only the rows that excluded
+// their worker.
+func ExclusionRows(t testing.TB, st store.Store, jobID, workerID string) []store.WorkerJobExclusion {
+	t.Helper()
+	r, ok := st.(interface {
+		ExclusionRows(ctx context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error)
+	})
+	if !ok {
+		t.Fatalf("store %T cannot list exclusion rows; pass the concrete store, not a wrapper", st)
+	}
+	rows, err := r.ExclusionRows(t.Context(), jobID, workerID)
+	if err != nil {
+		t.Fatalf("ExclusionRows(%q, %q): %v", jobID, workerID, err)
+	}
+	return rows
 }
 
 // InjectAttempt injects attempt through st's injector, failing the test on

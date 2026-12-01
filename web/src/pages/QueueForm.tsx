@@ -7,7 +7,8 @@ import PageHeader from '@/components/PageHeader'
 import RetryPolicyFields from '@/components/RetryPolicyFields'
 import { useToast } from '@/components/Toast'
 import { useGetQueue, useListFarms } from '@/api/queries'
-import { parseOptionalInt } from '@/lib/parse'
+import { parseRetryValues, retryFormValues } from '@/lib/retryPolicy'
+import type { RetryField, RetryFormValues } from '@/lib/retryPolicy'
 import { retryOverrides, useCreateQueue, useUpdateQueue } from '@/api/mutations'
 import type { QueueInput } from '@/api/mutations'
 import styles from './QueueForm.module.css'
@@ -23,9 +24,7 @@ interface Defaults {
   priority: string
   maxConcurrent: string
   paused: boolean
-  maxAttempts: string
-  retryDelaySeconds: string
-  failureLimit: string
+  retry: RetryFormValues
 }
 
 interface InnerProps {
@@ -47,9 +46,9 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
   const [priority, setPriority] = useState(defaults.priority)
   const [maxConcurrent, setMaxConcurrent] = useState(defaults.maxConcurrent)
   const [paused, setPaused] = useState(defaults.paused)
-  const [maxAttempts, setMaxAttempts] = useState(defaults.maxAttempts)
-  const [retryDelaySeconds, setRetryDelaySeconds] = useState(defaults.retryDelaySeconds)
-  const [failureLimit, setFailureLimit] = useState(defaults.failureLimit)
+  const [retry, setRetry] = useState(defaults.retry)
+  const setRetryField = (field: RetryField, value: string) =>
+    setRetry((r) => ({ ...r, [field]: value }))
 
   const isPending = createQueue.isPending || updateQueue.isPending
   const canSubmit = name.trim().length > 0 && farmId !== '' && !isPending
@@ -64,11 +63,7 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
       priority: Math.trunc(Number(priority) || 0),
       max_concurrent_tasks: Math.trunc(Number(maxConcurrent) || 0),
       paused,
-      ...retryOverrides({
-        max_attempts: parseOptionalInt(maxAttempts),
-        retry_delay_seconds: parseOptionalInt(retryDelaySeconds),
-        failure_limit: parseOptionalInt(failureLimit),
-      }),
+      ...retryOverrides(parseRetryValues(retry)),
     }
     try {
       if (mode === 'create') {
@@ -180,12 +175,9 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
         </div>
 
         <RetryPolicyFields
-          maxAttempts={maxAttempts}
-          onMaxAttemptsChange={setMaxAttempts}
-          retryDelaySeconds={retryDelaySeconds}
-          onRetryDelaySecondsChange={setRetryDelaySeconds}
-          failureLimit={failureLimit}
-          onFailureLimitChange={setFailureLimit}
+          values={retry}
+          onChange={setRetryField}
+          workerFailure
           placeholder="Inherit farm default"
           fieldClassName={styles.field}
           labelClassName={styles.label}
@@ -238,14 +230,7 @@ export default function QueueForm({ mode }: Props) {
         priority: String(queueQuery.data?.priority ?? 50),
         maxConcurrent: String(queueQuery.data?.max_concurrent_tasks ?? 0),
         paused: queueQuery.data?.paused ?? false,
-        maxAttempts:
-          queueQuery.data?.max_attempts !== undefined ? String(queueQuery.data.max_attempts) : '',
-        retryDelaySeconds:
-          queueQuery.data?.retry_delay_seconds !== undefined
-            ? String(queueQuery.data.retry_delay_seconds)
-            : '',
-        failureLimit:
-          queueQuery.data?.failure_limit !== undefined ? String(queueQuery.data.failure_limit) : '',
+        retry: retryFormValues(queueQuery.data ?? {}),
       }}
     />
   )

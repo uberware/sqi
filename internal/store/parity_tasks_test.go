@@ -279,7 +279,7 @@ func TestParity_LatestAttemptProgress(t *testing.T) {
 			if _, _, ok, err := st.RecordTaskFailure(ctx, first.ID, d.ID, nil, "", "boom", now); err != nil || !ok {
 				t.Fatalf("RecordTaskFailure = (%v, %v)", ok, err)
 			}
-			if ok, err := st.RequeueTaskForRetry(ctx, d.ID, first.ID, now.Add(-time.Minute), now); err != nil || !ok {
+			if ok, err := st.RequeueTaskForRetry(ctx, d.ID, first.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !ok {
 				t.Fatalf("RequeueTaskForRetry = (%v, %v)", ok, err)
 			}
 			storetest.Lease(t, st, leaseReq(d))
@@ -291,7 +291,7 @@ func TestParity_LatestAttemptProgress(t *testing.T) {
 			if _, _, ok, err := st.RecordTaskFailure(ctx, eFirst.ID, e.ID, nil, "", "boom", now); err != nil || !ok {
 				t.Fatalf("RecordTaskFailure(E) = (%v, %v)", ok, err)
 			}
-			if ok, err := st.RequeueTaskForRetry(ctx, e.ID, eFirst.ID, now.Add(-time.Minute), now); err != nil || !ok {
+			if ok, err := st.RequeueTaskForRetry(ctx, e.ID, eFirst.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !ok {
 				t.Fatalf("RequeueTaskForRetry(E) = (%v, %v)", ok, err)
 			}
 

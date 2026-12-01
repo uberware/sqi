@@ -120,7 +120,6 @@ type Store struct {
 	// ── workers ──────────────────────────────────────────────────────────
 	stmtUpsertWorker             *dbStmt
 	stmtGetWorker                *dbStmt
-	stmtSetWorkerDisabled        *dbStmt
 	stmtUpdateWorkerHeartbeat    *dbStmt
 	stmtListStaleWorkers         *dbStmt
 	stmtCountIdleWorkers         *dbStmt
@@ -536,9 +535,6 @@ func (s *Store) prepareAll(ctx context.Context) error {
 		return err
 	}
 	if s.stmtGetWorker, err = s.prepare(ctx, sqlGetWorker); err != nil {
-		return err
-	}
-	if s.stmtSetWorkerDisabled, err = s.prepare(ctx, sqlSetWorkerDisabled); err != nil {
 		return err
 	}
 	if s.stmtUpdateWorkerHeartbeat, err = s.prepare(ctx, sqlUpdateWorkerHeartbeat); err != nil {

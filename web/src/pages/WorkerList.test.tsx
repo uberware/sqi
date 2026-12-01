@@ -140,11 +140,15 @@ function makeListResponse<T>(items: T[], total?: number): ListResponse<T> {
   return { items, total: total ?? items.length, limit: 50, offset: 0 }
 }
 
+// A canned response is handed to every fetch a test makes (the list, the
+// counts, the farm alerts), so its body must be readable more than once.
 function okJson(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
+  const res = new Response(JSON.stringify(body), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   })
+  res.json = () => Promise.resolve(JSON.parse(JSON.stringify(body)) as unknown)
+  return res
 }
 
 // ── Test wrappers ─────────────────────────────────────────────────────────────
@@ -1083,6 +1087,65 @@ describe('WorkerList', () => {
       expect(await screen.findByLabelText('Disable worker on-node')).toBeInTheDocument()
       expect(screen.getByLabelText('Enable worker off-node')).toBeInTheDocument()
       expect(screen.getByLabelText('Remove worker off-node')).toBeInTheDocument()
+    })
+  })
+
+  describe('health, auto-disable and the farm failure alert', () => {
+    it('marks a worker that reports itself unhealthy', async () => {
+      const worker = makeWorker({ health_reason: 'scratch disk full' })
+      fetchMock.mockResolvedValue(okJson(makeListResponse([worker])))
+      render(<WorkerList />, { wrapper: Wrapper })
+      const marker = await screen.findByLabelText('Unhealthy: scratch disk full')
+      expect(marker).toBeInTheDocument()
+    })
+
+    it('does not mark a healthy worker', async () => {
+      fetchMock.mockResolvedValue(okJson(makeListResponse([makeWorker()])))
+      render(<WorkerList />, { wrapper: Wrapper })
+      await screen.findByText('render-node-01')
+      expect(screen.queryByLabelText(/^Unhealthy/)).not.toBeInTheDocument()
+    })
+
+    it('reads Auto-disabled for a quarantined worker', async () => {
+      const worker = makeWorker({ status: 'disabled', disabled_auto: true })
+      fetchMock.mockResolvedValue(okJson(makeListResponse([worker])))
+      render(<WorkerList />, { wrapper: Wrapper })
+      expect(await screen.findAllByLabelText('Status: Auto-disabled')).not.toHaveLength(0)
+    })
+
+    it('shows the farm failure alert and drops it when no farm has one', async () => {
+      const reason = 'farm-wide failures: 4 workers would be disabled (cap 2): a, b, c, d'
+      fetchMock.mockImplementation((input) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/farms')) {
+          return Promise.resolve(
+            okJson([
+              {
+                id: 'farm-1',
+                name: 'Main',
+                max_concurrent_tasks: 10,
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
+                failure_alert_reason: reason,
+              },
+            ]),
+          )
+        }
+        return Promise.resolve(okJson(makeListResponse([makeWorker()])))
+      })
+      render(<WorkerList />, { wrapper: Wrapper })
+      expect(await screen.findByRole('alert')).toHaveTextContent(reason)
+    })
+
+    it('shows no alert when no farm has one', async () => {
+      fetchMock.mockImplementation((input) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/farms')) return Promise.resolve(okJson([]))
+        return Promise.resolve(okJson(makeListResponse([makeWorker()])))
+      })
+      render(<WorkerList />, { wrapper: Wrapper })
+      await screen.findByText('render-node-01')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
 })

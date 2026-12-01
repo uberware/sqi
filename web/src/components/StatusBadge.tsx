@@ -42,17 +42,25 @@ interface StatusBadgeProps {
    * worker's power state ("Power") does.
    */
   kind?: string
+  /** On a `disabled` worker: the server disabled it (quarantine), so the badge reads "Auto-disabled". */
+  autoDisabled?: boolean
   className?: string
 }
 
-export default function StatusBadge({ status, kind = 'Status', className }: StatusBadgeProps) {
+export default function StatusBadge({
+  status,
+  kind = 'Status',
+  autoDisabled = false,
+  className,
+}: StatusBadgeProps) {
   const modifierClass = styles[status] ?? ''
+  const label = status === 'disabled' && autoDisabled ? 'Auto-disabled' : (LABELS[status] ?? status)
   return (
     <span
       className={[styles.badge, modifierClass, className].filter(Boolean).join(' ')}
-      aria-label={`${kind}: ${LABELS[status] ?? status}`}
+      aria-label={`${kind}: ${label}`}
     >
-      {LABELS[status] ?? status}
+      {label}
     </span>
   )
 }

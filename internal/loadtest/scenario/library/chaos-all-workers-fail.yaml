@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: chaos-all-workers-fail
+description: chaos - every one of 10 simulated workers fails every attempt; the server disables no more than its cap of 2, raises the farm failure alert, and every job still fails through its retry policy, 5 min
+# Every worker fails every attempt it is given at once, as a farm-wide cause
+# (a license server down, a bad plugin deployed everywhere) would make it. Each
+# worker is soon excluded from three jobs, which would disable it, but the
+# server disables at most max(1, floor(max_fraction x eligible)) of the
+# workers that can run the farm's work: max(1, floor(0.2 x 10)) = 2, at the
+# server's default max_fraction. The third worker to trip raises the farm
+# failure alert instead.
+#
+# The jobs must still end, failed, through their retry policy (the default 3
+# attempts) rather than wait on exclusions. A job excludes a worker after the
+# worker's second failure at it, so before every worker still enabled (at
+# least 8) is excluded from a job, the job has had at least 16 failed
+# attempts, more than the 12 its first step's 4 tasks can use. Its second step
+# never runs: it is canceled when the first fails.
+duration: 5m
+warmup: 1m
+drain_timeout: 5m
+
+server:
+  store: sqlite
+  broker_auth: false
+  http_auth: false
+  tls: false
+
+farm:
+  queues: [{name: render, max_concurrent_tasks: 0}]
+
+workers:
+  - name: failing
+    count: 10
+    ramp: 20/s
+    cpu: 32
+    os: linux
+    heartbeat: 15s
+    fail_rate: 1
+
+jobs:
+  - name: shot-render
+    rate: 4/m
+    queue: render
+    steps: 2
+    tasks_per_step: 4
+    chunk: 1
+    cores: 8
+    expr: false
+    task:
+      duration: {dist: lognormal, median: 5s, p95: 20s}
+      log_lines: {median: 50, p95: 500}
+      log_line_bytes: 120
+
+expect:
+  max_auto_disabled: 2
+  failure_alert: true

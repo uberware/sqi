@@ -148,3 +148,31 @@ func TestLogLine(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupBehavior_FailRate(t *testing.T) {
+	inner := simworker.BehaviorFunc(func(*protocol.AssignMsg, *rand.Rand) simworker.TaskPlan {
+		return simworker.TaskPlan{Duration: 5 * time.Second, Outcome: simworker.OutcomeSucceeded, LogLines: 3}
+	})
+	r := rand.New(rand.NewPCG(1, 2))
+
+	if got := simworker.GroupBehavior(inner, 0); got.Plan(&protocol.AssignMsg{}, r).Outcome != simworker.OutcomeSucceeded {
+		t.Error("fail_rate 0 changed the outcome")
+	}
+	bad := simworker.GroupBehavior(inner, 1)
+	for range 20 {
+		p := bad.Plan(&protocol.AssignMsg{}, r)
+		if p.Outcome != simworker.OutcomeFailed || p.Duration >= time.Second {
+			t.Fatalf("fail_rate 1 plan = %+v, want an immediate failure", p)
+		}
+	}
+	half := simworker.GroupBehavior(inner, 0.5)
+	var failed int
+	for range 400 {
+		if half.Plan(&protocol.AssignMsg{}, r).Outcome == simworker.OutcomeFailed {
+			failed++
+		}
+	}
+	if failed < 120 || failed > 280 {
+		t.Errorf("fail_rate 0.5 failed %d of 400", failed)
+	}
+}

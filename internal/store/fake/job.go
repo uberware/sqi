@@ -97,6 +97,9 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 		rowNow := s.stampLocked()
 		task.Parameters = copyMap(task.Parameters)
 		task.CreatedAt, task.UpdatedAt = rowNow, rowNow
+		// A submission writes no avoidance: the SQL insert leaves the
+		// columns at their defaults.
+		task.AvoidWorkerID, task.AvoidWorkerUntil = "", nil
 		s.tasks[task.ID] = task
 		out.Tasks = append(out.Tasks, task)
 	}
@@ -578,6 +581,12 @@ func (s *Store) deleteJobLocked(id string) {
 	// Outgoing job_dependencies edges only; incoming edges (other jobs
 	// depending on id) are left for the reconciler.
 	delete(s.jobDependencies, id)
+	// The job's exclusion rows, as ON DELETE CASCADE removes them.
+	for k := range s.exclusions {
+		if k.jobID == id {
+			delete(s.exclusions, k)
+		}
+	}
 	delete(s.jobs, id)
 }
 

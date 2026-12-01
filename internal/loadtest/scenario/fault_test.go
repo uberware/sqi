@@ -275,6 +275,14 @@ func TestValidate_Expect(t *testing.T) {
 		{name: "attach rejects rework budget", target: TargetAttach, extra: "expect: {max_rework_attempts: 3}\n", want: "expect: needs a managed target"},
 		{name: "reclaims bound zero", extra: "expect: {max_reclaims: 0}\n"},
 		{name: "negative reclaims bound", extra: "expect: {max_reclaims: -1}\n", want: "expect.max_reclaims"},
+		{name: "failed attempts bound zero", extra: "expect: {max_failed_attempts: 0}\n"},
+		{name: "negative failed attempts bound", extra: "expect: {max_failed_attempts: -1}\n", want: "expect.max_failed_attempts"},
+		{name: "attach rejects failed attempts bound", target: TargetAttach, extra: "expect: {max_failed_attempts: 0}\n", want: "expect: needs a managed target"},
+		{name: "auto-disabled bound zero", extra: "expect: {max_auto_disabled: 0}\n"},
+		{name: "negative auto-disabled bound", extra: "expect: {max_auto_disabled: -1}\n", want: "expect.max_auto_disabled"},
+		{name: "attach rejects auto-disabled bound", target: TargetAttach, extra: "expect: {max_auto_disabled: 2}\n", want: "expect: needs a managed target"},
+		{name: "failure alert", extra: "expect: {failure_alert: true}\n"},
+		{name: "attach rejects failure alert", target: TargetAttach, extra: "expect: {failure_alert: true}\n", want: "expect: needs a managed target"},
 		{name: "attach rejects reclaims bound", target: TargetAttach, extra: "expect: {max_reclaims: 0}\n", want: "expect: needs a managed target"},
 		{name: "attach rejects known violations", target: TargetAttach, extra: "expect:\n  known_violations:\n    - " + good + "\n", want: "expect: needs a managed target"},
 	}
@@ -585,6 +593,34 @@ func TestValidate_ClockSkew(t *testing.T) {
 			want: `workers[0].clock_skew: applies to simulated workers only; group "render" has real workers`,
 		},
 	})
+}
+
+func TestValidate_FailRate(t *testing.T) {
+	rate := func(r float64) func(*Scenario) {
+		return func(s *Scenario) { s.Workers[0].FailRate = r }
+	}
+	runValidateCases(t, []validateCase{
+		{name: "zero"},
+		{name: "half", mutate: rate(0.5)},
+		{name: "one", mutate: rate(1)},
+		{name: "negative", mutate: rate(-0.1), want: "workers[0].fail_rate"},
+		{name: "above one", mutate: rate(1.5), want: "workers[0].fail_rate"},
+	})
+}
+
+func TestParse_FailRate(t *testing.T) {
+	s := loadExample(t)
+	if s.Workers[0].FailRate != 0 {
+		t.Fatalf("example fail_rate = %v, want 0", s.Workers[0].FailRate)
+	}
+	data := strings.Replace(string(exampleBytes(t)), "  - name: linux-render\n", "  - name: linux-render\n    fail_rate: 0.25\n", 1)
+	got, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got.Workers[0].FailRate != 0.25 {
+		t.Errorf("fail_rate = %v, want 0.25", got.Workers[0].FailRate)
+	}
 }
 
 func TestValidate_ScratchBytes(t *testing.T) {

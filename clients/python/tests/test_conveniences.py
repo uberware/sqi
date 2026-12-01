@@ -199,3 +199,22 @@ def test_submit_and_wait_forwards_note(make_client: ClientFactory) -> None:
         {"name": "My Job"}, farm_id="farm-1", queue_id="queue-1", note="v3", poll_interval=0.0
     )
     assert submit_route.calls.last.request.url.params["note"] == "v3"
+
+
+@respx.mock
+def test_submit_and_wait_forwards_worker_failure_policy(make_client: ClientFactory) -> None:
+    submit_route = respx.post(_JOBS_URL).mock(
+        return_value=httpx.Response(201, json=_job("pending"))
+    )
+    respx.get(f"{_JOBS_URL}/j1").mock(return_value=httpx.Response(200, json=_job("failed")))
+    make_client().submit_and_wait(
+        {"name": "My Job"},
+        farm_id="farm-1",
+        queue_id="queue-1",
+        worker_failure_limit=0,
+        worker_failure_cooldown_seconds=120,
+        poll_interval=0.0,
+    )
+    params = submit_route.calls.last.request.url.params
+    assert params["worker_failure_limit"] == "0"
+    assert params["worker_failure_cooldown_seconds"] == "120"

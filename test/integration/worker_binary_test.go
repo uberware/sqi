@@ -239,6 +239,36 @@ func startRealWorkerWithOptions(t *testing.T, ts *testServer, farmID, queueID st
 	return startRealWorkerCore(t, ts, farmID, queueID, extraArgs, extraEnv, false)
 }
 
+// startTwoRealWorkers starts two real workers with extraArgs and waits for
+// both to come online. A task a misconfigured worker fails as its own fault
+// is not charged to the task until a second worker has failed it too, so a test
+// that expects such a task to end failed needs two workers.
+func startTwoRealWorkers(t *testing.T, ts *testServer, farmID, queueID string, extraArgs []string) {
+	t.Helper()
+	first := startRealWorkerCore(t, ts, farmID, queueID, extraArgs, nil, false)
+	startRealWorkerNoWait(t, ts, farmID, queueID, extraArgs, nil, false)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var resp struct {
+			Items []struct {
+				ID     string `json:"id"`
+				FarmID string `json:"farm_id"`
+				Status string `json:"status"`
+			} `json:"items"`
+		}
+		mustDoJSONClient(t, clientFor(ts), http.MethodGet, apiURL(ts, "/api/v1/workers"), nil, "", http.StatusOK, &resp)
+		for _, w := range resp.Items {
+			if w.FarmID == farmID && w.Status == "online" && w.ID != first {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second worker not online in farm %s after 30s", farmID)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // startRealWorkerAnyOS is [startRealWorker] for callers whose job commands are
 // cross-platform, so the Windows skip below does not apply to them.
 //

@@ -41,3 +41,44 @@ func TestResolveRetryPolicy_Precedence(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveRetryPolicy_WorkerFailure(t *testing.T) {
+	def := RetryPolicy{MaxAttempts: 3, WorkerFailureLimit: 2, WorkerFailureCooldown: 10 * time.Minute, WorkerFailureMaxCooldown: 4 * time.Hour}
+	tests := []struct {
+		name      string
+		job       store.Job
+		queue     store.Queue
+		farm      store.Farm
+		wantLimit int
+		wantCool  time.Duration
+	}{
+		{"default", store.Job{}, store.Queue{}, store.Farm{}, 2, 10 * time.Minute},
+		{"farm", store.Job{}, store.Queue{}, store.Farm{WorkerFailureLimit: new(4), WorkerFailureCooldownSeconds: new(900)}, 4, 15 * time.Minute},
+		{"queue beats farm", store.Job{}, store.Queue{WorkerFailureLimit: new(5), WorkerFailureCooldownSeconds: new(120)}, store.Farm{WorkerFailureLimit: new(4), WorkerFailureCooldownSeconds: new(900)}, 5, 2 * time.Minute},
+		{"job beats queue", store.Job{WorkerFailureLimit: new(7), WorkerFailureCooldownSeconds: new(300)}, store.Queue{WorkerFailureLimit: new(5), WorkerFailureCooldownSeconds: new(120)}, store.Farm{}, 7, 5 * time.Minute},
+		{"explicit zero on job beats farm", store.Job{WorkerFailureLimit: new(0)}, store.Queue{}, store.Farm{WorkerFailureLimit: new(2)}, 0, 10 * time.Minute},
+		{"negative limit clamps to 0", store.Job{WorkerFailureLimit: new(-3)}, store.Queue{}, store.Farm{}, 0, 10 * time.Minute},
+		{"cooldown clamps to 1m", store.Job{WorkerFailureCooldownSeconds: new(5)}, store.Queue{}, store.Farm{}, 2, time.Minute},
+		{"cooldown above the maximum clamps to it", store.Job{WorkerFailureCooldownSeconds: new(86400)}, store.Queue{}, store.Farm{}, 2, 4 * time.Hour},
+		{"farm cooldown above the maximum clamps to it", store.Job{}, store.Queue{}, store.Farm{WorkerFailureCooldownSeconds: new(43200)}, 2, 4 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveRetryPolicy(tt.job, tt.queue, tt.farm, def)
+			if got.WorkerFailureLimit != tt.wantLimit || got.WorkerFailureCooldown != tt.wantCool {
+				t.Fatalf("got limit=%d cooldown=%v, want %d %v", got.WorkerFailureLimit, got.WorkerFailureCooldown, tt.wantLimit, tt.wantCool)
+			}
+			if got.WorkerFailureMaxCooldown != def.WorkerFailureMaxCooldown {
+				t.Fatalf("max cooldown = %v, want the default's %v", got.WorkerFailureMaxCooldown, def.WorkerFailureMaxCooldown)
+			}
+		})
+	}
+}
+
+func TestRetryDefaults_CarriesWorkerFailure(t *testing.T) {
+	s := &Scheduler{cfg: Config{DefaultWorkerFailureLimit: 3, DefaultWorkerFailureCooldown: 7 * time.Minute, WorkerFailureMaxCooldown: 2 * time.Hour}}
+	got := s.RetryDefaults()
+	if got.WorkerFailureLimit != 3 || got.WorkerFailureCooldown != 7*time.Minute || got.WorkerFailureMaxCooldown != 2*time.Hour {
+		t.Fatalf("got %+v", got)
+	}
+}

@@ -224,7 +224,7 @@ func seedWorker(t *testing.T, st store.Store, farmID string, status store.Worker
 		t.Fatalf("RegisterWorker: %v", err)
 	}
 	if status == store.WorkerStatusDisabled {
-		if w, err = st.SetWorkerDisabled(t.Context(), w.ID, true); err != nil {
+		if w, err = st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
 			t.Fatalf("SetWorkerDisabled: %v", err)
 		}
 	}

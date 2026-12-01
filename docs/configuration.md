@@ -1467,6 +1467,39 @@ scheduler:
   default_failure_limit: 0
 ```
 
+### Worker-failure exclusion and quarantine
+
+| Key | Type | Default | Range | Env var |
+|---|---|---|---|---|
+| `scheduler.default_worker_failure_limit` | `int` | `2` | `>= 0` (`0` = off) | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT` |
+| `scheduler.default_worker_failure_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN` |
+| `scheduler.worker_failure_max_cooldown` | duration | `4h` | cooldown–`24h` | `SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN` |
+| `scheduler.worker_quarantine.jobs` | `int` | `3` | `>= 0` (`0` = off) | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` |
+| `scheduler.worker_quarantine.window` | duration | `30m` | `1m`–`24h` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` |
+| `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `(0, 1]` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` |
+
+Exclusion is on by default. `default_worker_failure_limit` is how many tasks of
+one job a worker may fail before the job stops leasing to it;
+`default_worker_failure_cooldown` is how long the first exclusion lasts, and
+`worker_failure_max_cooldown` caps the doubling of a repeat exclusion (it must
+be at least the cooldown). `0` for `default_worker_failure_limit` turns
+exclusion off. Quarantine disables a worker excluded from `worker_quarantine.jobs`
+different jobs within `worker_quarantine.window`, never more than
+`max(1, floor(max_fraction * eligible))` of the workers that can run a farm's
+jobs (its own and those with no farm); `0` for `worker_quarantine.jobs` turns
+it off. See [What the server does by
+itself](operations.md#what-the-server-does-by-itself) for how the pieces work
+together.
+
+The limit and the cooldown cascade Server → Farm → Queue → Job like the retry
+policy: a farm, queue or job sets `worker_failure_limit` (`>= 0`) and
+`worker_failure_cooldown_seconds` (60–86400), a tier left unset inherits the
+next, and an explicit `0` limit on a farm, queue or job turns exclusion off for
+it. The REST and SDK names are the same, and a job's overrides are query
+parameters on `POST /api/v1/jobs`. A cooldown above `worker_failure_max_cooldown`
+is held to it. The quarantine keys are server-level only and do not cascade.
+The worker's own checks are separate ([`health`](worker-configuration.md#health--worker-health-checks)).
+
 ### Precedence: Server → Farm → Queue → Job
 
 The effective value for each of the three knobs above is resolved
@@ -2846,6 +2879,12 @@ for the detector schema reference.
 | `scheduler.default_max_attempts` | int | `3` | `SQI_SCHEDULER_DEFAULT_MAX_ATTEMPTS` | — |
 | `scheduler.retry_delay` | duration | `30s` | `SQI_SCHEDULER_RETRY_DELAY` | — |
 | `scheduler.default_failure_limit` | int | `0` | `SQI_SCHEDULER_DEFAULT_FAILURE_LIMIT` | — |
+| `scheduler.default_worker_failure_limit` | int | `2` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT` | — |
+| `scheduler.default_worker_failure_cooldown` | duration | `10m` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN` | — |
+| `scheduler.worker_failure_max_cooldown` | duration | `4h` | `SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN` | — |
+| `scheduler.worker_quarantine.jobs` | int | `3` | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` | — |
+| `scheduler.worker_quarantine.window` | duration | `30m` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` | — |
+| `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` | — |
 | `discovery.enabled` | bool | `true` | `SQI_DISCOVERY_ENABLED` | — |
 | `discovery.instance_name` | string | `sqi-server` | `SQI_DISCOVERY_INSTANCE_NAME` | — |
 | `openjd.enforce_limits` | bool | `true` | `SQI_OPENJD_ENFORCE_LIMITS` | `--openjd-enforce-limits` |

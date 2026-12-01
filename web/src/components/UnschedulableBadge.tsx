@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import styles from './UnschedulableBadge.module.css'
+import ReasonBadge from './ReasonBadge'
 
 interface UnschedulableBadgeProps {
   /** Human-readable reason the task cannot currently be scheduled. */
@@ -17,12 +17,10 @@ interface UnschedulableBadgeProps {
  */
 export default function UnschedulableBadge({ reason, className }: UnschedulableBadgeProps) {
   return (
-    <span
-      className={[styles.badge, className].filter(Boolean).join(' ')}
-      title={reason}
-      aria-label={`Unschedulable: ${reason}`}
-    >
-      Unschedulable
-    </span>
+    <ReasonBadge
+      label="Unschedulable"
+      reason={reason}
+      {...(className !== undefined ? { className } : {})}
+    />
   )
 }

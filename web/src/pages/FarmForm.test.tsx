@@ -141,3 +141,62 @@ describe('FarmForm (edit)', () => {
     expect(screen.getByDisplayValue('10')).toBeInTheDocument()
   })
 })
+
+describe('FarmForm worker-failure overrides', () => {
+  const farm = {
+    id: 'farm-1',
+    name: 'render',
+    description: 'main',
+    max_concurrent_tasks: 4,
+    worker_failure_limit: 0,
+    worker_failure_cooldown_seconds: 900,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+
+  function putBody(): Record<string, unknown> {
+    const put = fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'PUT',
+    )
+    if (!put) throw new Error('expected a PUT call')
+    return JSON.parse((put[1] as RequestInit).body as string) as Record<string, unknown>
+  }
+
+  it('keeps them when another field is edited', async () => {
+    fetchMock.mockResolvedValueOnce(ok(farm))
+    renderAt('/farms/farm-1/edit')
+
+    fireEvent.change(await screen.findByDisplayValue('main'), { target: { value: 'renamed' } })
+    expect(screen.getByLabelText(/exclude a worker from a job after/i)).toHaveValue(0)
+    expect(screen.getByLabelText(/worker exclusion cooldown/i)).toHaveValue(900)
+    fetchMock.mockResolvedValueOnce(ok(farm))
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('farm list')).toBeInTheDocument())
+    expect(putBody()).toMatchObject({
+      description: 'renamed',
+      worker_failure_limit: 0,
+      worker_failure_cooldown_seconds: 900,
+    })
+  })
+
+  it('sends them when set and omits them when cleared', async () => {
+    fetchMock.mockResolvedValueOnce(ok({ ...farm, worker_failure_limit: undefined }))
+    renderAt('/farms/farm-1/edit')
+
+    await screen.findByDisplayValue('main')
+    fireEvent.change(screen.getByLabelText(/exclude a worker from a job after/i), {
+      target: { value: '4' },
+    })
+    fireEvent.change(screen.getByLabelText(/worker exclusion cooldown/i), {
+      target: { value: '' },
+    })
+    fetchMock.mockResolvedValueOnce(ok(farm))
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('farm list')).toBeInTheDocument())
+    const body = putBody()
+    expect(body).toMatchObject({ worker_failure_limit: 4 })
+    expect(body).not.toHaveProperty('worker_failure_cooldown_seconds')
+  })
+})
