@@ -640,8 +640,8 @@ func seedCapacityGroupState(t *testing.T, path string, at time.Time) {
 
 // seedBadWorkerColumns moves the worker health and quarantine columns, the
 // task avoidance columns, the farm alert and the worker-failure overrides off
-// their defaults, and adds a job_worker_exclusions row with every column set,
-// which no store method writes yet. The copy compares every column, so a
+// their defaults, and adds a job_worker_exclusions row with every column set.
+// The copy compares every column, so a
 // column it skipped or mistyped (disabled_auto is a boolean on PostgreSQL)
 // shows up as a difference.
 func seedBadWorkerColumns(t *testing.T, path string, at time.Time) {

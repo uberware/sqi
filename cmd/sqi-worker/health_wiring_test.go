@@ -4,6 +4,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 	"github.com/uberware/sqi/internal/worker/executor"
@@ -32,7 +33,17 @@ func TestHeartbeatState_ReportsAttemptsAndHealth(t *testing.T) {
 	if !ok {
 		t.Fatal("the heartbeat state source does not report health")
 	}
-	if got, want := hs.HealthReason(), mon.Reason(); got == "" || got != want {
+	// Before its first check the path closes the lease gate but is not
+	// reported to the server.
+	if mon.Reason() == "" {
+		t.Fatal("the monitor's Reason() is healthy before its first check")
+	}
+	if got := hs.HealthReason(); got != "" {
+		t.Errorf("HealthReason() = %q before the first check, want none reported", got)
+	}
+	faulty := workerhealth.New(workerconfig.HealthConfig{FaultLimit: 1, FaultCooldown: time.Hour}, nil, nil, nil)
+	faulty.ObserveOutcome(true, "boom")
+	if got, want := (heartbeatState{health: faulty}).HealthReason(), faulty.Reason(); got == "" || got != want {
 		t.Errorf("HealthReason() = %q, want the monitor's %q", got, want)
 	}
 }

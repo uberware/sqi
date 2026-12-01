@@ -76,8 +76,11 @@ func avoids(t store.Task, workerID string, now time.Time) bool {
 	return t.AvoidWorkerUntil != nil && t.AvoidWorkerUntil.After(now) && t.AvoidWorkerID == workerID
 }
 
-// ListWorkerJobExclusions implements [store.ExclusionStore].
-func (s *Store) ListWorkerJobExclusions(_ context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error) {
+// ExclusionRows returns the exclusion rows of jobID and workerID, either ""
+// for every one, ordered by job ID then worker ID, including the rows whose
+// failures have not reached an exclusion. A test inspection read; it is not
+// part of store.Store.
+func (s *Store) ExclusionRows(_ context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []store.WorkerJobExclusion
@@ -88,6 +91,67 @@ func (s *Store) ListWorkerJobExclusions(_ context.Context, jobID, workerID strin
 	}
 	slices.SortFunc(out, func(a, b store.WorkerJobExclusion) int {
 		return cmp.Or(cmp.Compare(a.JobID, b.JobID), cmp.Compare(a.WorkerID, b.WorkerID))
+	})
+	return out, nil
+}
+
+// namedLocked returns x with the names the SQL stores join to it. The caller
+// holds s.mu.
+func (s *Store) namedLocked(x store.WorkerJobExclusion) store.NamedExclusion {
+	n := store.NamedExclusion{WorkerJobExclusion: copyExclusion(x)}
+	if j, ok := s.jobs[x.JobID]; ok {
+		n.JobName, n.JobOwner = j.Name, j.Owner
+	}
+	if w, ok := s.workers[x.WorkerID]; ok {
+		n.WorkerName = cmp.Or(w.Name, w.Hostname)
+	}
+	return n
+}
+
+// ListJobExclusions implements [store.ExclusionStore].
+func (s *Store) ListJobExclusions(_ context.Context, jobID string) ([]store.NamedExclusion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.jobs[jobID]; !ok {
+		return nil, nil
+	}
+	var out []store.NamedExclusion
+	for k, x := range s.exclusions {
+		if k.jobID == jobID && x.ExcludedUntil != nil {
+			out = append(out, s.namedLocked(x))
+		}
+	}
+	slices.SortFunc(out, func(a, b store.NamedExclusion) int { return cmp.Compare(a.WorkerID, b.WorkerID) })
+	return out, nil
+}
+
+// ListWorkerExclusions implements [store.ExclusionStore].
+func (s *Store) ListWorkerExclusions(_ context.Context, workerID string) ([]store.NamedExclusion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.NamedExclusion
+	for k, x := range s.exclusions {
+		if j, ok := s.jobs[k.jobID]; ok && k.workerID == workerID && x.ExcludedUntil != nil && !j.Status.IsTerminal() {
+			out = append(out, s.namedLocked(x))
+		}
+	}
+	slices.SortFunc(out, func(a, b store.NamedExclusion) int { return cmp.Compare(a.JobID, b.JobID) })
+	return out, nil
+}
+
+// ListWorkerExclusionsSince implements [store.ExclusionStore].
+func (s *Store) ListWorkerExclusionsSince(_ context.Context, workerID string, since time.Time) ([]store.NamedExclusion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.NamedExclusion
+	for k, x := range s.exclusions {
+		if _, ok := s.jobs[k.jobID]; ok && k.workerID == workerID &&
+			x.FirstExcludedAt != nil && !x.FirstExcludedAt.Before(since) && s.jobFaultWorkersLocked(k.jobID, "") < 2 {
+			out = append(out, s.namedLocked(x))
+		}
+	}
+	slices.SortFunc(out, func(a, b store.NamedExclusion) int {
+		return cmp.Or(a.FirstExcludedAt.Compare(*b.FirstExcludedAt), cmp.Compare(a.JobID, b.JobID))
 	})
 	return out, nil
 }
@@ -107,20 +171,6 @@ func (s *Store) jobFaultWorkersLocked(jobID, excludeWorkerID string) int {
 		}
 	}
 	return n
-}
-
-// CountWorkerExclusionsSince implements [store.ExclusionStore].
-func (s *Store) CountWorkerExclusionsSince(_ context.Context, workerID string, since time.Time) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for k, x := range s.exclusions {
-		if k.workerID == workerID && x.FirstExcludedAt != nil && !x.FirstExcludedAt.Before(since) &&
-			s.jobFaultWorkersLocked(k.jobID, "") < 2 {
-			n++
-		}
-	}
-	return n, nil
 }
 
 // ListProbingJobs implements [store.ExclusionStore].

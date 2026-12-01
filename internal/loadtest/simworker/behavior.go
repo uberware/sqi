@@ -60,7 +60,7 @@ type groupBehavior struct {
 
 // GroupBehavior makes each attempt fail at once with probability rate, before
 // b plans it; b's plan stands for the rest. A rate of 0 returns b unchanged
-// and draws nothing, so a run without the field samples as before.
+// and draws nothing, so a run without the field is unaffected.
 func GroupBehavior(b Behavior, rate float64) Behavior {
 	if rate <= 0 {
 		return b

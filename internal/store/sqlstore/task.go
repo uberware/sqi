@@ -446,10 +446,10 @@ WHERE  t.id = ?`
 
 	// sqlCloseAttemptAsFailed closes a running attempt as failed, stamping
 	// ended_at, and coalescing exit_code/session_id/message so a nil exit code
-	// or empty session/message leaves the existing value intact. The
-	// `status = 'running'` guard makes this a no-op (0 rows) on a redelivery
-	// whose attempt is already terminal — the signal RecordTaskFailure uses to
-	// avoid double-counting.
+	// or empty session/message leaves the existing value intact, and returns
+	// the attempt's worker. The `status = 'running'` guard makes this a no-op
+	// (no row) on a redelivery whose attempt is already terminal — the signal
+	// RecordTaskFailure uses to avoid double-counting.
 	sqlCloseAttemptAsFailed = `
 UPDATE task_attempts
 SET    status = 'failed',
@@ -457,14 +457,12 @@ SET    status = 'failed',
        exit_code = COALESCE(?, exit_code),
        session_id = COALESCE(NULLIF(?, ''), session_id),
        message = COALESCE(NULLIF(?, ''), message)
-WHERE  id = ? AND status = 'running'`
-
-	// sqlAttemptWorkerID reads the worker of an attempt. Binds: attempt ID.
-	sqlAttemptWorkerID = `SELECT worker_id FROM task_attempts WHERE id = ?`
+WHERE  id = ? AND status = 'running'
+RETURNING worker_id`
 
 	sqlRecordTaskFailure = `
 UPDATE tasks SET failed_attempts = failed_attempts + 1, updated_at = ?
-WHERE id = ? RETURNING failed_attempts, job_id`
+WHERE id = ? RETURNING failed_attempts`
 
 	sqlIncrementJobFailure = `
 UPDATE jobs SET failed_attempts = failed_attempts + 1, updated_at = ?
@@ -504,6 +502,19 @@ SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
     retry_after = ?, updated_at = ?, failure_reason = '',
     avoid_worker_until = ?,
     avoid_worker_id = COALESCE((SELECT a.worker_id FROM task_attempts a WHERE a.id = ?), '')
+WHERE id = ? AND status IN ('assigned', 'running')
+  AND (` + sqlIsLatestAttempt + `)`
+
+	// sqlRequeueTaskForWorkerFault is sqlRequeueTaskForRetry for a worker
+	// fault: no backoff, and the avoidance left as it is, so a worker fault
+	// on one worker keeps the avoidance an earlier job failure set on another.
+	//
+	// Binds: updated_at, the task, then sqlIsLatestAttempt's attempt, task,
+	// task.
+	sqlRequeueTaskForWorkerFault = `
+UPDATE tasks
+SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
+    retry_after = NULL, updated_at = ?, failure_reason = ''
 WHERE id = ? AND status IN ('assigned', 'running')
   AND (` + sqlIsLatestAttempt + `)`
 
@@ -1357,6 +1368,52 @@ func (s *Store) CommittedCores(ctx context.Context, workerID string, fullMachine
 	return n, mapErr(err)
 }
 
+// closeFailedAttemptTx closes attemptID as failed if it is still running,
+// then releases every claim it holds (invariant I3). The release is
+// unconditional, so a redelivery is also safe; the UPDATE is a no-op when
+// nothing is active. closed reports that this call closed the attempt, and
+// workerID is then the attempt's worker. endedText stamps the attempt and
+// serverText the claims' released_at.
+func closeFailedAttemptTx(
+	ctx context.Context, tx *dbTx, attemptID string, exitCode *int, sessionID, message, endedText, serverText string,
+) (workerID string, closed bool, err error) {
+	err = tx.QueryRowContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID).Scan(&workerID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return "", false, mapErr(err)
+	default:
+		closed = true
+	}
+	if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
+		return "", false, mapErr(err)
+	}
+	return workerID, closed, nil
+}
+
+// requeueTaskTx runs sqlRequeueTaskForRetry, reporting whether it returned
+// the task to ready. avoidAttempt is empty for no avoidance.
+func requeueTaskTx(
+	ctx context.Context, tx *dbTx, taskID, attemptID string, retryAfter, avoidUntil sql.NullString, avoidAttempt, updatedText string,
+) (bool, error) {
+	return execRequeueTx(ctx, tx, sqlRequeueTaskForRetry,
+		retryAfter, updatedText, avoidUntil, avoidAttempt, taskID, attemptID, taskID, taskID)
+}
+
+// execRequeueTx runs a requeue statement, reporting whether it returned the
+// task to ready.
+func execRequeueTx(ctx context.Context, tx *dbTx, query string, args ...any) (bool, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // RecordTaskFailure implements [store.TaskStore].
 //
 // The attempt close, task increment, and job increment run inside a single
@@ -1392,25 +1449,16 @@ func (s *Store) RecordTaskFailure(
 	}
 	r, err := inTxValue(ctx, s, "record task failure", func(tx *dbTx) (result, txOutcome, error) {
 		var out result
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		jobID, err := lockTaskJobTx(ctx, tx, taskID)
+		if err != nil {
 			return result{}, txRollback, err // no such task => ErrNotFound
 		}
-
-		res, err := tx.ExecContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID)
-		if err != nil {
-			return result{}, txRollback, mapErr(err)
-		}
-		closed, err := res.RowsAffected()
+		_, closed, err := closeFailedAttemptTx(ctx, tx, attemptID, exitCode, sessionID, message, endedText, serverText)
 		if err != nil {
 			return result{}, txRollback, err
 		}
-		// Invariant I3: a closed attempt holds no claims. Released unconditionally,
-		// so a redelivery is also safe; the UPDATE is a no-op when nothing is active.
-		if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
-			return result{}, txRollback, mapErr(err)
-		}
 
-		if closed == 0 {
+		if !closed {
 			// Redelivery (or unknown attempt): the attempt is already terminal, so
 			// do not re-count. Return the current counters so the caller's decision
 			// is identical to the first delivery. No matching task ⇒ ErrNotFound.
@@ -1421,8 +1469,7 @@ func (s *Store) RecordTaskFailure(
 		}
 
 		// First close of this attempt: count the failure exactly once.
-		var jobID string
-		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.taskFailed, &jobID); err != nil {
+		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.taskFailed); err != nil {
 			return result{}, txRollback, mapErr(err)
 		}
 		if err = tx.QueryRowContext(ctx, sqlIncrementJobFailure, serverText, jobID).Scan(&out.jobFailed); err != nil {
@@ -1437,9 +1484,11 @@ func (s *Store) RecordTaskFailure(
 // RecordWorkerFault implements [store.TaskStore]: the attempt close and claim
 // release of RecordTaskFailure without its counters, the exclusion count of
 // RecordWorkerJobFailure when this call closed the attempt, then the requeue of
-// RequeueTaskForRetry with no backoff and no avoidance, in one transaction
-// under the task's job-row anchor. The requeue guard runs whether or not this
-// call closed the attempt, so a crash-recovery redelivery still requeues.
+// RequeueTaskForRetry with no backoff and the task's avoidance left as it is,
+// in one transaction under the task's job-row anchor. The requeue guard runs
+// whether or not this call closed the attempt, so a crash-recovery redelivery
+// still requeues. now is the worker's reported time and stamps only the
+// attempt, as for RecordTaskFailure; everything else takes server time.
 func (s *Store) RecordWorkerFault(
 	ctx context.Context,
 	attemptID, taskID string,
@@ -1457,45 +1506,25 @@ func (s *Store) RecordWorkerFault(
 		ex                   store.ExclusionUpdate
 	}
 	r, err := inTxValue(ctx, s, "record worker fault", func(tx *dbTx) (result, txOutcome, error) {
-		var jobID string
-		if err := tx.QueryRowContext(ctx, sqlTaskJobID, taskID).Scan(&jobID); err != nil {
-			return result{}, txRollback, mapErr(err) // no such task => ErrNotFound
-		}
-		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
-			return result{}, txRollback, err
-		}
-		res, err := tx.ExecContext(ctx, sqlCloseAttemptAsFailed, endedText, nullInt(exitCode), sessionID, message, attemptID)
+		jobID, err := lockTaskJobTx(ctx, tx, taskID)
 		if err != nil {
-			return result{}, txRollback, mapErr(err)
+			return result{}, txRollback, err // no such task => ErrNotFound
 		}
-		closed, err := res.RowsAffected()
+		workerID, closed, err := closeFailedAttemptTx(ctx, tx, attemptID, exitCode, sessionID, message, endedText, serverText)
 		if err != nil {
 			return result{}, txRollback, err
-		}
-		if _, err = tx.ExecContext(ctx, sqlReleaseAttemptClaims, serverText, attemptID); err != nil {
-			return result{}, txRollback, mapErr(err)
 		}
 		var out result
-		if closed > 0 {
-			var workerID string
-			if err = tx.QueryRowContext(ctx, sqlAttemptWorkerID, attemptID).Scan(&workerID); err != nil {
-				return result{}, txRollback, mapErr(err)
-			}
+		if closed {
 			if out.ex, err = recordWorkerJobFailureTx(ctx, tx, jobID, workerID, true, p, serverNow); err != nil {
 				return result{}, txRollback, err
 			}
 			out.firstClose = true
 		}
-		res, err = tx.ExecContext(ctx, sqlRequeueTaskForRetry,
-			sql.NullString{}, serverText, sql.NullString{}, "", taskID, attemptID, taskID, taskID)
-		if err != nil {
-			return result{}, txRollback, mapErr(err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
+		if out.requeued, err = execRequeueTx(ctx, tx, sqlRequeueTaskForWorkerFault,
+			serverText, taskID, attemptID, taskID, taskID); err != nil {
 			return result{}, txRollback, err
 		}
-		out.requeued = n > 0
 		return out, txCommit, nil
 	})
 	return r.requeued, r.firstClose, r.ex, err
@@ -1515,21 +1544,16 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 		avoidAttempt, until = attemptID, nullTimeToText(&avoidUntil)
 	}
 	return inTxValue(ctx, s, "requeue task for retry", func(tx *dbTx) (bool, txOutcome, error) {
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		if _, err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return false, txRollback, nil // missing task: a no-op, not an error
 			}
 			return false, txRollback, err
 		}
-		res, err := tx.ExecContext(ctx, sqlRequeueTaskForRetry,
-			TimeText(retryAfter.UTC()), TimeText(now.UTC()), until, avoidAttempt, taskID, attemptID, taskID, taskID)
-		if err != nil {
-			return false, txRollback, mapErr(err)
-		}
-		n, err := res.RowsAffected()
+		requeued, err := requeueTaskTx(ctx, tx, taskID, attemptID, nullTimeToText(&retryAfter), until, avoidAttempt, TimeText(now.UTC()))
 		if err != nil {
 			return false, txRollback, err
 		}
-		return n > 0, txCommit, nil
+		return requeued, txCommit, nil
 	})
 }

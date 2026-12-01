@@ -5,6 +5,8 @@ import { useNavigate } from 'react-router'
 import PageHeader from '@/components/PageHeader'
 import CodeEditor from '@/components/CodeEditor'
 import RetryPolicyFields from '@/components/RetryPolicyFields'
+import { EMPTY_RETRY_VALUES } from '@/lib/retryPolicy'
+import type { RetryFormValues } from '@/lib/retryPolicy'
 import DependsOnField from '@/components/DependsOnField'
 import SubmitPausedField from '@/components/SubmitPausedField'
 import { useToast } from '@/components/Toast'
@@ -66,9 +68,7 @@ export default function Submit() {
   const [priority, setPriority] = useState('')
   const [project, setProject] = useState('')
   const [note, setNote] = useState('')
-  const [maxAttempts, setMaxAttempts] = useState('')
-  const [retryDelaySeconds, setRetryDelaySeconds] = useState('')
-  const [failureLimit, setFailureLimit] = useState('')
+  const [retry, setRetry] = useState<RetryFormValues>(EMPTY_RETRY_VALUES)
   const [dependsOn, setDependsOn] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
 
@@ -108,9 +108,9 @@ export default function Submit() {
         const trimmedProject = project.trim()
         const normalizedNote = normalizeJobNote(note)
         const parsedPriority = parseOptionalInt(priority)
-        const parsedMaxAttempts = parseOptionalInt(maxAttempts)
-        const parsedRetryDelaySeconds = parseOptionalInt(retryDelaySeconds)
-        const parsedFailureLimit = parseOptionalInt(failureLimit)
+        const parsedMaxAttempts = parseOptionalInt(retry.maxAttempts)
+        const parsedRetryDelaySeconds = parseOptionalInt(retry.retryDelaySeconds)
+        const parsedFailureLimit = parseOptionalInt(retry.failureLimit)
 
         const job = await submitJob.mutateAsync({
           farmId: selectedQueue.farm_id,
@@ -144,9 +144,7 @@ export default function Submit() {
       priority,
       project,
       note,
-      maxAttempts,
-      retryDelaySeconds,
-      failureLimit,
+      retry,
       dependsOn,
       paused,
       submitJob,
@@ -278,12 +276,8 @@ export default function Submit() {
               </p>
 
               <RetryPolicyFields
-                maxAttempts={maxAttempts}
-                onMaxAttemptsChange={setMaxAttempts}
-                retryDelaySeconds={retryDelaySeconds}
-                onRetryDelaySecondsChange={setRetryDelaySeconds}
-                failureLimit={failureLimit}
-                onFailureLimitChange={setFailureLimit}
+                values={retry}
+                onChange={(field, value) => setRetry((r) => ({ ...r, [field]: value }))}
                 placeholder="Inherit"
                 fieldClassName={styles.field}
                 labelClassName={styles.label}

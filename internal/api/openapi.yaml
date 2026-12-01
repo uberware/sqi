@@ -1019,9 +1019,9 @@ components:
           type: string
           description: >-
             Why the worker is disabled: the operator's reason, or the
-            server's (`failed tasks of <n> jobs in <window>: <job names>;
-            last: <reason>`). Left out when not disabled or no reason was
-            recorded.
+            server's (`failed tasks of <n> jobs in <window>`, which names no
+            job; the detail's `excluded_jobs` lists the jobs the caller may
+            read). Left out when not disabled or no reason was recorded.
         disabled_auto:
           type: boolean
           description: True when the server disabled the worker itself (quarantine) rather than an operator.
@@ -3909,7 +3909,10 @@ paths:
               properties:
                 reason:
                   type: string
-                  maxLength: 1000
+                  description: >-
+                    Why the worker is disabled, shown with it. At most 1000
+                    bytes of UTF-8 (fewer characters when some take more than
+                    one byte); a longer reason is a 400.
       responses:
         "200":
           description: Worker status after the operation.

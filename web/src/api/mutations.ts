@@ -5,6 +5,7 @@ import { apiFetch } from './client'
 import { queryKeys } from './queries'
 import { evictAllExceptAuthMe } from './queryEviction'
 import type { JobAction } from '@/lib/jobStatus'
+import { RETRY_FIELD_API_KEYS } from '@/lib/retryPolicy'
 import type {
   ApiKeyCreated,
   CapacityGroup,
@@ -556,17 +557,12 @@ type RetryOverrides = Pick<
 export function retryOverrides(
   v: Partial<Record<keyof RetryOverrides, number | undefined>>,
 ): RetryOverrides {
-  return {
-    ...(v.max_attempts !== undefined ? { max_attempts: v.max_attempts } : {}),
-    ...(v.retry_delay_seconds !== undefined ? { retry_delay_seconds: v.retry_delay_seconds } : {}),
-    ...(v.failure_limit !== undefined ? { failure_limit: v.failure_limit } : {}),
-    ...(v.worker_failure_limit !== undefined
-      ? { worker_failure_limit: v.worker_failure_limit }
-      : {}),
-    ...(v.worker_failure_cooldown_seconds !== undefined
-      ? { worker_failure_cooldown_seconds: v.worker_failure_cooldown_seconds }
-      : {}),
+  const out: RetryOverrides = {}
+  for (const key of Object.values(RETRY_FIELD_API_KEYS)) {
+    const value = v[key]
+    if (value !== undefined) out[key] = value
   }
+  return out
 }
 
 /** Pause or resume a queue via `POST /queues/{id}/pause` or `/resume`; only `paused` changes. */

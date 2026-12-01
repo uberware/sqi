@@ -397,8 +397,8 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusBadRequest, "farm_id and queue_id are required")
 		return
 	}
-	if problem := firstProblem(validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit),
-		validateWorkerFailureOverrides(req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds)); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}

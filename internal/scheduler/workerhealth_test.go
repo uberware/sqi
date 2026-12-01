@@ -4,10 +4,12 @@ package scheduler
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -121,5 +123,32 @@ func TestSweepUnschedulable_NamesAnUnhealthyWorker(t *testing.T) {
 	s.sweepUnschedulable(t.Context())
 	if got, err := st.GetTask(t.Context(), task.ID); err != nil || got.UnschedulableReason != "" {
 		t.Errorf("a recovered worker left (%q, %v)", got.UnschedulableReason, err)
+	}
+}
+
+// TestHandleWorkerHeartbeat_TruncatesHealthReason pins that a worker cannot
+// store an unbounded health reason: it is cut to store.MaxReasonBytes.
+func TestHandleWorkerHeartbeat_TruncatesHealthReason(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	one := 1
+	w, _ := seedLeaseFixture(t, st, []*int{&one})
+
+	long := "3 worker faults in a row; last: " + strings.Repeat("é", 4000)
+	healthBeat(t, s, w.ID, long)
+	got, err := st.GetWorker(t.Context(), w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HealthReason != store.TruncateReason(long) || len(got.HealthReason) > store.MaxReasonBytes {
+		t.Fatalf("stored health_reason is %d bytes, want it cut to %d", len(got.HealthReason), store.MaxReasonBytes)
+	}
+
+	// The same long reason again is no change.
+	rec := &workerRecordingNotifier{}
+	s.notifier = rec
+	healthBeat(t, s, w.ID, long)
+	if len(rec.workers) != 0 {
+		t.Fatalf("a repeated long reason pushed %d worker events, want none", len(rec.workers))
 	}
 }

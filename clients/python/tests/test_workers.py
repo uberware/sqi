@@ -431,13 +431,13 @@ def test_worker_health_and_disable_fields_parse() -> None:
             "w1",
             status="disabled",
             health_reason="scratch disk full",
-            disabled_reason="failed tasks of 3 jobs in 1h0m0s: a, b, c; last: boom",
+            disabled_reason="failed tasks of 3 jobs in 1h",
             disabled_auto=True,
             disabled_at="2026-11-28T09:30:00Z",
         )
     )
     assert worker.health_reason == "scratch disk full"
-    assert worker.disabled_reason == "failed tasks of 3 jobs in 1h0m0s: a, b, c; last: boom"
+    assert worker.disabled_reason == "failed tasks of 3 jobs in 1h"
     assert worker.disabled_auto is True
     assert worker.disabled_at == datetime(2026, 11, 28, 9, 30, tzinfo=timezone.utc)
 

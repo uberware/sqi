@@ -200,8 +200,9 @@ type Config struct {
 
 	// FaultObserver, when non-nil, is told the outcome of every attempt that
 	// ends "failed" or "succeeded", so a health monitor can tell the worker's
-	// own failures from the job's. A cancel and a shutdown reclaim are not
-	// reported.
+	// own failures from the job's. A cancel, a shutdown reclaim and an
+	// ambiguous fault (a process or run-as-user account that would not start,
+	// see fault.Ambiguous) are not reported.
 	FaultObserver FaultObserver
 
 	// HealthGate, when non-nil, refuses work while the worker is unhealthy: an
@@ -482,7 +483,7 @@ func (e *Executor) refuseUnhealthy(ctx context.Context, msg *protocol.AssignMsg,
 // the server treats as a reclaim, for an assignment nothing of which was
 // registered or started, then releases the held attempt.
 func (e *Executor) handBack(msg *protocol.AssignMsg) {
-	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown, "")
+	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown, nil)
 	// Released only after the status is published, as failSetup does.
 	e.release(msg.AttemptID)
 }

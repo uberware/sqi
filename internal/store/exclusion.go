@@ -31,6 +31,15 @@ type WorkerJobExclusion struct {
 	UpdatedAt                      time.Time
 }
 
+// NamedExclusion is a [WorkerJobExclusion] read with what a display names it
+// by: its job's name and owner, and its worker's name, else its hostname, ""
+// for a worker no longer registered.
+type NamedExclusion struct {
+	WorkerJobExclusion
+
+	JobName, JobOwner, WorkerName string
+}
+
 // ExclusionUpdate is the row [ExclusionStore.RecordWorkerJobFailure] left and
 // whether that call excluded the worker for the first time.
 type ExclusionUpdate struct {
@@ -60,18 +69,27 @@ type ExclusionStore interface {
 	// anchor row and returns [ErrNotFound] when the job does not exist.
 	RecordWorkerJobFailure(ctx context.Context, jobID, workerID string, workerFault bool, p ExclusionPolicy, now time.Time) (ExclusionUpdate, error)
 
-	// ListWorkerJobExclusions returns the rows of jobID and workerID, either
-	// "" for every one, ordered by job ID then worker ID.
-	ListWorkerJobExclusions(ctx context.Context, jobID, workerID string) ([]WorkerJobExclusion, error)
+	// ListJobExclusions returns the rows of jobID that have excluded their
+	// worker (ExcludedUntil and FirstExcludedAt set; the exclusion may have
+	// ended), ordered by worker ID.
+	ListJobExclusions(ctx context.Context, jobID string) ([]NamedExclusion, error)
+
+	// ListWorkerExclusions returns the rows that have excluded workerID
+	// (ExcludedUntil and FirstExcludedAt set; the exclusion may have ended)
+	// of jobs that have not finished, ordered by job ID. A finished job's row
+	// is kept but excludes nothing.
+	ListWorkerExclusions(ctx context.Context, workerID string) ([]NamedExclusion, error)
+
+	// ListWorkerExclusionsSince returns the exclusions of workerID that count
+	// toward its quarantine: the rows whose job first excluded it at or after
+	// since, leaving out each job that two or more workers reported worker
+	// faults on (the job, not the worker, is then to blame). Rows are one per
+	// job. Ordered by FirstExcludedAt, then job ID.
+	ListWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) ([]NamedExclusion, error)
 
 	// CountJobFaultWorkers counts the workers other than excludeWorkerID ("" =
 	// none left out) that have reported a worker fault on jobID.
 	CountJobFaultWorkers(ctx context.Context, jobID, excludeWorkerID string) (int, error)
-
-	// CountWorkerExclusionsSince counts the jobs that first excluded workerID
-	// at or after since, leaving out each job that two or more workers
-	// reported worker faults on (the job, not the worker, is then to blame).
-	CountWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) (int, error)
 
 	// ListProbingJobs returns the unfinished jobs whose exclusion of workerID
 	// ended at or before now, ordered by job ID. A finished job's row is

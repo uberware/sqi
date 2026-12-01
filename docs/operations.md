@@ -2224,7 +2224,10 @@ there.
 worker checks each path every `health.check_interval`. A path that is missing,
 or whose check does not finish within `health.check_timeout` (a hung NFS or
 SMB mount), makes the worker unhealthy, as do `health.fault_limit` worker
-faults in a row. An unhealthy worker asks for no work, hands back an
+faults in a row. That count leaves out a program that will not start and a
+run-as account the worker cannot log on as, since a bad job causes those on
+every worker; the server still sees them as worker faults and decides, as
+below, whose they are. An unhealthy worker asks for no work, hands back an
 assignment that arrives anyway, finishes the tasks it holds and reports the
 reason on its heartbeat. The reason shows on the worker page and as
 `health_reason` in the API. It recovers by itself when every path passes
@@ -2253,9 +2256,12 @@ farm, queue or job to turn it off there.
 **A worker that fails several jobs is disabled.** A worker excluded from
 `scheduler.worker_quarantine.jobs` different jobs (default 3) within
 `scheduler.worker_quarantine.window` (default 30 minutes) is disabled by the
-server, with a reason such as `failed tasks of 3 jobs in 30m: <job names>;
-last: <reason>`. The worker page shows it as disabled by the server, with the
-reason and time. Disabling is capped: the server never disables more than
+server, with a reason such as `failed tasks of 3 jobs in 30m`. The reason names
+no job, because everyone who may read workers sees it, including a user who
+may read only their own jobs. The worker page shows it as disabled by the
+server, with the reason and time, and lists the unfinished jobs that excluded
+it; the server's `scheduler: worker auto-disabled` log line names up to five of
+the jobs and the failure that tipped it. Disabling is capped: the server never disables more than
 `max(1, floor(max_fraction * eligible))` workers that can run a farm's jobs
 (`scheduler.worker_quarantine.max_fraction`, default 0.2), where `eligible` is
 the online workers that can run the job's farm's work (the farm's own and those
@@ -2289,7 +2295,7 @@ itself once it has not been raised for one `worker_quarantine.window`. A trip
 the minute held back does not count toward that, so the alert can clear up to
 a minute before one window after the last trip, never later.
 
-What to do: this is almost always a shared cause, so look at what the failing
+What to do: this usually points to a shared cause, so look at what the failing
 jobs have in common before disabling anything. A broken preset or submission
 that every job shares, an unavailable license server, a storage outage or a
 bad deploy of a plugin to the whole farm all look like this. The named workers

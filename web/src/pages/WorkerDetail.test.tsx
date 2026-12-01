@@ -951,7 +951,7 @@ describe('WorkerDetail', () => {
     })
 
     it('reads Auto-disabled with the server reason for a quarantined worker', async () => {
-      const reason = 'failed tasks of 3 jobs in 1h0m0s: a, b, c; last: exit 1'
+      const reason = 'failed tasks of 3 jobs in 30m'
       fetchMock.mockResolvedValue(
         okJson(
           makeWorker({

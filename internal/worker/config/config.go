@@ -1303,7 +1303,7 @@ func validatePower(p PowerConfig) []ValidationError {
 
 // validateHealth validates the health block: each duration in its range, the
 // timeout no longer than the interval, a non-negative fault limit, and no
-// blank required path.
+// blank or relative required path.
 func validateHealth(h HealthConfig) []ValidationError {
 	var errs []ValidationError
 	outOfRange := func(field string, v, lo, hi time.Duration, hiName string) {
@@ -1326,14 +1326,25 @@ func validateHealth(h HealthConfig) []ValidationError {
 	}
 	outOfRange("health.fault_cooldown", h.FaultCooldown, MinHealthFaultCooldown, MaxHealthFaultCooldown, MaxHealthFaultCooldown.String())
 	for i, p := range h.RequiredPaths {
-		if strings.TrimSpace(p) == "" {
+		field := fmt.Sprintf("health.required_paths[%d]", i)
+		switch {
+		case strings.TrimSpace(p) == "":
+			errs = append(errs, ValidationError{Field: field, Message: "must not be blank"})
+		case !isRootedPath(p):
 			errs = append(errs, ValidationError{
-				Field:   fmt.Sprintf("health.required_paths[%d]", i),
-				Message: "must not be blank",
+				Field:   field,
+				Message: fmt.Sprintf("%q is relative; must be an absolute path, since a relative one is checked against the worker's working directory", p),
 			})
 		}
 	}
 	return errs
+}
+
+// isRootedPath reports whether p is absolute, or on Windows starts at the root
+// of the current drive (\mnt\x or /mnt/x), as opposed to being relative to the
+// working directory.
+func isRootedPath(p string) bool {
+	return filepath.IsAbs(p) || os.IsPathSeparator(p[0])
 }
 
 // validateCommands rejects a worker.commands entry that could never resolve,

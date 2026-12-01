@@ -1730,7 +1730,9 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		seen = *stamp
 		brokerStamp = *stamp
 	}
-	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), m.Unhealthy)
+	// The worker writes its own health reason: bound it before it is stored.
+	unhealthy := store.TruncateReason(m.Unhealthy)
+	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {
 			return
@@ -1756,7 +1758,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 	}
 	s.maybeAskReregister(ctx, m.WorkerID, out)
 	if out.HealthChanged {
-		s.noteWorkerHealthChange(ctx, m.WorkerID, m.Unhealthy)
+		s.noteWorkerHealthChange(ctx, m.WorkerID, unhealthy)
 	}
 	// Keyed on AttemptsReported, not on the list: a worker holding nothing
 	// sends an empty list, and that empty report is how the reconciler learns
@@ -1793,14 +1795,9 @@ func (s *Scheduler) noteWorkerHealthChange(ctx context.Context, workerID, unheal
 			slog.String("worker_id", workerID), slog.String("reason", unhealthy))
 	}
 	s.WakeWorker(workerID)
-	w, err := s.store.GetWorker(ctx, workerID)
-	if err != nil {
-		return
+	if w, err := s.store.GetWorker(ctx, workerID); err == nil {
+		s.notifyWorkerStatus(w)
 	}
-	s.notifier.NotifyWorker(ws.WorkerEvent{
-		WorkerID: w.ID, Name: w.Name, Hostname: w.Hostname, FarmID: w.FarmID,
-		Status: string(w.EffectiveStatus()),
-	})
 }
 
 // maxReportedUptime bounds the uptime a heartbeat may report and still date
@@ -1988,6 +1985,12 @@ func (s *Scheduler) announceReaped(ctx context.Context, reclaimed []store.Task) 
 // notifyTaskReclaimed announces a task a reclaim returned to ready and wakes
 // the lease waiters on its job's queue.
 func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, now time.Time) {
+	s.notifyTaskReady(task, now)
+	s.notifyQueueForJob(ctx, task.JobID)
+}
+
+// notifyTaskReady announces that task returned to ready at now.
+func (s *Scheduler) notifyTaskReady(task store.Task, now time.Time) {
 	s.notifier.NotifyTask(ws.TaskEvent{
 		JobID:     task.JobID,
 		TaskID:    task.ID,
@@ -1995,7 +1998,6 @@ func (s *Scheduler) notifyTaskReclaimed(ctx context.Context, task store.Task, no
 		Status:    string(store.TaskStatusReady),
 		UpdatedAt: now,
 	})
-	s.notifyQueueForJob(ctx, task.JobID)
 }
 
 // sweepStaleWorkers finds workers whose heartbeat has expired, marks them

@@ -103,8 +103,8 @@ func (h *farmHandler) createFarm(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := firstProblem(validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit),
-		validateWorkerFailureOverrides(req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds)); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -195,8 +195,8 @@ func (h *farmHandler) updateFarm(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := firstProblem(validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit),
-		validateWorkerFailureOverrides(req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds)); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/fake"
 	"github.com/uberware/sqi/internal/store/storetest"
@@ -595,6 +596,27 @@ func TestDisableWorker(t *testing.T) {
 		}
 		if stored, err := st.GetWorker(t.Context(), w.ID); err != nil || stored.Disabled {
 			t.Errorf("a rejected request disabled the worker (err %v)", err)
+		}
+	})
+
+	t.Run("a reason at the bound written entirely in escapes is accepted", func(t *testing.T) {
+		st := fake.New()
+		r := newWorkerRouter(st)
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+		// \u0001 is the longest escape of a single byte: six bytes on the wire.
+		body := `{"reason": "` + strings.Repeat(`\u0001`, maxDisableReasonLen) + `"}`
+		req := newReq(t, http.MethodPost, "/api/v1/workers/"+w.ID+"/disable", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d — body: %s", rr.Code, rr.Body)
+		}
+		stored, err := st.GetWorker(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("GetWorker: %v", err)
+		}
+		if stored.DisabledReason != strings.Repeat("\x01", maxDisableReasonLen) {
+			t.Errorf("stored reason is %d bytes, want the %d-byte reason", len(stored.DisabledReason), maxDisableReasonLen)
 		}
 	})
 
@@ -1176,7 +1198,7 @@ func TestWorkerResponse_HealthAndAutoDisable(t *testing.T) {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	at := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
-	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "failed tasks of 3 jobs in 1h0m0s: a, b, c; last: boom", 5, at); err != nil || !ok {
+	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "failed tasks of 3 jobs in 1h", 5, at); err != nil || !ok {
 		t.Fatalf("AutoDisableWorker = %v, %v", ok, err)
 	}
 
@@ -1192,7 +1214,7 @@ func TestWorkerResponse_HealthAndAutoDisable(t *testing.T) {
 	if got["health_reason"] != "scratch disk full" {
 		t.Errorf("health_reason = %v", got["health_reason"])
 	}
-	if got["disabled_reason"] != "failed tasks of 3 jobs in 1h0m0s: a, b, c; last: boom" {
+	if got["disabled_reason"] != "failed tasks of 3 jobs in 1h" {
 		t.Errorf("disabled_reason = %v", got["disabled_reason"])
 	}
 	if got["disabled_auto"] != true {
@@ -1271,6 +1293,61 @@ func TestGetWorker_ExcludedJobs(t *testing.T) {
 	}
 	if !e.ExcludedUntil.Equal(now.Add(time.Hour)) || !e.FirstExcludedAt.Equal(now) {
 		t.Errorf("times = %v / %v", e.ExcludedUntil, e.FirstExcludedAt)
+	}
+}
+
+// TestWorker_AutoDisableReasonHidesOtherOwnersJobs: a worker the server
+// disabled after failing three of alice's jobs is read by bob, whose role
+// reads only his own jobs. Neither the list nor the detail tells him alice's
+// job names or failure messages; an operator sees the jobs as excluded_jobs.
+func TestWorker_AutoDisableReasonHidesOtherOwnersJobs(t *testing.T) {
+	st := fake.New()
+	r := newWorkerRouter(st)
+	ctx := t.Context()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	now := time.Now().UTC().Truncate(time.Second)
+	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
+	secret := []string{"alice-secret-a", "alice-secret-b", "alice-secret-c"}
+	for _, name := range secret {
+		task := seedWorkerTaskForJob(t, st, w.ID, name, "alice", store.TaskStatusRunning, "t")
+		for range 2 {
+			if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, now); err != nil {
+				t.Fatalf("record: %v", err)
+			}
+		}
+	}
+	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, scheduler.AutoDisableReason(3, 30*time.Minute), 5, now); err != nil || !ok {
+		t.Fatalf("AutoDisableWorker = %v, %v", ok, err)
+	}
+
+	read := func(p auth.Principal, path string) string {
+		t.Helper()
+		req := newReq(t, http.MethodGet, path, nil)
+		req = req.WithContext(auth.NewContext(req.Context(), p))
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, rr.Code, rr.Body)
+		}
+		return rr.Body.String()
+	}
+	bob := auth.Principal{Username: "bob", Roles: []string{"user"}}
+	for _, path := range []string{"/api/v1/workers", "/api/v1/workers/" + w.ID} {
+		body := read(bob, path)
+		if !strings.Contains(body, `"disabled_reason":"failed tasks of 3 jobs in 30m"`) {
+			t.Errorf("GET %s as bob: no name-free disabled_reason: %s", path, body)
+		}
+		for _, name := range secret {
+			if strings.Contains(body, name) {
+				t.Errorf("GET %s as bob shows alice's job %q: %s", path, name, body)
+			}
+		}
+	}
+	body := read(auth.Principal{Username: "op", Roles: []string{"operator"}}, "/api/v1/workers/"+w.ID)
+	for _, name := range secret {
+		if !strings.Contains(body, name) {
+			t.Errorf("operator's excluded_jobs lacks %q: %s", name, body)
+		}
 	}
 }
 

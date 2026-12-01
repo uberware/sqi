@@ -55,11 +55,7 @@ func recordFailure(t *testing.T, st store.Store, jobID, workerID string, fault b
 
 func exclusionRows(t *testing.T, st store.Store, jobID, workerID string) []store.WorkerJobExclusion {
 	t.Helper()
-	rows, err := st.ListWorkerJobExclusions(t.Context(), jobID, workerID)
-	if err != nil {
-		t.Fatalf("ListWorkerJobExclusions(%q, %q): %v", jobID, workerID, err)
-	}
-	return rows
+	return storetest.ExclusionRows(t, st, jobID, workerID)
 }
 
 func timeEq(a, b *time.Time) bool {
@@ -248,31 +244,57 @@ func TestRecordWorkerJobFailure(t *testing.T) {
 	}
 }
 
-func TestListWorkerJobExclusions_Filters(t *testing.T) {
+// TestListJobAndWorkerExclusions: a job's and a worker's reads return only
+// the rows that excluded their worker, named, and a worker's leaves out a
+// finished job.
+func TestListJobAndWorkerExclusions(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			jobA, _ := seedExclusionJob(t, st, 1)
 			jobB, _ := seedExclusionJob(t, st, 1)
+			named := registerQuarantineWorker(t, st, store.Worker{Name: "render-7"})
 			for _, j := range []string{jobA, jobB} {
-				for _, w := range []string{"w2", "w1"} {
+				for _, w := range []string{"w2", named} {
+					recordFailure(t, st, j, w, false, exclusionPolicy, exclusionNow)
 					recordFailure(t, st, j, w, false, exclusionPolicy, exclusionNow)
 				}
+				recordFailure(t, st, j, "w3", false, exclusionPolicy, exclusionNow) // below the limit
 			}
-			key := func(x store.WorkerJobExclusion) string { return x.JobID + "/" + x.WorkerID }
+			farm := mustCreateFarm(t, st, "excl-"+uuid.NewString()[:8])
+			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+			done := uuid.NewString()
+			storetest.NewJob(done, farm.ID, q).As(store.JobStatusCompleted).Submit(t, st)
+			recordFailure(t, st, done, "w2", false, exclusionPolicy, exclusionNow)
+			recordFailure(t, st, done, "w2", false, exclusionPolicy, exclusionNow)
+
+			key := func(x store.NamedExclusion) string { return x.JobName + "/" + x.WorkerID + "/" + x.WorkerName }
+			byJob, err := st.ListJobExclusions(t.Context(), jobA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Ordered by worker ID: "w-…" sorts before "w2".
+			want := []string{jobA + "/" + named + "/render-7", jobA + "/w2/"}
+			if got := project(byJob, key); !slices.Equal(got, want) {
+				t.Errorf("ListJobExclusions = %v, want %v", got, want)
+			}
+			if rows, err := st.ListJobExclusions(t.Context(), done); err != nil || len(rows) != 1 {
+				t.Errorf("ListJobExclusions(finished job) = %d rows (%v), want 1", len(rows), err)
+			}
+			byWorker, err := st.ListWorkerExclusions(t.Context(), "w2")
+			if err != nil {
+				t.Fatal(err)
+			}
 			first, second := min(jobA, jobB), max(jobA, jobB)
-			for _, tc := range []struct {
-				job, worker string
-				want        []string
-			}{
-				{"", "", []string{first + "/w1", first + "/w2", second + "/w1", second + "/w2"}},
-				{jobA, "", []string{jobA + "/w1", jobA + "/w2"}},
-				{"", "w2", []string{first + "/w2", second + "/w2"}},
-				{jobB, "w1", []string{jobB + "/w1"}},
-				{jobB, "w9", nil},
-			} {
-				if got := project(exclusionRows(t, st, tc.job, tc.worker), key); !slices.Equal(got, tc.want) {
-					t.Errorf("ListWorkerJobExclusions(%q, %q) = %v, want %v", tc.job, tc.worker, got, tc.want)
+			if got, want := project(byWorker, key), []string{first + "/w2/", second + "/w2/"}; !slices.Equal(got, want) {
+				t.Errorf("ListWorkerExclusions(w2) = %v, want %v", got, want)
+			}
+			for _, x := range byWorker {
+				if x.ExcludedUntil == nil || x.FirstExcludedAt == nil {
+					t.Errorf("row %s has ExcludedUntil %v, FirstExcludedAt %v; want both set", key(x), x.ExcludedUntil, x.FirstExcludedAt)
 				}
+			}
+			if rows, err := st.ListWorkerExclusions(t.Context(), "w3"); err != nil || len(rows) != 0 {
+				t.Errorf("ListWorkerExclusions(w3) = %d rows (%v), want none: no row reached an exclusion", len(rows), err)
 			}
 		})
 	}
@@ -300,7 +322,7 @@ func TestCountJobFaultWorkers(t *testing.T) {
 	}
 }
 
-func TestCountWorkerExclusionsSince(t *testing.T) {
+func TestListWorkerExclusionsSince(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			jobA, _ := seedExclusionJob(t, st, 1)
@@ -328,21 +350,29 @@ func TestCountWorkerExclusionsSince(t *testing.T) {
 			for range 2 {
 				recordFailure(t, st, jobD, "w3", false, exclusionPolicy, exclusionNow)
 			}
+			// Ordered by first exclusion, then job ID.
+			atNow := []string{min(jobA, jobE), max(jobA, jobE)}
 			for _, tc := range []struct {
 				worker string
 				since  time.Time
-				want   int
+				want   []string
 			}{
-				{"w1", exclusionNow.Add(-time.Minute), 3},
-				{"w1", exclusionNow, 3},
-				{"w1", exclusionNow.Add(30 * time.Minute), 1},
-				{"w1", exclusionNow.Add(2 * time.Hour), 0},
-				{"w2", exclusionNow.Add(-time.Minute), 0},
-				{"w3", exclusionNow.Add(-time.Minute), 1},
+				{"w1", exclusionNow.Add(-time.Minute), append(slices.Clone(atNow), jobB)},
+				{"w1", exclusionNow, append(slices.Clone(atNow), jobB)},
+				{"w1", exclusionNow.Add(30 * time.Minute), []string{jobB}},
+				{"w1", exclusionNow.Add(2 * time.Hour), nil},
+				{"w2", exclusionNow.Add(-time.Minute), nil},
+				{"w3", exclusionNow.Add(-time.Minute), []string{jobD}},
 			} {
-				n, err := st.CountWorkerExclusionsSince(t.Context(), tc.worker, tc.since)
-				if err != nil || n != tc.want {
-					t.Errorf("CountWorkerExclusionsSince(%s, %v) = (%d, %v), want %d", tc.worker, tc.since, n, err, tc.want)
+				rows, err := st.ListWorkerExclusionsSince(t.Context(), tc.worker, tc.since)
+				got := project(rows, func(x store.NamedExclusion) string { return x.JobID })
+				if err != nil || !slices.Equal(got, tc.want) {
+					t.Errorf("ListWorkerExclusionsSince(%s, %v) = (%v, %v), want %v", tc.worker, tc.since, got, err, tc.want)
+				}
+				for _, x := range rows {
+					if x.JobName != x.JobID {
+						t.Errorf("row of job %s named %q, want the job's name", x.JobID, x.JobName)
+					}
 				}
 			}
 		})

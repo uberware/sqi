@@ -462,8 +462,8 @@ class EffectiveRetryPolicy:
     failure_limit: int
     worker_failure_limit: int = 0
     """How many failures one worker may cause on the job before it is excluded
-    from it; ``0`` means exclusion is off (also what a server that predates
-    worker exclusion yields)."""
+    from it; ``0`` means exclusion is off (also the value when the server
+    omits the field)."""
     worker_failure_cooldown_seconds: int = 0
     """How long an excluded worker stays excluded from the job, in seconds."""
 

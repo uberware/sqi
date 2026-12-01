@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
-	"github.com/uberware/sqi/internal/ws"
 )
 
 // maxQuarantineNames bounds the job and worker names a reason lists.
@@ -41,12 +40,12 @@ func (s *Scheduler) onNewExclusion(ctx context.Context, job store.Job, workerID,
 	}
 	now := s.now().UTC()
 	since := now.Add(-s.cfg.QuarantineWindow)
-	n, err := s.store.CountWorkerExclusionsSince(ctx, workerID, since)
+	counted, err := s.store.ListWorkerExclusionsSince(ctx, workerID, since)
 	if err != nil {
-		s.warnUnlessStopped(ctx, err, "scheduler: count worker exclusions failed", slog.String("worker_id", workerID))
+		s.warnUnlessStopped(ctx, err, "scheduler: list worker exclusions failed", slog.String("worker_id", workerID))
 		return
 	}
-	if n < s.cfg.QuarantineJobs {
+	if len(counted) < s.cfg.QuarantineJobs {
 		return
 	}
 	w, err := s.store.GetWorker(ctx, workerID)
@@ -60,14 +59,14 @@ func (s *Scheduler) onNewExclusion(ctx context.Context, job store.Job, workerID,
 		return
 	}
 	maxAuto := max(1, int(s.cfg.QuarantineMaxFraction*float64(eligible)))
-	reason := s.autoDisableReason(ctx, workerID, n, since, last)
+	reason := AutoDisableReason(len(counted), s.cfg.QuarantineWindow)
 	disabled, err := s.store.AutoDisableWorker(ctx, workerID, job.FarmID, reason, maxAuto, now)
 	if err != nil {
 		s.warnUnlessStopped(ctx, err, "scheduler: auto-disable worker failed", slog.String("worker_id", workerID))
 		return
 	}
 	if disabled {
-		s.announceAutoDisabled(ctx, job.FarmID, w, reason)
+		s.announceAutoDisabled(ctx, job.FarmID, w, reason, counted, last)
 		return
 	}
 	if cur, err := s.store.GetWorker(ctx, workerID); err != nil || cur.Disabled {
@@ -77,15 +76,20 @@ func (s *Scheduler) onNewExclusion(ctx context.Context, job store.Job, workerID,
 }
 
 // announceAutoDisabled counts, under the farm whose cap it took, logs and
-// fans out a worker's quarantine.
-func (s *Scheduler) announceAutoDisabled(ctx context.Context, farmID string, w store.Worker, reason string) {
+// fans out a worker's quarantine. w is the worker as read before it was
+// disabled. The log line names up to five of the counted jobs and carries
+// last, the failure that tipped it, which the stored reason leaves out.
+func (s *Scheduler) announceAutoDisabled(ctx context.Context, farmID string, w store.Worker, reason string, counted []store.NamedExclusion, last string) {
+	names := make([]string, 0, maxQuarantineNames)
+	for _, x := range counted[:min(len(counted), maxQuarantineNames)] {
+		names = append(names, x.JobName)
+	}
 	s.metrics.WorkersAutoDisabledTotal.WithLabelValues(farmID).Inc()
 	s.logger.WarnContext(ctx, "scheduler: worker auto-disabled",
-		slog.String("worker_id", w.ID), slog.String("farm_id", farmID), slog.String("reason", reason))
-	s.notifier.NotifyWorker(ws.WorkerEvent{
-		WorkerID: w.ID, Name: w.Name, Hostname: w.Hostname, FarmID: w.FarmID,
-		Status: string(store.WorkerStatusDisabled),
-	})
+		slog.String("worker_id", w.ID), slog.String("farm_id", farmID), slog.String("reason", reason),
+		slog.String("jobs", strings.Join(names, ", ")), slog.String("last", last))
+	w.Disabled = true
+	s.notifyWorkerStatus(w)
 }
 
 // raiseFarmFailureAlert records that job's farm has more workers meeting the
@@ -170,38 +174,18 @@ func (s *Scheduler) quarantineEligible(ctx context.Context, job store.Job, curre
 	return n, nil
 }
 
-// autoDisableReason is the reason stored with a quarantined worker: the n jobs
-// that excluded it since the window opened (those a second worker's faults did
-// not reclassify, as [store.ExclusionStore.CountWorkerExclusionsSince] counts
-// them), up to five by name, and the message of the failure that tipped it.
-func (s *Scheduler) autoDisableReason(ctx context.Context, workerID string, n int, since time.Time, last string) string {
-	rows, err := s.store.ListWorkerJobExclusions(ctx, "", workerID)
-	if err != nil {
-		s.warnUnlessStopped(ctx, err, "scheduler: list worker exclusions failed", slog.String("worker_id", workerID))
-	}
-	rows = slices.DeleteFunc(rows, func(x store.WorkerJobExclusion) bool {
-		if x.FirstExcludedAt == nil || x.FirstExcludedAt.Before(since) {
-			return true
-		}
-		faulty, err := s.store.CountJobFaultWorkers(ctx, x.JobID, "")
-		return err == nil && faulty >= 2
-	})
-	slices.SortStableFunc(rows, func(a, b store.WorkerJobExclusion) int { return a.FirstExcludedAt.Compare(*b.FirstExcludedAt) })
-	var names []string
-	for _, x := range rows[:min(len(rows), maxQuarantineNames)] {
-		name := x.JobID
-		if j, err := s.store.GetJob(ctx, x.JobID); err == nil {
-			name = j.Name
-		}
-		names = append(names, name)
-	}
-	return fmt.Sprintf("failed tasks of %d jobs in %s: %s; last: %s",
-		n, compactDuration(s.cfg.QuarantineWindow), strings.Join(names, ", "), last)
+// AutoDisableReason is the reason stored with a worker quarantined after
+// failing tasks of jobs distinct jobs within window. It names no job and
+// carries no failure message: every caller who may read workers sees it,
+// including one scoped to their own jobs. The jobs are listed, filtered to
+// what the caller may read, as the worker's excluded jobs.
+func AutoDisableReason(jobs int, window time.Duration) string {
+	return fmt.Sprintf("failed tasks of %d jobs in %s", jobs, CompactDuration(window))
 }
 
-// compactDuration formats d without the zero units [time.Duration.String]
-// keeps: 30m, 1h30m, 2h.
-func compactDuration(d time.Duration) string {
+// CompactDuration formats d without the trailing zero units
+// [time.Duration.String] keeps: 30m, 1h30m, 2h.
+func CompactDuration(d time.Duration) string {
 	s := d.String()
 	if strings.HasSuffix(s, "m0s") {
 		s = s[:len(s)-2]
@@ -226,6 +210,12 @@ func (s *Scheduler) sweepFarmFailureAlerts(ctx context.Context) {
 	quietSince := s.now().UTC().Add(-s.cfg.QuarantineWindow)
 	for _, f := range farms {
 		if f.FailureAlertAt == nil || (s.cfg.FarmID != "" && f.ID != s.cfg.FarmID) {
+			continue
+		}
+		if !f.FailureAlertAt.Before(quietSince) {
+			// Raised inside the window: nothing to clear. A raise since
+			// this read only moves the time later, so it is still inside.
+			s.metrics.FarmFailureAlert.WithLabelValues(f.ID).Set(1)
 			continue
 		}
 		cleared, err := s.store.ClearFarmFailureAlert(ctx, f.ID, quietSince)

@@ -196,7 +196,7 @@ var concatAllowed = []string{
 	"qmarks(len(jobIDs))",     // task_attempt.go RunningProgressByJobs: scan.go qmarks output, only ? marks and ","
 	"qmarks(len(queueIDs))",   // task.go ListReadyTasks: scan.go qmarks output, only ? marks and ","
 	"qmarks(n)",               // task.go readyStepsQuery: scan.go qmarks output, only ? marks and ","
-	"placeholders",            // job.go expiredJobsQuery, task.go RetryTasks and reclaimStaleBatch, attemptclose.go closeTasksAttemptsTx, capacitypower.go transitions: scan.go qmarks output, only ? marks and ","
+	"placeholders",            // job.go expiredJobsQuery, task.go RetryTasks and reclaimStaleBatch, attemptclose.go closeTasksAttemptsTx, capacitypower.go transitions, worker.go DeleteOfflineWorkersBefore: scan.go qmarks output, only ? marks and ","
 	"string(placeholders)",    // task.go ListTasks: a byte slice that only receives ',' and '?'
 	"inSuffix",                // task.go retryTasks: "", a literal around a "?" list, or the constant sqlRetryUpstreamCanceled
 	"query",                   // job.go DeleteTerminalJobsBefore: expiredJobsQuery output, two literals around a "?" list

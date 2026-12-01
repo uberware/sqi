@@ -984,8 +984,9 @@ type heartbeatState struct {
 	health *workerhealth.Monitor
 }
 
-// HealthReason implements [heartbeat.HealthSource].
-func (s heartbeatState) HealthReason() string { return s.health.HealthReason() }
+// HealthReason implements [heartbeat.HealthSource]: the monitor's verdict as
+// reported, without a required path still waiting for its first check.
+func (s heartbeatState) HealthReason() string { return s.health.ReportedReason() }
 
 // flagOverrides returns a [workerconfig.FlagOverrides] populated only from
 // flags the user explicitly set on the command line.

@@ -211,24 +211,6 @@ func TestServer_ExternalAuthWithoutSystemCredsWarns(t *testing.T) {
 	}
 }
 
-func TestShortDuration(t *testing.T) {
-	for _, tt := range []struct {
-		in   time.Duration
-		want string
-	}{
-		{time.Hour, "1h"},
-		{90 * time.Minute, "1h30m"},
-		{24 * time.Hour, "24h"},
-		{time.Minute, "1m"},
-		{90 * time.Second, "1m30s"},
-		{time.Hour + time.Second, "1h0m1s"},
-	} {
-		if got := shortDuration(tt.in); got != tt.want {
-			t.Errorf("shortDuration(%s) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
-}
-
 // TestRun_StartFailureReleasesExternalBroker fails startup after the external
 // broker has started (discovery refuses the advertised URL, the last step of
 // start) and then starts a second broker on the same account at once, as a

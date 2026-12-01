@@ -15,11 +15,20 @@ type RetryPolicy struct {
 	FailureLimit int           // job-level ceiling; 0 = off
 
 	WorkerFailureLimit    int           // failures by one worker before it is excluded from the job; 0 = off
-	WorkerFailureCooldown time.Duration // how long an excluded worker stays excluded (>= 1m)
+	WorkerFailureCooldown time.Duration // how long an excluded worker stays excluded (>= 1m, <= WorkerFailureMaxCooldown)
+
+	// WorkerFailureMaxCooldown caps the cooldown, both the first exclusion's
+	// and as failed probes double it; 0 = no cap. It is the server's, carried
+	// from the defaults: no job, queue or farm overrides it.
+	WorkerFailureMaxCooldown time.Duration
 }
 
-// minWorkerFailureCooldown is the shortest cooldown a resolved policy carries.
-const minWorkerFailureCooldown = time.Minute
+// The bounds of a worker-failure cooldown, a server default or an override:
+// MinWorkerFailureCooldown is also the shortest a resolved policy carries.
+const (
+	MinWorkerFailureCooldown = time.Minute
+	MaxWorkerFailureCooldown = 24 * time.Hour
+)
 
 // normalizeWorkerFailure coerces the worker-failure fields of cfg: a limit of
 // 0 and a quarantine count of 0 mean off and are kept, everything else out of
@@ -29,7 +38,7 @@ func normalizeWorkerFailure(cfg *Config) {
 	if cfg.DefaultWorkerFailureLimit < 0 {
 		cfg.DefaultWorkerFailureLimit = d.DefaultWorkerFailureLimit
 	}
-	if cfg.DefaultWorkerFailureCooldown < minWorkerFailureCooldown {
+	if cfg.DefaultWorkerFailureCooldown < MinWorkerFailureCooldown {
 		cfg.DefaultWorkerFailureCooldown = d.DefaultWorkerFailureCooldown
 	}
 	if cfg.WorkerFailureMaxCooldown < cfg.DefaultWorkerFailureCooldown {
@@ -81,15 +90,22 @@ func ResolveRetryPolicy(job store.Job, queue store.Queue, farm store.Farm, def R
 	}
 	cooldown := time.Duration(coalesceInt(int(def.WorkerFailureCooldown.Seconds()),
 		job.WorkerFailureCooldownSeconds, queue.WorkerFailureCooldownSeconds, farm.WorkerFailureCooldownSeconds)) * time.Second
-	if cooldown < minWorkerFailureCooldown {
-		cooldown = minWorkerFailureCooldown
+	if cooldown < MinWorkerFailureCooldown {
+		cooldown = MinWorkerFailureCooldown
+	}
+	// An override above the server's maximum neither excludes for longer than
+	// it nor makes a failed probe, whose doubling the maximum caps, shorten
+	// the exclusion.
+	if def.WorkerFailureMaxCooldown > 0 && cooldown > def.WorkerFailureMaxCooldown {
+		cooldown = def.WorkerFailureMaxCooldown
 	}
 	return RetryPolicy{
-		MaxAttempts:           max,
-		RetryDelay:            time.Duration(delaySec) * time.Second,
-		FailureLimit:          limit,
-		WorkerFailureLimit:    workerLimit,
-		WorkerFailureCooldown: cooldown,
+		MaxAttempts:              max,
+		RetryDelay:               time.Duration(delaySec) * time.Second,
+		FailureLimit:             limit,
+		WorkerFailureLimit:       workerLimit,
+		WorkerFailureCooldown:    cooldown,
+		WorkerFailureMaxCooldown: def.WorkerFailureMaxCooldown,
 	}
 }
 
@@ -102,7 +118,8 @@ func (s *Scheduler) RetryDefaults() RetryPolicy {
 		RetryDelay:   s.cfg.RetryDelay,
 		FailureLimit: s.cfg.DefaultFailureLimit,
 
-		WorkerFailureLimit:    s.cfg.DefaultWorkerFailureLimit,
-		WorkerFailureCooldown: s.cfg.DefaultWorkerFailureCooldown,
+		WorkerFailureLimit:       s.cfg.DefaultWorkerFailureLimit,
+		WorkerFailureCooldown:    s.cfg.DefaultWorkerFailureCooldown,
+		WorkerFailureMaxCooldown: s.cfg.WorkerFailureMaxCooldown,
 	}
 }

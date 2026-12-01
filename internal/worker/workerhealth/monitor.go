@@ -4,8 +4,9 @@
 // [Monitor] checks the configured required paths (health.required_paths)
 // every check interval, and counts failures in a row that are the worker's
 // own (health.fault_limit). Its verdict, [Monitor.Reason], stops the lease
-// loop requesting work, makes the executor hand back an assignment that
-// arrives anyway, and is reported on the heartbeat.
+// loop requesting work and makes the executor hand back an assignment that
+// arrives anyway; [Monitor.ReportedReason], the same verdict without a path
+// still waiting for its first check, is reported on the heartbeat.
 //
 // The worker recovers by itself: a path passes again when a later check
 // returns cleanly, and the fault verdict ends after health.fault_cooldown. A
@@ -93,26 +94,40 @@ func (m *Monitor) Run(ctx context.Context) {
 }
 
 // Reason returns why this worker should take no work, or "" when it is
-// healthy: the first failing required path, in configured order, or else the
-// fault verdict while it is in force.
+// healthy: the first required path not yet checked or failing, in configured
+// order, or else the fault verdict while it is in force.
 func (m *Monitor) Reason() string {
-	reason, ended := m.reason()
+	reason, ended := m.reason(false)
 	if ended {
 		m.logCooldownOver()
 	}
 	return reason
 }
 
-// reason is Reason's read under m.mu; ended reports that the fault verdict's
-// cooldown has just passed.
-func (m *Monitor) reason() (reason string, ended bool) {
+// ReportedReason is [Monitor.Reason] as the worker reports it on its
+// heartbeat: a required path not yet checked is passed over, since it is no
+// fault of the worker's and reporting it would mark the worker unhealthy for a
+// moment at every start. The worker still takes no work until it is checked.
+func (m *Monitor) ReportedReason() string {
+	reason, ended := m.reason(true)
+	if ended {
+		m.logCooldownOver()
+	}
+	return reason
+}
+
+// reason is Reason's read under m.mu, passing over unchecked paths when
+// skipUnchecked; ended reports that the fault verdict's cooldown has just
+// passed.
+func (m *Monitor) reason(skipUnchecked bool) (reason string, ended bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, p := range m.paths {
-		if !p.checked {
+		switch {
+		case !p.checked && skipUnchecked:
+		case !p.checked:
 			return p.path + ": not checked yet", false
-		}
-		if p.failure != "" {
+		case p.failure != "":
 			return p.failure, false
 		}
 	}
@@ -143,9 +158,6 @@ func (m *Monitor) faultVerdictLocked() (inForce, ended bool) {
 func (m *Monitor) logCooldownOver() {
 	m.logger.InfoContext(context.Background(), "workerhealth: worker-fault cooldown over; taking work again")
 }
-
-// HealthReason is [Monitor.Reason], for the heartbeat's HealthSource.
-func (m *Monitor) HealthReason() string { return m.Reason() }
 
 // ObserveOutcome counts a finished attempt (it satisfies
 // executor.FaultObserver). A worker fault adds to the run of faults, any other

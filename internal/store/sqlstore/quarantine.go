@@ -29,17 +29,16 @@ WHERE  (farm_id = ? OR farm_id IS NULL) AND disabled AND disabled_auto`
 (farm_id = ? OR farm_id IS NULL) AND status = 'online' AND (queue_ids = '[]' OR `
 
 	// sqlQuarantineCandidateCounts groups, by worker, the exclusions
-	// CountWorkerExclusionsSince counts and keeps the workers at or over a
+	// ListWorkerExclusionsSince lists and keeps the workers at or over a
 	// threshold. Binds: cutoff, threshold.
 	sqlQuarantineCandidateCounts = `
 SELECT x.worker_id FROM job_worker_exclusions x
-WHERE  x.first_excluded_at IS NOT NULL AND x.first_excluded_at >= ?
-  AND  (SELECT COUNT(*) FROM job_worker_exclusions y WHERE y.job_id = x.job_id AND y.worker_faults > 0) < 2
+WHERE ` + sqlCountsTowardQuarantine + `
 GROUP BY x.worker_id
 HAVING COUNT(*) >= ?`
 
-	// sqlAutoDisableWorker disables a worker for the server. Binds: reason,
-	// disabled_at, updated_at, worker ID.
+	// sqlAutoDisableWorker disables a worker for the server. Binds: disabled
+	// (true), disabled_auto (true), reason, disabled_at, updated_at, worker ID.
 	sqlAutoDisableWorker = `
 UPDATE workers SET disabled = ?, disabled_auto = ?, disabled_reason = ?, disabled_at = ?, updated_at = ? WHERE id = ?`
 
@@ -88,34 +87,31 @@ func (s *Store) AutoDisableWorker(
 
 // SetFarmFailureAlert implements [store.FarmStore].
 func (s *Store) SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error {
-	_, err := inTxValue(ctx, s, "set farm failure alert", func(tx *dbTx) (struct{}, txOutcome, error) {
-		res, err := tx.ExecContext(ctx, sqlSetFarmFailureAlert, reason, TimeText(now.UTC()), farmID)
-		if err != nil {
-			return struct{}{}, txRollback, fmt.Errorf("store: set farm %s failure alert: %w", farmID, mapErr(err))
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return struct{}{}, txRollback, err
-		} else if n == 0 {
-			return struct{}{}, txRollback, store.ErrNotFound
-		}
-		return struct{}{}, txCommit, nil
-	})
-	return err
+	res, err := s.exec(ctx, "set farm failure alert", sqlSetFarmFailureAlert, reason, TimeText(now.UTC()), farmID)
+	if err != nil {
+		return fmt.Errorf("store: set farm %s failure alert: %w", farmID, mapErr(err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // ClearFarmFailureAlert implements [store.FarmStore].
 func (s *Store) ClearFarmFailureAlert(ctx context.Context, farmID string, quietSince time.Time) (bool, error) {
-	return inTxValue(ctx, s, "clear farm failure alert", func(tx *dbTx) (bool, txOutcome, error) {
-		res, err := tx.ExecContext(ctx, sqlClearFarmFailureAlert, farmID, TimeText(quietSince.UTC()))
-		if err != nil {
-			return false, txRollback, fmt.Errorf("store: clear farm %s failure alert: %w", farmID, mapErr(err))
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return false, txRollback, err
-		}
-		return n == 1, txCommit, nil
-	})
+	res, err := s.exec(ctx, "clear farm failure alert", sqlClearFarmFailureAlert, farmID, TimeText(quietSince.UTC()))
+	if err != nil {
+		return false, fmt.Errorf("store: clear farm %s failure alert: %w", farmID, mapErr(err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 // quarantinePopulation renders sqlQuarantinePopulation with the dialect's

@@ -117,8 +117,9 @@ var testRetryDefaults = scheduler.RetryPolicy{
 	RetryDelay:   30 * time.Second,
 	FailureLimit: 0,
 
-	WorkerFailureLimit:    2,
-	WorkerFailureCooldown: 10 * time.Minute,
+	WorkerFailureLimit:       2,
+	WorkerFailureCooldown:    10 * time.Minute,
+	WorkerFailureMaxCooldown: 4 * time.Hour,
 }
 
 // newUnscopedJobsReq builds a GET request against target (an /api/v1/jobs
@@ -1814,6 +1815,39 @@ func TestGetJob_EffectiveWorkerFailure(t *testing.T) {
 	}
 	if resp.WorkerFailureLimit == nil || *resp.WorkerFailureLimit != 0 {
 		t.Errorf("worker_failure_limit = %v, want configured 0", resp.WorkerFailureLimit)
+	}
+}
+
+// TestGetJob_EffectiveWorkerFailureCooldownIsClamped checks that a cooldown
+// override above the server's maximum is reported as the maximum, the
+// cooldown the scheduler applies.
+func TestGetJob_EffectiveWorkerFailureCooldownIsClamped(t *testing.T) {
+	st := fake.New()
+	r := newJobRouter(st, &fakeScheduler{})
+	j := seedJob(t, st, store.JobStatusPending)
+	day := 86400
+	j.WorkerFailureCooldownSeconds = &day
+	if _, err := st.UpdateJob(t.Context(), j); err != nil {
+		t.Fatalf("UpdateJob: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/jobs/"+j.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d — body: %s", rr.Code, rr.Body)
+	}
+	var resp jobDetailResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.EffectiveRetry == nil {
+		t.Fatal("effective_retry missing")
+	}
+	if got, want := resp.EffectiveRetry.WorkerFailureCooldownSeconds, int((4 * time.Hour).Seconds()); got != want {
+		t.Errorf("effective worker_failure_cooldown_seconds = %d, want the 4h maximum %d", got, want)
+	}
+	if resp.WorkerFailureCooldownSeconds == nil || *resp.WorkerFailureCooldownSeconds != day {
+		t.Errorf("worker_failure_cooldown_seconds = %v, want the configured %d", resp.WorkerFailureCooldownSeconds, day)
 	}
 }
 

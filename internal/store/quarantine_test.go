@@ -385,7 +385,7 @@ func TestCountQuarantineEligibleWorkers(t *testing.T) {
 }
 
 // TestListQuarantineCandidates: one query names the enabled online workers of
-// the farm's population in the queue that CountWorkerExclusionsSince, worker
+// the farm's population in the queue that ListWorkerExclusionsSince, worker
 // by worker, puts at or over the threshold.
 func TestListQuarantineCandidates(t *testing.T) {
 	for name, st := range newStores(t) {
@@ -455,11 +455,11 @@ func TestListQuarantineCandidates(t *testing.T) {
 			var loop []string
 			for _, id := range ids {
 				w := mustGetWorker(t, st, id)
-				n, err := st.CountWorkerExclusionsSince(ctx, id, since)
+				rows, err := st.ListWorkerExclusionsSince(ctx, id, since)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if w.InFarm(farmA.ID) && w.Status == store.WorkerStatusOnline && !w.Disabled && w.ServesQueue(queue) && n >= 2 {
+				if w.InFarm(farmA.ID) && w.Status == store.WorkerStatusOnline && !w.Disabled && w.ServesQueue(queue) && len(rows) >= 2 {
 					loop = append(loop, id)
 				}
 			}

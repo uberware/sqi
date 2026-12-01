@@ -420,7 +420,7 @@ type WorkerStore interface {
 	// workers that can run farmID's jobs and serve queueID (as
 	// [WorkerStore.CountQuarantineEligibleWorkers] reads both) and that
 	// minJobs or more jobs have excluded since, counted as
-	// [ExclusionStore.CountWorkerExclusionsSince] counts them. Ordered by ID.
+	// [ExclusionStore.ListWorkerExclusionsSince] lists them. Ordered by ID.
 	ListQuarantineCandidates(ctx context.Context, farmID, queueID string, since time.Time, minJobs int) ([]Worker, error)
 
 	// SetWorkerCapacityGroup makes the worker a member of the capacity group

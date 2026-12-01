@@ -126,7 +126,7 @@ func TestReadyTasksInStepQuery_UsesReadyStepIndex(t *testing.T) {
 }
 
 // TestListProbingJobsQuery_UsesWorkerIndex pins that a worker's probe-state
-// exclusions are read through job_worker_exclusions_worker (migration 00052),
+// exclusions are read through job_worker_exclusions_worker (migration 00053),
 // not by reading every exclusion, and that the in-flight test of each is a
 // search of tasks_worker_open.
 func TestListProbingJobsQuery_UsesWorkerIndex(t *testing.T) {
@@ -145,17 +145,18 @@ func TestListProbingJobsQuery_UsesWorkerIndex(t *testing.T) {
 	}
 }
 
-// TestListWorkerJobExclusionsQueries_UseAnIndex pins that a job's exclusions
-// are read through the primary key and a worker's through
-// job_worker_exclusions_worker, each without scanning the table.
-func TestListWorkerJobExclusionsQueries_UseAnIndex(t *testing.T) {
+// TestListExclusionsQueries_UseAnIndex pins that a job's exclusions are read
+// through the primary key and a worker's through job_worker_exclusions_worker,
+// each without scanning a table.
+func TestListExclusionsQueries_UseAnIndex(t *testing.T) {
 	db := openTestStoreWB(t).ReadDB()
 	for _, tc := range []struct {
 		name, query, want string
 		args              []any
 	}{
-		{"by job", sqlstore.SQLListJobExclusions, "sqlite_autoindex_job_worker_exclusions_1 (job_id=?", []any{"j", "", ""}},
+		{"by job", sqlstore.SQLListJobExclusions, "sqlite_autoindex_job_worker_exclusions_1 (job_id=?", []any{"j"}},
 		{"by worker", sqlstore.SQLListWorkerExclusions, "job_worker_exclusions_worker (worker_id=?", []any{"w"}},
+		{"by worker since", sqlstore.SQLListWorkerExclusionsSince, "job_worker_exclusions_worker (worker_id=?", []any{"w", "t"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := queryPlan(t, db, tc.query, tc.args...)

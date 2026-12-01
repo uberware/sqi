@@ -750,18 +750,21 @@ curl -s "$BASE/workers?queue_id=$QUEUE" | jq '.items[] | {id, hostname, queue_id
 ```
 
 `POST /workers/{id}/disable` takes an optional JSON body `{"reason": string}`;
-the reason is stored and shown on the worker page. Re-enabling a worker clears
+the reason, at most 1000 bytes of UTF-8 (a longer one is a 400), is stored and
+shown on the worker page. Re-enabling a worker clears
 its reason and every job exclusion recorded against it.
 
 A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
 
 - `health_reason`: what the worker reports as wrong with itself (a missing
-  required path, repeated worker faults). The server leases it no work while
-  this is set; it is left out while the worker is healthy.
+  required path, repeated worker faults), cut to 1000 bytes. The server leases
+  it no work while this is set; it is left out while the worker is healthy.
 - `disabled_reason`, `disabled_auto` and `disabled_at`: why and when the worker
   was disabled, and whether the server did it (`disabled_auto: true`, from
   quarantine) rather than an operator. The server's reason reads `failed tasks
-  of <n> jobs in <window>: <job names>; last: <reason>`.
+  of <n> jobs in <window>`; it names no job, since every caller who may read
+  workers sees it. The jobs are in `excluded_jobs` (below), and the server log
+  line names them.
 
 `GET /workers/{id}` alone also carries `excluded_jobs`: the unfinished jobs
 that have excluded this worker after its repeated failures, each with `job_id`,

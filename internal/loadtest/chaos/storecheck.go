@@ -156,15 +156,15 @@ func StoreChecks(ctx context.Context, in StoreInput) StoreReport {
 	} else {
 		out.Rework = &rw
 	}
-	rc, rcErr := farm.reclaims(ctx)
-	if rcErr == nil {
-		out.Reclaims = &rc
+	failed, failedErr := farm.failedAttempts(ctx)
+	if failedErr == nil {
+		out.Reclaims = &failed.reclaims
 	}
 	if in.MaxReclaims != nil { // as CheckNames lists reclaims
-		out.Results = append(out.Results, reclaimsResult(out.Reclaims, rcErr, *in.MaxReclaims))
+		out.Results = append(out.Results, reclaimsResult(out.Reclaims, failedErr, *in.MaxReclaims))
 	}
 	if in.MaxFailedAttempts != nil { // as CheckNames lists failed-attempts
-		out.Results = append(out.Results, farm.failedAttemptsResult(ctx, *in.MaxFailedAttempts))
+		out.Results = append(out.Results, failedAttemptsResult(failed, failedErr, *in.MaxFailedAttempts))
 	}
 	return out
 }
@@ -516,26 +516,44 @@ func (f *farmView) tasksByKey() map[string][]string {
 // to take its task back from a worker.
 var reclaimReasons = []string{store.FailureReasonWorkerOffline, store.FailureReasonWorkerShutdown, store.FailureReasonWorkerRestarted}
 
-// reclaims counts the farm's attempts the server took back from a worker.
-func (f *farmView) reclaims(ctx context.Context) (report.Reclaims, error) {
-	var out report.Reclaims
+// failedAttemptSplit is the farm's attempts that ended failed, split into the
+// server's reclaims and the rest: the attempts that failed on a worker.
+type failedAttemptSplit struct {
+	reclaims      report.Reclaims
+	others        int
+	otherExamples []string
+}
+
+// failedAttempts reads the farm's attempts that ended failed in one pass,
+// split into the server's reclaims and the rest.
+func (f *farmView) failedAttempts(ctx context.Context) (failedAttemptSplit, error) {
+	var out failedAttemptSplit
 	for _, j := range f.jobs {
 		for _, t := range f.tasks[j.ID] {
 			attempts, err := f.taskAttempts(ctx, t.ID)
 			if err != nil {
-				return report.Reclaims{}, fmt.Errorf("list the attempts of task %s: %w", t.ID, err)
+				return failedAttemptSplit{}, fmt.Errorf("list the attempts of task %s: %w", t.ID, err)
 			}
 			for _, a := range attempts {
-				if a.Status != store.AttemptStatusFailed || !slices.Contains(reclaimReasons, a.Message) {
+				if a.Status != store.AttemptStatusFailed {
 					continue
 				}
-				out.Attempts++
-				if out.ByReason == nil {
-					out.ByReason = map[string]int{}
+				example := fmt.Sprintf("attempt %s of task %s (job %s) on worker %s: %s", a.ID, t.ID, j.ID, a.WorkerID, a.Message)
+				if !slices.Contains(reclaimReasons, a.Message) {
+					out.others++
+					if len(out.otherExamples) < maxReworkExamples {
+						out.otherExamples = append(out.otherExamples, example)
+					}
+					continue
 				}
-				out.ByReason[a.Message]++
-				if len(out.Examples) < maxReworkExamples {
-					out.Examples = append(out.Examples, fmt.Sprintf("attempt %s of task %s (job %s) on worker %s: %s", a.ID, t.ID, j.ID, a.WorkerID, a.Message))
+				rc := &out.reclaims
+				rc.Attempts++
+				if rc.ByReason == nil {
+					rc.ByReason = map[string]int{}
+				}
+				rc.ByReason[a.Message]++
+				if len(rc.Examples) < maxReworkExamples {
+					rc.Examples = append(rc.Examples, example)
 				}
 			}
 		}
@@ -557,32 +575,16 @@ func reclaimsResult(rc *report.Reclaims, err error, bound int) verify.Result {
 }
 
 // failedAttemptsResult judges the farm's attempts that ended failed, the
-// server's reclaims aside, against the scenario's bound.
-func (f *farmView) failedAttemptsResult(ctx context.Context, bound int) verify.Result {
+// server's reclaims aside, against the scenario's bound. err is the error
+// reading them, if any.
+func failedAttemptsResult(failed failedAttemptSplit, err error, bound int) verify.Result {
 	var ev verify.Evidence
-	var n int
-	var examples []string
-	for _, j := range f.jobs {
-		for _, t := range f.tasks[j.ID] {
-			attempts, err := f.taskAttempts(ctx, t.ID)
-			if err != nil {
-				ev.AddUnmeasured(fmt.Sprintf("list the attempts of task %s: %v", t.ID, err))
-				return ev.Result(verify.NameFailedAttempts)
-			}
-			for _, a := range attempts {
-				if a.Status != store.AttemptStatusFailed || slices.Contains(reclaimReasons, a.Message) {
-					continue
-				}
-				n++
-				if len(examples) < maxReworkExamples {
-					examples = append(examples, fmt.Sprintf("attempt %s of task %s (job %s) on worker %s: %s", a.ID, t.ID, j.ID, a.WorkerID, a.Message))
-				}
-			}
-		}
-	}
-	if n > bound {
-		ev.Add(fmt.Sprintf("%d failed attempts, over the bound of %d", n, bound))
-		ev.AddAll(examples)
+	switch {
+	case err != nil:
+		ev.AddUnmeasured(err.Error())
+	case failed.others > bound:
+		ev.Add(fmt.Sprintf("%d failed attempts, over the bound of %d", failed.others, bound))
+		ev.AddAll(failed.otherExamples)
 	}
 	return ev.Result(verify.NameFailedAttempts)
 }

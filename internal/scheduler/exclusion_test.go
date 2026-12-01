@@ -125,9 +125,9 @@ func (f *exclusionFixture) leaseAt(t *testing.T, w store.Worker, now time.Time) 
 // row returns jobID's exclusion row for workerID, and whether there is one.
 func (f *exclusionFixture) row(t *testing.T, jobID, workerID string) (store.WorkerJobExclusion, bool) {
 	t.Helper()
-	rows, err := f.st.ListWorkerJobExclusions(t.Context(), jobID, workerID)
+	rows, err := f.st.ExclusionRows(t.Context(), jobID, workerID)
 	if err != nil {
-		t.Fatalf("ListWorkerJobExclusions: %v", err)
+		t.Fatalf("ExclusionRows: %v", err)
 	}
 	if len(rows) == 0 {
 		return store.WorkerJobExclusion{}, false
@@ -569,5 +569,26 @@ func TestJobExclusions_UsesTheSweepsNow(t *testing.T) {
 		if err != nil || len(got) != tc.want {
 			t.Errorf("jobExclusions(now %v) = (%v, %v), want %d", tc.now, got, err, tc.want)
 		}
+	}
+}
+
+// TestCountWorkerJobFailure_DeletedJobIsQuiet: a failure report for a job
+// deleted meanwhile has nothing to count. That is expected, not a fault, so
+// it logs no warning.
+func TestCountWorkerJobFailure_DeletedJobIsQuiet(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	_, ids := f.submit(t, 1, nil)
+	_, j, policy, err := f.s.failurePolicy(t.Context(), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.DeleteJob(t.Context(), j.ID); err != nil {
+		t.Fatalf("DeleteJob: %v", err)
+	}
+	if err := f.s.countWorkerJobFailure(t.Context(), j, "w1", false, false, policy, "boom"); err != nil {
+		t.Fatalf("countWorkerJobFailure = %v, want nil", err)
+	}
+	if logs := f.logs.String(); strings.Contains(logs, "level=WARN") {
+		t.Fatalf("a deleted job logged a warning: %s", logs)
 	}
 }

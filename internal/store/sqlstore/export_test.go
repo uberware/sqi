@@ -37,25 +37,26 @@ const (
 	SQLFinalizeStep   = sqlFinalizeStep
 	SQLListStuckSteps = sqlListStuckSteps
 
-	SQLCancelJobTasks         = sqlCancelJobTasks
-	SQLNextAttemptNumber      = sqlNextAttemptNumber
-	SQLWorkerInFlightJobIDs   = sqlWorkerInFlightJobIDs
-	SQLCommittedCores         = sqlCommittedCores
-	SQLListProbingJobs        = sqlListProbingJobs
-	SQLListJobExclusions      = sqlListJobExclusions
-	SQLListWorkerExclusions   = sqlListWorkerExclusions
-	SQLReclaimWorkerTasks     = sqlReclaimWorkerTasks
-	SQLSelectTaskStatus       = sqlSelectTaskStatus
-	SQLIsLatestAttempt        = sqlIsLatestAttempt
-	SQLInsertClaim            = sqlInsertClaim
-	SQLDeleteJobAttempts      = sqlDeleteJobAttempts
-	SQLRetryTasksPrefix       = sqlRetryTasksPrefix
-	SQLDeleteUserKeepingAdmin = sqlDeleteUserKeepingAdmin
-	SQLFinalizeJob            = sqlFinalizeJob
-	SQLReclaimTaskSet         = sqlReclaimTaskSet
-	SQLInsertTasksHead        = sqlInsertTasksHead
-	SQLBeginRetirement        = sqlBeginRetirement
-	SQLPutCapacityGroupState  = sqlPutCapacityGroupState
+	SQLCancelJobTasks            = sqlCancelJobTasks
+	SQLNextAttemptNumber         = sqlNextAttemptNumber
+	SQLWorkerInFlightJobIDs      = sqlWorkerInFlightJobIDs
+	SQLCommittedCores            = sqlCommittedCores
+	SQLListProbingJobs           = sqlListProbingJobs
+	SQLListJobExclusions         = sqlListJobExclusions
+	SQLListWorkerExclusions      = sqlListWorkerExclusions
+	SQLListWorkerExclusionsSince = sqlListWorkerExclusionsSince
+	SQLReclaimWorkerTasks        = sqlReclaimWorkerTasks
+	SQLSelectTaskStatus          = sqlSelectTaskStatus
+	SQLIsLatestAttempt           = sqlIsLatestAttempt
+	SQLInsertClaim               = sqlInsertClaim
+	SQLDeleteJobAttempts         = sqlDeleteJobAttempts
+	SQLRetryTasksPrefix          = sqlRetryTasksPrefix
+	SQLDeleteUserKeepingAdmin    = sqlDeleteUserKeepingAdmin
+	SQLFinalizeJob               = sqlFinalizeJob
+	SQLReclaimTaskSet            = sqlReclaimTaskSet
+	SQLInsertTasksHead           = sqlInsertTasksHead
+	SQLBeginRetirement           = sqlBeginRetirement
+	SQLPutCapacityGroupState     = sqlPutCapacityGroupState
 )
 
 var (

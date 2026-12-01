@@ -108,6 +108,20 @@ func nullTextToTime(s sql.NullString) *time.Time {
 	return &t
 }
 
+// nullTextToTimeStrict is [nullTextToTime] reporting a malformed timestamp
+// rather than reading it as NULL, for a column whose readers rely on a non-NULL
+// row decoding to a time (the exclusion reads filter on IS NOT NULL).
+func nullTextToTimeStrict(s sql.NullString) (*time.Time, error) {
+	if !s.Valid {
+		return nil, nil
+	}
+	t, err := textToTime(s.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // nullIntPtr converts a sql.NullInt64 read from a nullable integer column to
 // *int, nil when the column is NULL.
 func nullIntPtr(n sql.NullInt64) *int {

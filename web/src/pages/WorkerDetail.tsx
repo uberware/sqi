@@ -20,7 +20,7 @@ import type { WorkerDetail as WorkerDetailType } from '@/api/types'
 import { useLiveNow } from '@/hooks/useLiveNow'
 import { formatTimespan, formatUptime } from '@/lib/time'
 import { truncateId } from '@/lib/id'
-import { exclusionState } from '@/lib/exclusion'
+import { exclusionSummary } from '@/lib/exclusion'
 import styles from './WorkerDetail.module.css'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -233,8 +233,7 @@ function ExcludedJobsSection({
           <li key={j.job_id} className={styles.excludedItem}>
             <Link to={`/jobs/${j.job_id}`}>{j.job_name}</Link>
             <span className={styles.excludedMeta}>
-              {j.failures} {j.failures === 1 ? 'failure' : 'failures'} ·{' '}
-              {exclusionState(j.excluded_until, now)}
+              {exclusionSummary(j.failures, j.excluded_until, now)}
             </span>
           </li>
         ))}

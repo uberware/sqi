@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
@@ -113,6 +114,10 @@ RETURNING ` + workerCols
 
 	// sqlDeleteWorkerExclusions deletes every job exclusion of a worker.
 	sqlDeleteWorkerExclusions = `DELETE FROM job_worker_exclusions WHERE worker_id = ?`
+
+	// sqlDeleteWorkersExclusionsIn deletes every job exclusion of the workers
+	// whose IDs complete its IN list.
+	sqlDeleteWorkersExclusionsIn = `DELETE FROM job_worker_exclusions WHERE worker_id IN (`
 
 	// sqlUpdateWorkerHeartbeat orders heartbeats by the broker's stamp, not by
 	// the time recorded: one stamped earlier than heartbeat_broker_at (a late
@@ -705,41 +710,55 @@ func (s *Store) DeleteWorkerIfRemovable(ctx context.Context, id string) error {
 	return store.ErrConflict
 }
 
+// deleteWorkersChunkSize is how many worker IDs one exclusion delete of
+// DeleteOfflineWorkersBefore binds, below the bind limit of either database.
+const deleteWorkersChunkSize = 1000
+
 // DeleteOfflineWorkersBefore implements [store.WorkerStore].
-// The deleted rows are read inside the write, before a fenced one commits.
+// The workers and their exclusions are deleted in one transaction, fenced or
+// not, so a failure leaves no exclusion row of a deleted worker behind. The
+// deleted rows are read in full before the exclusion deletes run, a chunk of
+// workers per statement.
 func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time) ([]store.Worker, error) {
-	var workers []store.Worker
-	err := s.write(ctx, "delete offline workers", func(w writer) error {
-		workers = nil
-		rows, err := w.Stmt(ctx, s.stmtDeleteOfflineWorkers).QueryContext(ctx, TimeText(cutoff))
+	return inTxValue(ctx, s, "delete offline workers", func(tx *dbTx) ([]store.Worker, txOutcome, error) {
+		workers, err := deleteOfflineWorkersTx(ctx, tx, s.stmtDeleteOfflineWorkers, cutoff)
 		if err != nil {
-			return mapErr(err)
+			return nil, txRollback, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			worker, err := scanWorker(rows)
-			if err != nil {
-				return err
+		for chunk := range slices.Chunk(workers, deleteWorkersChunkSize) {
+			placeholders := qmarks(len(chunk))
+			args := make([]any, len(chunk))
+			for i, worker := range chunk {
+				args[i] = worker.ID
 			}
-			workers = append(workers, worker)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		for _, worker := range workers {
-			if _, err := w.ExecContext(ctx, sqlDeleteWorkerExclusions, worker.ID); err != nil {
-				return mapErr(err)
+			if _, err := tx.ExecContext(ctx, sqlDeleteWorkersExclusionsIn+placeholders+")", args...); err != nil {
+				return nil, txRollback, mapErr(err)
 			}
 		}
-		return nil
+		return workers, txCommit, nil
 	})
+}
+
+// deleteOfflineWorkersTx runs stmt, sqlDeleteOfflineWorkersBefore, and
+// returns the deleted rows, closing the cursor before it returns.
+func deleteOfflineWorkersTx(ctx context.Context, tx *dbTx, stmt *dbStmt, cutoff time.Time) ([]store.Worker, error) {
+	rows, err := tx.Stmt(ctx, stmt).QueryContext(ctx, TimeText(cutoff))
 	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var workers []store.Worker
+	for rows.Next() {
+		worker, err := scanWorker(rows)
+		if err != nil {
+			return nil, err
+		}
+		workers = append(workers, worker)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return workers, nil
+	return workers, rows.Close()
 }
 
 // SetWorkerCapacityGroup implements [store.WorkerStore].

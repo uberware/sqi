@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,26 +105,41 @@ func TestExecutor_FailureFault(t *testing.T) {
 		msg        func() *protocol.AssignMsg
 		wantStatus string
 		wantFault  string
+		// ambiguous is a worker fault the job may have caused: reported as
+		// the worker's, but not told to the observer.
+		ambiguous bool
+		// wantMsg, when set, is text the terminal message must contain, to
+		// show the row failed where it meant to.
+		wantMsg string
 	}{
 		{
-			name: "isolation resolve fails (worker)",
+			name: "isolation resolve fails (worker, ambiguous)",
 			msg: func() *protocol.AssignMsg {
 				m := faultAssign(sh("true"))
 				m.Isolation = &protocol.IsolationSpec{User: "no-such-account"}
 				return m
 			},
-			wantStatus: "failed", wantFault: protocol.FaultWorker,
+			wantStatus: "failed", wantFault: protocol.FaultWorker, ambiguous: true,
 		},
 		{
-			name:       "apply credential fails (worker)",
+			name:       "apply credential fails (worker, ambiguous)",
 			stubApply:  true,
 			msg:        func() *protocol.AssignMsg { return faultAssign(sh("true")) },
-			wantStatus: "failed", wantFault: protocol.FaultWorker,
+			wantStatus: "failed", wantFault: protocol.FaultWorker, ambiguous: true,
 		},
 		{
-			name:       "process start fails (worker)",
+			name:       "process start fails (worker, ambiguous)",
 			msg:        func() *protocol.AssignMsg { return faultAssign(&protocol.Action{Command: "/no/such/binary"}) },
-			wantStatus: "failed", wantFault: protocol.FaultWorker,
+			wantStatus: "failed", wantFault: protocol.FaultWorker, ambiguous: true,
+		},
+		{
+			name: "onEnter start fails (worker, ambiguous)",
+			msg: func() *protocol.AssignMsg {
+				m := faultAssign(sh("true"))
+				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: &protocol.Action{Command: "/no/such/binary"}}}
+				return m
+			},
+			wantStatus: "failed", wantFault: protocol.FaultWorker, ambiguous: true,
 		},
 		{
 			name: "staging not configured (worker)",
@@ -149,6 +165,41 @@ func TestExecutor_FailureFault(t *testing.T) {
 				return m
 			},
 			wantStatus: "failed", wantFault: protocol.FaultWorker,
+		},
+		{
+			// An onEnter action leaves a non-empty directory where the
+			// rewritten path_mapping.json must go, so writing it fails.
+			name: "translation_file write fails (worker)",
+			cfg:  func(*testing.T) Config { return Config{StagingDefaults: true} },
+			msg: func() *protocol.AssignMsg {
+				m := faultAssign(sh("true"))
+				m.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}
+				m.Staging = []protocol.StageEntry{{Path: filepath.Join(os.TempDir(), "sqi-fault-test-out", "frame.exr"), Direction: "OUT"}}
+				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: sh("mkdir -p path_mapping.json/x")}}
+				return m
+			},
+			wantStatus: "failed", wantFault: protocol.FaultWorker, wantMsg: "path_mapping.json",
+		},
+		{
+			name: "log-check verdict fails (job)",
+			msg: func() *protocol.AssignMsg {
+				m := faultAssign(sh("echo ERROR boom"))
+				m.LogChecks = &protocol.LogChecks{FailOn: []string{"ERROR"}}
+				return m
+			},
+			wantStatus: "failed", wantMsg: "log line matched failOn pattern",
+		},
+		{
+			// The OUT entry has no file, so copying it back fails.
+			name: "stage-out fails (job)",
+			cfg:  func(*testing.T) Config { return Config{StagingDefaults: true} },
+			msg: func() *protocol.AssignMsg {
+				m := faultAssign(sh("true"))
+				m.PathDeliveries = stageLocally
+				m.Staging = []protocol.StageEntry{{Path: filepath.Join(os.TempDir(), "sqi-fault-test-out", "frame.exr"), Direction: "OUT"}}
+				return m
+			},
+			wantStatus: "failed", wantMsg: "staging",
 		},
 		{
 			name:       "empty command (job)",
@@ -235,7 +286,16 @@ func TestExecutor_FailureFault(t *testing.T) {
 			if m.Status != tt.wantStatus || m.Fault != tt.wantFault {
 				t.Fatalf("terminal = status %q fault %q (%q), want %q / %q", m.Status, m.Fault, m.Message, tt.wantStatus, tt.wantFault)
 			}
+			if !strings.Contains(m.Message, tt.wantMsg) {
+				t.Fatalf("terminal message = %q, want it to contain %q", m.Message, tt.wantMsg)
+			}
 			seen := obs.all()
+			if tt.ambiguous {
+				if len(seen) != 0 {
+					t.Fatalf("observer saw %+v for an ambiguous fault, want nothing", seen)
+				}
+				return
+			}
 			if len(seen) != 1 {
 				t.Fatalf("observer saw %d outcomes, want 1: %+v", len(seen), seen)
 			}

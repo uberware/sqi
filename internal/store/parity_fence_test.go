@@ -515,7 +515,7 @@ var fenceReadOnly = []string{
 	"RunningProgressByJob",
 	"RunningProgressByJobs",
 	"JobTimings", "QueueJobTimings",
-	"CountJobFaultWorkers", "CountWorkerExclusionsSince", "ListProbingJobs", "ListWorkerJobExclusions",
+	"CountJobFaultWorkers", "ListJobExclusions", "ListProbingJobs", "ListWorkerExclusions", "ListWorkerExclusionsSince",
 	"CountQuarantineEligibleWorkers", "ListQuarantineCandidates",
 }
 

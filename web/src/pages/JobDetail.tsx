@@ -41,7 +41,7 @@ import type { JobAction } from '@/lib/jobStatus'
 import TaskRunProgress from '@/components/TaskRunProgress'
 import { formatTimespan, formatDuration } from '@/lib/time'
 import { truncateId } from '@/lib/id'
-import { exclusionState } from '@/lib/exclusion'
+import { exclusionSummary } from '@/lib/exclusion'
 import { matchesSearch } from '@/utils/filterBySearch'
 import {
   TASK_STATUS_FILTERS,
@@ -1275,8 +1275,7 @@ function JobDetail({ jobId }: { jobId: string }) {
                   {w.worker_name || w.worker_id}
                 </Link>
                 <span className={styles.excludedMeta}>
-                  {w.failures} {w.failures === 1 ? 'failure' : 'failures'} ·{' '}
-                  {exclusionState(w.excluded_until, now)}
+                  {exclusionSummary(w.failures, w.excluded_until, now)}
                 </span>
               </li>
             ))}

@@ -460,10 +460,18 @@ type submitOverrides struct {
 // parseSubmitOverrides reads them, returning a problem string for the first
 // malformed one.
 func parseSubmitOverrides(q url.Values) (ov submitOverrides, problem string) {
-	if ov.maxAttempts, ov.retryDelaySeconds, ov.failureLimit, problem = parseRetryOverridesQuery(q); problem != "" {
+	if problem = parseOptionalIntsQuery(
+		q,
+		intQueryParam{"max_attempts", &ov.maxAttempts},
+		intQueryParam{"retry_delay_seconds", &ov.retryDelaySeconds},
+		intQueryParam{"failure_limit", &ov.failureLimit},
+		intQueryParam{"worker_failure_limit", &ov.workerFailureLimit},
+		intQueryParam{"worker_failure_cooldown_seconds", &ov.workerFailureCooldown},
+	); problem != "" {
 		return ov, problem
 	}
-	if ov.workerFailureLimit, ov.workerFailureCooldown, problem = parseWorkerFailureQuery(q); problem != "" {
+	if problem = validateRetryOverrides(ov.maxAttempts, ov.retryDelaySeconds, ov.failureLimit,
+		ov.workerFailureLimit, ov.workerFailureCooldown); problem != "" {
 		return ov, problem
 	}
 	if ov.estimatedSeconds, problem = parseEstimatedSecondsQuery(q); problem != "" {
@@ -932,8 +940,8 @@ func (h *jobHandler) validateQueueMove(w http.ResponseWriter, r *http.Request, q
 // override fields and applies the present ones to job. On an out-of-range
 // value it writes the 400 response and reports false.
 func applyRetryOverridePatch(w http.ResponseWriter, r *http.Request, req *patchJobRequest, job *store.Job) bool {
-	if problem := firstProblem(validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit),
-		validateWorkerFailureOverrides(req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds)); problem != "" {
+	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return false
 	}

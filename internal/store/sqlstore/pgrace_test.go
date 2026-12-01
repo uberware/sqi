@@ -1295,9 +1295,9 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 			if !waited {
 				t.Error("the competitor did not wait for the paused operation: the job row was not held")
 			}
-			rows, err := st.ListWorkerJobExclusions(t.Context(), w.JobID, "w1")
+			rows, err := st.ExclusionRows(t.Context(), w.JobID, "w1")
 			if err != nil {
-				t.Fatalf("ListWorkerJobExclusions: %v", err)
+				t.Fatalf("ExclusionRows: %v", err)
 			}
 			if len(rows) > 1 || len(rows) == 1 && rows[0].Failures != 1 {
 				t.Fatalf("rows = %+v, want none or one holding a single failure", rows)
@@ -1340,6 +1340,51 @@ func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 			}
 			if !first || second {
 				t.Errorf("first disabled = %v, second = %v, want true and false", first, second)
+			}
+		})
+	}
+}
+
+// TestRace_OfflineWorkerDeleteIsAtomic: retention deletes an offline worker
+// and its job exclusions in one transaction. Paused between the two deletes,
+// the worker must still read as present: a delete committed on its own would
+// leave its exclusion rows behind if the second delete failed.
+func TestRace_OfflineWorkerDeleteIsAtomic(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) (store.Store, *pause){
+		"sqlite":   func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },
+		"postgres": func(t *testing.T) (store.Store, *pause) { st, p := pgRace(t); return st, p },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, p := open(t)
+			farmID, _ := seedFarmQueueRace(t, st)
+			old := time.Now().UTC().Add(-time.Hour)
+			if _, _, err := st.RegisterWorker(t.Context(), store.Worker{
+				ID: "off", FarmID: farmID, Hostname: "off", Status: store.WorkerStatusOffline, LastHeartbeatAt: &old,
+			}); err != nil {
+				t.Fatalf("RegisterWorker: %v", err)
+			}
+			p.atStatement("DELETE FROM job_worker_exclusions WHERE worker_id IN (")
+			var removed []store.Worker
+			perr, cerr, _ := interleave(t, p,
+				func() (err error) {
+					removed, err = st.DeleteOfflineWorkersBefore(t.Context(), time.Now().UTC())
+					return
+				},
+				func() error {
+					_, err := st.GetWorker(t.Context(), "off")
+					return err
+				})
+			if perr != nil {
+				t.Fatalf("DeleteOfflineWorkersBefore: %v", perr)
+			}
+			if cerr != nil {
+				t.Fatalf("GetWorker between the two deletes = %v, want the worker still there: the worker delete committed alone", cerr)
+			}
+			if len(removed) != 1 || removed[0].ID != "off" {
+				t.Fatalf("removed = %+v, want the offline worker", removed)
+			}
+			if _, err := st.GetWorker(t.Context(), "off"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("GetWorker after the delete = %v, want ErrNotFound", err)
 			}
 		})
 	}

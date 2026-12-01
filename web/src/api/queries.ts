@@ -531,10 +531,11 @@ export function useGetWorker(id: string) {
 }
 
 /** List all farms (unordered, no pagination). */
-export function useListFarms() {
+export function useListFarms(options: { refetchInterval?: number } = {}) {
   return useQuery({
     queryKey: queryKeys.farms.all,
     queryFn: fetchListFarms,
+    refetchInterval: options.refetchInterval ?? false,
   })
 }
 

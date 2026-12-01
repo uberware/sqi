@@ -362,7 +362,12 @@ func (h *workerHandler) visibleCurrentTasks(ctx context.Context, tasks []store.T
 
 // maxDisableReasonLen bounds the reason an operator gives for a disable, in
 // bytes.
-const maxDisableReasonLen = 1000
+const maxDisableReasonLen = store.MaxReasonBytes
+
+// maxDisableBodyBytes bounds the disable request body read: a reason at the
+// bound written entirely as six-byte \u escapes, the longest a byte of it can
+// take, plus room for the object and its whitespace.
+const maxDisableBodyBytes = 6*maxDisableReasonLen + 1024
 
 // decodeDisableReason reads the optional {"reason": string} body of a disable.
 // An empty body is no reason. problem is a 400 detail, or "".
@@ -370,7 +375,7 @@ func decodeDisableReason(r *http.Request) (reason, problem string) {
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4*maxDisableReasonLen))
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxDisableBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -587,7 +592,7 @@ func toWorkerResponse(wk store.Worker) workerResponse {
 		Removable:       wk.Removable(),
 		HealthReason:    wk.HealthReason,
 		DisabledReason:  wk.DisabledReason,
-		DisabledAuto:    wk.Disabled && wk.DisabledAuto,
+		DisabledAuto:    wk.DisabledAuto,
 		DisabledAt:      wk.DisabledAt,
 		PowerState:      string(wk.EffectivePowerState()),
 		PowerStateAt:    wk.PowerStateAt,

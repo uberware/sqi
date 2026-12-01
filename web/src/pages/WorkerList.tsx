@@ -8,6 +8,7 @@ import IconButton from '@/components/IconButton'
 import FilterToolbar from '@/components/FilterToolbar'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
+import ReasonBadge from '@/components/ReasonBadge'
 import { Pause, Play, Trash } from '@/components/icons'
 import ErrorBanner from '@/components/ErrorBanner'
 import FarmAlertBanner from '@/components/FarmAlertBanner'
@@ -388,14 +389,11 @@ export default function WorkerList() {
                   <td>
                     <Link to={`/workers/${worker.id}`}>{worker.name || worker.hostname}</Link>
                     {worker.health_reason && (
-                      <span
-                        className={styles.unhealthy}
-                        role="img"
-                        aria-label={`Unhealthy: ${worker.health_reason}`}
-                        title={worker.health_reason}
-                      >
-                        Unhealthy
-                      </span>
+                      <ReasonBadge
+                        label="Unhealthy"
+                        reason={worker.health_reason}
+                        className={styles.unhealthy ?? ''}
+                      />
                     )}
                   </td>
                   <td>

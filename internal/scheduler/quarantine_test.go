@@ -82,13 +82,20 @@ func TestQuarantine_ThreeJobsDisable(t *testing.T) {
 	if !w.Disabled || !w.DisabledAuto || w.DisabledAt == nil {
 		t.Fatalf("w1 = disabled %v auto %v at %v, want auto-disabled", w.Disabled, w.DisabledAuto, w.DisabledAt)
 	}
-	const prefix = "failed tasks of 3 jobs in 30m: "
-	if !strings.HasPrefix(w.DisabledReason, prefix) || !strings.HasSuffix(w.DisabledReason, "; last: boom") {
-		t.Fatalf("reason = %q, want prefix %q and suffix %q", w.DisabledReason, prefix, "; last: boom")
+	// The reason is shown to every caller who may read workers, so it names
+	// no job and carries no failure message; the log line does.
+	if got, want := w.DisabledReason, "failed tasks of 3 jobs in 30m"; got != want {
+		t.Fatalf("reason = %q, want %q", got, want)
 	}
-	for _, name := range []string{"alpha", "beta", "gamma"} {
-		if !strings.Contains(w.DisabledReason, name) {
-			t.Errorf("reason %q does not name job %s", w.DisabledReason, name)
+	var line string
+	for l := range strings.Lines(f.logs.String()) {
+		if strings.Contains(l, "scheduler: worker auto-disabled") {
+			line = l
+		}
+	}
+	for _, name := range []string{"alpha", "beta", "gamma", "boom"} {
+		if !strings.Contains(line, name) {
+			t.Errorf("auto-disabled log line does not carry %q: %q", name, line)
 		}
 	}
 	if f.worker(t, "w2").Disabled {
@@ -193,7 +200,7 @@ func TestQuarantine_ThreeWorkerFarmCapIsOne(t *testing.T) {
 	if !f.worker(t, "w1").Disabled {
 		t.Fatal("the cap of a three-worker farm is 0: floor(0.2*3) was not raised to 1")
 	}
-	// The cap of one is now spent: a second worker is not disabled.
+	// The cap of one is spent: a second worker is not disabled.
 	for i := range 3 {
 		f.failJob(t, fmt.Sprintf("k%d", i), "w2")
 	}
@@ -309,14 +316,17 @@ func TestQuarantine_ReclassifiedFailureSkipsTheCheck(t *testing.T) {
 func TestCompactDuration(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		30 * time.Minute:             "30m",
+		time.Minute:                  "1m",
 		90 * time.Minute:             "1h30m",
+		90 * time.Second:             "1m30s",
 		2 * time.Hour:                "2h",
+		24 * time.Hour:               "24h",
 		45 * time.Second:             "45s",
 		time.Hour + 5*time.Second:    "1h0m5s",
 		10*time.Minute + time.Second: "10m1s",
 	} {
-		if got := compactDuration(d); got != want {
-			t.Errorf("compactDuration(%v) = %q, want %q", d, got, want)
+		if got := CompactDuration(d); got != want {
+			t.Errorf("CompactDuration(%v) = %q, want %q", d, got, want)
 		}
 	}
 }
@@ -328,9 +338,9 @@ func (c *leaseCallCounter) ListWorkers(ctx context.Context, opts store.ListWorke
 	return c.Store.ListWorkers(ctx, opts)
 }
 
-func (c *leaseCallCounter) CountWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) (int, error) {
-	c.count("CountWorkerExclusionsSince")
-	return c.Store.CountWorkerExclusionsSince(ctx, workerID, since)
+func (c *leaseCallCounter) ListWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) ([]store.NamedExclusion, error) {
+	c.count("ListWorkerExclusionsSince")
+	return c.Store.ListWorkerExclusionsSince(ctx, workerID, since)
 }
 
 func (c *leaseCallCounter) SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error {
@@ -408,8 +418,8 @@ func TestQuarantine_UnaffiliatedWorkersShareTheCap(t *testing.T) {
 		t.Errorf("ListWorkers called %d times, want none", calls["ListWorkers"])
 	}
 	trips := 5 * 3 // one onNewExclusion per excluding job
-	if calls["CountWorkerExclusionsSince"] > trips {
-		t.Errorf("CountWorkerExclusionsSince called %d times, want at most one per new exclusion (%d)", calls["CountWorkerExclusionsSince"], trips)
+	if calls["ListWorkerExclusionsSince"] > trips {
+		t.Errorf("ListWorkerExclusionsSince called %d times, want at most one per new exclusion (%d)", calls["ListWorkerExclusionsSince"], trips)
 	}
 }
 

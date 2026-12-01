@@ -815,7 +815,8 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 // RecordWorkerFault implements [store.TaskStore]: closes the attempt failed
 // (only while it is running) and releases its claims as RecordTaskFailure
 // does, without the counters, then returns the task to ready with no
-// RetryAfter and no avoidance under RequeueTaskForRetry's guard.
+// RetryAfter under RequeueTaskForRetry's guard, leaving its avoidance as it
+// is.
 func (s *Store) RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p store.ExclusionPolicy, now time.Time) (requeued, firstClose bool, ex store.ExclusionUpdate, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -854,7 +855,6 @@ func (s *Store) RecordWorkerFault(ctx context.Context, attemptID, taskID string,
 	t.AssignedWorkerID = ""
 	t.AssignedAt = nil
 	t.RetryAfter = nil
-	t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
 	t.FailureReason = ""
 	t.UpdatedAt = serverNow
 	s.tasks[taskID] = t

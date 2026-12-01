@@ -94,4 +94,20 @@ describe('FarmAlertBanner', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
+
+  it('picks up an alert raised with no WebSocket event by polling', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      respond([farm()])
+      render(<FarmAlertBanner />, { wrapper: Wrapper })
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      respond([farm({ failure_alert_reason: REASON })])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await screen.findByRole('alert')).toHaveTextContent(REASON)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

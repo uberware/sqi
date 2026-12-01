@@ -36,49 +36,58 @@ UPDATE job_worker_exclusions
 SET    excluded_until = ?, cooldown_seconds = ?, first_excluded_at = ?
 WHERE  job_id = ? AND worker_id = ?`
 
-	// sqlDeleteWorkerJobExclusion deletes the row of an attempt's task's job
-	// and the attempt's worker. Binds: task ID, attempt ID.
+	// sqlDeleteWorkerJobExclusion deletes the row of a job and an attempt's
+	// worker. Binds: job ID, attempt ID.
 	sqlDeleteWorkerJobExclusion = `
 DELETE FROM job_worker_exclusions
-WHERE  job_id    = (SELECT job_id FROM tasks WHERE id = ?)
+WHERE  job_id    = ?
   AND  worker_id = (SELECT worker_id FROM task_attempts WHERE id = ?)`
 
-	// sqlListJobExclusions lists a job's rows through the primary key, of one
-	// worker, or of every one for ''. Binds: job ID, worker ID twice.
-	sqlListJobExclusions = `
-SELECT ` + sqlExclusionCols + `
-FROM   job_worker_exclusions
-WHERE  job_id = ? AND (? = '' OR worker_id = ?)
-ORDER BY job_id, worker_id`
+	// sqlNamedExclusionCols are a row x's sqlExclusionCols, its job's name
+	// and owner, and its worker's name, else its hostname, '' for a worker
+	// no longer registered. sqlNamedExclusionFrom joins them.
+	sqlNamedExclusionCols = `
+x.job_id, x.worker_id, x.failures, x.worker_faults, x.excluded_until, x.cooldown_seconds,
+x.first_excluded_at, x.updated_at, j.name, j.owner, COALESCE(NULLIF(w.name, ''), w.hostname, '')`
+	sqlNamedExclusionFrom = `
+FROM   job_worker_exclusions x
+JOIN   jobs j ON j.id = x.job_id
+LEFT JOIN workers w ON w.id = x.worker_id`
 
-	// sqlListWorkerExclusions lists a worker's rows through
-	// job_worker_exclusions_worker. Binds: worker ID.
-	sqlListWorkerExclusions = `
-SELECT ` + sqlExclusionCols + `
-FROM   job_worker_exclusions
-WHERE  worker_id = ?
-ORDER BY job_id, worker_id`
+	// sqlListJobExclusions lists a job's rows that have excluded their worker
+	// through the primary key. Binds: job ID.
+	sqlListJobExclusions = `SELECT ` + sqlNamedExclusionCols + sqlNamedExclusionFrom + `
+WHERE  x.job_id = ? AND x.excluded_until IS NOT NULL
+ORDER BY x.worker_id`
 
-	// sqlListAllExclusions lists every row.
-	sqlListAllExclusions = `
-SELECT ` + sqlExclusionCols + `
-FROM   job_worker_exclusions
-ORDER BY job_id, worker_id`
+	// sqlListWorkerExclusions lists the rows of unfinished jobs that have
+	// excluded a worker through job_worker_exclusions_worker. Binds: worker
+	// ID.
+	sqlListWorkerExclusions = `SELECT ` + sqlNamedExclusionCols + sqlNamedExclusionFrom + `
+WHERE  x.worker_id = ? AND x.excluded_until IS NOT NULL
+  AND  j.status NOT IN ('completed', 'failed', 'canceled')
+ORDER BY x.job_id`
+
+	// sqlCountsTowardQuarantine is the condition under which a row x counts
+	// toward its worker's quarantine: its job first excluded the worker at or
+	// after a cutoff, and fewer than two workers reported worker faults on
+	// the job. Binds: cutoff.
+	sqlCountsTowardQuarantine = `
+x.first_excluded_at IS NOT NULL AND x.first_excluded_at >= ?
+AND (SELECT COUNT(*) FROM job_worker_exclusions y WHERE y.job_id = x.job_id AND y.worker_faults > 0) < 2`
+
+	// sqlListWorkerExclusionsSince lists the rows counting toward a worker's
+	// quarantine. Rows are one per (job, worker), so a worker's rows are
+	// distinct jobs. Binds: worker ID, cutoff.
+	sqlListWorkerExclusionsSince = `SELECT ` + sqlNamedExclusionCols + sqlNamedExclusionFrom + `
+WHERE  x.worker_id = ? AND ` + sqlCountsTowardQuarantine + `
+ORDER BY x.first_excluded_at, x.job_id`
 
 	// sqlCountJobFaultWorkers counts the workers but one that reported a
 	// worker fault on a job. Binds: job ID, the worker left out ('' = none).
 	sqlCountJobFaultWorkers = `
 SELECT COUNT(*) FROM job_worker_exclusions
 WHERE  job_id = ? AND worker_faults > 0 AND worker_id <> ?`
-
-	// sqlCountWorkerExclusionsSince counts the jobs that first excluded a
-	// worker at or after a cutoff, less those with two or more fault workers.
-	// Rows are one per (job, worker), so a worker's rows are distinct jobs.
-	// Binds: worker ID, cutoff.
-	sqlCountWorkerExclusionsSince = `
-SELECT COUNT(*) FROM job_worker_exclusions x
-WHERE  x.worker_id = ? AND x.first_excluded_at IS NOT NULL AND x.first_excluded_at >= ?
-  AND  (SELECT COUNT(*) FROM job_worker_exclusions y WHERE y.job_id = x.job_id AND y.worker_faults > 0) < 2`
 
 	// sqlListProbingJobs lists a worker's ended exclusions of unfinished jobs
 	// through job_worker_exclusions_worker (worker_id, excluded_until), each
@@ -114,29 +123,16 @@ func (r *exclusionRow) decode() (store.WorkerJobExclusion, error) {
 	x.Failures, x.WorkerFaults = int(r.failures), int(r.workerFaults)
 	x.Cooldown = time.Duration(r.cooldownSecs) * time.Second
 	var err error
-	if x.ExcludedUntil, err = nullTextTime(r.until); err != nil {
+	if x.ExcludedUntil, err = nullTextToTimeStrict(r.until); err != nil {
 		return store.WorkerJobExclusion{}, err
 	}
-	if x.FirstExcludedAt, err = nullTextTime(r.first); err != nil {
+	if x.FirstExcludedAt, err = nullTextToTimeStrict(r.first); err != nil {
 		return store.WorkerJobExclusion{}, err
 	}
 	if x.UpdatedAt, err = textToTime(r.updatedAt); err != nil {
 		return store.WorkerJobExclusion{}, err
 	}
 	return x, nil
-}
-
-// nullTextTime parses a nullable timestamp column, reporting a malformed one
-// rather than reading it as NULL.
-func nullTextTime(s sql.NullString) (*time.Time, error) {
-	if !s.Valid {
-		return nil, nil
-	}
-	t, err := textToTime(s.String)
-	if err != nil {
-		return nil, err
-	}
-	return &t, nil
 }
 
 // RecordWorkerJobFailure implements [store.ExclusionStore]. Anchor: the job
@@ -192,44 +188,50 @@ func recordWorkerJobFailureTx(
 	return up, nil
 }
 
-// deleteWorkerJobExclusionTx deletes the exclusion row of the job of taskID
-// and the worker of attemptID, inside a transaction that holds the job's
-// anchor.
-func deleteWorkerJobExclusionTx(ctx context.Context, tx *dbTx, taskID, attemptID string) error {
-	if _, err := tx.ExecContext(ctx, sqlDeleteWorkerJobExclusion, taskID, attemptID); err != nil {
+// deleteWorkerJobExclusionTx deletes the exclusion row of jobID and the
+// worker of attemptID, inside a transaction that holds the job's anchor.
+func deleteWorkerJobExclusionTx(ctx context.Context, tx *dbTx, jobID, attemptID string) error {
+	if _, err := tx.ExecContext(ctx, sqlDeleteWorkerJobExclusion, jobID, attemptID); err != nil {
 		return fmt.Errorf("store: clear exclusion for attempt %s: %w", attemptID, mapErr(err))
 	}
 	return nil
 }
 
-// ListWorkerJobExclusions implements [store.ExclusionStore].
-// A job's rows and a worker's are read by separate statements, each keyed by
-// its own index, rather than by one with optional filters, which a generic
-// plan on PostgreSQL cannot key on either.
-func (s *Store) ListWorkerJobExclusions(ctx context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error) {
-	query, args := sqlListAllExclusions, []any(nil)
-	switch {
-	case jobID != "":
-		query, args = sqlListJobExclusions, []any{jobID, workerID, workerID}
-	case workerID != "":
-		query, args = sqlListWorkerExclusions, []any{workerID}
-	}
+// ListJobExclusions implements [store.ExclusionStore].
+func (s *Store) ListJobExclusions(ctx context.Context, jobID string) ([]store.NamedExclusion, error) {
+	return s.listNamedExclusions(ctx, sqlListJobExclusions, jobID)
+}
+
+// ListWorkerExclusions implements [store.ExclusionStore].
+func (s *Store) ListWorkerExclusions(ctx context.Context, workerID string) ([]store.NamedExclusion, error) {
+	return s.listNamedExclusions(ctx, sqlListWorkerExclusions, workerID)
+}
+
+// ListWorkerExclusionsSince implements [store.ExclusionStore].
+func (s *Store) ListWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) ([]store.NamedExclusion, error) {
+	return s.listNamedExclusions(ctx, sqlListWorkerExclusionsSince, workerID, TimeText(since))
+}
+
+// listNamedExclusions runs query, which selects sqlNamedExclusionCols.
+func (s *Store) listNamedExclusions(ctx context.Context, query string, args ...any) ([]store.NamedExclusion, error) {
 	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	defer rows.Close()
-	var out []store.WorkerJobExclusion
+	var out []store.NamedExclusion
 	for rows.Next() {
-		var raw exclusionRow
-		if err := rows.Scan(raw.dest()...); err != nil {
+		var (
+			raw exclusionRow
+			n   store.NamedExclusion
+		)
+		if err := rows.Scan(append(raw.dest(), &n.JobName, &n.JobOwner, &n.WorkerName)...); err != nil {
 			return nil, mapErr(err)
 		}
-		x, err := raw.decode()
-		if err != nil {
+		if n.WorkerJobExclusion, err = raw.decode(); err != nil {
 			return nil, err
 		}
-		out = append(out, x)
+		out = append(out, n)
 	}
 	return out, mapErr(rows.Err())
 }
@@ -238,13 +240,6 @@ func (s *Store) ListWorkerJobExclusions(ctx context.Context, jobID, workerID str
 func (s *Store) CountJobFaultWorkers(ctx context.Context, jobID, excludeWorkerID string) (int, error) {
 	var n int
 	err := s.r.QueryRowContext(ctx, sqlCountJobFaultWorkers, jobID, excludeWorkerID).Scan(&n)
-	return n, mapErr(err)
-}
-
-// CountWorkerExclusionsSince implements [store.ExclusionStore].
-func (s *Store) CountWorkerExclusionsSince(ctx context.Context, workerID string, since time.Time) (int, error) {
-	var n int
-	err := s.r.QueryRowContext(ctx, sqlCountWorkerExclusionsSince, workerID, TimeText(since)).Scan(&n)
 	return n, mapErr(err)
 }
 

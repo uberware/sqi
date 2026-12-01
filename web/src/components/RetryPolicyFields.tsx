@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { RetryField } from '@/lib/retryPolicy'
+
 /**
- * The retry-policy override inputs — max attempts, retry delay, and failure
- * limit — shared by the farm, queue, and job-submission forms, and, where the
- * host passes them, the two worker-failure overrides (how many failures
- * exclude a worker from a job, and for how long). Styling comes from the host
+ * The retry-policy override inputs (max attempts, retry delay and failure
+ * limit), shared by the farm, queue and job-submission forms. Where the host
+ * asks for them (`workerFailure`) it also shows the two worker-failure
+ * overrides: how many failures exclude a worker from a job, and for how long.
+ * Styling comes from the host
  * page via the className props so each form keeps its own look; label
  * wording and placeholder text are also per-page (`labelVariant`,
  * `placeholder`).
@@ -28,18 +31,11 @@ const LABELS = {
 } as const
 
 export interface RetryPolicyFieldsProps {
-  maxAttempts: string
-  onMaxAttemptsChange: (value: string) => void
-  retryDelaySeconds: string
-  onRetryDelaySecondsChange: (value: string) => void
-  failureLimit: string
-  onFailureLimitChange: (value: string) => void
-  /** The worker-failure limit; its input is shown only with its change handler. */
-  workerFailureLimit?: string | undefined
-  onWorkerFailureLimitChange?: ((value: string) => void) | undefined
-  /** The worker exclusion cooldown; its input is shown only with its change handler. */
-  workerFailureCooldownSeconds?: string | undefined
-  onWorkerFailureCooldownSecondsChange?: ((value: string) => void) | undefined
+  /** Current text of each override; a missing key reads blank. */
+  values: Partial<Record<RetryField, string>>
+  onChange: (field: RetryField, value: string) => void
+  /** Also show the two worker-failure overrides (farm and queue forms). */
+  workerFailure?: boolean | undefined
   /** Placeholder shown on every input, e.g. "Inherit farm default". */
   placeholder: string
   /** 'long' (default) spells labels out in full; 'short' is the compact wording. */
@@ -50,17 +46,30 @@ export interface RetryPolicyFieldsProps {
   inputClassName?: string | undefined
 }
 
+interface FieldSpec {
+  id: RetryField
+  min: number
+  max?: number
+}
+
+const RETRY_FIELDS: FieldSpec[] = [
+  { id: 'maxAttempts', min: 1 },
+  { id: 'retryDelaySeconds', min: 0 },
+  // 0 is a meaningful override: "disable the inherited failure limit".
+  { id: 'failureLimit', min: 0 },
+]
+
+const WORKER_FAILURE_FIELDS: FieldSpec[] = [
+  // 0 is a meaningful override: "turn exclusion off".
+  { id: 'workerFailureLimit', min: 0 },
+  // The server's bounds: one minute to a day.
+  { id: 'workerFailureCooldownSeconds', min: 60, max: 86400 },
+]
+
 export default function RetryPolicyFields({
-  maxAttempts,
-  onMaxAttemptsChange,
-  retryDelaySeconds,
-  onRetryDelaySecondsChange,
-  failureLimit,
-  onFailureLimitChange,
-  workerFailureLimit,
-  onWorkerFailureLimitChange,
-  workerFailureCooldownSeconds,
-  onWorkerFailureCooldownSecondsChange,
+  values,
+  onChange,
+  workerFailure = false,
   placeholder,
   labelVariant = 'long',
   fieldClassName,
@@ -68,65 +77,14 @@ export default function RetryPolicyFields({
   inputClassName,
 }: RetryPolicyFieldsProps) {
   const labels = LABELS[labelVariant]
-  const fields: {
-    id: string
-    label: string
-    min: number
-    max?: number
-    value: string
-    onChange: (value: string) => void
-  }[] = [
-    {
-      id: 'maxAttempts',
-      label: labels.maxAttempts,
-      min: 1,
-      value: maxAttempts,
-      onChange: onMaxAttemptsChange,
-    },
-    {
-      id: 'retryDelaySeconds',
-      label: labels.retryDelaySeconds,
-      min: 0,
-      value: retryDelaySeconds,
-      onChange: onRetryDelaySecondsChange,
-    },
-    {
-      id: 'failureLimit',
-      label: labels.failureLimit,
-      // 0 is a meaningful override: "disable the inherited failure limit".
-      min: 0,
-      value: failureLimit,
-      onChange: onFailureLimitChange,
-    },
-  ]
-  if (onWorkerFailureLimitChange) {
-    fields.push({
-      id: 'workerFailureLimit',
-      label: labels.workerFailureLimit,
-      // 0 is a meaningful override: "turn exclusion off".
-      min: 0,
-      value: workerFailureLimit ?? '',
-      onChange: onWorkerFailureLimitChange,
-    })
-  }
-  if (onWorkerFailureCooldownSecondsChange) {
-    fields.push({
-      id: 'workerFailureCooldownSeconds',
-      label: labels.workerFailureCooldownSeconds,
-      // The server's bounds: one minute to a day.
-      min: 60,
-      max: 86400,
-      value: workerFailureCooldownSeconds ?? '',
-      onChange: onWorkerFailureCooldownSecondsChange,
-    })
-  }
+  const fields = workerFailure ? [...RETRY_FIELDS, ...WORKER_FAILURE_FIELDS] : RETRY_FIELDS
 
   return (
     <>
       {fields.map((field) => (
         <div key={field.id} className={fieldClassName}>
           <label htmlFor={field.id} className={labelClassName}>
-            {field.label}
+            {labels[field.id]}
           </label>
           <input
             id={field.id}
@@ -134,8 +92,8 @@ export default function RetryPolicyFields({
             min={field.min}
             max={field.max}
             className={inputClassName}
-            value={field.value}
-            onChange={(e) => field.onChange(e.target.value)}
+            value={values[field.id] ?? ''}
+            onChange={(e) => onChange(field.id, e.target.value)}
             placeholder={placeholder}
           />
         </div>

@@ -499,7 +499,9 @@ func (m *Manager) resolveCredential(ctx context.Context, msg *protocol.AssignMsg
 			m.logger.WarnContext(ctx, "session: cleanup after credential failure",
 				slog.String("session_id", sessionID), slog.Any("error", rmErr))
 		}
-		return nil, fault.Worker(fmt.Errorf("session %s: resolve run-as-user %q: %w",
+		// Ambiguous: an account no worker can log on as is the job's queue's
+		// fault, and fails the same way everywhere.
+		return nil, fault.Ambiguous(fmt.Errorf("session %s: resolve run-as-user %q: %w",
 			sessionID, msg.Isolation.User, err))
 	}
 	if err := isolation.SecureWorkDir(workDir, cred); err != nil {
@@ -1338,8 +1340,11 @@ func startContainedAction(action *protocol.Action, workDir string, env []string,
 	proctree.Configure(cmd)
 	// This is job-supplied code (an OpenJD environment onEnter/onExit action)
 	// and must run under the session's credential, not the daemon's.
+	// A credential that will not apply, and a command that will not start,
+	// are ambiguous: the job (its queue's account, a missing executable) fails
+	// the same way on every worker.
 	if err := applyCredential(cmd, cred); err != nil {
-		return nil, nil, fault.Worker(fmt.Errorf("apply run-as-user credential: %w", err))
+		return nil, nil, fault.Ambiguous(fmt.Errorf("apply run-as-user credential: %w", err))
 	}
 	cmd.Env = proctree.MarkEnv(env)
 
@@ -1348,7 +1353,7 @@ func startContainedAction(action *protocol.Action, workDir string, env []string,
 	// in the background.
 	out, err := procout.Start(cmd)
 	if err != nil {
-		return nil, nil, fault.Worker(fmt.Errorf("start %q: %w", action.Command, err))
+		return nil, nil, fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err))
 	}
 	tree, err := proctree.Supervise(cmd)
 	if err != nil {

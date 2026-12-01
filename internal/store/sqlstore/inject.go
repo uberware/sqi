@@ -85,3 +85,36 @@ func (s *Store) InjectWorkerPowerState(
 
 const sqlInjectWorkerPowerState = `
 UPDATE workers SET power_state = ?, power_state_at = ?, power_reason = ? WHERE id = ?`
+
+// sqlExclusionRows lists the exclusion rows of a job and a worker, either empty
+// for every one. Binds: job ID twice, worker ID twice.
+const sqlExclusionRows = `
+SELECT ` + sqlExclusionCols + `
+FROM   job_worker_exclusions
+WHERE  (? = '' OR job_id = ?) AND (? = '' OR worker_id = ?)
+ORDER BY job_id, worker_id`
+
+// ExclusionRows returns the exclusion rows of jobID and workerID, either ""
+// for every one, ordered by job ID then worker ID, including the rows whose
+// failures have not reached an exclusion. A test inspection read; it is not
+// part of store.Store.
+func (s *Store) ExclusionRows(ctx context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error) {
+	rows, err := s.r.QueryContext(ctx, sqlExclusionRows, jobID, jobID, workerID, workerID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var out []store.WorkerJobExclusion
+	for rows.Next() {
+		var raw exclusionRow
+		if err := rows.Scan(raw.dest()...); err != nil {
+			return nil, mapErr(err)
+		}
+		x, err := raw.decode()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, mapErr(rows.Err())
+}

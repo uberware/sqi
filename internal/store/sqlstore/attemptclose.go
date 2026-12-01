@@ -148,7 +148,8 @@ func closeAttemptAndReleaseTx(ctx context.Context, tx *dbTx, c store.AttemptComp
 // the same.
 func (s *Store) CompleteTaskAttempt(ctx context.Context, c store.AttemptCompletion) (store.CompletionResult, error) {
 	return inTxValue(ctx, s, "complete task attempt", func(tx *dbTx) (store.CompletionResult, txOutcome, error) {
-		if err := lockTaskJobTx(ctx, tx, c.TaskID); err != nil {
+		jobID, err := lockTaskJobTx(ctx, tx, c.TaskID)
+		if err != nil {
 			return store.CompletionResult{}, txRollback, err // no such task => ErrNotFound
 		}
 		// Server time stamps the claims' released_at and the task row's updated_at:
@@ -157,7 +158,7 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, c store.AttemptCompleti
 		if err := closeAttemptAndReleaseTx(ctx, tx, c, TimeText(c.EndedAt.UTC()), TimeText(now)); err != nil {
 			return store.CompletionResult{}, txRollback, err
 		}
-		result, err := applyCompletionTx(ctx, tx, c, now)
+		result, err := applyCompletionTx(ctx, tx, c, jobID, now)
 		if err != nil {
 			return store.CompletionResult{}, txRollback, err
 		}
@@ -174,8 +175,8 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, c store.AttemptCompleti
 // (I3), or undo a cancel-then-retry. A task out of flight (neither assigned nor
 // running, and not already at the reported status) is refused the same way.
 // Otherwise the task moves by compare-and-set, and the failure reason is
-// stamped only when it lands.
-func applyCompletionTx(ctx context.Context, tx *dbTx, c store.AttemptCompletion, now time.Time) (store.CompletionResult, error) {
+// stamped only when it lands. jobID is the task's job, whose anchor tx holds.
+func applyCompletionTx(ctx context.Context, tx *dbTx, c store.AttemptCompletion, jobID string, now time.Time) (store.CompletionResult, error) {
 	var latest bool
 	if err := tx.QueryRowContext(ctx, sqlIsLatestAttempt, c.AttemptID, c.TaskID, c.TaskID).Scan(&latest); err != nil {
 		return store.CompletionResult{}, fmt.Errorf("store: latest attempt of task %s: %w", c.TaskID, mapErr(err))
@@ -219,7 +220,7 @@ func applyCompletionTx(ctx context.Context, tx *dbTx, c store.AttemptCompletion,
 		if err := refreshTaskRunMs(ctx, tx, c.TaskID); err != nil {
 			return store.CompletionResult{}, err
 		}
-		if err := deleteWorkerJobExclusionTx(ctx, tx, c.TaskID, c.AttemptID); err != nil {
+		if err := deleteWorkerJobExclusionTx(ctx, tx, jobID, c.AttemptID); err != nil {
 			return store.CompletionResult{}, err
 		}
 	}
@@ -410,7 +411,7 @@ func (s *Store) CancelTaskExecution(ctx context.Context, taskID, reason string, 
 	r, err := inTxValue(ctx, s, "cancel task execution", func(tx *dbTx) (result, txOutcome, error) {
 		// Order: the task's job id, the anchor on that job row, the task as it is
 		// under the anchor, then task, attempt, claims. See the doc comment.
-		if err := lockTaskJobTx(ctx, tx, taskID); err != nil {
+		if _, err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			return result{}, txRollback, err // no such task => ErrNotFound
 		}
 		prior, err := scanTask(tx.QueryRowContext(ctx, sqlGetTask, taskID))

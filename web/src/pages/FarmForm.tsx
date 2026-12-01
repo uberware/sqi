@@ -6,7 +6,8 @@ import PageHeader from '@/components/PageHeader'
 import RetryPolicyFields from '@/components/RetryPolicyFields'
 import { useToast } from '@/components/Toast'
 import { useGetFarm } from '@/api/queries'
-import { parseOptionalInt } from '@/lib/parse'
+import { EMPTY_RETRY_VALUES, parseRetryValues, retryFormValues } from '@/lib/retryPolicy'
+import type { RetryField, RetryFormValues } from '@/lib/retryPolicy'
 import { retryOverrides, useCreateFarm, useUpdateFarm } from '@/api/mutations'
 import type { FarmInput } from '@/api/mutations'
 import styles from './FarmForm.module.css'
@@ -19,11 +20,7 @@ interface Defaults {
   name: string
   description: string
   maxConcurrent: string
-  maxAttempts: string
-  retryDelaySeconds: string
-  failureLimit: string
-  workerFailureLimit: string
-  workerFailureCooldownSeconds: string
+  retry: RetryFormValues
 }
 
 interface InnerProps {
@@ -41,13 +38,9 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
   const [name, setName] = useState(defaults.name)
   const [description, setDescription] = useState(defaults.description)
   const [maxConcurrent, setMaxConcurrent] = useState(defaults.maxConcurrent)
-  const [maxAttempts, setMaxAttempts] = useState(defaults.maxAttempts)
-  const [retryDelaySeconds, setRetryDelaySeconds] = useState(defaults.retryDelaySeconds)
-  const [failureLimit, setFailureLimit] = useState(defaults.failureLimit)
-  const [workerFailureLimit, setWorkerFailureLimit] = useState(defaults.workerFailureLimit)
-  const [workerFailureCooldownSeconds, setWorkerFailureCooldownSeconds] = useState(
-    defaults.workerFailureCooldownSeconds,
-  )
+  const [retry, setRetry] = useState(defaults.retry)
+  const setRetryField = (field: RetryField, value: string) =>
+    setRetry((r) => ({ ...r, [field]: value }))
 
   const isPending = createFarm.isPending || updateFarm.isPending
   const canSubmit = name.trim().length > 0 && !isPending
@@ -59,13 +52,7 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
       name: name.trim(),
       description: description.trim(),
       max_concurrent_tasks: Math.trunc(Number(maxConcurrent) || 0),
-      ...retryOverrides({
-        max_attempts: parseOptionalInt(maxAttempts),
-        retry_delay_seconds: parseOptionalInt(retryDelaySeconds),
-        failure_limit: parseOptionalInt(failureLimit),
-        worker_failure_limit: parseOptionalInt(workerFailureLimit),
-        worker_failure_cooldown_seconds: parseOptionalInt(workerFailureCooldownSeconds),
-      }),
+      ...retryOverrides(parseRetryValues(retry)),
     }
     try {
       if (mode === 'create') {
@@ -131,16 +118,9 @@ function FarmFormInner({ mode, id, defaults }: InnerProps) {
         </div>
 
         <RetryPolicyFields
-          maxAttempts={maxAttempts}
-          onMaxAttemptsChange={setMaxAttempts}
-          retryDelaySeconds={retryDelaySeconds}
-          onRetryDelaySecondsChange={setRetryDelaySeconds}
-          failureLimit={failureLimit}
-          onFailureLimitChange={setFailureLimit}
-          workerFailureLimit={workerFailureLimit}
-          onWorkerFailureLimitChange={setWorkerFailureLimit}
-          workerFailureCooldownSeconds={workerFailureCooldownSeconds}
-          onWorkerFailureCooldownSecondsChange={setWorkerFailureCooldownSeconds}
+          values={retry}
+          onChange={setRetryField}
+          workerFailure
           placeholder="Inherit server default"
           fieldClassName={styles.field}
           labelClassName={styles.label}
@@ -180,16 +160,7 @@ export default function FarmForm({ mode }: Props) {
           name: data.name,
           description: data.description ?? '',
           maxConcurrent: String(data.max_concurrent_tasks),
-          maxAttempts: data.max_attempts !== undefined ? String(data.max_attempts) : '',
-          retryDelaySeconds:
-            data.retry_delay_seconds !== undefined ? String(data.retry_delay_seconds) : '',
-          failureLimit: data.failure_limit !== undefined ? String(data.failure_limit) : '',
-          workerFailureLimit:
-            data.worker_failure_limit !== undefined ? String(data.worker_failure_limit) : '',
-          workerFailureCooldownSeconds:
-            data.worker_failure_cooldown_seconds !== undefined
-              ? String(data.worker_failure_cooldown_seconds)
-              : '',
+          retry: retryFormValues(data),
         }}
       />
     )
@@ -203,11 +174,7 @@ export default function FarmForm({ mode }: Props) {
         name: '',
         description: '',
         maxConcurrent: '0',
-        maxAttempts: '',
-        retryDelaySeconds: '',
-        failureLimit: '',
-        workerFailureLimit: '',
-        workerFailureCooldownSeconds: '',
+        retry: EMPTY_RETRY_VALUES,
       }}
     />
   )

@@ -500,7 +500,9 @@ Log lines (component `server`):
 
 - `INFO` `scheduler: worker excluded from job` with `job_id`, `worker_id`,
   `failures` and `until`.
-- `WARN` `scheduler: worker auto-disabled` with `worker_id` and `reason`.
+- `WARN` `scheduler: worker auto-disabled` with `worker_id`, `farm_id`,
+  `reason`, `jobs` (up to five of the jobs that excluded it) and `last` (the
+  failure that tipped it).
 - `WARN` `scheduler: farm-wide failures, not disabling more workers` with
   `farm_id` and `reason`; `INFO` `scheduler: farm failure alert cleared` with
   `farm_id`.
@@ -509,6 +511,18 @@ Log lines (component `server`):
 - `WARN` `scheduler: worker reports itself unhealthy; no new work is leased to
   it` with `worker_id` and `reason`; `INFO` `scheduler: worker reports itself
   healthy again`.
+
+The worker logs its own health checks (component `worker:<id>`, and the
+worker's own log), from [`health`](worker-configuration.md#health--worker-health-checks):
+
+- `WARN` `workerhealth: required path failed` with `path` and `reason`, when a
+  path in `health.required_paths` starts failing (its check timing out
+  included) or fails for a different reason; `INFO`
+  `workerhealth: required path passes again` with `path` when it recovers.
+- `WARN` `workerhealth: worker faults in a row reached the limit; taking no
+  work until the cooldown ends` with `fault_limit`, `fault_cooldown` and
+  `last_fault`.
+- `INFO` `workerhealth: worker-fault cooldown over; taking work again`.
 
 ---
 

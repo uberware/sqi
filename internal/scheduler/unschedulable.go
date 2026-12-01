@@ -53,6 +53,7 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 	// storage locations are its own, and is evaluated by itself.
 	verdicts := map[stepCores]string{}
 	locs := newStorageLocations(s.store)
+	exclusions := map[string]map[string]time.Time{}
 	for _, task := range ready {
 		if s.deposed() {
 			return
@@ -73,7 +74,7 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 		}
 		reason, ok := verdicts[key]
 		if !ok {
-			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs, now)
+			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs, exclusions, now)
 			verdicts[key] = reason
 		}
 		s.applySchedulability(ctx, task, reason)
@@ -149,14 +150,17 @@ func (s *Scheduler) applySchedulability(ctx context.Context, task store.Task, re
 // otherwise eligible worker's compute location, as the lease does
 // ([storageRootBlock]), once per compute location.
 func (s *Scheduler) evaluateSchedulability(ctx context.Context, task store.Task, workers []store.Worker) string {
-	return s.evaluateSchedulabilityWith(ctx, task, workers, newStorageLocations(s.store), s.now().UTC())
+	return s.evaluateSchedulabilityWith(ctx, task, workers, newStorageLocations(s.store), nil, s.now().UTC())
 }
 
 // evaluateSchedulabilityWith is [Scheduler.evaluateSchedulability] reading
 // storage locations through locs, which a sweep shares across its tasks, and
-// judging exclusions at now, the sweep's instant.
+// judging exclusions at now, the sweep's instant. exclusions, when not nil,
+// holds each job's exclusions as [Scheduler.jobExclusions] read them, filled
+// as jobs are first read, so a sweep reads a job's once.
 func (s *Scheduler) evaluateSchedulabilityWith(
-	ctx context.Context, task store.Task, workers []store.Worker, locs *storageLocations, now time.Time,
+	ctx context.Context, task store.Task, workers []store.Worker, locs *storageLocations,
+	exclusions map[string]map[string]time.Time, now time.Time,
 ) string {
 	if len(workers) == 0 && !s.hasWaitable() {
 		return "no online workers"
@@ -173,9 +177,14 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	if err != nil {
 		return unread
 	}
-	excluded, err := s.jobExclusions(ctx, job.ID, now)
-	if err != nil {
-		return unread
+	excluded, ok := exclusions[job.ID]
+	if !ok {
+		if excluded, err = s.jobExclusions(ctx, job.ID, now); err != nil {
+			return unread
+		}
+		if exclusions != nil {
+			exclusions[job.ID] = excluded
+		}
 	}
 	step, err := s.store.GetStep(ctx, task.StepID)
 	if err != nil {
@@ -214,13 +223,13 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 // by worker ID, leaving out the rows whose exclusion has ended by now (a
 // worker probing the job may lease it).
 func (s *Scheduler) jobExclusions(ctx context.Context, jobID string, now time.Time) (map[string]time.Time, error) {
-	rows, err := s.store.ListWorkerJobExclusions(ctx, jobID, "")
+	rows, err := s.store.ListJobExclusions(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]time.Time{}
 	for _, r := range rows {
-		if r.ExcludedUntil != nil && r.ExcludedUntil.After(now) {
+		if r.ExcludedUntil.After(now) {
 			out[r.WorkerID] = *r.ExcludedUntil
 		}
 	}

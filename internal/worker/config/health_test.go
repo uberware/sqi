@@ -80,6 +80,32 @@ func TestLoad_HealthFromEnv(t *testing.T) {
 	}
 }
 
+// TestLoad_HealthRelativePathRejected pins that a relative required path,
+// which would be checked against the worker's working directory, fails
+// validation naming the key, from the file and from the environment alike.
+func TestLoad_HealthRelativePathRejected(t *testing.T) {
+	check := func(t *testing.T, path, field string) {
+		t.Helper()
+		cfg, err := Load(path, FlagOverrides{})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		errs := Validate(cfg)
+		if len(errs) != 1 || errs[0].Field != field || !strings.Contains(errs[0].Error(), field) {
+			t.Fatalf("Validate = %v, want one error naming %s", errs, field)
+		}
+	}
+	t.Run("file", func(t *testing.T) {
+		t.Setenv("SQI_WORKER_NATS_URL", "nats://localhost:4222")
+		check(t, writeTempYAML(t, "health:\n  required_paths: [/mnt/a, projects]\n"), "health.required_paths[1]")
+	})
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv("SQI_WORKER_NATS_URL", "nats://localhost:4222")
+		t.Setenv("SQI_WORKER_HEALTH_REQUIRED_PATHS", "projects")
+		check(t, "", "health.required_paths[0]")
+	})
+}
+
 func TestLoad_HealthEnvMalformed(t *testing.T) {
 	for _, key := range []string{
 		"SQI_WORKER_HEALTH_CHECK_INTERVAL",
@@ -121,6 +147,8 @@ func TestValidate_Health(t *testing.T) {
 		{name: "cooldown above the ceiling", mutate: func(h *HealthConfig) { h.FaultCooldown = 25 * time.Hour }, wantField: "health.fault_cooldown"},
 		{name: "paths", mutate: func(h *HealthConfig) { h.RequiredPaths = []string{"/mnt/a", "/mnt/b"} }},
 		{name: "blank path", mutate: func(h *HealthConfig) { h.RequiredPaths = []string{"/mnt/a", " "} }, wantField: "health.required_paths[1]"},
+		{name: "relative path", mutate: func(h *HealthConfig) { h.RequiredPaths = []string{"/mnt/a", "mnt/b"} }, wantField: "health.required_paths[1]"},
+		{name: "dot-relative path", mutate: func(h *HealthConfig) { h.RequiredPaths = []string{"./projects"} }, wantField: "health.required_paths[0]"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

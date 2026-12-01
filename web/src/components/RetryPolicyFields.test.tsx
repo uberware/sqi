@@ -5,39 +5,22 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import RetryPolicyFields from './RetryPolicyFields'
 
 function renderFields(overrides: Partial<Parameters<typeof RetryPolicyFields>[0]> = {}) {
-  const onMaxAttemptsChange = vi.fn()
-  const onRetryDelaySecondsChange = vi.fn()
-  const onFailureLimitChange = vi.fn()
-  render(
-    <RetryPolicyFields
-      maxAttempts=""
-      onMaxAttemptsChange={onMaxAttemptsChange}
-      retryDelaySeconds=""
-      onRetryDelaySecondsChange={onRetryDelaySecondsChange}
-      failureLimit=""
-      onFailureLimitChange={onFailureLimitChange}
-      placeholder="Inherit"
-      {...overrides}
-    />,
-  )
-  return { onMaxAttemptsChange, onRetryDelaySecondsChange, onFailureLimitChange }
+  const onChange = vi.fn()
+  render(<RetryPolicyFields values={{}} onChange={onChange} placeholder="Inherit" {...overrides} />)
+  return { onChange }
 }
 
 describe('RetryPolicyFields', () => {
-  it('shows the worker-failure inputs only when the host handles them', () => {
+  it('shows the worker-failure inputs only when the host asks for them', () => {
     renderFields()
     expect(screen.queryByLabelText(/exclude a worker/i)).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/worker exclusion cooldown/i)).not.toBeInTheDocument()
   })
 
   it('renders the worker-failure inputs with their bounds and reports edits', () => {
-    const onWorkerFailureLimitChange = vi.fn()
-    const onWorkerFailureCooldownSecondsChange = vi.fn()
-    renderFields({
-      workerFailureLimit: '0',
-      onWorkerFailureLimitChange,
-      workerFailureCooldownSeconds: '',
-      onWorkerFailureCooldownSecondsChange,
+    const { onChange } = renderFields({
+      values: { workerFailureLimit: '0', workerFailureCooldownSeconds: '' },
+      workerFailure: true,
     })
     const limit = screen.getByLabelText('Exclude a worker from a job after N failures (0 = off)')
     const cooldown = screen.getByLabelText('Worker exclusion cooldown (seconds)')
@@ -48,8 +31,8 @@ describe('RetryPolicyFields', () => {
     expect(cooldown).toHaveAttribute('placeholder', 'Inherit')
     fireEvent.change(limit, { target: { value: '3' } })
     fireEvent.change(cooldown, { target: { value: '600' } })
-    expect(onWorkerFailureLimitChange).toHaveBeenCalledWith('3')
-    expect(onWorkerFailureCooldownSecondsChange).toHaveBeenCalledWith('600')
+    expect(onChange).toHaveBeenCalledWith('workerFailureLimit', '3')
+    expect(onChange).toHaveBeenCalledWith('workerFailureCooldownSeconds', '600')
   })
 
   it('renders the three inputs with full labels by default', () => {
@@ -95,21 +78,21 @@ describe('RetryPolicyFields', () => {
   })
 
   it('shows the provided values', () => {
-    renderFields({ maxAttempts: '5', retryDelaySeconds: '30', failureLimit: '10' })
+    renderFields({ values: { maxAttempts: '5', retryDelaySeconds: '30', failureLimit: '10' } })
     expect(screen.getByLabelText('Max attempts per task')).toHaveValue(5)
     expect(screen.getByLabelText('Retry delay (seconds)')).toHaveValue(30)
     expect(screen.getByLabelText('Failure limit (auto-park after N failures)')).toHaveValue(10)
   })
 
-  it('routes each input change to its own handler', () => {
-    const handlers = renderFields()
+  it('reports each input change with its field', () => {
+    const { onChange } = renderFields()
     fireEvent.change(screen.getByLabelText('Max attempts per task'), { target: { value: '3' } })
     fireEvent.change(screen.getByLabelText('Retry delay (seconds)'), { target: { value: '15' } })
     fireEvent.change(screen.getByLabelText('Failure limit (auto-park after N failures)'), {
       target: { value: '8' },
     })
-    expect(handlers.onMaxAttemptsChange).toHaveBeenCalledWith('3')
-    expect(handlers.onRetryDelaySecondsChange).toHaveBeenCalledWith('15')
-    expect(handlers.onFailureLimitChange).toHaveBeenCalledWith('8')
+    expect(onChange).toHaveBeenCalledWith('maxAttempts', '3')
+    expect(onChange).toHaveBeenCalledWith('retryDelaySeconds', '15')
+    expect(onChange).toHaveBeenCalledWith('failureLimit', '8')
   })
 })

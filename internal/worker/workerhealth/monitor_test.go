@@ -112,9 +112,6 @@ func TestMonitor_HungStatTimesOut(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > cfg.CheckTimeout+time.Second {
 		t.Errorf("timeout reported after %v, want within %v", elapsed, cfg.CheckTimeout+time.Second)
 	}
-	if got := m.HealthReason(); got != want {
-		t.Errorf("HealthReason() = %q, want %q", got, want)
-	}
 }
 
 func TestMonitor_HungStatDoesNotPileUp(t *testing.T) {
@@ -459,4 +456,46 @@ func TestDefaultStat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMonitor_ReportedReasonBeforeFirstCheck pins that a required path not yet
+// checked keeps the worker from taking work (Reason) but is not reported to
+// the server as unhealthy (ReportedReason): it is not a fault, and reporting
+// it would mark every worker unhealthy for a moment at each start.
+func TestMonitor_ReportedReasonBeforeFirstCheck(t *testing.T) {
+	failing := map[string]bool{"/b": true}
+	stat := func(p string) error {
+		if failing[p] {
+			return errors.New("gone")
+		}
+		return nil
+	}
+	t.Run("unchecked is not reported", func(t *testing.T) {
+		m := New(pathConfig("/a"), stat, newFakeClock().Now, nil)
+		if m.Reason() == "" {
+			t.Fatal("Reason() is healthy before the first check, want the lease gate closed")
+		}
+		if got := m.ReportedReason(); got != "" {
+			t.Fatalf("ReportedReason() = %q before the first check, want none", got)
+		}
+	})
+	t.Run("a fault verdict is reported while a path is unchecked", func(t *testing.T) {
+		cfg := pathConfig("/a")
+		cfg.FaultLimit, cfg.FaultCooldown = 1, time.Hour
+		m := New(cfg, stat, newFakeClock().Now, nil)
+		m.ObserveOutcome(true, "boom")
+		if got, want := m.ReportedReason(), "1 worker faults in a row; last: boom"; got != want {
+			t.Fatalf("ReportedReason() = %q, want %q", got, want)
+		}
+	})
+	t.Run("after the check, a failing path is reported", func(t *testing.T) {
+		m := New(pathConfig("/a", "/b"), stat, newFakeClock().Now, nil)
+		m.checkOnce(context.Background())
+		if got, want := m.ReportedReason(), "/b: gone"; got != want {
+			t.Fatalf("ReportedReason() = %q, want %q", got, want)
+		}
+		if got := m.Reason(); got != m.ReportedReason() {
+			t.Fatalf("Reason() = %q differs from ReportedReason() once every path is checked", got)
+		}
+	})
 }

@@ -191,6 +191,26 @@ func InjectorFor(t testing.TB, st store.Store) Injector {
 	return inj
 }
 
+// ExclusionRows returns st's exclusion rows of jobID and workerID, either ""
+// for every one, ordered by job ID then worker ID, including the rows whose
+// failures have not reached an exclusion, failing the test on error or when st
+// is not a concrete store. store.Store reads only the rows that excluded
+// their worker.
+func ExclusionRows(t testing.TB, st store.Store, jobID, workerID string) []store.WorkerJobExclusion {
+	t.Helper()
+	r, ok := st.(interface {
+		ExclusionRows(ctx context.Context, jobID, workerID string) ([]store.WorkerJobExclusion, error)
+	})
+	if !ok {
+		t.Fatalf("store %T cannot list exclusion rows; pass the concrete store, not a wrapper", st)
+	}
+	rows, err := r.ExclusionRows(t.Context(), jobID, workerID)
+	if err != nil {
+		t.Fatalf("ExclusionRows(%q, %q): %v", jobID, workerID, err)
+	}
+	return rows
+}
+
 // InjectAttempt injects attempt through st's injector, failing the test on
 // error. A zero ID is filled with a fresh UUID and a zero StartedAt with now.
 func InjectAttempt(t testing.TB, st store.Store, attempt store.TaskAttempt) store.TaskAttempt {

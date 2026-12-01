@@ -4,7 +4,9 @@ package session
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -36,13 +38,11 @@ func TestWriteEmbeddedFiles_Fault(t *testing.T) {
 	}
 }
 
-func faultManager(root string) *Manager {
-	return NewManager(root, false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
-}
-
 // TestCreate_SetupFaults checks that failures setting up this host's session
 // directories, or starting an environment's onEnter command, reach Create's
-// caller marked as the worker's, and that an onEnter exit status does not.
+// caller marked as the worker's, and that an onEnter exit status does not. A
+// failure the job may have caused (a command or run-as-user account that is
+// missing everywhere) is marked ambiguous as well; the rest are not.
 func TestCreate_SetupFaults(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("rows launch POSIX commands")
@@ -57,24 +57,43 @@ func TestCreate_SetupFaults(t *testing.T) {
 			Environments: []protocol.AssignEnvironment{{Name: "env", OnEnter: a}},
 		}
 	}
+	runAs := func(m *protocol.AssignMsg, user string) *protocol.AssignMsg {
+		m.Isolation = &protocol.IsolationSpec{User: user}
+		return m
+	}
+	account := testAccountName()
+	provider := isolation.NewFake(map[string]isolation.FakeAccount{account: {UID: testUID(), GID: testGID()}})
 	tests := []struct {
-		name      string
-		root      string
-		msg       *protocol.AssignMsg
-		wantFault bool
+		name          string
+		root          string
+		msg           *protocol.AssignMsg
+		failApply     bool
+		wantFault     bool
+		wantAmbiguous bool
 	}{
-		{"session root under a file", filepath.Join(blocker, "sessions"), withEnter(nil), true},
-		{"onEnter command cannot start", t.TempDir(), withEnter(&protocol.Action{Command: "/no/such/binary"}), true},
-		{"onEnter exits non-zero", t.TempDir(), withEnter(&protocol.Action{Command: "sh", Args: []string{"-c", "exit 1"}}), false},
+		{"session root under a file", filepath.Join(blocker, "sessions"), withEnter(nil), false, true, false},
+		{"onEnter command cannot start", t.TempDir(), withEnter(&protocol.Action{Command: "/no/such/binary"}), false, true, true},
+		{"run-as-user cannot be resolved", newTraversableSessionDataDir(t), runAs(withEnter(nil), "no-such-account"), false, true, true},
+		{"onEnter credential cannot be applied", newTraversableSessionDataDir(t), runAs(withEnter(&protocol.Action{Command: "true"}), account), true, true, true},
+		{"onEnter exits non-zero", t.TempDir(), withEnter(&protocol.Action{Command: "sh", Args: []string{"-c", "exit 1"}}), false, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := faultManager(tt.root).Create(context.Background(), tt.msg)
+			if tt.failApply {
+				orig := applyCredential
+				applyCredential = func(*exec.Cmd, *isolation.Credential) error { return errors.New("logon failure") }
+				t.Cleanup(func() { applyCredential = orig })
+			}
+			mgr := NewManager(tt.root, false, provider, workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+			_, err := mgr.Create(context.Background(), tt.msg)
 			if err == nil {
 				t.Fatal("Create succeeded, want an error")
 			}
 			if got := fault.IsWorker(err); got != tt.wantFault {
 				t.Errorf("IsWorker = %v, want %v (err: %v)", got, tt.wantFault, err)
+			}
+			if got := fault.IsAmbiguous(err); got != tt.wantAmbiguous {
+				t.Errorf("IsAmbiguous = %v, want %v (err: %v)", got, tt.wantAmbiguous, err)
 			}
 		})
 	}

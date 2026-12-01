@@ -4,6 +4,8 @@ import { useNavigate, useParams } from 'react-router'
 import PageHeader from '@/components/PageHeader'
 import ProductParamField from '@/components/ProductParamField'
 import RetryPolicyFields from '@/components/RetryPolicyFields'
+import { EMPTY_RETRY_VALUES } from '@/lib/retryPolicy'
+import type { RetryFormValues } from '@/lib/retryPolicy'
 import DependsOnField from '@/components/DependsOnField'
 import SubmitPausedField from '@/components/SubmitPausedField'
 import { useToast } from '@/components/Toast'
@@ -54,9 +56,7 @@ export default function ProductSubmit() {
   const [priority, setPriority] = useState('')
   const [project, setProject] = useState('')
   const [note, setNote] = useState('')
-  const [maxAttempts, setMaxAttempts] = useState('')
-  const [retryDelaySeconds, setRetryDelaySeconds] = useState('')
-  const [failureLimit, setFailureLimit] = useState('')
+  const [retry, setRetry] = useState<RetryFormValues>(EMPTY_RETRY_VALUES)
   const [dependsOn, setDependsOn] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
 
@@ -147,9 +147,9 @@ export default function ProductSubmit() {
     if (!farmForQueue) return
 
     const priorityNum = parseOptionalInt(priority)
-    const maxAttemptsNum = parseOptionalInt(maxAttempts)
-    const retryDelaySecondsNum = parseOptionalInt(retryDelaySeconds)
-    const failureLimitNum = parseOptionalInt(failureLimit)
+    const maxAttemptsNum = parseOptionalInt(retry.maxAttempts)
+    const retryDelaySecondsNum = parseOptionalInt(retry.retryDelaySeconds)
+    const failureLimitNum = parseOptionalInt(retry.failureLimit)
     const normalizedNote = normalizeJobNote(note)
 
     try {
@@ -277,12 +277,8 @@ export default function ProductSubmit() {
               <input id="project" value={project} onChange={(e) => setProject(e.target.value)} />
             </div>
             <RetryPolicyFields
-              maxAttempts={maxAttempts}
-              onMaxAttemptsChange={setMaxAttempts}
-              retryDelaySeconds={retryDelaySeconds}
-              onRetryDelaySecondsChange={setRetryDelaySeconds}
-              failureLimit={failureLimit}
-              onFailureLimitChange={setFailureLimit}
+              values={retry}
+              onChange={(field, value) => setRetry((r) => ({ ...r, [field]: value }))}
               placeholder="Inherit"
               labelVariant="short"
               fieldClassName={styles.row}
