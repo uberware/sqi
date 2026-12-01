@@ -442,7 +442,7 @@ func (e *Executor) failLogChecks(ctx context.Context, msg *protocol.AssignMsg, s
 // task metrics under the same status label. cause is the failure's error, nil
 // for none; it carries the fault ([faultOf]).
 func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, result processResult) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), lp, result.EndedAt)
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), false, lp, result.EndedAt)
 	e.observeOutcome(status, reason, cause)
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.m.ExecDuration.WithLabelValues(status).Observe(result.duration().Seconds())
@@ -617,7 +617,7 @@ func (e *Executor) stopOutcome() (status, reason string) {
 // most one and leaves a report the stream has not acknowledged to retry in the
 // background.
 func (e *Executor) publishEnded(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), nil, time.Now())
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), false, nil, time.Now())
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.observeOutcome(status, reason, cause)
 }

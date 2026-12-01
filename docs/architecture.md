@@ -2264,7 +2264,7 @@ registration, which runs the whole registration path and puts it back
   `sqi_scheduler_worker_reregister_requests_total` by `outcome`: `accepted`,
   `refused`, or `error` (no reply, or one that would not decode).
 
-The command needs a worker at the server's protocol version (`"10"`). The
+The command needs a worker at the server's protocol version (`"11"`). The
 server discards every message
 from a worker of another version, so a mixed farm is not supported; upgrade
 servers before workers.

@@ -134,7 +134,7 @@ func (w *statusAckWorker) reportSucceeded(a protocol.AssignMsg) {
 	delete(w.running, a.AttemptID)
 	w.mu.Unlock()
 	exit := 0
-	w.pub.Terminal(&a, "test-session-"+a.TaskID, "succeeded", &exit, "", "", nil, time.Now())
+	w.pub.Terminal(&a, "test-session-"+a.TaskID, "succeeded", &exit, "", "", false, nil, time.Now())
 }
 
 // flush waits until every report has been stored, failing the test if one
