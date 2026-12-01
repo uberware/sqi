@@ -129,9 +129,9 @@ Which scenarios a given machine runs is a function of the library, and
 `sqi-load scenarios --chaos-matrix --os linux --store postgres` prints them
 as a JSON array (`--os` is `linux`, `windows` or `darwin`, `--store` is
 `sqlite` or `postgres`, and `--container` adds the size-limited volumes).
-Linux with SQLite runs 27 of the 31 scenarios, Linux with PostgreSQL 28, the
-container 30 with SQLite, and Windows with SQLite 23. `--container --store
-postgres` would print all 31, but `make chaos-container` runs SQLite only, so
+Linux with SQLite runs 29 of the 33 scenarios, Linux with PostgreSQL 30, the
+container 32 with SQLite, and Windows with SQLite 25. `--container --store
+postgres` would print all 33, but `make chaos-container` runs SQLite only, so
 no target runs that combination.
 
 ---
@@ -140,8 +140,8 @@ no target runs that combination.
 
 A run is a **chaos run** when the target can inject faults (a managed target
 does, an attached server does not) and the scenario has any of: a fault, a
-`max_rework_attempts`, `max_reclaims` or `max_failed_attempts` bound, a known violation, or a job
-class with a `real_task`. A chaos run does everything a load run does, plus:
+`max_rework_attempts`, `max_reclaims`, `max_failed_attempts` or `max_auto_disabled` bound,
+`failure_alert: true`, a known violation, or a job class with a `real_task`. A chaos run does everything a load run does, plus:
 
 1. Fires each fault at its time, concurrently with the others and with the
    submissions. `at` counts from the start of submissions.
@@ -351,7 +351,8 @@ A chaos run reports ten invariants. The first seven are the load harness's;
 runs. A scenario with a `real_task` adds `no-orphans` and `single-writer`,
 which read the real tasks' markers, one with `max_rework_attempts` adds
 `rework`, one with `max_reclaims` adds `reclaims`, one with `max_failed_attempts` adds
-`failed-attempts`, one with a `revoke` fault
+`failed-attempts`, one with `max_auto_disabled` adds `auto-disabled`, one with
+`failure_alert: true` adds `failure-alert`, one with a `revoke` fault
 adds `revoked`, one with a `clock_skew` group adds `skew-warning`, and one with
 a `disk_full` fault on a workers volume adds `disk-full`; a `must` known
 violation that did not fire adds a failed `known:<check>` (see below). A
@@ -373,6 +374,8 @@ at most 20 entries.
 | `single-writer` | For each task, no two process executions wrote the task's output over overlapping spans of time, the span being from a process's first line to its last. |
 | `reclaims` | Read from the stopped server's store, only with `max_reclaims`: the server took back no more attempts from their workers than the bound (see [Reclaims](#reclaims)). |
 | `failed-attempts` | Read from the stopped server's store, only with `max_failed_attempts`: no more attempts ended failed, a reclaim aside, than the bound. It fails when a worker that fails every task is not excluded and disabled (see `chaos-bad-worker`). |
+| `auto-disabled` | Read from the stopped server's store, only with `max_auto_disabled`: no more of the workers that can run the farm's work (the farm's own and those with no farm) are disabled by the server than the bound. A pass notes how many were and names them. It fails when the quarantine cap does not hold (see `chaos-all-workers-fail`). |
+| `failure-alert` | Read from the stopped server's store, only with `failure_alert: true`: the farm failure alert is raised. A pass notes the alert's reason. |
 | `attempt-order` | Read from the stopped server's store, on every attempt of every job in the farm: `started_at` is not more than 1 second before `created_at`, and `ended_at` is not more than 1 second before `started_at`. The server stamps `created_at` and `started_at` with its own clock and dates `ended_at` from the broker's stamp of the terminal status minus the worker's measured age of the end, so a worker whose clock is wrong cannot break the order; the check guards that. |
 | `revoked` | Read from the stopped server's store, only with a `revoke` fault: for each revoked worker, no heartbeat was recorded and no attempt was created for it more than 5 seconds after its credential was revoked. The 5 seconds cover the revoke reaching the broker and the server's own bookkeeping. |
 | `skew-warning` | Read from the server's log, only when a group has a `clock_skew`: for every skewed group, the server logged `scheduler: worker heartbeat delayed or skewed` for at least one of its workers. A log that cannot be read leaves the check unmeasured. |
@@ -443,6 +446,15 @@ with the bound gets a `failed-attempts` result: OK within it, failed over it
 (with the count and examples), and failed as unmeasured when the store could
 not be read. `chaos-bad-worker` sets it so that a worker which fails everything
 is expected to be excluded from each job and then disabled.
+
+`expect.max_auto_disabled` bounds the workers the server disabled among those
+that can run the farm's work, and `expect.failure_alert: true` requires the
+farm failure alert to be raised when the run ends (see [What the server does by
+itself](operations.md#what-the-server-does-by-itself)). Each adds its result,
+`auto-disabled` and `failure-alert`, failed as unmeasured when the store could
+not be read. `chaos-all-workers-fail` sets both: with every worker failing, the
+server must disable no more than its cap, `max(1, floor(max_fraction x
+eligible))`, and raise the alert instead.
 
 ---
 
@@ -519,7 +531,7 @@ defects the load harness records.
 
 ## The scenario library
 
-The 31 chaos scenarios are built in and named `chaos-...`. Unless noted, a
+The 33 chaos scenarios are built in and named `chaos-...`. Unless noted, a
 scenario runs on SQLite or PostgreSQL, with 100 simulated 8-core workers and
 about 2.5 tasks per second of 2-step jobs. A scenario's Fault column says
 where it needs more: PostgreSQL, Linux, or the container of `make
@@ -540,6 +552,7 @@ chaos-container`.
 | `chaos-worker-sleep` | SIGSTOP one of 2 real workers for 75s at 3m15s while it runs 90s tasks, then SIGCONT: stale attempts are canceled, nothing is credited twice. POSIX. | rework 8 | 4m45s |
 | `chaos-churn-storm` | No fault: 100 simulated workers each crash about 30 times an hour and restart 10s later. | rework 5 | 3m |
 | `chaos-churn-instant-restart` | The same with an instant restart: a regression guard for an attempt left running after the restart (see [Known server defects](load-testing.md#known-server-defects)). | rework 5 | 3m |
+| `chaos-all-workers-fail` | No fault: every one of 10 simulated workers (`fail_rate: 1`) fails every attempt at once. The server must disable no more than its cap of 2 (`max(1, floor(0.2 x 10))`) and raise the farm failure alert, and every job must still fail through its retry policy within the drain. | auto-disabled 2, failure alert | 5m |
 | `chaos-bad-worker` | No fault: 19 good simulated workers and 1 (`fail_rate: 1`) that fails every attempt at once. The server must exclude it from each job it fails and then disable it; `max_failed_attempts: 20` fails the run when it does not. | failed attempts 20 | 10m |
 | `chaos-net-blip` | Cut every one of 120 workers from the broker for 5s at 3m15s and for 15s at 3m40s. No reclaim, no rework. **Smoke.** | rework 0 | 4m15s |
 | `chaos-net-rack-partition` | Cut `rack-b`, 30 of 120 workers, for 60s at 3m15s, twice `heartbeat_timeout`: their work is reclaimed and re-run. | rework 30 | 4m30s |

@@ -11,7 +11,7 @@ import (
 )
 
 var builtinNames = []string{
-	"chaos-bad-worker", "chaos-churn-instant-restart", "chaos-churn-storm", "chaos-clock-skew",
+	"chaos-all-workers-fail", "chaos-bad-worker", "chaos-churn-instant-restart", "chaos-churn-storm", "chaos-clock-skew",
 	"chaos-db-drop", "chaos-db-stall-2m", "chaos-db-stall-30s", "chaos-db-stall-3m", "chaos-db-stall-5s",
 	"chaos-disk-server-full", "chaos-disk-worker-full-at-setup", "chaos-disk-worker-full-mid-render",
 	"chaos-logs-during-restart",
@@ -144,6 +144,25 @@ func TestBuiltin_Sizes(t *testing.T) {
 		name  string
 		check func(t *testing.T, s *Scenario)
 	}{
+		{"chaos-all-workers-fail", func(t *testing.T, s *Scenario) {
+			for _, g := range s.Workers {
+				if g.FailRate != 1 || g.Real != 0 {
+					t.Errorf("worker group %+v, want every simulated worker failing every attempt", g)
+				}
+			}
+			// The quarantine cap, at the default max_fraction of 0.2: no
+			// more workers than this may end disabled by the server.
+			capped := max(1, int(math.Floor(0.2*float64(workers(s)))))
+			if s.Expect.MaxAutoDisabled == nil || *s.Expect.MaxAutoDisabled != capped || !s.Expect.FailureAlert {
+				t.Errorf("expect = %+v, want max_auto_disabled %d (the cap) and failure_alert", s.Expect, capped)
+			}
+			if s.Expect.MaxFailedAttempts != nil || s.Expect.MaxReworkAttempts != nil {
+				t.Errorf("expect = %+v, want no failed-attempts or rework bound", s.Expect)
+			}
+			if _, set := s.Server.Config["scheduler"]; set {
+				t.Errorf("server.config.scheduler = %v, want the server's defaults, which the cap above assumes", s.Server.Config["scheduler"])
+			}
+		}},
 		{"chaos-bad-worker", func(t *testing.T, s *Scenario) {
 			if len(s.Workers) != 2 || s.Workers[0].Count != 19 || s.Workers[0].FailRate != 0 ||
 				s.Workers[1].Count != 1 || s.Workers[1].FailRate != 1 {

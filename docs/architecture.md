@@ -1072,8 +1072,10 @@ pause is never overridden by a task retry.
 
 **Worker exclusions** live in `job_worker_exclusions`, one row per (job, worker)
 holding the failures the worker reported for the job's tasks, the worker faults
-among them, and, once the job has excluded the worker, `excluded_until`, the
-current cooldown and `first_excluded_at`. The row is deleted with its job
+among them, `first_failed_at` (stamped when the row is created and never moved,
+so it dates the worker's current run of failures at the job), and, once the job
+has excluded the worker, `excluded_until`, the current cooldown and
+`first_excluded_at`. The row is deleted with its job
 (`worker_id` has no foreign key, like `task_attempts.worker_id`) and by every
 way a worker is removed or re-enabled. `RecordWorkerJobFailure`,
 `RecordWorkerFault`, `CompleteTaskAttempt` (a success deletes the pair's row)

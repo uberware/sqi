@@ -3,8 +3,10 @@
 package workerhealth
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -287,7 +289,7 @@ func TestMonitor_Faults(t *testing.T) {
 			t.Fatalf("Reason() after two faults = %q, want healthy", got)
 		}
 		m.ObserveOutcome(true, "x")
-		if got, want := m.Reason(), "3 worker faults in a row; last: x"; got != want {
+		if got, want := m.Reason(), "3 worker faults in a row"; got != want {
 			t.Fatalf("Reason() = %q, want %q", got, want)
 		}
 	})
@@ -332,7 +334,7 @@ func TestMonitor_Faults(t *testing.T) {
 			t.Fatalf("Reason() = %q after two faults following the cooldown, want healthy (counter restarts at 0)", got)
 		}
 		m.ObserveOutcome(true, "y")
-		if got, want := m.Reason(), "3 worker faults in a row; last: y"; got != want {
+		if got, want := m.Reason(), "3 worker faults in a row"; got != want {
 			t.Fatalf("Reason() = %q, want %q", got, want)
 		}
 	})
@@ -347,7 +349,7 @@ func TestMonitor_Faults(t *testing.T) {
 		for range 3 {
 			m.ObserveOutcome(true, "after")
 		}
-		if got, want := m.Reason(), "3 worker faults in a row; last: after"; got != want {
+		if got, want := m.Reason(), "3 worker faults in a row"; got != want {
 			t.Fatalf("Reason() = %q, want %q", got, want)
 		}
 	})
@@ -356,10 +358,32 @@ func TestMonitor_Faults(t *testing.T) {
 		cfg.FaultLimit = 1
 		m := New(cfg, nil, newFakeClock().Now, nil)
 		m.ObserveOutcome(true, "boom")
-		if got, want := m.Reason(), "1 worker faults in a row; last: boom"; got != want {
+		if got, want := m.Reason(), "1 worker faults in a row"; got != want {
 			t.Fatalf("Reason() = %q, want %q", got, want)
 		}
 	})
+}
+
+// TestMonitor_FaultReasonQuotesNoMessage: the fault verdict, which every
+// caller who may read workers sees as health_reason, names only the count. A
+// worker fault's message can carry another owner's paths, so it goes to the
+// worker's own log line, which operators read through diagnostics.
+func TestMonitor_FaultReasonQuotesNoMessage(t *testing.T) {
+	var logs bytes.Buffer
+	m := New(faultConfig(), nil, newFakeClock().Now, slog.New(slog.NewTextHandler(&logs, nil)))
+	const secret = "/projects/alice/secret_shot/plugin.so: cannot open shared object file"
+	for range 3 {
+		m.ObserveOutcome(true, secret)
+	}
+	for name, got := range map[string]string{"Reason": m.Reason(), "ReportedReason": m.ReportedReason()} {
+		if got != "3 worker faults in a row" {
+			t.Errorf("%s() = %q, want %q", name, got, "3 worker faults in a row")
+		}
+	}
+	line := logs.String()
+	if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "last_fault=") || !strings.Contains(line, secret) {
+		t.Errorf("log = %q, want a WARN line carrying last_fault=%q", line, secret)
+	}
 }
 
 func TestMonitor_PathFailureOutranksFaults(t *testing.T) {
@@ -484,7 +508,7 @@ func TestMonitor_ReportedReasonBeforeFirstCheck(t *testing.T) {
 		cfg.FaultLimit, cfg.FaultCooldown = 1, time.Hour
 		m := New(cfg, stat, newFakeClock().Now, nil)
 		m.ObserveOutcome(true, "boom")
-		if got, want := m.ReportedReason(), "1 worker faults in a row; last: boom"; got != want {
+		if got, want := m.ReportedReason(), "1 worker faults in a row"; got != want {
 			t.Fatalf("ReportedReason() = %q, want %q", got, want)
 		}
 	})

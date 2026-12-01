@@ -1257,9 +1257,10 @@ func TestGetWorker_ExcludedJobs(t *testing.T) {
 	task := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
 	other := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "t")
 	now := time.Now().UTC().Truncate(time.Second)
+	firstFailed := now.Add(-5 * time.Minute)
 	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
-	for range 2 {
-		if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, now); err != nil {
+	for _, at := range []time.Time{firstFailed, now} {
+		if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, at); err != nil {
 			t.Fatalf("record: %v", err)
 		}
 	}
@@ -1291,8 +1292,8 @@ func TestGetWorker_ExcludedJobs(t *testing.T) {
 	if e.JobID != task.JobID || e.JobName != task.JobID || e.Failures != 2 {
 		t.Errorf("entry = %+v", e)
 	}
-	if !e.ExcludedUntil.Equal(now.Add(time.Hour)) || !e.FirstExcludedAt.Equal(now) {
-		t.Errorf("times = %v / %v", e.ExcludedUntil, e.FirstExcludedAt)
+	if !e.ExcludedUntil.Equal(now.Add(time.Hour)) || !e.FirstExcludedAt.Equal(now) || !e.FirstFailedAt.Equal(firstFailed) {
+		t.Errorf("times = %v / %v / %v", e.ExcludedUntil, e.FirstExcludedAt, e.FirstFailedAt)
 	}
 }
 

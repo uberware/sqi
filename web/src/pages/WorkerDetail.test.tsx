@@ -993,6 +993,7 @@ describe('WorkerDetail', () => {
                 failures: 3,
                 excluded_until: '2099-01-01T11:00:00Z',
                 first_excluded_at: '2026-11-28T09:00:00Z',
+                first_failed_at: '2026-11-28T08:50:00Z',
               },
               {
                 job_id: 'job-2',
@@ -1000,6 +1001,7 @@ describe('WorkerDetail', () => {
                 failures: 4,
                 excluded_until: '2000-01-01T09:30:00Z',
                 first_excluded_at: '2026-11-28T08:00:00Z',
+                first_failed_at: '2026-11-28T07:50:00Z',
               },
             ],
           }),
@@ -1023,27 +1025,36 @@ describe('WorkerDetail', () => {
       expect(screen.queryByRole('heading', { name: 'Excluded from' })).not.toBeInTheDocument()
     })
 
-    it('offers Since its failures began in the retry dialog when jobs excluded the worker', async () => {
-      fetchMock.mockResolvedValue(
-        okJson(
-          makeWorker({
-            excluded_jobs: [
-              {
-                job_id: 'job-1',
-                job_name: 'Shot 010',
-                failures: 3,
-                excluded_until: '2026-11-28T11:00:00Z',
-                first_excluded_at: '2026-11-28T09:00:00Z',
-              },
-            ],
-          }),
-        ),
-      )
+    it('chooses Since its failures began in the retry dialog when jobs excluded the worker', async () => {
+      const worker = makeWorker({
+        excluded_jobs: [
+          {
+            job_id: 'job-1',
+            job_name: 'Shot 010',
+            failures: 3,
+            excluded_until: '2026-11-28T11:00:00Z',
+            first_excluded_at: '2026-11-28T09:00:00Z',
+            first_failed_at: '2026-11-28T08:50:00Z',
+          },
+        ],
+      })
+      fetchMock.mockImplementation((input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return Promise.resolve(
+          okJson(
+            url.includes('/retry-failed-tasks')
+              ? { tasks: 2, jobs: 1, resumed_jobs: 0, skipped_jobs: [], failed_jobs: [] }
+              : worker,
+          ),
+        )
+      })
       render(<WorkerDetail />, { wrapper: Wrapper })
       fireEvent.click(
         await screen.findByRole('button', { name: 'Retry tasks failed on render-node-01' }),
       )
-      expect(screen.getByLabelText('Since its failures began')).not.toBeChecked()
+      expect(screen.getByLabelText('Since its failures began')).toBeChecked()
+      expect(await screen.findByText('2 tasks in 1 job')).toBeVisible()
     })
   })
 })

@@ -12,17 +12,20 @@ import (
 )
 
 const (
-	sqlExclusionCols = `job_id, worker_id, failures, worker_faults, excluded_until, cooldown_seconds, first_excluded_at, updated_at`
+	sqlExclusionCols = `job_id, worker_id, failures, worker_faults, excluded_until, cooldown_seconds, first_excluded_at,
+first_failed_at, updated_at`
 
 	// sqlJobExists reports whether a job row exists. Binds: job ID.
 	sqlJobExists = `SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?)`
 
 	// sqlCountWorkerJobFailure counts one failure, and one worker fault when
-	// its worker-fault bind is 1, creating the row at the first, and returns
-	// the row. Binds: job ID, worker ID, worker faults (0 or 1), updated_at.
+	// its worker-fault bind is 1, creating the row at the first with
+	// first_failed_at the failure's instant, which a later failure leaves
+	// alone, and returns the row. Binds: job ID, worker ID, worker faults (0
+	// or 1), first_failed_at, updated_at (both the failure's instant).
 	sqlCountWorkerJobFailure = `
-INSERT INTO job_worker_exclusions (job_id, worker_id, failures, worker_faults, cooldown_seconds, updated_at)
-VALUES (?, ?, 1, ?, 0, ?)
+INSERT INTO job_worker_exclusions (job_id, worker_id, failures, worker_faults, cooldown_seconds, first_failed_at, updated_at)
+VALUES (?, ?, 1, ?, 0, ?, ?)
 ON CONFLICT (job_id, worker_id) DO UPDATE SET
 	failures      = job_worker_exclusions.failures + 1,
 	worker_faults = job_worker_exclusions.worker_faults + excluded.worker_faults,
@@ -48,7 +51,7 @@ WHERE  job_id    = ?
 	// no longer registered. sqlNamedExclusionFrom joins them.
 	sqlNamedExclusionCols = `
 x.job_id, x.worker_id, x.failures, x.worker_faults, x.excluded_until, x.cooldown_seconds,
-x.first_excluded_at, x.updated_at, j.name, j.owner, COALESCE(NULLIF(w.name, ''), w.hostname, '')`
+x.first_excluded_at, x.first_failed_at, x.updated_at, j.name, j.owner, COALESCE(NULLIF(w.name, ''), w.hostname, '')`
 	sqlNamedExclusionFrom = `
 FROM   job_worker_exclusions x
 JOIN   jobs j ON j.id = x.job_id
@@ -110,12 +113,15 @@ type exclusionRow struct {
 	x                      store.WorkerJobExclusion
 	until, first           sql.NullString
 	cooldownSecs           int64
-	updatedAt              string
+	firstFailed, updatedAt string
 	failures, workerFaults int64
 }
 
 func (r *exclusionRow) dest() []any {
-	return []any{&r.x.JobID, &r.x.WorkerID, &r.failures, &r.workerFaults, &r.until, &r.cooldownSecs, &r.first, &r.updatedAt}
+	return []any{
+		&r.x.JobID, &r.x.WorkerID, &r.failures, &r.workerFaults, &r.until, &r.cooldownSecs, &r.first,
+		&r.firstFailed, &r.updatedAt,
+	}
 }
 
 func (r *exclusionRow) decode() (store.WorkerJobExclusion, error) {
@@ -127,6 +133,9 @@ func (r *exclusionRow) decode() (store.WorkerJobExclusion, error) {
 		return store.WorkerJobExclusion{}, err
 	}
 	if x.FirstExcludedAt, err = nullTextToTimeStrict(r.first); err != nil {
+		return store.WorkerJobExclusion{}, err
+	}
+	if x.FirstFailedAt, err = textToTime(r.firstFailed); err != nil {
 		return store.WorkerJobExclusion{}, err
 	}
 	if x.UpdatedAt, err = textToTime(r.updatedAt); err != nil {
@@ -170,7 +179,8 @@ func recordWorkerJobFailureTx(
 		faults = 1
 	}
 	var raw exclusionRow
-	if err := tx.QueryRowContext(ctx, sqlCountWorkerJobFailure, jobID, workerID, faults, TimeText(now)).Scan(raw.dest()...); err != nil {
+	stamp := TimeText(now)
+	if err := tx.QueryRowContext(ctx, sqlCountWorkerJobFailure, jobID, workerID, faults, stamp, stamp).Scan(raw.dest()...); err != nil {
 		return store.ExclusionUpdate{}, fmt.Errorf("store: count failure of job %s on worker %s: %w", jobID, workerID, mapErr(err))
 	}
 	row, err := raw.decode()

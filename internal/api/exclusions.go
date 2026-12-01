@@ -39,6 +39,7 @@ func (h *workerHandler) excludedJobs(ctx context.Context, workerID string) []exc
 			Failures:        row.Failures,
 			ExcludedUntil:   *row.ExcludedUntil,
 			FirstExcludedAt: *row.FirstExcludedAt,
+			FirstFailedAt:   row.FirstFailedAt,
 		})
 	}
 	return out

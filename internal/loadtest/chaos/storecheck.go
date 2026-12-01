@@ -46,6 +46,13 @@ type StoreInput struct {
 	// MaxFailedAttempts, when set, adds the failed-attempts check: no more
 	// than this many attempts ended failed for a reason other than a reclaim.
 	MaxFailedAttempts *int
+	// MaxAutoDisabled, when set, adds the auto-disabled check: no more than
+	// this many workers that can run the farm's work (its own and those of no
+	// farm) are disabled by the server.
+	MaxAutoDisabled *int
+	// FailureAlert adds the failure-alert check: the farm's failure alert is
+	// raised.
+	FailureAlert bool
 	// Revoked are the real workers whose credentials a revoke fault removed;
 	// when set, the revoked check runs.
 	Revoked []RevokedWorker
@@ -67,7 +74,8 @@ type StoreInput struct {
 type StoreReport struct {
 	// Results are [store-integrity, executions-recorded, attempt-order], then
 	// revoked, skew-warning and disk-full when StoreInput asks for them, then
-	// reclaims when StoreInput.MaxReclaims is set.
+	// reclaims, failed-attempts, auto-disabled and failure-alert when their
+	// StoreInput fields are set, as CheckNames lists them.
 	Results []verify.Result
 	// Rework is what the faults cost; nil when it could not be measured, and
 	// ReworkErr then says why.
@@ -79,9 +87,9 @@ type StoreReport struct {
 }
 
 // StoreChecks opens the stopped server's store, runs store-integrity,
-// executions-recorded and attempt-order (and revoked, skew-warning, disk-full
-// and reclaims when StoreInput asks for them), and measures the rework and the
-// reclaims.
+// executions-recorded and attempt-order (and revoked, skew-warning, disk-full,
+// reclaims, failed-attempts, auto-disabled and failure-alert when StoreInput
+// asks for them), and measures the rework and the reclaims.
 //
 // store-integrity: on SQLite, PRAGMA integrity_check is "ok" and PRAGMA
 // foreign_key_check finds nothing; on both backends, no active usage claim
@@ -104,6 +112,11 @@ type StoreReport struct {
 //
 // skew-warning: the server's log warns about at least one worker of every
 // group whose clock was skewed.
+//
+// auto-disabled: no more than the bound of the workers that can run the
+// farm's work (its own and those of no farm) are disabled by the server.
+//
+// failure-alert: the farm's failure alert is raised.
 //
 // disk-full: for each workers-volume disk_full fault, the attempts that failed
 // on real workers between the fault's start and ten seconds after the disk was
@@ -166,6 +179,12 @@ func StoreChecks(ctx context.Context, in StoreInput) StoreReport {
 	if in.MaxFailedAttempts != nil { // as CheckNames lists failed-attempts
 		out.Results = append(out.Results, failedAttemptsResult(failed, failedErr, *in.MaxFailedAttempts))
 	}
+	if in.MaxAutoDisabled != nil { // as CheckNames lists auto-disabled
+		out.Results = append(out.Results, autoDisabledResult(ctx, st, in.FarmID, *in.MaxAutoDisabled))
+	}
+	if in.FailureAlert { // as CheckNames lists failure-alert
+		out.Results = append(out.Results, failureAlertResult(ctx, st, in.FarmID))
+	}
 	return out
 }
 
@@ -186,6 +205,12 @@ func CheckNames(in StoreInput) []string {
 	}
 	if in.MaxFailedAttempts != nil {
 		names = append(names, verify.NameFailedAttempts)
+	}
+	if in.MaxAutoDisabled != nil {
+		names = append(names, verify.NameAutoDisabled)
+	}
+	if in.FailureAlert {
+		names = append(names, verify.NameFailureAlert)
 	}
 	return names
 }
@@ -587,4 +612,50 @@ func failedAttemptsResult(failed failedAttemptSplit, err error, bound int) verif
 		ev.AddAll(failed.otherExamples)
 	}
 	return ev.Result(verify.NameFailedAttempts)
+}
+
+// autoDisabledResult judges the workers that can run farmID's work (its own
+// and those of no farm) which the server disabled against the scenario's
+// bound, noting how many it found.
+func autoDisabledResult(ctx context.Context, st store.Store, farmID string, bound int) verify.Result {
+	var ev verify.Evidence
+	workers, err := allPages(func(p store.Pagination) (store.Page[store.Worker], error) {
+		return st.ListWorkers(ctx, store.ListWorkersOptions{Status: store.WorkerStatusDisabled, Pagination: p})
+	})
+	if err != nil {
+		ev.AddUnmeasured("list the disabled workers: " + err.Error())
+		return ev.Result(verify.NameAutoDisabled)
+	}
+	var auto []string
+	for _, w := range workers {
+		if w.DisabledAuto && (w.FarmID == farmID || w.FarmID == "") {
+			auto = append(auto, fmt.Sprintf("worker %s: %s", w.ID, w.DisabledReason))
+		}
+	}
+	if len(auto) > bound {
+		ev.Add(fmt.Sprintf("the server disabled %d workers that can run farm %s's work, over the bound of %d", len(auto), farmID, bound))
+		ev.AddAll(auto)
+		return ev.Result(verify.NameAutoDisabled)
+	}
+	ev.Note(fmt.Sprintf("the server disabled %d workers that can run farm %s's work, within the bound of %d", len(auto), farmID, bound))
+	for _, a := range auto {
+		ev.Note(a)
+	}
+	return ev.Result(verify.NameAutoDisabled)
+}
+
+// failureAlertResult checks that farmID's failure alert is raised, noting its
+// reason when it is.
+func failureAlertResult(ctx context.Context, st store.Store, farmID string) verify.Result {
+	var ev verify.Evidence
+	farm, err := st.GetFarm(ctx, farmID)
+	switch {
+	case err != nil:
+		ev.AddUnmeasured(fmt.Sprintf("read farm %s: %v", farmID, err))
+	case farm.FailureAlertReason == "":
+		ev.Add(fmt.Sprintf("farm %s: the failure alert is not raised", farmID))
+	default:
+		ev.Note(fmt.Sprintf("farm %s: failure alert raised: %s", farmID, farm.FailureAlertReason))
+	}
+	return ev.Result(verify.NameFailureAlert)
 }

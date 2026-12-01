@@ -278,6 +278,11 @@ func TestValidate_Expect(t *testing.T) {
 		{name: "failed attempts bound zero", extra: "expect: {max_failed_attempts: 0}\n"},
 		{name: "negative failed attempts bound", extra: "expect: {max_failed_attempts: -1}\n", want: "expect.max_failed_attempts"},
 		{name: "attach rejects failed attempts bound", target: TargetAttach, extra: "expect: {max_failed_attempts: 0}\n", want: "expect: needs a managed target"},
+		{name: "auto-disabled bound zero", extra: "expect: {max_auto_disabled: 0}\n"},
+		{name: "negative auto-disabled bound", extra: "expect: {max_auto_disabled: -1}\n", want: "expect.max_auto_disabled"},
+		{name: "attach rejects auto-disabled bound", target: TargetAttach, extra: "expect: {max_auto_disabled: 2}\n", want: "expect: needs a managed target"},
+		{name: "failure alert", extra: "expect: {failure_alert: true}\n"},
+		{name: "attach rejects failure alert", target: TargetAttach, extra: "expect: {failure_alert: true}\n", want: "expect: needs a managed target"},
 		{name: "attach rejects reclaims bound", target: TargetAttach, extra: "expect: {max_reclaims: 0}\n", want: "expect: needs a managed target"},
 		{name: "attach rejects known violations", target: TargetAttach, extra: "expect:\n  known_violations:\n    - " + good + "\n", want: "expect: needs a managed target"},
 	}

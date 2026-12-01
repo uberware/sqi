@@ -2156,10 +2156,10 @@ then retry what it failed.
    `POST /workers/{id}/disable`, so it is leased nothing new while you fix it.
 2. **Retry its failed tasks.** On the worker page, choose "Retry failed
    tasks", pick where to retry from (Last hour, Last 24 hours or Custom, and,
-   when they apply, Since its failures began, the earliest exclusion by an
-   unfinished job, and Since disabled; none is chosen for you), and read the
-   preview (for example "3 tasks in 2 jobs, 1 parked job will resume") before
-   confirming. Or use the API or SDK:
+   when unfinished jobs have excluded the worker, Since its failures began:
+   the earliest first failure that led to one of those exclusions, chosen for
+   you when it is offered), and read the preview (for example "3 tasks in 2
+   jobs, 1 parked job will resume") before confirming. Or use the API or SDK:
    `client.retry_worker_failed_tasks(worker_id, since, dry_run=True)`, then
    again without `dry_run`. It needs `workers.manage`.
 
@@ -2230,7 +2230,12 @@ every worker; the server still sees them as worker faults and decides, as
 below, whose they are. An unhealthy worker asks for no work, hands back an
 assignment that arrives anyway, finishes the tasks it holds and reports the
 reason on its heartbeat. The reason shows on the worker page and as
-`health_reason` in the API. It recovers by itself when every path passes
+`health_reason` in the API: the failing path and its error, or `3 worker
+faults in a row`. The fault reason quotes no fault's message, since everyone
+who may read workers sees it; the last fault's message is the `last_fault` of
+the worker's `WARN` line `workerhealth: worker faults in a row reached the
+limit`, on the worker page's diagnostic log (which needs `diagnostics.read`)
+and in the worker's own log. It recovers by itself when every path passes
 again, or when `health.fault_cooldown` has passed. Set
 `health.required_paths: []` (the default) and `health.fault_limit: 0` to turn
 it off.
@@ -2316,7 +2321,9 @@ only when its own failures point at the machine.
   above (or `retry_worker_failed_tasks`, which also resumes jobs the failures
   parked).
 - A worker that reports itself unhealthy needs no action once its paths
-  return.
+  return. For `<n> worker faults in a row`, read the last fault's message
+  (`last_fault`) in the worker's diagnostic log on the worker page, or in its
+  own log; the worker takes work again after `health.fault_cooldown`.
 - Removing a worker in any way (a manual delete, offline-worker retention, an
   ephemeral worker's retirement) deletes the exclusion rows that name it.
 

@@ -317,7 +317,7 @@ A `Worker` also carries `health_reason` (what the worker reports as wrong with
 itself, else `None`), `disabled_reason`, `disabled_auto` (the server disabled it
 after it failed several jobs) and `disabled_at`, and, from `get_worker`,
 `excluded_jobs` (`ExcludedJob`: `job_id`, `job_name`, `failures`,
-`excluded_until`, `first_excluded_at`). A `Farm` carries `failure_alert_reason`
+`excluded_until`, `first_excluded_at`, `first_failed_at`). A `Farm` carries `failure_alert_reason`
 and `failure_alert_at` while its failure alert is raised.
 
 ## Farm, queue, and resource CRUD

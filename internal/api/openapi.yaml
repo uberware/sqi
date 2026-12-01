@@ -533,7 +533,7 @@ components:
 
     ExcludedJob:
       type: object
-      required: [job_id, job_name, failures, excluded_until, first_excluded_at]
+      required: [job_id, job_name, failures, excluded_until, first_excluded_at, first_failed_at]
       properties:
         job_id:
           type: string
@@ -549,6 +549,12 @@ components:
           type: string
           format: date-time
           description: When the job first excluded the worker.
+        first_failed_at:
+          type: string
+          format: date-time
+          description: >-
+            When the worker's current run of failures at the job began: the first failure since its
+            last success at the job, before the exclusion that run earned.
 
     EffectiveRetryPolicy:
       type: object

@@ -398,7 +398,10 @@ export interface ExcludedJob {
   job_name: string
   failures: number
   excluded_until: string
+  /** When the job first excluded the worker. */
   first_excluded_at: string
+  /** When the worker's current run of failures at the job began, before the exclusion. */
+  first_failed_at: string
 }
 
 /** A worker a job has excluded; see {@link ExcludedJob} for what the time means. */

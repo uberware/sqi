@@ -385,3 +385,31 @@ func TestSkewedGroups(t *testing.T) {
 		t.Errorf("skewedGroups with no skew = %v, want nil", got)
 	}
 }
+
+// TestStoreChecks_PassesTheFarmCapExpectations: a scenario that bounds the
+// auto-disabled workers and expects the farm failure alert is a chaos run, and
+// its store checks carry both.
+func TestStoreChecks_PassesTheFarmCapExpectations(t *testing.T) {
+	two := 2
+	for name, e := range map[string]scenario.Expect{
+		"auto-disabled": {MaxAutoDisabled: &two},
+		"failure alert": {FailureAlert: true},
+	} {
+		if !chaosScenario(&scenario.Scenario{Expect: e}) {
+			t.Errorf("%s: chaosScenario = false, want a chaos run", name)
+		}
+	}
+	sc := &scenario.Scenario{Expect: scenario.Expect{MaxAutoDisabled: &two, FailureAlert: true}}
+	r := &run{sc: sc, tgt: &plainTarget{}, ctl: recordsOnly{}, faults: identityFaults{}}
+	in := r.storeInput()
+	if in.MaxAutoDisabled == nil || *in.MaxAutoDisabled != 2 || !in.FailureAlert {
+		t.Errorf("MaxAutoDisabled = %v, FailureAlert = %v; want 2 and true", in.MaxAutoDisabled, in.FailureAlert)
+	}
+	want := []string{
+		verify.NameStoreIntegrity, verify.NameExecutionsRecorded, verify.NameAttemptOrder,
+		verify.NameAutoDisabled, verify.NameFailureAlert,
+	}
+	if got := chaos.CheckNames(in); !slices.Equal(got, want) {
+		t.Errorf("CheckNames = %v, want %v", got, want)
+	}
+}

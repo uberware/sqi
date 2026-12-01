@@ -462,6 +462,7 @@ def test_worker_detail_excluded_jobs_parse() -> None:
                     "failures": 3,
                     "excluded_until": "2026-11-28T11:00:00Z",
                     "first_excluded_at": "2026-11-28T09:00:00Z",
+                    "first_failed_at": "2026-11-28T08:40:00Z",
                 },
                 "not-an-object",
             ],
@@ -472,6 +473,7 @@ def test_worker_detail_excluded_jobs_parse() -> None:
     assert (job.job_id, job.job_name, job.failures) == ("j1", "Shot 010", 3)
     assert job.excluded_until == datetime(2026, 11, 28, 11, 0, tzinfo=timezone.utc)
     assert job.first_excluded_at == datetime(2026, 11, 28, 9, 0, tzinfo=timezone.utc)
+    assert job.first_failed_at == datetime(2026, 11, 28, 8, 40, tzinfo=timezone.utc)
 
 
 @respx.mock

@@ -76,7 +76,7 @@ func assertExclusion(t *testing.T, got, want store.WorkerJobExclusion) {
 	if got.JobID != want.JobID || got.WorkerID != want.WorkerID || got.Failures != want.Failures ||
 		got.WorkerFaults != want.WorkerFaults || got.Cooldown != want.Cooldown ||
 		!timeEq(got.ExcludedUntil, want.ExcludedUntil) || !timeEq(got.FirstExcludedAt, want.FirstExcludedAt) ||
-		!got.UpdatedAt.Equal(want.UpdatedAt) {
+		!got.FirstFailedAt.Equal(want.FirstFailedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
 		t.Fatalf("row = %s, want %s", fmtExclusion(got), fmtExclusion(want))
 	}
 }
@@ -88,9 +88,9 @@ func fmtExclusion(x store.WorkerJobExclusion) string {
 		}
 		return p.Format(time.RFC3339Nano)
 	}
-	return fmt.Sprintf("{job %s worker %s failures %d faults %d until %s cooldown %s first %s updated %s}",
+	return fmt.Sprintf("{job %s worker %s failures %d faults %d until %s cooldown %s first %s first failed %s updated %s}",
 		x.JobID, x.WorkerID, x.Failures, x.WorkerFaults, ft(x.ExcludedUntil), x.Cooldown,
-		ft(x.FirstExcludedAt), x.UpdatedAt.Format(time.RFC3339Nano))
+		ft(x.FirstExcludedAt), x.FirstFailedAt.Format(time.RFC3339Nano), x.UpdatedAt.Format(time.RFC3339Nano))
 }
 
 func TestRecordWorkerJobFailure(t *testing.T) {
@@ -102,9 +102,9 @@ func TestRecordWorkerJobFailure(t *testing.T) {
 		name   string
 		policy store.ExclusionPolicy
 		calls  []call
-		// want is the row after the last call, less its job and worker and its
-		// updated_at (the last call's instant); newly is the last call's
-		// NewlyExcluded.
+		// want is the row after the last call, less its job and worker, its
+		// first_failed_at (the first call's instant) and its updated_at (the
+		// last call's instant); newly is the last call's NewlyExcluded.
 		want  store.WorkerJobExclusion
 		newly bool
 	}{
@@ -178,6 +178,7 @@ func TestRecordWorkerJobFailure(t *testing.T) {
 				}
 				want := tc.want
 				want.JobID, want.WorkerID = jobID, "w1"
+				want.FirstFailedAt = exclusionNow.Add(tc.calls[0].at)
 				want.UpdatedAt = exclusionNow.Add(tc.calls[len(tc.calls)-1].at)
 				assertExclusion(t, up.Row, want)
 				if up.NewlyExcluded != tc.newly {
@@ -202,6 +203,55 @@ func TestRecordWorkerJobFailure(t *testing.T) {
 			rows := exclusionRows(t, st, jobID, "")
 			if got := project(rows, func(x store.WorkerJobExclusion) string { return x.WorkerID }); !slices.Equal(got, []string{"w2"}) {
 				t.Fatalf("rows after w1's success = %v, want only w2's", got)
+			}
+		})
+	}
+
+	// first_failed_at dates the row's failure streak: the first failure stamps
+	// it, later failures and the exclusion they earn leave it, and after a
+	// success deletes the row the next failure starts a new streak.
+	for name, st := range newStores(t) {
+		t.Run("first failure dates the streak/"+name, func(t *testing.T) {
+			jobID, tasks := seedExclusionJob(t, st, 2)
+			firstFailedAt := func() time.Time {
+				t.Helper()
+				rows := exclusionRows(t, st, jobID, "w1")
+				if len(rows) != 1 {
+					t.Fatalf("stored rows = %d, want 1", len(rows))
+				}
+				return rows[0].FirstFailedAt
+			}
+			up := recordFailure(t, st, jobID, "w1", false, exclusionPolicy, exclusionNow)
+			if !up.Row.FirstFailedAt.Equal(exclusionNow) {
+				t.Fatalf("returned FirstFailedAt = %v, want %v", up.Row.FirstFailedAt, exclusionNow)
+			}
+			if got := firstFailedAt(); !got.Equal(exclusionNow) {
+				t.Fatalf("after the first failure FirstFailedAt = %v, want %v", got, exclusionNow)
+			}
+			up = recordFailure(t, st, jobID, "w1", true, exclusionPolicy, exclusionNow.Add(3*time.Minute))
+			if !up.NewlyExcluded {
+				t.Fatal("second failure did not exclude the worker")
+			}
+			if !up.Row.FirstFailedAt.Equal(exclusionNow) {
+				t.Fatalf("returned FirstFailedAt after the exclusion = %v, want %v", up.Row.FirstFailedAt, exclusionNow)
+			}
+			if got := firstFailedAt(); !got.Equal(exclusionNow) {
+				t.Fatalf("after the exclusion FirstFailedAt = %v, want %v", got, exclusionNow)
+			}
+			byWorker, err := st.ListWorkerExclusions(t.Context(), "w1")
+			if err != nil || len(byWorker) != 1 || !byWorker[0].FirstFailedAt.Equal(exclusionNow) {
+				t.Fatalf("ListWorkerExclusions(w1) = %+v (%v), want one row first failed at %v", byWorker, err, exclusionNow)
+			}
+
+			a := storetest.Lease(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w1"})
+			storetest.Complete(t, st, a, store.TaskStatusSucceeded)
+			if rows := exclusionRows(t, st, jobID, "w1"); len(rows) != 0 {
+				t.Fatalf("rows after w1's success = %d, want 0", len(rows))
+			}
+			later := exclusionNow.Add(time.Hour)
+			recordFailure(t, st, jobID, "w1", false, exclusionPolicy, later)
+			if got := firstFailedAt(); !got.Equal(later) {
+				t.Fatalf("after a new failure FirstFailedAt = %v, want %v", got, later)
 			}
 		})
 	}

@@ -38,7 +38,7 @@ func (s *Store) recordWorkerJobFailureLocked(
 	k := exclusionKey{jobID, workerID}
 	row, ok := s.exclusions[k]
 	if !ok {
-		row = store.WorkerJobExclusion{JobID: jobID, WorkerID: workerID}
+		row = store.WorkerJobExclusion{JobID: jobID, WorkerID: workerID, FirstFailedAt: now.UTC()}
 	}
 	row.Failures++
 	if workerFault {

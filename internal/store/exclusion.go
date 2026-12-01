@@ -22,13 +22,15 @@ type ExclusionPolicy struct {
 // current exclusion ends: until then the job's tasks are not leased to the
 // worker, and after it the worker may probe the job again. Cooldown is the
 // current exclusion's length, and FirstExcludedAt when the job first excluded
-// the worker.
+// the worker. FirstFailedAt is when the row's first failure was recorded: a
+// success of the worker at the job deletes the row, so it is when the
+// worker's current run of failures at the job began, before any exclusion.
 type WorkerJobExclusion struct {
 	JobID, WorkerID                string
 	Failures, WorkerFaults         int
 	ExcludedUntil, FirstExcludedAt *time.Time
 	Cooldown                       time.Duration
-	UpdatedAt                      time.Time
+	FirstFailedAt, UpdatedAt       time.Time
 }
 
 // NamedExclusion is a [WorkerJobExclusion] read with what a display names it
@@ -59,7 +61,8 @@ type ProbingJob struct {
 // away from a worker that keeps failing it.
 type ExclusionStore interface {
 	// RecordWorkerJobFailure counts one failure of jobID on workerID, and one
-	// worker fault too when workerFault, creating the row at the first. Once
+	// worker fault too when workerFault, creating the row at the first with
+	// FirstFailedAt now, which later failures leave alone. Once
 	// the row holds p.Limit failures (never when p.Limit is 0), the job
 	// excludes the worker: the first time until now + p.Cooldown, setting
 	// FirstExcludedAt; after an exclusion has ended (a failed probe) for twice

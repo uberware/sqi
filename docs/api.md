@@ -756,8 +756,10 @@ its reason and every job exclusion recorded against it.
 
 A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
 
-- `health_reason`: what the worker reports as wrong with itself (a missing
-  required path, repeated worker faults), cut to 1000 bytes. The server leases
+- `health_reason`: what the worker reports as wrong with itself, cut to 1000
+  bytes: `<path>: <error>` for a required path that fails, or `<n> worker
+  faults in a row`, which names no fault's message (the last one is in the
+  worker's diagnostic log, which needs `diagnostics.read`). The server leases
   it no work while this is set; it is left out while the worker is healthy.
 - `disabled_reason`, `disabled_auto` and `disabled_at`: why and when the worker
   was disabled, and whether the server did it (`disabled_auto: true`, from
@@ -768,10 +770,15 @@ A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
 
 `GET /workers/{id}` alone also carries `excluded_jobs`: the unfinished jobs
 that have excluded this worker after its repeated failures, each with `job_id`,
-`job_name`, `failures`, `excluded_until` and `first_excluded_at`. Only rows that
-reached an exclusion are listed, and an entry whose `excluded_until` has passed
-is probing: the worker may take one task of that job. For a caller limited to
-its own jobs, other owners' jobs are left out.
+`job_name`, `failures`, `excluded_until`, `first_excluded_at` (when the job
+first excluded the worker) and `first_failed_at` (when the worker's current run
+of failures at the job began: the first failure since its last success there,
+before the exclusion). Only rows that reached an exclusion are listed, and an
+entry whose `excluded_until` has passed is probing: the worker may take one task
+of that job. For a caller limited to its own jobs, other owners' jobs are left
+out. The earliest `first_failed_at` is the `since` that retries every failure
+that led to the exclusions (see [Retry a worker's failed
+tasks](#retry-a-workers-failed-tasks)).
 
 A farm carries `failure_alert_reason` and `failure_alert_at` while the farm
 failure alert is raised, and is left without them otherwise (see [What the

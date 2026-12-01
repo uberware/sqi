@@ -529,3 +529,114 @@ func TestFailedAttempts_UnopenedStoreIsUnmeasured(t *testing.T) {
 		t.Errorf("StoreChecks = %+v, want failed-attempts unmeasured", rep)
 	}
 }
+
+// registerFarmWorker registers an online worker of farmID, or of no farm when
+// farmID is "".
+func registerFarmWorker(t *testing.T, st store.Store, id, farmID string) {
+	t.Helper()
+	now := time.Now().UTC()
+	if _, _, err := st.RegisterWorker(t.Context(), store.Worker{
+		ID: id, FarmID: farmID, Hostname: id, Status: store.WorkerStatusOnline, CPUCount: 4, LastHeartbeatAt: &now,
+	}); err != nil {
+		t.Fatalf("RegisterWorker %s: %v", id, err)
+	}
+}
+
+// TestAutoDisabled_CountsTheServersDisables: the farm's workers the server
+// disabled, and those of no farm, count toward the bound; one an operator
+// disabled, and one of another farm, do not.
+func TestAutoDisabled_CountsTheServersDisables(t *testing.T) {
+	eachBackend(t, func(t *testing.T, ts testStore) {
+		ctx := t.Context()
+		if _, err := ts.st.CreateFarm(ctx, store.Farm{ID: "f2", Name: "f2"}); err != nil {
+			t.Fatalf("CreateFarm: %v", err)
+		}
+		registerFarmWorker(t, ts.st, "w2", checkFarm)
+		registerFarmWorker(t, ts.st, "w-any", "")
+		registerFarmWorker(t, ts.st, "w-other", "f2")
+		registerFarmWorker(t, ts.st, "w-operator", checkFarm)
+		now := time.Now().UTC()
+		for _, w := range []struct{ id, farm string }{{checkWorker, checkFarm}, {"w-any", checkFarm}, {"w-other", "f2"}} {
+			if ok, err := ts.st.AutoDisableWorker(ctx, w.id, w.farm, "failed tasks of 3 jobs in 30m", 10, now); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker %s = (%v, %v), want disabled", w.id, ok, err)
+			}
+		}
+		if _, err := ts.st.SetWorkerDisabled(ctx, "w-operator", true, "maintenance"); err != nil {
+			t.Fatalf("SetWorkerDisabled: %v", err)
+		}
+		ts.stop(t)
+		in := StoreInput{Options: ts.opts, FarmID: checkFarm}
+		if got := StoreChecks(ctx, in).Results; len(got) != 3 {
+			t.Fatalf("results %+v, want no auto-disabled check without a bound", got)
+		}
+		for _, tc := range []struct {
+			bound  int
+			wantOK bool
+		}{{0, false}, {1, false}, {2, true}, {3, true}} {
+			in.MaxAutoDisabled = &tc.bound
+			results := StoreChecks(ctx, in).Results
+			if len(results) != 4 || results[3].Name != verify.NameAutoDisabled {
+				t.Fatalf("bound %d: results %+v, want auto-disabled last", tc.bound, results)
+			}
+			r := results[3]
+			if r.OK != tc.wantOK || r.Unmeasured {
+				t.Errorf("bound %d: auto-disabled = %+v, want OK %v", tc.bound, r, tc.wantOK)
+			}
+			if !tc.wantOK {
+				wantFail(t, r, "2 workers", "bound of "+strconv.Itoa(tc.bound), checkWorker, "w-any")
+				continue
+			}
+			if joined := strings.Join(r.Evidence, "\n"); !strings.Contains(joined, "2 workers") ||
+				strings.Contains(joined, "w-other") || strings.Contains(joined, "w-operator") {
+				t.Errorf("bound %d: evidence %q, want a note of the 2 workers the server disabled, and no other", tc.bound, r.Evidence)
+			}
+		}
+	})
+}
+
+// TestFailureAlert_RequiresTheFarmAlert: with failure_alert expected, the
+// check fails while the farm's failure alert is not raised and passes once it
+// is.
+func TestFailureAlert_RequiresTheFarmAlert(t *testing.T) {
+	eachBackend(t, func(t *testing.T, ts testStore) {
+		ctx := t.Context()
+		in := StoreInput{Options: ts.opts, FarmID: checkFarm}
+		check := func() verify.Result {
+			t.Helper()
+			results := StoreChecks(ctx, in).Results
+			if len(results) != 4 || results[3].Name != verify.NameFailureAlert {
+				t.Fatalf("results %+v, want failure-alert last", results)
+			}
+			return results[3]
+		}
+		if got := StoreChecks(ctx, in).Results; len(got) != 3 {
+			t.Fatalf("results %+v, want no failure-alert check unless it is expected", got)
+		}
+		in.FailureAlert = true
+		r := check()
+		if r.Unmeasured {
+			t.Fatalf("failure-alert = %+v, want measured", r)
+		}
+		wantFail(t, r, "farm "+checkFarm, "not raised")
+
+		const reason = "farm-wide failures: 3 workers would be disabled (cap 2): a, b, c"
+		if err := ts.st.SetFarmFailureAlert(ctx, checkFarm, reason, time.Now().UTC()); err != nil {
+			t.Fatalf("SetFarmFailureAlert: %v", err)
+		}
+		if r := check(); !r.OK || !strings.Contains(strings.Join(r.Evidence, "\n"), reason) {
+			t.Errorf("failure-alert = %+v, want OK with the alert's reason as a note", r)
+		}
+	})
+}
+
+func TestFarmCapChecks_UnopenedStoreIsUnmeasured(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	bound := 2
+	rep := StoreChecks(t.Context(), StoreInput{
+		Options: backend.Options{Driver: backend.DriverSQLite, SQLitePath: missing}, MaxAutoDisabled: &bound, FailureAlert: true,
+	})
+	if len(rep.Results) != 5 || rep.Results[3].Name != verify.NameAutoDisabled || !rep.Results[3].Unmeasured ||
+		rep.Results[4].Name != verify.NameFailureAlert || !rep.Results[4].Unmeasured {
+		t.Errorf("StoreChecks = %+v, want auto-disabled and failure-alert unmeasured", rep)
+	}
+}

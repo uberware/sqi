@@ -904,7 +904,9 @@ class ExcludedJob:
     Until ``excluded_until`` the job's tasks are not leased to the worker; once
     it has passed the worker is probing: it may take one task of the job to
     show it is healthy again. ``first_excluded_at`` is when the job first
-    excluded the worker.
+    excluded the worker, and ``first_failed_at`` when the worker's current run
+    of failures at the job began (its first failure there since its last
+    success), before the exclusion.
     """
 
     job_id: str
@@ -912,6 +914,7 @@ class ExcludedJob:
     failures: int
     excluded_until: datetime
     first_excluded_at: datetime
+    first_failed_at: datetime
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ExcludedJob:
@@ -927,6 +930,7 @@ class ExcludedJob:
             failures=_as_int(data.get("failures")),
             excluded_until=_as_datetime(data.get("excluded_until")),
             first_excluded_at=_as_datetime(data.get("first_excluded_at")),
+            first_failed_at=_as_datetime(data.get("first_failed_at")),
         )
 
 

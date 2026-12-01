@@ -35,10 +35,8 @@ type Monitor struct {
 
 	mu    sync.Mutex
 	paths []*pathState
-	// faults counts worker faults in a row; lastFault is the latest one's
-	// reason.
-	faults    int
-	lastFault string
+	// faults counts worker faults in a row.
+	faults int
 	// faultUntil is when the fault verdict ends; zero while it is not in
 	// force.
 	faultUntil time.Time
@@ -95,7 +93,10 @@ func (m *Monitor) Run(ctx context.Context) {
 
 // Reason returns why this worker should take no work, or "" when it is
 // healthy: the first required path not yet checked or failing, in configured
-// order, or else the fault verdict while it is in force.
+// order, or else the fault verdict while it is in force. The fault verdict
+// names only the count: every caller who may read workers sees the reported
+// reason, and a fault's message can name another owner's files, so the last
+// fault's message is in the worker's log line instead.
 func (m *Monitor) Reason() string {
 	reason, ended := m.reason(false)
 	if ended {
@@ -135,7 +136,7 @@ func (m *Monitor) reason(skipUnchecked bool) (reason string, ended bool) {
 	if !inForce {
 		return "", ended
 	}
-	return fmt.Sprintf("%d worker faults in a row; last: %s", m.cfg.FaultLimit, m.lastFault), false
+	return fmt.Sprintf("%d worker faults in a row", m.cfg.FaultLimit), false
 }
 
 // faultVerdictLocked reports whether the fault verdict is in force, ending it
@@ -150,7 +151,6 @@ func (m *Monitor) faultVerdictLocked() (inForce, ended bool) {
 	}
 	m.faultUntil = time.Time{}
 	m.faults = 0
-	m.lastFault = ""
 	return false, true
 }
 
@@ -168,7 +168,7 @@ func (m *Monitor) ObserveOutcome(workerFault bool, reason string) {
 	if m.cfg.FaultLimit <= 0 {
 		return
 	}
-	ended, tripped := m.countOutcome(workerFault, reason)
+	ended, tripped := m.countOutcome(workerFault)
 	if ended {
 		m.logCooldownOver()
 	}
@@ -183,7 +183,7 @@ func (m *Monitor) ObserveOutcome(workerFault bool, reason string) {
 // countOutcome is ObserveOutcome's update under m.mu. An outcome while the
 // verdict is in force is ignored. ended reports that the verdict's cooldown
 // had just passed, and tripped that this outcome started a new verdict.
-func (m *Monitor) countOutcome(workerFault bool, reason string) (ended, tripped bool) {
+func (m *Monitor) countOutcome(workerFault bool) (ended, tripped bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	inForce, ended := m.faultVerdictLocked()
@@ -195,7 +195,6 @@ func (m *Monitor) countOutcome(workerFault bool, reason string) (ended, tripped 
 		return ended, false
 	}
 	m.faults++
-	m.lastFault = reason
 	if m.faults < m.cfg.FaultLimit {
 		return ended, false
 	}

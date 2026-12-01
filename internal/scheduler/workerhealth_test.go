@@ -134,7 +134,7 @@ func TestHandleWorkerHeartbeat_TruncatesHealthReason(t *testing.T) {
 	one := 1
 	w, _ := seedLeaseFixture(t, st, []*int{&one})
 
-	long := "3 worker faults in a row; last: " + strings.Repeat("é", 4000)
+	long := "/mnt/" + strings.Repeat("é", 4000) + ": no such file or directory"
 	healthBeat(t, s, w.ID, long)
 	got, err := st.GetWorker(t.Context(), w.ID)
 	if err != nil {

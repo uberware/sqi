@@ -521,7 +521,9 @@ worker's own log), from [`health`](worker-configuration.md#health--worker-health
   `workerhealth: required path passes again` with `path` when it recovers.
 - `WARN` `workerhealth: worker faults in a row reached the limit; taking no
   work until the cooldown ends` with `fault_limit`, `fault_cooldown` and
-  `last_fault`.
+  `last_fault`, the message of the fault that reached the limit. This line is
+  the only place it appears: the worker's `health_reason` names only the
+  count.
 - `INFO` `workerhealth: worker-fault cooldown over; taking work again`.
 
 ---

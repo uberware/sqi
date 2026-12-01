@@ -655,8 +655,8 @@ func seedBadWorkerColumns(t *testing.T, path string, at time.Time) {
 	execSQLite(t, path, `UPDATE queues SET worker_failure_limit = 4, worker_failure_cooldown_seconds = 60`)
 	execSQLite(t, path, `UPDATE jobs SET worker_failure_limit = 0, worker_failure_cooldown_seconds = 30`)
 	execSQLite(t, path, `INSERT INTO job_worker_exclusions
-		(job_id, worker_id, failures, worker_faults, excluded_until, cooldown_seconds, first_excluded_at, updated_at)
-		SELECT id, 'worker-x', 3, 2, '`+stamp+`', 600, '`+stamp+`', '`+stamp+`' FROM jobs LIMIT 1`)
+		(job_id, worker_id, failures, worker_faults, excluded_until, cooldown_seconds, first_excluded_at, first_failed_at, updated_at)
+		SELECT id, 'worker-x', 3, 2, '`+stamp+`', 600, '`+stamp+`', '`+stamp+`', '`+stamp+`' FROM jobs LIMIT 1`)
 }
 
 // TestStoreCopy_CopiesCapacityGroupState pins the capacity group runtime state

@@ -988,6 +988,8 @@ func (r *run) storeInput() chaos.StoreInput {
 		Faults:            records,
 		MaxReclaims:       r.sc.Expect.MaxReclaims,
 		MaxFailedAttempts: r.sc.Expect.MaxFailedAttempts,
+		MaxAutoDisabled:   r.sc.Expect.MaxAutoDisabled,
+		FailureAlert:      r.sc.Expect.FailureAlert,
 		Revoked:           revokedWorkers(records),
 	}
 	if r.fleet != nil {

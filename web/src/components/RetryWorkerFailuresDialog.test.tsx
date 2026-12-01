@@ -250,6 +250,7 @@ describe('RetryWorkerFailuresDialog', () => {
         failures: 3,
         excluded_until: '2026-11-28T11:00:00Z',
         first_excluded_at: '2026-11-28T09:45:00Z',
+        first_failed_at: '2026-11-28T09:30:00Z',
       },
       {
         job_id: 'j2',
@@ -257,65 +258,47 @@ describe('RetryWorkerFailuresDialog', () => {
         failures: 3,
         excluded_until: '2026-11-28T11:00:00Z',
         first_excluded_at: '2026-11-28T09:15:00Z',
+        first_failed_at: '2026-11-28T09:05:00Z',
       },
     ]
 
-    it('offers neither extra preset for a worker that is neither disabled nor excluded', () => {
+    it('chooses nothing for a worker no job has excluded', () => {
       open()
-      expect(screen.queryByLabelText('Since disabled')).not.toBeInTheDocument()
       expect(screen.queryByLabelText('Since its failures began')).not.toBeInTheDocument()
-      expect(screen.getByLabelText('Last hour')).not.toBeChecked()
-    })
-
-    it('offers the earliest exclusion without choosing it, and counts from it once chosen', async () => {
-      fetchMock.mockResolvedValue(json(empty))
-      render(
-        <RetryWorkerFailuresDialog
-          worker={{ ...worker, status: 'online', excluded_jobs: exclusions }}
-          onClose={vi.fn()}
-        />,
-        { wrapper },
-      )
-      // Nothing is chosen, or counted, until the operator picks a starting point.
-      for (const label of ['Since its failures began', 'Last hour', 'Last 24 hours', 'Custom']) {
+      for (const label of ['Last hour', 'Last 24 hours', 'Custom']) {
         expect(screen.getByLabelText(label)).not.toBeChecked()
       }
       expect(fetchMock).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByLabelText('Since its failures began'))
-      expect(await screen.findByText('1 task in 1 job')).toBeVisible()
-      expect(bodyOf(0)).toEqual({ since: '2026-11-28T09:15:00.000Z', dry_run: true })
     })
 
-    it('offers Since disabled only for a disabled worker, from disabled_at', async () => {
+    it('chooses Since its failures began and counts from the earliest first failure', async () => {
       fetchMock.mockResolvedValue(json(empty))
       render(
         <RetryWorkerFailuresDialog
-          worker={{
-            ...worker,
-            status: 'disabled',
-            disabled_at: '2026-11-28T10:30:00Z',
-            excluded_jobs: [],
-          }}
+          worker={{ ...worker, excluded_jobs: exclusions }}
           onClose={vi.fn()}
         />,
         { wrapper },
       )
-      expect(screen.queryByLabelText('Since its failures began')).not.toBeInTheDocument()
-      expect(screen.getByLabelText('Since disabled')).not.toBeChecked()
-      fireEvent.click(screen.getByLabelText('Since disabled'))
+      expect(screen.getByLabelText('Since its failures began')).toBeChecked()
+      expect(screen.getByLabelText('Since its failures began')).toHaveFocus()
       expect(await screen.findByText('1 task in 1 job')).toBeVisible()
-      expect(bodyOf(0).since).toBe('2026-11-28T10:30:00.000Z')
+      // The first failure, not the exclusion it led to, so the failures that
+      // excluded the worker are retried too.
+      expect(bodyOf(0)).toEqual({ since: '2026-11-28T09:05:00.000Z', dry_run: true })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
-    it('does not offer Since disabled for an enabled worker that still has a disabled_at', () => {
-      render(
-        <RetryWorkerFailuresDialog
-          worker={{ ...worker, status: 'online', disabled_at: '2026-11-28T10:30:00Z' }}
-          onClose={vi.fn()}
-        />,
-        { wrapper },
-      )
+    it('offers no Since disabled preset, even for a disabled worker', () => {
+      const disabled = {
+        ...worker,
+        status: 'disabled' as const,
+        disabled_at: '2026-11-28T10:30:00Z',
+        excluded_jobs: [],
+      }
+      render(<RetryWorkerFailuresDialog worker={disabled} onClose={vi.fn()} />, { wrapper })
       expect(screen.queryByLabelText('Since disabled')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Since its failures began')).not.toBeInTheDocument()
     })
   })
 })

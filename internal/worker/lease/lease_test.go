@@ -355,7 +355,7 @@ func (s *syncBuffer) count(substr string) int {
 func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
 	logs := &syncBuffer{}
 	tr := &fakeTransport{}
-	gate := &fakeGate{reason: "3 worker faults in a row; last: x"}
+	gate := &fakeGate{reason: "3 worker faults in a row"}
 	l := New(tr, &recDispatcher{}, Config{QueueIDs: []string{"q1", "q2", "q3"}, Gate: gate},
 		slog.New(slog.NewTextHandler(logs, nil)))
 	l.gateWait = time.Millisecond
@@ -381,7 +381,7 @@ func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
 	if n := logs.count("not requesting work"); n != 1 {
 		t.Fatalf("unhealthy logged %d times, want once", n)
 	}
-	if n := logs.count("3 worker faults in a row; last: x"); n != 1 {
+	if n := logs.count("3 worker faults in a row"); n != 1 {
 		t.Errorf("reason logged %d times, want once", n)
 	}
 	gate.set("")

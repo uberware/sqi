@@ -179,13 +179,16 @@ type workerDetailResponse struct {
 	ExcludedJobs []excludedJobResponse `json:"excluded_jobs"`
 }
 
-// excludedJobResponse is one job's exclusion of a worker.
+// excludedJobResponse is one job's exclusion of a worker. FirstFailedAt is
+// when the worker's current run of failures at the job began, before the
+// exclusion it earned.
 type excludedJobResponse struct {
 	JobID           string    `json:"job_id"`
 	JobName         string    `json:"job_name"`
 	Failures        int       `json:"failures"`
 	ExcludedUntil   time.Time `json:"excluded_until"`
 	FirstExcludedAt time.Time `json:"first_excluded_at"`
+	FirstFailedAt   time.Time `json:"first_failed_at"`
 }
 
 // toWorkerDetailResponse converts wk into the detail wire type, with no

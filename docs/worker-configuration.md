@@ -1136,8 +1136,13 @@ startup naming it, since it would be checked against the worker's working
 directory. Each is checked with a stat and a directory read every
 `check_interval`. Until its first check returns the worker takes no work, but
 does not report itself unhealthy. The unhealthy reason for a path is `<path>: <error>`, for
-example `/mnt/projects: stat timed out after 5s`; for faults it is `3 worker
-faults in a row; last: <reason>`. A failing path outranks the fault verdict.
+example `/mnt/projects: stat timed out after 5s`; for faults it is `<n> worker
+faults in a row`, for example `3 worker faults in a row`. The fault reason quotes
+no fault's message, because everyone who may read workers sees it and a
+message can name another owner's files; the last fault's message is in the
+worker's `WARN` line `workerhealth: worker faults in a row reached the limit`,
+as `last_fault` (see [Observability](observability.md)). A failing path
+outranks the fault verdict.
 
 **A hung mount.** A stale NFS or SMB mount hangs a stat rather than failing it.
 A check that takes longer than `check_timeout` counts as failed, and the path

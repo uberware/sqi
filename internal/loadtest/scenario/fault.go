@@ -117,8 +117,21 @@ type Expect struct {
 	MaxReclaims *int `yaml:"max_reclaims,omitempty"`
 	// MaxFailedAttempts bounds the attempts that ended failed for any reason
 	// other than a reclaim (the failed-attempts check); nil: report only.
-	MaxFailedAttempts *int             `yaml:"max_failed_attempts,omitempty"`
-	KnownViolations   []KnownViolation `yaml:"known_violations,omitempty"`
+	MaxFailedAttempts *int `yaml:"max_failed_attempts,omitempty"`
+	// MaxAutoDisabled bounds the workers that can run the farm's work which
+	// the server disabled (the auto-disabled check); nil: not checked.
+	MaxAutoDisabled *int `yaml:"max_auto_disabled,omitempty"`
+	// FailureAlert requires the farm failure alert to be raised when the run
+	// ends (the failure-alert check).
+	FailureAlert    bool             `yaml:"failure_alert,omitempty"`
+	KnownViolations []KnownViolation `yaml:"known_violations,omitempty"`
+}
+
+// Declared reports whether e declares anything for a chaos run to check: a
+// bound, the failure alert or a known violation.
+func (e Expect) Declared() bool {
+	return e.MaxReworkAttempts != nil || e.MaxReclaims != nil || e.MaxFailedAttempts != nil ||
+		e.MaxAutoDisabled != nil || e.FailureAlert || len(e.KnownViolations) > 0
 }
 
 // The kinds of known violation.
@@ -167,6 +180,8 @@ var CheckNames = []string{
 	"single-writer",
 	"reclaims",
 	"failed-attempts",
+	"auto-disabled",
+	"failure-alert",
 	"revoked",
 	"skew-warning",
 	"attempt-order",
