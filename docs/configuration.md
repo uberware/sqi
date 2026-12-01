@@ -510,11 +510,16 @@ nats:
 | **Since** | v0.4.0 (renamed from `nats.max_store_mb`) |
 
 Maximum disk space JetStream may use, for sqi's account and for the broker as
-a whole. Messages leave sqi's streams by age (the log stream keeps chunks for
-96 hours); when the cap is reached first, the broker refuses new messages
-until space frees. Increase this on farms with many active jobs or high log
-volume. An external broker's storage limits are set on its account by the
-cluster's operator instead.
+a whole. Messages leave sqi's streams once the server has handled them, or by
+age. The log stream may use three quarters of this space: log chunks pile up
+only while the server is down or behind, and past that share the broker
+drops the oldest of them, so task status, heartbeats and registrations always
+have room. When the whole cap is reached the broker refuses every new
+message until space frees, which stops the farm. Increase this on farms with
+many active jobs, or to keep more log output through a long server outage.
+An external broker's storage limits are set on its account by the cluster's
+operator instead; the log stream takes three quarters of that limit the same
+way, and is uncapped when the account's storage is unlimited.
 
 ```yaml
 nats:

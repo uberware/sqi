@@ -672,9 +672,7 @@ This keeps 30 days of daily backups and deletes older ones.
 - **The broker's JetStream state** — the embedded broker's
   `nats.embedded.data_dir`, or sqi's streams on an external cluster. It holds
   only messages the server has not finished with: status reports, log chunks and worker
-  registrations in transit (the log stream also keeps chunks for 96 h after
-  they are stored, but nothing reads them back). Everything durable is in the
-  database. A JetStream directory is also never correct beside a database from
+  registrations in transit. Everything durable is in the database. A JetStream directory is also never correct beside a database from
   another moment: an older one replays reports for attempts the database has
   already closed or never saw, a newer one holds reports the database will
   never get. So it is not backed up; `restore` moves the directory aside, or
