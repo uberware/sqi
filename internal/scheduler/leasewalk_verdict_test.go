@@ -173,6 +173,16 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 			want: leaseVerdict{leased: 1, specific: true},
 		},
 		{
+			name: "leased the step's only task, cores left over",
+			setup: func(t *testing.T, st store.Store) {
+				t.Helper()
+				// One 3-core task on 4 cores empties the step and leaves one
+				// core: the walk ran out of steps, with nothing left to misfit.
+				submitReadyIn(t, st, "q1", []*int{&three}, nil)
+			},
+			want: leaseVerdict{leased: 1},
+		},
+		{
 			name:   "all cores committed",
 			worker: func(w *store.Worker) { w.CPUCount = 1 },
 			setup: func(t *testing.T, st store.Store) {

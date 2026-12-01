@@ -556,23 +556,24 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 	var after store.TaskCursor
 	for limit := 0; ; {
 		room := w.room(cost)
-		if w.outOfRoom(room) {
+		if room <= 0 {
 			return false, nil
 		}
-		// The first page holds what can still be leased, so a lease that takes
-		// every task on it makes no further read. A later page is read only
-		// because tasks of the one before were not leased (skipped for a refused
-		// location, lost to another lease, or settled as undeliverable), and
-		// doubles up to maxReadyTaskPage, so a step of skipped tasks costs a few
-		// reads. A page is fetched only after a full one: a short page is the end
-		// of the row.
-		limit = max(room, min(2*limit, maxReadyTaskPage))
+		// The first page holds what can still be leased and one task more, so
+		// a lease that takes all it can ends on that task, seen to remain
+		// ([leaseWalk.outOfRoom]), or on a short page, and makes no further
+		// read. A later page is read only because tasks of the one before were
+		// not leased (skipped for a refused location, lost to another lease, or
+		// settled as undeliverable), and doubles up to maxReadyTaskPage, so a
+		// step of skipped tasks costs a few reads. A page is fetched only after
+		// a full one: a short page is the end of the row.
+		limit = max(room+1, min(2*limit, maxReadyTaskPage))
 		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.worker.ID, w.now, after, limit)
 		if err != nil {
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}
 		for _, task := range tasks {
-			if w.outOfRoom(w.room(cost)) {
+			if w.outOfRoom(w.room(cost)) { // task remains, unleased
 				return false, nil
 			}
 			next, err := w.leaseTask(ctx, row, rec, task)
@@ -597,9 +598,9 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 }
 
 // outOfRoom reports whether room, the tasks of a row the walk can still
-// lease, is none. A walk that is not full has run out of room because the
-// row's tasks need more cores than are left: a misfit specific to this worker,
-// as in [leaseWalk.coresFit].
+// lease, is none, with a ready task of the row known to remain. A walk that is
+// not full has run out of room because that task needs more cores than are
+// left: a misfit specific to this worker, as in [leaseWalk.coresFit].
 func (w *leaseWalk) outOfRoom(room int) bool {
 	if room > 0 {
 		return false
