@@ -34,7 +34,7 @@ func TestStreamDefs(t *testing.T) {
 		retention jetstream.RetentionPolicy
 	}{
 		StreamTask: {[]string{SubjectTaskStatusPrefix + ".>", "sqi.marker.task"}, jetstream.WorkQueuePolicy},
-		StreamLogs: {[]string{SubjectTaskLogsPrefix + ".>"}, jetstream.LimitsPolicy},
+		StreamLogs: {[]string{SubjectTaskLogsPrefix + ".>"}, jetstream.InterestPolicy},
 		StreamWorker: {[]string{
 			SubjectWorkerRegisterPrefix + ".>",
 			SubjectWorkerHeartbeatPrefix + ".>",

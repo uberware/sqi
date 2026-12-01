@@ -208,12 +208,16 @@ func TestRestore_MixedAgeNATSDir(t *testing.T) {
 
 	// older: the NATS directory predates the database. Its log stream holds
 	// job 1's chunks, which the database already stored; replayed, each must be
-	// stored once (task_logs is unique on attempt and worker sequence).
+	// stored once (task_logs is unique on attempt and worker sequence). The
+	// stream drops a chunk once every consumer has acked it, so a second
+	// consumer that never acks keeps job 1's chunks in it, as a server that
+	// crashed between storing chunks and acking them leaves them.
 	t.Run("older", func(t *testing.T) {
 		ts := startServerWith(t, reconcile)
 		requireBackupTools(t, ts.Store)
 		farmID, queueID := seedFarmAndQueue(t, ts)
 		startRestartableWorker(t, ts, farmID, queueID)
+		holdLogChunks(t, ts)
 
 		job1 := submitJobCustomYAML(t, ts, farmID, queueID, sleepJob)
 		waitJobCompleted(t, ts, job1, 2*time.Minute)
@@ -802,6 +806,28 @@ func waitJobLogs(t *testing.T, ts *testServer, jobID string) {
 		// Each round is 1+sleepJobTasks requests; once a second stays well
 		// inside the API's per-IP limit (20 req/s, burst 40).
 		time.Sleep(time.Second)
+	}
+}
+
+// holdLogChunks adds a durable consumer on the log stream that never acks, so
+// the stream keeps every chunk the server stores.
+func holdLogChunks(t *testing.T, ts *testServer) {
+	t.Helper()
+	nc, err := nats.Connect("nats://" + ts.NATSAddr)
+	if err != nil {
+		t.Fatalf("connect to NATS: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := js.CreateOrUpdateConsumer(ctx, bus.StreamLogs, jetstream.ConsumerConfig{
+		Durable: "held-by-test", AckPolicy: jetstream.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatalf("create holding consumer: %v", err)
 	}
 }
 

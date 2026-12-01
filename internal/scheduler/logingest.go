@@ -19,9 +19,8 @@ package scheduler
 //     without being written again.
 //
 // The server persists each chunk to task_logs and acks it; REST and WebSocket
-// read task_logs. The SQI_LOGS stream uses LimitsPolicy, so it also keeps the
-// chunks for the configured MaxAge (96 h by default) after ack, but nothing
-// reads them back from there.
+// read task_logs. The SQI_LOGS stream uses InterestPolicy, so the ack also
+// removes the chunk from the stream.
 
 import (
 	"context"

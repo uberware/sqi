@@ -20,9 +20,8 @@ const (
 	StreamTask = "SQI_TASK"
 
 	// StreamLogs captures log chunks emitted by running tasks.  The server
-	// persists each chunk to task_logs and acks it; REST and WebSocket read
-	// task_logs.  LimitsPolicy keeps the chunks for MaxAge (96 h) after ack as
-	// a delivery buffer, but nothing reads them back from the stream.
+	// persists each chunk to task_logs and acks it, which removes it from the
+	// stream; REST and WebSocket read task_logs.
 	StreamLogs = "SQI_LOGS"
 
 	// StreamWorker captures worker-registration and worker-heartbeat messages.
@@ -66,17 +65,23 @@ func streamDefs(replicas int) []jetstream.StreamConfig {
 			// Workers publish structured log chunks as tasks run.  The server
 			// persists each chunk to task_logs and acks it; REST and WebSocket
 			// read task_logs, paging with the chunk's NATS sequence as the
-			// cursor.  LimitsPolicy keeps the chunks for MaxAge after ack, but
-			// nothing reads them back from the stream.
+			// cursor.  InterestPolicy removes a chunk once the server's durable
+			// consumer has acked it, so the stream holds only the chunks the
+			// server has not stored yet.
 			//
-			// MaxAge of 96 h bounds the stream's disk use; a chunk the server
-			// has not acked within it is lost.
+			// A server that is down or behind leaves chunks here. MaxAge of
+			// 96 h bounds how long one waits, and [ensureStreams] caps the
+			// stream at three quarters of the account's storage
+			// ([logsMaxBytes]) so DiscardOld drops the oldest chunks before
+			// the account runs out: an account at its limit refuses every
+			// stream's writes, task status and heartbeats included.
 			Name:        StreamLogs,
 			Description: "Log chunks emitted by running tasks, persisted to task_logs by the server.",
 			Subjects:    []string{SubjectTaskLogsPrefix + ".>"},
-			Retention:   jetstream.LimitsPolicy,
+			Retention:   jetstream.InterestPolicy,
 			Storage:     jetstream.FileStorage,
 			MaxAge:      96 * time.Hour,
+			MaxBytes:    -1,
 			Discard:     jetstream.DiscardOld,
 			Replicas:    replicas,
 		},
@@ -137,10 +142,20 @@ func streamDefs(replicas int) []jetstream.StreamConfig {
 }
 
 // ensureStreams creates or updates all sqi-server JetStream streams with the
-// given replica count. It is idempotent, and brings an existing stream's
-// configuration back to its definition.
+// given replica count, capping SQI_LOGS by the account's storage limit (see
+// [logsMaxBytes]). It is idempotent, and brings an existing stream's
+// configuration back to its definition: a SQI_LOGS stream an earlier release
+// created with LimitsPolicy is converted to InterestPolicy in place, keeping
+// the chunks it holds.
 func ensureStreams(ctx context.Context, js jetstream.JetStream, replicas int) error {
+	acct, err := js.AccountInfo(ctx)
+	if err != nil {
+		return fmt.Errorf("account info: %w", err)
+	}
 	for _, cfg := range streamDefs(replicas) {
+		if cfg.Name == StreamLogs {
+			cfg.MaxBytes = logsMaxBytes(acct, replicas)
+		}
 		if _, err := js.CreateOrUpdateStream(ctx, cfg); err != nil {
 			return fmt.Errorf("stream %s: %w", cfg.Name, err)
 		}
@@ -156,4 +171,30 @@ func StreamNames() []string {
 		names = append(names, def.Name)
 	}
 	return names
+}
+
+// logsMaxBytes is the MaxBytes of SQI_LOGS: three quarters of the account's
+// file storage, leaving the rest to the other streams, or -1 (no cap) when
+// the account's storage is unlimited. A limit for the replica count's tier
+// (R3) already counts every replica; a flat limit counts each replica's copy
+// separately, so the stream gets a replica's share of it.
+func logsMaxBytes(acct *jetstream.AccountInfo, replicas int) int64 {
+	replicas = max(replicas, 1)
+	if tier, ok := acct.Tiers[fmt.Sprintf("R%d", replicas)]; ok {
+		return LogsCapBytes(tier.Limits.MaxStore)
+	}
+	limit := LogsCapBytes(acct.Limits.MaxStore)
+	if limit < 0 {
+		return -1
+	}
+	return limit / int64(replicas)
+}
+
+// LogsCapBytes is how much of a JetStream storage limit SQI_LOGS may hold:
+// three quarters of it, or -1 (no cap) for an unlimited or unreported limit.
+func LogsCapBytes(limit int64) int64 {
+	if limit <= 0 {
+		return -1
+	}
+	return limit / 4 * 3
 }
