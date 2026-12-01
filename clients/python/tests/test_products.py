@@ -269,6 +269,7 @@ def test_submit_product_job_includes_note(make_client: ClientFactory) -> None:
     )
     assert "note" not in json.loads(route.calls.last.request.content)
 
+
 @respx.mock
 def test_submit_product_job_includes_worker_failure_policy(make_client: ClientFactory) -> None:
     route = respx.post(f"{API}/products/blender/jobs").mock(

@@ -200,6 +200,7 @@ def test_submit_and_wait_forwards_note(make_client: ClientFactory) -> None:
     )
     assert submit_route.calls.last.request.url.params["note"] == "v3"
 
+
 @respx.mock
 def test_submit_and_wait_forwards_worker_failure_policy(make_client: ClientFactory) -> None:
     submit_route = respx.post(_JOBS_URL).mock(
