@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -105,6 +104,9 @@ func (r *recorder) attrs(msg string) map[string]slog.Value {
 	return out
 }
 
+// threeSamples is a watch that fires on its third quiet sample.
+var threeSamples = Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}
+
 // harness drives a watcher tick by tick and waits for each tick to be handled.
 type harness struct {
 	t         *testing.T
@@ -132,7 +134,7 @@ func start(t *testing.T, cfg Config, cpu CPUSource, act *Activity) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	t.Cleanup(cancel)
-	h.stalled = Watch(ctx, cfg, cpu, act)
+	h.stalled = watch(ctx, cfg, cpu, act, nil)
 	return h
 }
 
@@ -172,7 +174,7 @@ func (h *harness) wantFired(after string) {
 }
 
 func TestWatch_FiresAfterConsecutiveFlatSamples(t *testing.T) {
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpus(5*time.Second), &Activity{})
+	h := start(t, threeSamples, cpus(5*time.Second), &Activity{})
 	h.tick() // baseline
 	h.wantOpen("baseline")
 	h.tick()
@@ -184,7 +186,7 @@ func TestWatch_FiresAfterConsecutiveFlatSamples(t *testing.T) {
 
 func TestWatch_CPUChangeResets(t *testing.T) {
 	s := 5 * time.Second
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second},
+	h := start(t, threeSamples,
 		cpus(s, s, s, s+300*time.Millisecond), &Activity{})
 	h.tick() // baseline
 	h.tick() // flat 1
@@ -198,7 +200,7 @@ func TestWatch_CPUChangeResets(t *testing.T) {
 }
 
 func TestWatch_BelowOnePercentIsFlat(t *testing.T) {
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, rising(10, 299*time.Millisecond), &Activity{})
+	h := start(t, threeSamples, rising(10, 299*time.Millisecond), &Activity{})
 	h.tick() // baseline
 	h.tick()
 	h.tick()
@@ -208,7 +210,7 @@ func TestWatch_BelowOnePercentIsFlat(t *testing.T) {
 }
 
 func TestWatch_OnePercentIsMoved(t *testing.T) {
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, rising(10, 300*time.Millisecond), &Activity{})
+	h := start(t, threeSamples, rising(10, 300*time.Millisecond), &Activity{})
 	for range 11 {
 		h.tick()
 		h.wantOpen("exactly 1% per sample")
@@ -242,7 +244,7 @@ func TestWatch_ThresholdScalesWithInterval(t *testing.T) {
 
 func TestWatch_CPUDecreaseCountsAsMoved(t *testing.T) {
 	s := time.Second
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second},
+	h := start(t, threeSamples,
 		cpus(10*s, 10*s, 7*s, 7*s, 7*s, 7*s), &Activity{})
 	h.tick() // baseline 10s
 	h.tick() // 10s: flat 1
@@ -256,7 +258,7 @@ func TestWatch_CPUDecreaseCountsAsMoved(t *testing.T) {
 
 func TestWatch_OutputResets(t *testing.T) {
 	act := &Activity{}
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpus(5*time.Second), act)
+	h := start(t, threeSamples, cpus(5*time.Second), act)
 	h.tick() // baseline
 	h.tick() // flat 1
 	if _, err := act.Reader(strings.NewReader("x")).Read(make([]byte, 1)); err != nil {
@@ -283,7 +285,7 @@ func TestActivity_CountsBytesWithoutNewline(t *testing.T) {
 
 func TestWatch_ReadErrorsNeverStall(t *testing.T) {
 	cpu := &fakeCPU{script: []reading{{err: syscall.EPERM}}}
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpu, &Activity{})
+	h := start(t, threeSamples, cpu, &Activity{})
 	for range 10 {
 		h.tick()
 		h.wantOpen("read error")
@@ -297,7 +299,7 @@ func TestWatch_ReadErrorsNeverStall(t *testing.T) {
 }
 
 func TestWatch_OneTickAfterLongGapIsOneSample(t *testing.T) {
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpus(5*time.Second), &Activity{})
+	h := start(t, threeSamples, cpus(5*time.Second), &Activity{})
 	base := time.Now()
 	h.tickAt(base)                       // baseline
 	h.tickAt(base.Add(30 * time.Second)) // flat 1
@@ -309,10 +311,9 @@ func TestWatch_OneTickAfterLongGapIsOneSample(t *testing.T) {
 
 func TestWatch_FiringLogsDiagnostics(t *testing.T) {
 	s := time.Second
-	h := start(t, Config{
-		Timeout: 90 * time.Second, Interval: 30 * time.Second,
-		Attrs: []slog.Attr{slog.String("task_id", "t1")},
-	}, cpus(s, s+250*time.Millisecond), &Activity{})
+	cfg := threeSamples
+	cfg.Attrs = []slog.Attr{slog.String("task_id", "t1")}
+	h := start(t, cfg, cpus(s, s+250*time.Millisecond), &Activity{})
 	for range 4 { // baseline, then three flat samples
 		h.tick()
 	}
@@ -336,16 +337,8 @@ func TestWatch_FiringLogsDiagnostics(t *testing.T) {
 	}
 }
 
-func TestWatch_ZeroTimeoutNeverFires(t *testing.T) {
-	for _, timeout := range []time.Duration{0, -time.Second} {
-		if ch := Watch(context.Background(), Config{Timeout: timeout}, cpus(0), &Activity{}); ch != nil {
-			t.Fatalf("Timeout %v: channel = %v, want nil", timeout, ch)
-		}
-	}
-}
-
 func TestWatch_StopsOnContextDone(t *testing.T) {
-	h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpus(0), &Activity{})
+	h := start(t, threeSamples, cpus(0), &Activity{})
 	h.tick()
 	h.cancel()
 	select {
@@ -354,42 +347,6 @@ func TestWatch_StopsOnContextDone(t *testing.T) {
 		t.Fatal("watcher goroutine did not exit after the context ended")
 	}
 	h.wantOpen("canceled")
-}
-
-// TestWatch_UnsupportedPlatformEndsTheWatch checks that a CPU source that
-// cannot read CPU time on this platform ends the watch at its first read,
-// without firing, and that the one INFO line saying so is logged once per
-// process, not once per watch.
-func TestWatch_UnsupportedPlatformEndsTheWatch(t *testing.T) {
-	saved := unsupportedOnce
-	unsupportedOnce = new(sync.Once)
-	t.Cleanup(func() { unsupportedOnce = saved })
-
-	const msg = "stall detection unavailable on this platform"
-	var infos []string
-	for i := range 2 {
-		cpu := &fakeCPU{script: []reading{{err: fmt.Errorf("read: %w", errors.ErrUnsupported)}}}
-		h := start(t, Config{Timeout: 90 * time.Second, Interval: 30 * time.Second}, cpu, &Activity{})
-		h.tick()
-		select {
-		case <-h.exited:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("watch %d kept running on an unsupported platform", i)
-		}
-		h.wantOpen("unsupported platform")
-		if got := h.log.messages(slog.LevelWarn); len(got) != 0 {
-			t.Errorf("watch %d logged WARN lines %q", i, got)
-		}
-		infos = append(infos, h.log.messages(slog.LevelInfo)...)
-		if i == 0 {
-			if got := h.log.attrs(msg)["os"].String(); got != runtime.GOOS {
-				t.Errorf("os = %q, want %q", got, runtime.GOOS)
-			}
-		}
-	}
-	if len(infos) != 1 || infos[0] != msg {
-		t.Fatalf("INFO lines across two watches = %q, want %q once", infos, msg)
-	}
 }
 
 // TestError_ReadsAsItsReasonAndMatchesErrStalled checks that a stall error

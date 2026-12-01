@@ -1337,8 +1337,6 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	act := &stall.Activity{}
 	done := make(chan actionOutcome, 1)
 	go func() { done <- readAction(out, act, lineHandler) }()
-	// Stopped by this defer, which runs before the deferred Release above: the
-	// watch reads the tree's CPU time, which must not race the release.
 	stalled, stopWatch := stall.Start(ctx, stallConfig(action, sessionID, stallInterval, logger), tree, act, out.Exited())
 	defer stopWatch()
 	res, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, logger)

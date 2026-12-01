@@ -4,63 +4,53 @@ package stall
 
 import (
 	"context"
-	"errors"
+	"log/slog"
+	"runtime"
 	"sync"
-	"time"
+
+	"github.com/uberware/sqi/internal/worker/proctree"
 )
 
-// Start is [Watch] for a running process. It also ends the watch when exited
-// closes, so a process that has exited is never reported stalled, and it
-// returns stop, which ends the watch and waits for any read of cpu in progress.
-// Once stop has returned the watch reads cpu no more, so the tree behind it may
-// be released: reading a tree's CPU time and releasing it are not synchronized
-// with each other on Windows. Call stop before releasing the tree.
+// Start watches a running process's tree for a stall: it samples the tree's CPU
+// time and act's output on every tick and returns a channel that is closed
+// once, when the tree has been quiet for cfg.Timeout. The watch ends when ctx
+// ends, when exited closes (so a process that has exited is never reported
+// stalled), when the channel closes, or when stop is called.
 //
-// The channel is nil, and stop does nothing, when cfg.Timeout is zero or less.
+// The channel is nil, which never fires, and stop does nothing, when
+// cfg.Timeout is zero or less, or when this platform cannot read a tree's CPU
+// time ([proctree.CPUTimeSupported]); the second is logged once per process at
+// INFO.
 func Start(
 	ctx context.Context, cfg Config, cpu CPUSource, act *Activity, exited <-chan struct{},
 ) (stalled <-chan struct{}, stop func()) {
 	if cfg.Timeout <= 0 {
 		return nil, func() {}
 	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = DefaultInterval
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if !cpuTimeSupported {
+		logUnsupported(cfg.Logger)
+		return nil, func() {}
+	}
 	watchCtx, cancel := context.WithCancel(ctx)
-	go func() {
-		select {
-		case <-exited:
-			cancel()
-		case <-watchCtx.Done():
-		}
-	}()
-	src := &guardedCPU{cpu: cpu}
-	stalled = Watch(watchCtx, cfg, src, act)
-	return stalled, func() {
-		cancel()
-		src.close()
-	}
+	return watch(watchCtx, cfg, cpu, act, exited), cancel
 }
 
-// errReleased is what a closed [guardedCPU] returns.
-var errReleased = errors.New("stall: the process tree has been released")
+// cpuTimeSupported is [proctree.CPUTimeSupported]; tests override it.
+var cpuTimeSupported = proctree.CPUTimeSupported
 
-// guardedCPU serializes reads of a [CPUSource] with its close: close returns
-// once no read is in progress and every later read fails.
-type guardedCPU struct {
-	mu     sync.Mutex
-	cpu    CPUSource
-	closed bool
-}
+// unsupportedOnce makes the line saying the platform cannot read CPU time
+// appear once per worker process, not once per action.
+var unsupportedOnce = new(sync.Once)
 
-func (g *guardedCPU) CPUTime() (time.Duration, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed {
-		return 0, errReleased
-	}
-	return g.cpu.CPUTime()
-}
-
-func (g *guardedCPU) close() {
-	g.mu.Lock()
-	g.closed = true
-	g.mu.Unlock()
+func logUnsupported(logger *slog.Logger) {
+	unsupportedOnce.Do(func() {
+		logger.LogAttrs(context.Background(), slog.LevelInfo,
+			"stall detection unavailable on this platform", slog.String("os", runtime.GOOS))
+	})
 }

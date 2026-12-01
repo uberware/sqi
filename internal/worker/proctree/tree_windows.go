@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strconv"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -47,7 +48,11 @@ import (
 // license and file handles.
 type Tree struct {
 	proc *exec.Cmd
-	job  windows.Handle
+
+	// mu guards job, which Release zeroes while another goroutine may be
+	// reading the tree's CPU time or asking whether it is alive.
+	mu  sync.Mutex
+	job windows.Handle
 }
 
 // Supervise places cmd's already-started process into a fresh job object
@@ -175,7 +180,12 @@ func (*Tree) Track(*Ledger, Label) error { return nil }
 // running, as on POSIX. internal/worker/staging's stage-out checks
 // (staging.go, openStageOutSource) allow for such a process.
 func (t *Tree) Release() error {
-	if t == nil || t.job == 0 {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.job == 0 {
 		return nil
 	}
 	// Close the handle whether or not clearing the kill-on-close flag
@@ -224,7 +234,12 @@ func queryJobAccounting(job windows.Handle) (jobBasicAccounting, error) {
 // running. A job that cannot be queried counts as empty, so the output drain
 // starts rather than waiting on a question that has no answer.
 func (t *Tree) Alive() bool {
-	if t == nil || t.job == 0 {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.job == 0 {
 		return false
 	}
 	info, err := queryJobAccounting(t.job)
@@ -268,6 +283,8 @@ func (t *Tree) Notify() error {
 // "taskkill /F /T" would miss (see Tree's doc). If the job handle is absent it
 // falls back to taskkill, then to proc.Kill.
 func (t *Tree) Kill() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.job == 0 {
 		pid := strconv.Itoa(t.proc.Process.Pid)
 		if err := exec.Command("taskkill", "/F", "/T", "/PID", pid).Run(); err != nil { //nolint:noctx // pid is an integer, not user input; context not threaded, see Notify's doc comment

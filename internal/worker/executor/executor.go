@@ -300,7 +300,7 @@ type Executor struct {
 	execCancel context.CancelFunc
 
 	// shuttingDown is set to true immediately before execCancel() is called in
-	// DrainAndShutdown. runTask (in the result.Canceled branch) and
+	// DrainAndShutdown. runTask (in the stopCancel branch) and
 	// publishSetupFailure check it to distinguish a force-shutdown stop
 	// (publish "failed"/"worker_shutdown") from a normal per-task server cancel
 	// (publish "canceled").

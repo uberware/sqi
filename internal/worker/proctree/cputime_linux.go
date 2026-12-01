@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// CPUTimeSupported reports whether [Tree.CPUTime] can read a tree's CPU time
+// on this platform.
+const CPUTimeSupported = true
+
 // userHZ is the unit of the times in /proc/<pid>/stat: 100 ticks a second.
 // The kernel ABI fixes it whatever CONFIG_HZ the kernel was built with.
 const userHZ = 100

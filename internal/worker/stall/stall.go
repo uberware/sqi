@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package stall detects a task whose process tree has gone quiet: it has used
-// next to no CPU and written no output for a whole timeout. [Watch] samples the
+// next to no CPU and written no output for a whole timeout. [Start] samples the
 // tree on a fixed interval and closes a channel when every sample in the
 // timeout was quiet, leaving the kill to the caller.
 //
@@ -16,8 +16,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"runtime"
-	"sync"
 	"time"
 )
 
@@ -25,7 +23,7 @@ import (
 const DefaultInterval = 30 * time.Second
 
 // ErrStalled is matched by the errors a session returns when it stops a task
-// whose [Watch] channel closed.
+// whose [Start] channel closed.
 var ErrStalled = errors.New("stalled")
 
 // Error returns an error whose text is reason and that matches [ErrStalled],
@@ -48,14 +46,12 @@ const errorsBeforeWarning = 3
 
 // CPUSource reads the total CPU time used by a task's process tree.
 // *proctree.Tree satisfies it. The sum is not monotonic, because a member
-// reaped outside the group drops out of it. A source that returns an error
-// wrapping [errors.ErrUnsupported] cannot read CPU time on this platform: the
-// watch ends at its first read.
+// reaped outside the group drops out of it.
 type CPUSource interface {
 	CPUTime() (time.Duration, error)
 }
 
-// Config configures [Watch].
+// Config configures [Start].
 type Config struct {
 	// Timeout is how long the tree must stay quiet before it counts as
 	// stalled. Zero or negative disables the watch.
@@ -76,31 +72,20 @@ type Config struct {
 	onExit    func()
 }
 
-// Watch samples the task's CPU and output on every tick and returns a channel
-// that is closed once, when the tree has been quiet for Timeout. The goroutine
-// exits when ctx ends, after the channel closes, or at the first read of a cpu
-// that is unsupported on this platform, which is logged once per process at
-// INFO. With a Timeout of zero or less it returns a nil channel, which never
-// fires.
+// watch samples the task's CPU and output on every tick and returns a channel
+// that is closed once, when the tree has been quiet for cfg.Timeout. The
+// goroutine exits when ctx ends, when exited closes, or after the channel
+// closes. cfg's Interval and Logger must be set.
 //
 // The first tick records a baseline and is not a sample. Every later tick is
 // one sample, however late it arrives.
-func Watch(ctx context.Context, cfg Config, cpu CPUSource, act *Activity) <-chan struct{} {
-	if cfg.Timeout <= 0 {
-		return nil
-	}
-	if cfg.Interval <= 0 {
-		cfg.Interval = DefaultInterval
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
-	}
+func watch(ctx context.Context, cfg Config, cpu CPUSource, act *Activity, exited <-chan struct{}) <-chan struct{} {
 	stalled := make(chan struct{})
-	go run(ctx, cfg, newWatcher(cfg, cpu, act), stalled)
+	go run(ctx, cfg, newWatcher(cfg, cpu, act), exited, stalled)
 	return stalled
 }
 
-func run(ctx context.Context, cfg Config, w *watcher, stalled chan<- struct{}) {
+func run(ctx context.Context, cfg Config, w *watcher, exited <-chan struct{}, stalled chan<- struct{}) {
 	if cfg.onExit != nil {
 		defer cfg.onExit()
 	}
@@ -114,16 +99,18 @@ func run(ctx context.Context, cfg Config, w *watcher, stalled chan<- struct{}) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-exited:
+			return
 		case <-ticks:
 		}
-		fired, done := w.tick()
+		fired := w.tick()
 		if fired {
 			close(stalled)
 		}
 		if cfg.afterTick != nil {
 			cfg.afterTick()
 		}
-		if fired || done {
+		if fired {
 			return
 		}
 	}
@@ -160,43 +147,26 @@ func newWatcher(cfg Config, cpu CPUSource, act *Activity) *watcher {
 	}
 }
 
-// tick handles one sampling tick and reports whether the tree has stalled,
-// and whether the watch is over because the platform cannot read CPU time.
-func (w *watcher) tick() (fired, done bool) {
+// tick handles one sampling tick and reports whether the tree has stalled.
+func (w *watcher) tick() bool {
 	cur, err := w.cpu.CPUTime()
-	if errors.Is(err, errors.ErrUnsupported) {
-		logUnsupported(w.cfg.Logger)
-		return false, true
-	}
-	bytes := w.act.Bytes()
-	moved := w.observe(cur, err, bytes)
+	moved := w.observe(cur, err, w.act.Bytes())
 	if !w.started {
 		w.started = true
-		return false, false
+		return false
 	}
 	if moved {
 		w.quiet = 0
 		w.maxDelta = 0
 		w.lastActive = time.Now()
-		return false, false
+		return false
 	}
 	w.quiet++
 	if w.quiet < w.needed {
-		return false, false
+		return false
 	}
 	w.logStall()
-	return true, false
-}
-
-// unsupportedOnce makes the line saying the platform cannot read CPU time
-// appear once per worker process, not once per action.
-var unsupportedOnce = new(sync.Once)
-
-func logUnsupported(logger *slog.Logger) {
-	unsupportedOnce.Do(func() {
-		logger.LogAttrs(context.Background(), slog.LevelInfo,
-			"stall detection unavailable on this platform", slog.String("os", runtime.GOOS))
-	})
+	return true
 }
 
 // observe folds one reading into the state and reports whether the tree showed

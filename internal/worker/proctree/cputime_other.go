@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// CPUTimeSupported reports whether [Tree.CPUTime] can read a tree's CPU time
+// on this platform.
+const CPUTimeSupported = false
+
 // CPUTime is unsupported here: there is no reader of a process group's CPU
 // time on this platform.
 func (*Tree) CPUTime() (time.Duration, error) { return 0, errors.ErrUnsupported }

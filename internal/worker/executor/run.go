@@ -53,17 +53,11 @@ type processResult struct {
 	// Err is a non-nil error only for unexpected failures (failed to start,
 	// unexpected wait error). A non-zero exit code is not reflected in Err;
 	// it is captured in ExitCode. Process termination due to a signal (when
-	// TimedOut, Canceled or Stalled is true) also does not set Err.
+	// Cause is not stopNone) also does not set Err.
 	Err error
-	// TimedOut is true when the process was killed because the per-task
-	// OnRun.TimeoutSeconds was exceeded.
-	TimedOut bool
-	// Canceled is true when the process was killed because its context was
-	// canceled, by a per-task cancel or by the shutdown drain.
-	Canceled bool
-	// Stalled is true when the process was killed because its tree used no
-	// CPU time and wrote no output for the action's stall timeout.
-	Stalled bool
+	// Cause is why the executor stopped the process, or stopNone when it
+	// exited by itself.
+	Cause stopCause
 }
 
 // stopCause is why the executor stopped a task's process, if it did.
@@ -71,9 +65,9 @@ type stopCause int
 
 const (
 	stopNone    stopCause = iota // the process exited by itself
-	stopTimeout                  // the action's timeout elapsed
+	stopTimeout                  // the action's OnRun.TimeoutSeconds elapsed
 	stopCancel                   // a per-task cancel or the shutdown drain
-	stopStall                    // the stall watch fired
+	stopStall                    // the tree used no CPU time and wrote no output for the stall timeout
 )
 
 // duration returns the wall-clock execution time of the process.
@@ -234,8 +228,8 @@ func (e *Executor) runTask(
 	// ── Publish terminal status and update metrics ────────────────────────────
 	// Cases are ordered so that openjdFailed and the worker-shutdown paths take
 	// priority. result.Err (unexpected start/wait failure) is checked after
-	// Canceled, TimedOut and Stalled because makeResult only sets Err for
-	// non-ExitError failures, which cannot co-occur with a stop.
+	// the stop causes because makeResult only sets Err for non-ExitError
+	// failures, which cannot co-occur with a stop.
 	switch {
 	case openjdFailed:
 		// The task self-reported failure via openjd_fail. The process was
@@ -258,7 +252,7 @@ func (e *Executor) runTask(
 		)
 		e.publishTerminal(msg, sess.ID, "failed", &exitCode, openjdFailReason, nil, lp, result)
 
-	case result.Canceled:
+	case result.Cause == stopCancel:
 		// Task was killed due to context cancellation: by the shutdown drain
 		// ("failed"/"worker_shutdown") or by a per-task cancel ("canceled").
 		failed = true
@@ -275,7 +269,7 @@ func (e *Executor) runTask(
 		)
 		e.publishTerminal(msg, sess.ID, status, nil, reason, nil, lp, result)
 
-	case result.TimedOut:
+	case result.Cause == stopTimeout:
 		// Per-task timeout exceeded.
 		failed = true
 		exitCode := result.ExitCode
@@ -291,14 +285,14 @@ func (e *Executor) runTask(
 		)
 		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, nil, lp, result)
 
-	case result.Stalled:
+	case result.Cause == stopStall:
 		// The tree used no CPU time and wrote no output for the stall timeout.
 		failed = true
 		e.failStalled(ctx, msg, sess.ID, result, lp)
 
 	case result.Err != nil:
 		// Process failed to start or produced an unexpected wait error.
-		// Checked after Canceled/TimedOut/Stalled because makeResult only sets Err
+		// Checked after the stop causes because makeResult only sets Err
 		// for non-ExitError failures — SIGTERM/SIGKILL termination returns an
 		// ExitError, so Err is nil in those paths.
 		failed = true
@@ -715,7 +709,7 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 // applied to the OnRun command and args before the process is started.
 //
 // Callers must check [processResult.Err] for start/wait failures and
-// [processResult.TimedOut] / [processResult.Canceled] for forced termination.
+// [processResult.Cause] for forced termination.
 // resolvedRun is the OnRun action with its format strings already resolved by
 // the caller; envVars is the merged, format-string-resolved environment-variable
 // map to apply on top of the inherited process environment; handler receives
@@ -872,24 +866,15 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		waitDone <- waitErr
 	}()
 
-	// Stopped by this defer, which runs before the deferred Release above: the
-	// watch reads the tree's CPU time, which must not race the release.
 	stalled, stopWatch := e.startStallWatch(ctx, msg, action, tree, act, treeDone)
 	defer stopWatch()
-
-	var taskTimeout time.Duration
-	if action.TimeoutSeconds > 0 {
-		taskTimeout = time.Duration(action.TimeoutSeconds) * time.Second
-	}
 
 	// The OpenJD Action.cancelation method governs how the process is terminated
 	// on timeout, cancellation or stall (TERMINATE = immediate SIGKILL, the spec
 	// default; NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify
 	// period).
-	if taskTimeout > 0 {
-		return e.waitWithTimeout(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, taskTimeout, action.Cancelation)
-	}
-	return e.waitForCompletion(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, action.Cancelation)
+	timeout := time.Duration(action.TimeoutSeconds) * time.Second
+	return e.waitForExit(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, timeout, action.Cancelation)
 }
 
 // ── Stall watch ───────────────────────────────────────────────────────────────
@@ -898,8 +883,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 // has a stall timeout, and returns the channel the watch closes when it fires
 // (nil, which never fires, without a timeout) and the function that stops it.
 // The watch also stops once the task's tree has finished (treeDone closes) or
-// ctx ends. Once stop has returned the watch reads the tree no more, so the
-// tree may be released ([stall.Start]).
+// ctx ends.
 func (e *Executor) startStallWatch(
 	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
 	tree *proctree.Tree, act *stall.Activity, treeDone <-chan struct{},
@@ -944,43 +928,13 @@ func (e *Executor) stallStop(ctx context.Context, treeDone <-chan struct{}) (cau
 
 // ── Wait helpers ──────────────────────────────────────────────────────────────
 
-// waitForCompletion blocks until the process exits normally, ctx is canceled
-// or the stall watch fires (stalled closes). cancelation is the OpenJD
+// waitForExit blocks until the process exits, the per-task timeout elapses
+// (only when timeout is positive), ctx is canceled or the stall watch fires
+// (stalled closes), whichever comes first. cancelation is the OpenJD
 // Action.cancelation method honored when the process must be forcibly
 // terminated. treeDone closes once the process and its tree have finished,
 // before waitDone reports it after the output drain.
-func (e *Executor) waitForCompletion(
-	ctx context.Context,
-	tree *proctree.Tree,
-	run *taskRun,
-	waitDone <-chan error,
-	treeDone, stalled <-chan struct{},
-	startedAt time.Time,
-	pid int,
-	cancelation *protocol.CancelationMethod,
-) processResult {
-	for {
-		select {
-		case waitErr := <-waitDone:
-			return makeResult(waitErr, pid, startedAt, stopNone)
-		case <-ctx.Done():
-			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
-		case <-stalled:
-			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, treeDone); ok {
-				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
-			}
-		}
-	}
-}
-
-// waitWithTimeout blocks until the process exits, the per-task timeout
-// elapses, ctx is canceled or the stall watch fires (stalled closes) —
-// whichever comes first. cancelation is the OpenJD Action.cancelation method
-// honored when the process must be forcibly terminated. treeDone closes once
-// the process and its tree have finished, before waitDone reports it after
-// the output drain.
-func (e *Executor) waitWithTimeout(
+func (e *Executor) waitForExit(
 	ctx context.Context,
 	tree *proctree.Tree,
 	run *taskRun,
@@ -991,14 +945,17 @@ func (e *Executor) waitWithTimeout(
 	timeout time.Duration,
 	cancelation *protocol.CancelationMethod,
 ) processResult {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
+	var timedOut <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timedOut = timer.C
+	}
 	for {
 		select {
 		case waitErr := <-waitDone:
 			return makeResult(waitErr, pid, startedAt, stopNone)
-		case <-timer.C:
+		case <-timedOut:
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopTimeout, cancelation)
 		case <-ctx.Done():
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
@@ -1183,9 +1140,7 @@ func makeResult(waitErr error, pid int, startedAt time.Time, cause stopCause) pr
 		StartedAt: startedAt,
 		EndedAt:   endedAt,
 		Err:       unexpectedErr,
-		TimedOut:  cause == stopTimeout,
-		Canceled:  cause == stopCancel,
-		Stalled:   cause == stopStall,
+		Cause:     cause,
 	}
 }
 
