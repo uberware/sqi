@@ -41,7 +41,8 @@ type leaseReply struct {
 // reply carries the tasks leased before it, which are committed and must reach
 // the worker, and the request does not park. A scheduler already fenced leases
 // nothing and answers after leaseRefusalDelay, so the worker's lease loop does
-// not spin against it.
+// not spin against it. A request from a worker the store does not hold or
+// cannot read is answered the same way.
 //
 // workerID is the identity carried by the request's subject; queueID is the
 // queue the worker asked about.
@@ -83,7 +84,13 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 	enabled := s.disabledWaiters.ticket(workerID)
 	worker, err := s.store.GetWorker(ctx, workerID)
 	if err != nil {
-		return marshalLeaseReply(nil)
+		// A worker whose registration has not reached the store yet, or a
+		// store that cannot be read. Either way the worker's lease loop asks
+		// again as soon as it is answered, and every ask is another store
+		// read, so an immediate answer would spin it. Many workers waiting to
+		// register then take the store's connections from the registrations
+		// they are waiting for, and those registrations stop landing.
+		return s.refuseLeaseAfterDelay(ctx)
 	}
 	// A disabled worker drains: it finishes the tasks it holds and is leased
 	// nothing new (docs/api.md). A disable that lands between this check and
@@ -152,13 +159,15 @@ func (s *Scheduler) holdDisabledLease(ctx context.Context, workerID, instanceID 
 	return nil
 }
 
-// refuseLeaseAfterDelay answers a lease request from a worker process whose
-// registration has not landed: an empty batch, held for leaseRefusalDelay (or
-// until ctx ends). The worker re-requests as soon as a reply arrives, so an
-// immediate answer would spin its lease loop for as long as the registration
-// takes. It holds no lock and touches nothing; each request runs on its own
-// goroutine and a worker keeps one request outstanding per queue, so a process
-// holds at most one of these per queue.
+// refuseLeaseAfterDelay answers a lease request this scheduler will not serve
+// now: an empty batch, held for leaseRefusalDelay (or until ctx ends). It
+// covers a fenced scheduler, a worker the store does not hold or cannot read,
+// and a worker process whose registration has not landed. The worker
+// re-requests as soon as a reply arrives, so an immediate answer would spin
+// its lease loop for as long as the condition lasts. It holds no lock and
+// touches nothing; each request runs on its own goroutine, and a worker keeps
+// one request outstanding per queue, so a well-behaved process holds at most
+// one of these per queue.
 func (s *Scheduler) refuseLeaseAfterDelay(ctx context.Context) []byte {
 	t := time.NewTimer(s.leaseRefusalDelay)
 	defer t.Stop()
