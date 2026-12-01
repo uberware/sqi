@@ -66,6 +66,10 @@ type AuthConfig struct {
 	// Lookup resolves a worker's public nkey to its worker ID from the
 	// store's active credentials, at every connect.
 	Lookup CredentialLookup
+
+	// Now is the clock an issued user JWT's expiry is computed from. Nil
+	// means time.Now.
+	Now func() time.Time
 }
 
 // BrokerTLSConfig controls TLS on the embedded broker's client listener.
