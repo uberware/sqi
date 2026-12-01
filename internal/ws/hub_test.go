@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -410,7 +411,7 @@ func TestHub_NotifyTask_TaskPushCarriesUnschedulableReason(t *testing.T) {
 //
 // The guarantee holds with auth on, so a scoped client that subscribes
 // moments after the event can still replay it. With auth off (no owner
-// resolver) the hub falls back to the hasSubscribers guard to keep the
+// resolver) the hub falls back to the watched guard to keep the
 // zero-subscriber hot path cheap (see
 // TestHub_NotifyJob_AuthOff_NoSubscribers_RingsNothing), so this test needs a
 // hub with an owner resolver, unlike the plain newTestHub() used elsewhere.
@@ -441,7 +442,7 @@ func TestHub_NotifyTask_JobsPushBuffersInRingWithoutSubscribers(t *testing.T) {
 // TestHub_NotifyJob_AuthOff_NoSubscribers_RingsNothing pins that with auth
 // disabled (HubOptions{} — no owner scoping, same as newTestHub()) and zero
 // connected clients, NotifyJob and NotifyTask do not populate the SubjectJobs
-// ring at all — the hasSubscribers guard. A late subscriber with since_seq: 0
+// ring at all — the watched guard. A late subscriber with since_seq: 0
 // (what web/src/ws/client.ts always sends) must therefore replay nothing, not
 // the events that fired before it connected: 5 NotifyJob + 5 NotifyTask calls
 // with nobody connected produce 0 replayed envelopes for the first-ever
@@ -1041,7 +1042,7 @@ func TestNotifyTask_CarriesProgress(t *testing.T) {
 	}
 }
 
-// ── hub-wide sequence counter ─────────────────────────────────────────────────
+// ── per-subject sequence numbers ──────────────────────────────────────────────
 
 // seedTime is a fixed wall-clock time for hubs built with a fake clock:
 // 1.8e15 microseconds since the epoch.
@@ -1178,12 +1179,12 @@ func TestHub_JoinReportsReplayGap(t *testing.T) {
 			seqs := push(h, tc.pushes)
 			ch := h.Register("c1", Scope{All: true})
 
-			gap, err := h.Join("c1", subject, tc.cursor(seqs))
+			j, err := h.Join("c1", subject, tc.cursor(seqs))
 			if err != nil {
 				t.Fatalf("join: %v", err)
 			}
-			if gap != tc.want {
-				t.Errorf("replay gap = %v, want %v", gap, tc.want)
+			if j.ReplayGap != tc.want {
+				t.Errorf("replay gap = %v, want %v", j.ReplayGap, tc.want)
 			}
 			if len(ch) != 0 {
 				t.Errorf("join queued %d envelopes, want none: it must not replay", len(ch))
@@ -1200,6 +1201,117 @@ func TestHub_Join_ErrorsLikeSubscribe(t *testing.T) {
 	h.Register("c1", Scope{All: true})
 	if _, err := h.Join("c1", "not/a/subject", 0); err == nil {
 		t.Error("join to an invalid subject succeeded")
+	}
+}
+
+// TestHub_JoinReportsGapForPushesSkippedWithoutSubscribers covers the subjects
+// whose pushes are dropped, not buffered, while nobody is subscribed: a client
+// resuming from a cursor taken before such a push must be told of the gap.
+func TestHub_JoinReportsGapForPushesSkippedWithoutSubscribers(t *testing.T) {
+	subjects := []struct {
+		subject string
+		notify  func(h *Hub)
+	}{
+		{SubjectWorkers, func(h *Hub) { h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"}) }},
+		{SubjectDiagnostics, func(h *Hub) { h.NotifyDiag(DiagEvent{Component: "server", Level: "INFO", Msg: "m"}) }},
+		{"jobs/j1/tasks", func(h *Hub) { h.NotifyTask(TaskEvent{JobID: "j1", TaskID: "t1", Status: "running"}) }},
+		{SubjectJobs, func(h *Hub) { h.NotifyJob(JobEvent{JobID: "j1", Status: "running"}) }},
+	}
+	for _, s := range subjects {
+		for _, skipped := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/skipped=%v", s.subject, skipped), func(t *testing.T) {
+				h := newClockedHub(&fakeClock{t: seedTime})
+				ch := h.Register("c1", Scope{All: true})
+				if err := h.Subscribe("c1", s.subject, 0); err != nil {
+					t.Fatalf("subscribe: %v", err)
+				}
+				s.notify(h)
+				seen, ok := drainOrTimeout(ch, 200*time.Millisecond)
+				if !ok {
+					t.Fatal("no live push")
+				}
+				h.Deregister("c1")
+				if skipped {
+					s.notify(h)
+				}
+
+				h.Register("c2", Scope{All: true})
+				j, err := h.Join("c2", s.subject, seen.Seq)
+				if err != nil {
+					t.Fatalf("join: %v", err)
+				}
+				if j.ReplayGap != skipped {
+					t.Errorf("replay gap = %v, want %v", j.ReplayGap, skipped)
+				}
+			})
+		}
+	}
+}
+
+// TestHub_JoinNoGapForCursorAfterSkippedPushes pins that the gap reported for
+// skipped pushes covers only cursors from before them: a client that saw a
+// push made after subscribers returned has missed nothing.
+func TestHub_JoinNoGapForCursorAfterSkippedPushes(t *testing.T) {
+	h := newClockedHub(&fakeClock{t: seedTime})
+	h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+	h.Unsubscribe("c1", SubjectWorkers)
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "offline"}) // skipped
+
+	ch := h.Register("c2", Scope{All: true})
+	if err := h.Subscribe("c2", SubjectWorkers, noReplaySeq); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+	seen, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("no live push")
+	}
+
+	h.Register("c3", Scope{All: true})
+	j, err := h.Join("c3", SubjectWorkers, seen.Seq)
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if j.ReplayGap {
+		t.Error("replay gap reported for a cursor taken after the skipped push")
+	}
+}
+
+// TestHub_ReplayHoldsWhatJoinReported pins that the replay is the one Join
+// judged complete: pushes that arrive between Join and Replay (while the ack
+// is being written) must not overwrite it.
+func TestHub_ReplayHoldsWhatJoinReported(t *testing.T) {
+	const subject = "tasks/t/logs"
+	h := newClockedHub(&fakeClock{t: seedTime})
+	for i := range 10 {
+		h.NotifyLog(logEvent("t", int64(i+1)))
+	}
+	seqs := ringSeqs(h, subject)
+	ch := h.Register("c1", Scope{All: true})
+
+	j, err := h.Join("c1", subject, seqs[2])
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if j.ReplayGap {
+		t.Fatal("precondition: a cursor inside the buffer reported a gap")
+	}
+	for i := range ringBufSize {
+		h.NotifyLog(logEvent("t", int64(11+i)))
+	}
+	drainAll(ch) // the live pushes
+
+	h.Replay(j)
+	var got []uint64
+	for len(ch) > 0 {
+		got = append(got, (<-ch).Seq)
+	}
+	if want := seqs[3:]; !slices.Equal(got, want) {
+		t.Fatalf("replayed Seqs %v, want %v: Join reported no gap, so the replay must hold every push after the cursor", got, want)
 	}
 }
 
@@ -1392,13 +1504,13 @@ func TestHub_ConcurrentSubscribeAndPush_ExactlyOnce(t *testing.T) {
 			h.NotifyLog(logEvent(taskID, 1))
 		})
 		wg.Go(func() {
-			// The handleSubscribe pattern: register without replay, then replay.
-			if err := h.Subscribe(id, subject, ^uint64(0)); err != nil {
-				t.Errorf("subscribe (register): %v", err)
+			// The handleSubscribe pattern: join, then replay after the ack.
+			j, err := h.Join(id, subject, 0)
+			if err != nil {
+				t.Errorf("join: %v", err)
+				return
 			}
-			if err := h.Subscribe(id, subject, 0); err != nil {
-				t.Errorf("subscribe (replay): %v", err)
-			}
+			h.Replay(j)
 		})
 		wg.Wait()
 

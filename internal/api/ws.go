@@ -452,24 +452,18 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 		return
 	}
 
-	// First call: register the subscription without replaying, and learn
-	// whether the replay can be complete. The ack must arrive before any
-	// replayed pushes, which the second call queues.
-	replayGap, err := wc.hub.Join(wc.id, env.Subject, payload.SinceSeq)
+	// Register the subscription, taking the replay it owes and whether that
+	// replay is complete. The ack must arrive before any replayed pushes, so
+	// the replay is queued only after the ack is written. since_seq==0
+	// replays all buffered messages; >0 replays from that cursor.
+	joined, err := wc.hub.Join(wc.id, env.Subject, payload.SinceSeq)
 	if err != nil {
 		wc.sendAck(ctx, env.Seq, err.Error())
 		return
 	}
 
-	wc.sendSubscribeAck(ctx, env.Seq, replayGap)
-
-	// Second call: trigger replay after the ack has been written.  Idempotent
-	// for subscription registration; only enqueues buffered ring entries into
-	// the send channel.  since_seq==0 replays all buffered messages; >0 replays
-	// from that cursor.  Subject validity confirmed above; errors are unexpected.
-	if err := wc.hub.Subscribe(wc.id, env.Subject, payload.SinceSeq); err != nil {
-		wc.logger.WarnContext(ctx, "ws: replay re-subscribe failed", slog.Any("error", err))
-	}
+	wc.sendSubscribeAck(ctx, env.Seq, joined.ReplayGap)
+	wc.hub.Replay(joined)
 
 	wc.logger.DebugContext(
 		ctx, "ws: subscribed",

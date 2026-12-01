@@ -1894,8 +1894,8 @@ class SqiClient:
             from_seq: Resume cursor — replay buffered events with ``seq`` greater
                 than this before streaming live ones. ``0`` (the default)
                 replays every chunk the server still buffers for the task, then
-                streams live; pass the last seen ``seq`` to resume without
-                missing chunks.
+                streams live; pass the last seen ``seq`` to resume from it.
+                Chunks that have left the server's buffer are not replayed.
 
         Yields:
             Each :class:`LogChunk` pushed for the task. These come from the

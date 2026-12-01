@@ -1043,7 +1043,7 @@ Message types by direction:
 | `subscribe` | client → server | Register for a subject's pushes (payload = `{since_seq}`) |
 | `unsubscribe` | client → server | Cancel a subscription |
 | `ping` | client → server | Application-level keep-alive (server replies `pong`) |
-| `ack` | server → client | Confirms a `subscribe`/`unsubscribe` (payload = `{client_seq, error, replay_gap}`) |
+| `ack` | server → client | Confirms a `subscribe`/`unsubscribe` (payload = `{client_seq, error, replay_gap}`; `error` is omitted on success, `replay_gap` when false) |
 | `push` | server → client | A subscribed event (payload shape varies by subject) |
 | `error` | server → client | Protocol-level error (payload = `{code, message}`) |
 | `pong` | server → client | Reply to a client `ping` |
@@ -1051,10 +1051,12 @@ Message types by direction:
 `seq` on a server `push` is the subject's sequence number. While the server
 keeps a subject's replay buffer, consecutive pushes on that subject get
 consecutive values. A new buffer starts at the server clock in Unix
-microseconds, above the values before it unless the clock stepped back. That
-happens after a server restart, after an HA leader change, and after a buffer
-with no subscriber sat idle for 5 minutes and was dropped. Store the last value
-you received and pass it as `since_seq` when reconnecting. On client messages `seq` is a
+microseconds, above the values before it unless the clock stepped back (or,
+after an HA leader change, the new leader's clock is behind the old one's).
+A new buffer is started after a server restart, after an HA leader change, and
+after a buffer with no subscriber sat idle for 5 minutes and was dropped. Store
+the last value you received and pass it as `since_seq` when reconnecting. On
+client messages `seq` is a
 client-chosen value the server echoes back in the `ack`'s `client_seq` so you
 can correlate replies.
 
@@ -1080,9 +1082,12 @@ rejected; treat it like an `error` frame.
 
 `"replay_gap": true` on the ack of a subscribe with a non-zero `since_seq`
 means the server cannot replay every event after it. Either those events have
-left the buffer, or `since_seq` is from before a restart, a leader change or an
-eviction. The replay that follows has whatever is still buffered. If you need
-every event, refetch the current state over REST.
+left the buffer, or they happened while the subject had no subscriber and were
+never buffered, or `since_seq` is from before a restart, a leader change or an
+eviction. While a subject has no subscriber, the server buffers only
+`tasks/{task-id}/logs` events, and `jobs` events when auth is enabled. The
+replay that follows has whatever is still buffered. If you need every event,
+refetch the current state over REST.
 
 ### Available subjects
 
@@ -1138,7 +1143,8 @@ The server sends a WebSocket-level ping every 30 seconds (handled transparently
 by any compliant WebSocket client). Connections idle for more than 5 minutes
 without any frame are closed with status 1001 (Going Away). Reconnect, re-send
 your `subscribe` frames, and pass the last received `seq` as `since_seq` to
-resume; the ack's `replay_gap` says when events were missed. (A client may also send an application-level
+resume; the ack's `replay_gap` says when events were missed. (A client may
+also send an application-level
 `ping` frame at any time; the server replies with `pong`.)
 
 ---

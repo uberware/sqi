@@ -169,10 +169,12 @@ type AckPayload struct {
 
 	// ReplayGap, on the ack of a subscribe with a non-zero since_seq, reports
 	// that the server cannot replay every event after since_seq: some have
-	// left its buffer, or since_seq is from before a server restart, an HA
+	// left its buffer, some happened while the subject had no subscriber and
+	// were not buffered (only tasks/{id}/logs, and jobs with auth on, are
+	// buffered then), or since_seq is from before a server restart, an HA
 	// leader change or the eviction of the subject's idle buffer. The replay
 	// that follows has whatever is still buffered; a client that needs every
-	// event should refetch current state over REST.
+	// event should refetch current state over REST. Omitted when false.
 	ReplayGap bool `json:"replay_gap,omitempty"`
 }
 

@@ -14,7 +14,8 @@ seq}``. The client sends ``subscribe`` (with ``since_seq`` inside ``payload``)
 and ``unsubscribe`` frames; the server replies with an ``ack`` and then streams
 ``push`` frames, plus ``error`` frames for protocol failures. Each ``push``
 carries a per-subject ``seq`` the client tracks so it can resume — passing the
-last seen ``seq`` as ``since_seq`` — across a reconnect without missing events.
+last seen ``seq`` as ``since_seq`` — across a reconnect, replaying the events the
+server still buffers.
 """
 
 from __future__ import annotations
@@ -88,7 +89,11 @@ class SqiEventStream:
     The stream tracks the last ``seq`` seen per subject and, when ``reconnect``
     is true (the default), automatically reconnects and re-subscribes with
     ``since_seq`` set to that value after an idle disconnect or server restart,
-    so no events are missed across the gap.
+    so the server replays the events it still buffers. Events can still be
+    missed across the gap: the server keeps only a subject's last 256 events,
+    keeps none for most subjects while nobody is subscribed, and loses its
+    buffer on a restart. Refetch current state over REST after a reconnect if
+    you need every event.
 
     Args:
         ws_url: Full WebSocket endpoint URL, e.g.

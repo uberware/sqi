@@ -11,20 +11,25 @@
 //     frames to the wire.
 //
 //  2. When the client sends a TypeSubscribe message the read loop calls
-//     [Hub.Subscribe].  The hub adds the client to the subject's fan-out set
-//     replays the subject's ring buffer into the client's send channel
-//     before returning: every buffered envelope when SinceSeq is 0, otherwise
-//     those after SinceSeq.
+//     [Hub.Join], which adds the client to the subject's fan-out set and
+//     takes the replay it owes from the subject's ring buffer (every buffered
+//     envelope when SinceSeq is 0, otherwise those after SinceSeq) along with
+//     whether that replay misses events. After writing the ack the read loop
+//     calls [Hub.Replay] to queue the replay into the client's send channel.
+//     [Hub.Subscribe] does both at once.
 //
 //  3. When the scheduler processes a NATS message it calls one of the
 //     Notify* methods ([Notifier] implementation):
-//       a. Build a TypePush [Envelope] with the subject-specific payload.
-//       b. Assign the next hub-wide sequence number.
-//       c. Store the envelope in the subject's ring buffer, creating the ring
-//          on the subject's first push. A ring with no subscribers and no
-//          write for ringIdleTTL is evicted by a sweep that fanout runs at
-//          most once per ringSweepEvery.
-//       d. Fan out to every client subscribed to that subject; if the client's
+//       a. Build a TypePush [Envelope] with the subject-specific payload. Most
+//          subjects skip this when nobody is subscribed, and mark the
+//          subject's ring so a later resume is told it missed the push; log
+//          subjects, and jobs with auth on, always continue.
+//       b. Store the envelope in the subject's ring buffer, creating the ring
+//          on the subject's first push, which assigns it the subject's next
+//          sequence number. A ring with no subscribers and no write for
+//          ringIdleTTL is evicted by a sweep that fanout runs at most once per
+//          ringSweepEvery.
+//       c. Fan out to every client subscribed to that subject; if the client's
 //          send buffer is full the message is dropped (per-client backpressure).
 //
 //  4. [Hub.Deregister] removes the client from all subscriptions and closes its
@@ -32,12 +37,13 @@
 //
 // # Sequence numbers
 //
-// Hub assigns every TypePush envelope the next value of one hub-wide counter,
-// shared by all subjects and connections, so a subject's seqs strictly
-// increase but are not consecutive. The counter starts at the server clock in
-// Unix microseconds, so seqs keep increasing across a server restart. Clients
+// Each subject's ring numbers its pushes consecutively. A new ring starts at
+// the server clock in Unix microseconds, or above every seq this hub has
+// assigned if that is higher, so seqs keep increasing across an eviction, a
+// server restart and an HA leader change (see ensureRingLocked). Clients
 // pass the Seq of the last received push as a SinceSeq cursor when
-// reconnecting and receive any missed events still in the ring buffer.
+// reconnecting and receive any missed events still in the ring buffer; the
+// replay gap Join reports says when the buffer cannot supply all of them.
 //
 // # Subjects
 //
@@ -194,6 +200,13 @@ type subjectRing struct {
 	base      uint64    // the seq before the ring's first push
 	lastSeq   uint64    // seq of the newest entry; base when the ring is empty
 	lastWrite time.Time // when the newest entry was added
+
+	// skippedAfter is lastSeq when the hub last dropped a push for this
+	// subject because it had no subscribers (see Hub.watched), or 0 if it
+	// never has. The dropped push got no seq, so it falls between
+	// skippedAfter and the next seq, and a replay from any cursor at or below
+	// skippedAfter misses it.
+	skippedAfter uint64
 }
 
 // newSubjectRing returns an empty ring whose first push gets seq base+1.
@@ -227,19 +240,36 @@ func (r *subjectRing) headSeq() uint64 {
 	return r.lastSeq
 }
 
-// replayGap reports whether a replay from sinceSeq could miss events: the
-// ring no longer holds the push right after sinceSeq (it was overwritten, or
-// it belonged to an earlier ring for the subject, on this server or a
-// previous one), or sinceSeq is above any seq the ring has assigned. 0 and
-// noReplaySeq name no position and never report a gap.
-func (r *subjectRing) replayGap(sinceSeq uint64) bool {
+// markSkipped records that the hub dropped a push for this subject instead
+// of adding it (see skippedAfter).
+func (r *subjectRing) markSkipped() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.skippedAfter = r.lastSeq
+}
+
+// replay returns the buffered envelopes with Seq greater than sinceSeq, as
+// since does, and whether that replay misses events (see replayGapLocked),
+// both read under one hold of r.mu.
+func (r *subjectRing) replay(sinceSeq uint64) (envs []Envelope, gap bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sinceLocked(sinceSeq), r.replayGapLocked(sinceSeq)
+}
+
+// replayGapLocked reports whether a replay from sinceSeq could miss events:
+// the ring no longer holds the push right after sinceSeq (it was
+// overwritten, or it belonged to an earlier ring for the subject, on this
+// server or a previous one), the hub dropped a push after sinceSeq because
+// the subject had no subscribers, or sinceSeq is above any seq the ring has
+// assigned. 0 and noReplaySeq name no position and never report a gap.
+// Caller must hold r.mu.
+func (r *subjectRing) replayGapLocked(sinceSeq uint64) bool {
 	if sinceSeq == 0 || sinceSeq == noReplaySeq {
 		return false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	beforeOldest := r.lastSeq - uint64(r.count) //nolint:gosec // G115: count is 0..ringBufSize
-	return sinceSeq < beforeOldest || sinceSeq > r.lastSeq
+	return sinceSeq < beforeOldest || sinceSeq <= r.skippedAfter || sinceSeq > r.lastSeq
 }
 
 // since returns all buffered envelopes with Seq strictly greater than
@@ -249,7 +279,11 @@ func (r *subjectRing) replayGap(sinceSeq uint64) bool {
 func (r *subjectRing) since(sinceSeq uint64) []Envelope {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.sinceLocked(sinceSeq)
+}
 
+// sinceLocked is since for a caller that holds r.mu.
+func (r *subjectRing) sinceLocked(sinceSeq uint64) []Envelope {
 	if r.count == 0 {
 		return nil
 	}
@@ -403,80 +437,43 @@ func (h *Hub) Deregister(clientID string) {
 // Returns an error if subject is not a recognized subscription subject or if
 // clientID is not currently registered.
 func (h *Hub) Subscribe(clientID, subject string, sinceSeq uint64) error {
-	j, err := h.join(clientID, subject, sinceSeq)
+	j, err := h.Join(clientID, subject, sinceSeq)
 	if err != nil {
 		return err
 	}
-
-	// Replay outside the hub lock; ring has its own mutex. The scope check
-	// mirrors fanout's: replay writes directly to the client channel, so
-	// without it every buffered event would bypass filtering.
-	for _, env := range j.ring.since(sinceSeq) {
-		if env.Seq > j.replayCeil {
-			// Published after this client subscribed, so fanout has already
-			// delivered it live. Replaying it here is the duplicate.
-			continue
-		}
-		if !j.c.scope.allows(env) {
-			continue
-		}
-		select {
-		case j.c.sendCh <- env:
-		default:
-			h.logger.WarnContext(
-				context.Background(),
-				"ws: hub: replay dropped (slow client)",
-				slog.String("client_id", clientID),
-				slog.String("subject", subject),
-				slog.Uint64("seq", env.Seq),
-			)
-		}
-	}
-
-	h.logger.DebugContext(
-		context.Background(),
-		"ws: hub: subscribed",
-		slog.String("client_id", clientID),
-		slog.String("subject", subject),
-		slog.Bool("replay", sinceSeq != noReplaySeq),
-		slog.Bool("replay_gap", j.replayGap),
-	)
+	h.Replay(j)
 	return nil
 }
 
+// Joined is a subscription made by [Hub.Join], holding the replay it owes the
+// client.
+type Joined struct {
+	// ReplayGap reports that the replay does not hold every event after the
+	// subscribe's sinceSeq (see subjectRing.replayGapLocked).
+	ReplayGap bool
+
+	c        *hubClient
+	subject  string
+	sinceSeq uint64
+	replay   []Envelope
+}
+
 // Join registers clientID for push notifications on subject, as Subscribe
-// does, but replays nothing. It reports whether a replay from sinceSeq would
-// be incomplete (see subjectRing.replayGap), so the caller can tell the
-// client before a following Subscribe call replays.
-func (h *Hub) Join(clientID, subject string, sinceSeq uint64) (replayGap bool, err error) {
-	j, err := h.join(clientID, subject, sinceSeq)
-	if err != nil {
-		return false, err
-	}
-	return j.replayGap, nil
-}
-
-// joined is what join hands to Subscribe and Join.
-type joined struct {
-	c          *hubClient
-	ring       *subjectRing
-	replayCeil uint64
-	replayGap  bool
-}
-
-// join registers clientID on subject (idempotently) and returns its client,
-// the subject's ring, the client's replay ceiling, and whether a replay from
-// sinceSeq would be incomplete, all read under one hold of h.mu.
-func (h *Hub) join(clientID, subject string, sinceSeq uint64) (joined, error) {
+// does, but replays nothing: it returns the subscription, whose ReplayGap the
+// caller can report to the client before calling [Hub.Replay].
+//
+// Returns an error if subject is not a recognized subscription subject or if
+// clientID is not currently registered.
+func (h *Hub) Join(clientID, subject string, sinceSeq uint64) (Joined, error) {
 	if !isValidSubject(subject) {
-		return joined{}, fmt.Errorf("unrecognized subject %q", subject)
+		return Joined{}, fmt.Errorf("unrecognized subject %q", subject)
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	c, ok := h.clients[clientID]
 	if !ok {
-		return joined{}, fmt.Errorf("ws: hub: client %q not registered", clientID)
+		return Joined{}, fmt.Errorf("ws: hub: client %q not registered", clientID)
 	}
 	if h.subs[subject] == nil {
 		h.subs[subject] = make(map[string]*hubClient)
@@ -491,12 +488,50 @@ func (h *Hub) join(clientID, subject string, sinceSeq uint64) (joined, error) {
 		c.replayCeil[subject] = ring.headSeq()
 	}
 	h.subs[subject][clientID] = c
-	return joined{
-		c:          c,
-		ring:       ring,
-		replayCeil: c.replayCeil[subject],
-		replayGap:  ring.replayGap(sinceSeq),
-	}, nil
+
+	// The replay is taken here, in the same critical section that computes
+	// the gap, so it is exactly the replay the gap describes: pushes that
+	// arrive before Replay sends it cannot overwrite it in the ring.
+	envs, gap := ring.replay(sinceSeq)
+	ceil := c.replayCeil[subject]
+	replay := envs[:0]
+	for _, env := range envs {
+		// An envelope above the ceiling was published after this client
+		// subscribed, so fanout has already delivered it live. The scope
+		// check mirrors fanout's: replay writes directly to the client
+		// channel, so without it every buffered event would bypass filtering.
+		if env.Seq <= ceil && c.scope.allows(env) {
+			replay = append(replay, env)
+		}
+	}
+	return Joined{ReplayGap: gap, c: c, subject: subject, sinceSeq: sinceSeq, replay: replay}, nil
+}
+
+// Replay queues j's replay into the client's send channel (best-effort;
+// entries are dropped if the buffer is full).
+func (h *Hub) Replay(j Joined) {
+	for _, env := range j.replay {
+		select {
+		case j.c.sendCh <- env:
+		default:
+			h.logger.WarnContext(
+				context.Background(),
+				"ws: hub: replay dropped (slow client)",
+				slog.String("client_id", j.c.id),
+				slog.String("subject", j.subject),
+				slog.Uint64("seq", env.Seq),
+			)
+		}
+	}
+
+	h.logger.DebugContext(
+		context.Background(),
+		"ws: hub: subscribed",
+		slog.String("client_id", j.c.id),
+		slog.String("subject", j.subject),
+		slog.Bool("replay", j.sinceSeq != noReplaySeq),
+		slog.Bool("replay_gap", j.ReplayGap),
+	)
 }
 
 // Unsubscribe removes clientID from subject's subscription set.
@@ -538,10 +573,10 @@ func (h *Hub) NotifyTask(e TaskEvent) {
 	// can replay it via since_seq: 0 and have it filtered by Scope.allows,
 	// rather than never buffering it. That matters only when the hub can have
 	// scoped clients (auth on). With auth off this falls back to the
-	// hasSubscribers guard, so the highest-frequency event in the system does
-	// not marshal JSON and take the ring mutex on every task transition with
+	// watched guard, so the highest-frequency event in the system does
+	// not marshal JSON and write a ring on every task transition with
 	// nobody connected.
-	if h.ownerScoping || h.hasSubscribers(SubjectJobs) {
+	if h.ownerScoping || h.watched(SubjectJobs) {
 		env, err := buildEnvelope(SubjectJobs, JobSummaryPush{
 			JobID:      e.JobID,
 			TaskID:     e.TaskID,
@@ -561,7 +596,7 @@ func (h *Hub) NotifyTask(e TaskEvent) {
 
 	// Per-job task-update push — skip marshal when no subscribers.
 	taskSubject := fmt.Sprintf(SubjectJobTasksFmt, e.JobID)
-	if h.hasSubscribers(taskSubject) {
+	if h.watched(taskSubject) {
 		if env, err := buildEnvelope(taskSubject, TaskUpdatePush{
 			JobID:               e.JobID,
 			TaskID:              e.TaskID,
@@ -582,7 +617,7 @@ func (h *Hub) NotifyTask(e TaskEvent) {
 
 // NotifyWorker fans a worker-status change to all SubjectWorkers subscribers.
 func (h *Hub) NotifyWorker(e WorkerEvent) {
-	if !h.hasSubscribers(SubjectWorkers) {
+	if !h.watched(SubjectWorkers) {
 		return
 	}
 	env, err := buildEnvelope(SubjectWorkers, WorkerStatusPush(e))
@@ -624,11 +659,11 @@ func (h *Hub) NotifyLog(e LogEvent) {
 // subscribed: a scoped client that subscribes moments later must be able to
 // replay it via since_seq: 0 and have it filtered by Scope.allows, rather than
 // find it never buffered. With auth off there are no scoped clients to
-// replay for, so this falls back to the hasSubscribers guard to keep the
-// auth-off hot path cheap: zero marshal, zero ring-mutex acquisition, with
+// replay for, so this falls back to the watched guard to keep the
+// auth-off hot path cheap: no marshal and no ring write with
 // nobody connected.
 func (h *Hub) NotifyJob(e JobEvent) {
-	if !h.ownerScoping && !h.hasSubscribers(SubjectJobs) {
+	if !h.ownerScoping && !h.watched(SubjectJobs) {
 		return
 	}
 
@@ -656,7 +691,7 @@ func (h *Hub) NotifyJob(e JobEvent) {
 
 // NotifyDiag fans a diagnostic log record to all SubjectDiagnostics subscribers.
 func (h *Hub) NotifyDiag(e DiagEvent) {
-	if !h.hasSubscribers(SubjectDiagnostics) {
+	if !h.watched(SubjectDiagnostics) {
 		return
 	}
 	at := e.At
@@ -692,18 +727,26 @@ func (h *Hub) resolveOwner(owner, jobID string) string {
 	return h.owners.get(jobID)
 }
 
-// hasSubscribers reports whether subject currently has at least one subscribed
-// client.  Used by Notify* methods to skip JSON marshaling when there is nobody
-// to deliver to.
-func (h *Hub) hasSubscribers(subject string) bool {
+// watched reports whether subject currently has at least one subscribed
+// client. Notify* methods that skip a push when it has none (to save the JSON
+// marshaling) call it, and it marks the subject's ring, if there is one, so a
+// client resuming from an earlier cursor is told the replay misses the
+// skipped push (see subjectRing.skippedAfter). The check and the mark happen
+// under one hold of h.mu, so no subscriber can join between them.
+func (h *Hub) watched(subject string) bool {
 	h.mu.RLock()
-	n := len(h.subs[subject])
-	h.mu.RUnlock()
-	return n > 0
+	defer h.mu.RUnlock()
+	if len(h.subs[subject]) > 0 {
+		return true
+	}
+	if ring := h.rings[subject]; ring != nil {
+		ring.markSkipped()
+	}
+	return false
 }
 
-// fanout assigns a hub-level seq to env, stores it in the subject's ring
-// buffer, and delivers a copy to each subscribed client.  When a client's
+// fanout stores env in the subject's ring buffer, which assigns its seq, and
+// delivers a copy to each subscribed client.  When a client's
 // send buffer is full the message is dropped for it, with a warning logged,
 // rather than blocking fanout.
 //
@@ -840,8 +883,10 @@ func (h *Hub) sweepRings(now time.Time) int {
 // subject after a server restart, and the first after an HA leader change
 // all start above the seqs clients hold for that subject, as long as the
 // subject's previous rings averaged under one push per microsecond and the
-// clock has not stepped back further than that margin. A client resuming
-// from such a cursor is told replay is incomplete (see subjectRing.replayGap).
+// clock has not stepped back further than that margin (after an HA leader
+// change, the new leader's clock must not be that far behind the old one's).
+// A client resuming from such a cursor is told replay is incomplete (see
+// subjectRing.replayGapLocked).
 func (h *Hub) ensureRingLocked(subject string) *subjectRing {
 	if r, ok := h.rings[subject]; ok {
 		return r

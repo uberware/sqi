@@ -226,7 +226,10 @@ func (t *seqTracker) subscribeCursor(subject string) uint64 {
 // buffer), its seqs no longer continue from the cursor: the drops counted
 // since the subscribe went out measure that jump, not lost pushes, so they
 // are taken back and the highest seq seen meanwhile becomes the baseline (or
-// the next push does, if none was seen).
+// the next push does, if none was seen). The ack does not say why there is a
+// gap, so pushes that did leave the buffer while the client was away (more
+// than 256 on the subject) are taken back too: ws.drops counts pushes dropped
+// to a connected client, not those missed across a reconnect.
 func (t *seqTracker) subscribed(subject string, replayGap bool) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
