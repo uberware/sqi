@@ -76,12 +76,7 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 	// chunk from here on — evict unconditionally, same as handleTaskTerminal.
 	s.attemptCache.evict(attempt.ID)
 
-	if firstClose && m.Stalled {
-		// Counted whether or not the failure was reclassified from a worker
-		// fault: the process was killed for stalling either way. Only the
-		// report that closed the attempt counts, so a redelivery cannot.
-		s.metrics.SchedulerTasksStalledTotal.WithLabelValues(job.QueueID).Inc()
-	}
+	s.countStall(firstClose, job, m)
 
 	if proceed, err := s.countFirstClose(ctx, firstClose, job, attempt, workerFault, reclassified, policy, m); err != nil || !proceed {
 		return err
@@ -101,6 +96,16 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 
 	// EXHAUSTED or PARKED: finish as a terminal failure (cascades to step/job).
 	return s.handleTaskTerminal(ctx, attempt, m, store.TaskStatusFailed, store.AttemptStatusFailed, at)
+}
+
+// countStall counts a stalled failure in sqi_scheduler_task_stalls_total. Only
+// the report that first closed the attempt counts, so a redelivery cannot. A
+// failure reclassified from a worker fault still counts: the process was
+// killed for stalling either way.
+func (s *Scheduler) countStall(firstClose bool, job store.Job, m protocol.TaskStatusMsg) {
+	if firstClose && m.Stalled {
+		s.metrics.SchedulerTasksStalledTotal.WithLabelValues(job.QueueID).Inc()
+	}
 }
 
 // countFirstClose does what follows RecordTaskFailure. The report that closed

@@ -13,8 +13,6 @@ import (
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
-func intPtr(n int) *int { return &n }
-
 func TestResolveStallTimeout(t *testing.T) {
 	const def = 15 * time.Minute
 	cases := []struct {
@@ -24,11 +22,11 @@ func TestResolveStallTimeout(t *testing.T) {
 		want  time.Duration
 	}{
 		{"all unset gives the default", nil, nil, def},
-		{"farm overrides the default", nil, intPtr(600), 10 * time.Minute},
-		{"queue zero turns it off over a farm value", intPtr(0), intPtr(600), 0},
-		{"queue overrides a farm that turns it off", intPtr(120), intPtr(0), 2 * time.Minute},
-		{"farm zero with an unset queue turns it off", nil, intPtr(0), 0},
-		{"queue alone overrides the default", intPtr(90), nil, 90 * time.Second},
+		{"farm overrides the default", nil, new(600), 10 * time.Minute},
+		{"queue zero turns it off over a farm value", new(0), new(600), 0},
+		{"queue overrides a farm that turns it off", new(120), new(0), 2 * time.Minute},
+		{"farm zero with an unset queue turns it off", nil, new(0), 0},
+		{"queue alone overrides the default", new(90), nil, 90 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,7 +107,7 @@ func TestLeaseWalk_ResolvesStallTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q.StallTimeoutSeconds = intPtr(120)
+	q.StallTimeoutSeconds = new(120)
 	if _, err := inner.UpdateQueue(t.Context(), q); err != nil {
 		t.Fatalf("UpdateQueue: %v", err)
 	}
@@ -148,8 +146,8 @@ func TestLeaseWalk_FarmStallTimeoutAndDefault(t *testing.T) {
 		want int
 	}{
 		{"server default", nil, 900},
-		{"farm", intPtr(300), 300},
-		{"farm turns it off", intPtr(0), 0},
+		{"farm", new(300), 300},
+		{"farm turns it off", new(0), 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
