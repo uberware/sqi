@@ -455,6 +455,26 @@ shows that pairing on the task log page when the task log is empty.
 
 ---
 
+## Lease wake metrics
+
+A worker asks for work with a lease request. The scheduler walks the ready work
+for it, and a request that finds nothing parks for up to 30 s, walking again
+each time it is woken. A broadcast (new work, a reclaim, a resumed queue) wakes
+every request parked on a queue. A hand-off (cores freed by a finished task, or
+the heartbeat sweep) wakes one request, which passes the wake on to zero, one or
+two more by what its walk found. See
+[Assignment (lease-on-request)](architecture.md#3-assignment-lease-on-request).
+Two counters (subsystem `scheduler`, served at `GET /metrics`) show what that
+costs: `sqi_scheduler_lease_walks_total` divided by the tasks the farm finishes
+is the walks per finished task.
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `sqi_scheduler_lease_walks_total` | counter | `trigger`, `outcome` | Lease walks. `trigger` is `fresh` (a new request), `broadcast` (a request woken by a broadcast, or a disabled worker's request woken by its enable), `handoff` (woken by a hand-off from a finished task) or `sweep` (woken by a hand-off from the heartbeat sweep). `outcome` is `leased` (the walk leased tasks), `blocked` (it found nothing any worker could take: no ready work, or work held back by a full usage pool, a paused or full queue, a full farm or a paused job), `worker_specific` (it passed over work for a reason of this worker's own, such as its OS, tags, cores or an exclusion), `busy` (the worker had no free cores) or `error` (a store error or a fenced write; this includes a walk that leased tasks and then could not read the worker's exclusions, whose tasks are still delivered). |
+| `sqi_scheduler_lease_handoffs_total` | counter | `event` | Hand-off wakes. `started` counts chains started, `passed` the parked requests a woken request passed its wake on to, `stopped` the chains a woken request ended because its walk found nothing another waiter could take, `pending_recorded` the hand-offs kept for the next request to park because none was parked, `pending_consumed` those a request took as it parked, and `pending_dropped` those dropped because the queue already held four (the heartbeat sweep starts a new chain within about 15 s). |
+
+---
+
 ## Retry and auto-park metrics
 
 `sqi-server` exposes two Prometheus counters (subsystem `scheduler`, served at

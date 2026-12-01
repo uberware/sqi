@@ -101,6 +101,17 @@ type Metrics struct {
 	// or one that would not decode).
 	SchedulerWorkerReregisterRequests *prometheus.CounterVec
 
+	// SchedulerLeaseWalks counts lease walks (the scheduler's reads of the
+	// ready work for one lease request), by trigger (fresh, broadcast,
+	// handoff, sweep) and outcome (leased, blocked, worker_specific, busy,
+	// error).
+	SchedulerLeaseWalks *prometheus.CounterVec
+
+	// SchedulerLeaseHandoffs counts hand-off wakes of parked lease requests,
+	// by event: started, passed, stopped, pending_recorded,
+	// pending_consumed, pending_dropped.
+	SchedulerLeaseHandoffs *prometheus.CounterVec
+
 	// ── Workers ───────────────────────────────────────────────────────────────
 
 	// WorkersTotal is the current number of registered workers, partitioned by
@@ -307,6 +318,26 @@ func New() *Metrics {
 				Help:      "Requests asking a worker held offline whose heartbeats still arrive to register again, by outcome (accepted, refused, error).",
 			},
 			[]string{"outcome"},
+		),
+
+		SchedulerLeaseWalks: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "lease_walks_total",
+				Help:      "Lease walks over the ready work, partitioned by trigger (fresh, broadcast, handoff, sweep) and outcome (leased, blocked, worker_specific, busy, error).",
+			},
+			[]string{"trigger", "outcome"},
+		),
+
+		SchedulerLeaseHandoffs: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "lease_handoffs_total",
+				Help:      "Hand-off wakes of parked lease requests, partitioned by event (started, passed, stopped, pending_recorded, pending_consumed, pending_dropped).",
+			},
+			[]string{"event"},
 		),
 
 		SchedulerAssignmentDuration: prometheus.NewHistogramVec(
@@ -572,6 +603,8 @@ func New() *Metrics {
 		m.SchedulerIngestLagSeconds,
 		m.SchedulerIngestPending,
 		m.SchedulerWorkerReregisterRequests,
+		m.SchedulerLeaseWalks,
+		m.SchedulerLeaseHandoffs,
 		m.WorkersTotal,
 		m.NATSPublishedTotal,
 		m.NATSConsumedTotal,
@@ -604,6 +637,15 @@ func New() *Metrics {
 	// And each reregister outcome.
 	for _, outcome := range []string{"accepted", "refused", "error"} {
 		m.SchedulerWorkerReregisterRequests.WithLabelValues(outcome)
+	}
+	// And each lease walk trigger and outcome, and each hand-off event.
+	for _, trigger := range []string{"fresh", "broadcast", "handoff", "sweep"} {
+		for _, outcome := range []string{"leased", "blocked", "worker_specific", "busy", "error"} {
+			m.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)
+		}
+	}
+	for _, event := range []string{"started", "passed", "stopped", "pending_recorded", "pending_consumed", "pending_dropped"} {
+		m.SchedulerLeaseHandoffs.WithLabelValues(event)
 	}
 
 	return m

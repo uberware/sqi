@@ -647,6 +647,13 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		cfg.ReconcileGrace = max(cfg.ReconcileGrace, cfg.WorkerTimeout)
 		rec = newReconciler(cfg.ReconcileGrace, cfg.WorkerTimeout)
 	}
+	waiters := newWaiterRegistry()
+	handoffs := m.SchedulerLeaseHandoffs
+	waiters.setPendingHooks(
+		handoffs.WithLabelValues("pending_recorded").Inc,
+		handoffs.WithLabelValues("pending_consumed").Inc,
+		handoffs.WithLabelValues("pending_dropped").Inc,
+	)
 	return &Scheduler{
 		cfg:               cfg,
 		store:             st,
@@ -655,7 +662,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		logger:            logger,
 		notifier:          n,
 		diagBuf:           diagBuf,
-		waiters:           newWaiterRegistry(),
+		waiters:           waiters,
 		disabledWaiters:   newWaiterRegistry(),
 		attemptCache:      newAttemptOwnerCache(),
 		leaseHoldTimeout:  30 * time.Second,

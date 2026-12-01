@@ -1108,7 +1108,7 @@ func TestPartialLeaseBatchIsDelivered(t *testing.T) {
 }
 
 // TestPartialLeaseBatchIsDeliveredAfterPark is the same rule on the
-// request that parked and was woken: the one retry it makes also delivers the
+// request that parked and was woken: the walk it makes also delivers the
 // tasks leased before a store error rather than answering empty.
 func TestPartialLeaseBatchIsDeliveredAfterPark(t *testing.T) {
 	base := newCheckedFake(t)
@@ -1116,8 +1116,12 @@ func TestPartialLeaseBatchIsDeliveredAfterPark(t *testing.T) {
 	s := newMetricsScheduler(st, &recordBus{}, "f1")
 	one := 1
 	w, _ := seedLeaseFixture(t, base, []*int{&one, &one})
-	if got := s.leaseAfterPark(t.Context(), w.ID, ""); len(got) != 1 {
-		t.Fatalf("assignments after park = %d, want the 1 leased before the failure", len(got))
+	got, v, _, walked := s.leaseAfterPark(t.Context(), w.ID, "")
+	if !walked || len(got) != 1 {
+		t.Fatalf("assignments after park = %d (walked %v), want the 1 leased before the failure", len(got), walked)
+	}
+	if !v.failed {
+		t.Fatalf("verdict = %+v, want failed", v)
 	}
 }
 
@@ -1351,6 +1355,12 @@ func TestParkedLeaseOfAWorkerTakenOfflineWhileLeasingGetsNoWork(t *testing.T) {
 					RequiredCores: &one,
 				}
 				storetest.Submit(t, st, store.JobSubmission{Job: heldJob, Steps: []store.Step{heldStep}, Tasks: []store.Task{fresh}})
+				s.waiters.notifyAll()
+
+				// The woken walk leases nothing and the request parks again for
+				// the rest of its hold; the next wake reads the worker gone and
+				// answers it.
+				waitParked(t, s.waiters, 1)
 				s.waiters.notifyAll()
 
 				select {
