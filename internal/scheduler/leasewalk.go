@@ -239,9 +239,10 @@ func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
 }
 
 // verdict is why the walk ended, given err, what walk returned. A walk that
-// leased nothing and skipped nothing for this worker's sake reads the worker's
-// exclusions: the steps it walked leave out the jobs excluding the worker, so
-// a current exclusion means work this worker did not see may be another's.
+// would pass no hand-off on (it did not end full, fail, or skip anything for
+// this worker's sake) reads the worker's exclusions: the steps it walked leave
+// out the jobs excluding the worker, so a current exclusion means work this
+// worker did not see may be another's.
 func (w *leaseWalk) verdict(ctx context.Context, err error) leaseVerdict {
 	v := leaseVerdict{
 		leased:   len(w.batch),
@@ -249,7 +250,7 @@ func (w *leaseWalk) verdict(ctx context.Context, err error) leaseVerdict {
 		specific: w.specific,
 		failed:   err != nil || w.stopped,
 	}
-	if v.leased == 0 && !v.specific && !v.failed {
+	if !v.full && !v.specific && !v.failed {
 		v.specific, v.failed = w.excluded(ctx)
 	}
 	return v
@@ -260,7 +261,8 @@ func (w *leaseWalk) verdict(ctx context.Context, err error) leaseVerdict {
 func (w *leaseWalk) excluded(ctx context.Context) (excluded, failed bool) {
 	rows, err := w.s.store.ListWorkerExclusions(ctx, w.worker.ID)
 	if err != nil {
-		// The batch is empty, so nothing is lost by not returning it.
+		// Not the walk's error: the batch stands, and a failed verdict
+		// still passes a hand-off on.
 		w.s.logger.DebugContext(ctx, "scheduler: lease verdict: list worker exclusions",
 			slog.String("worker_id", w.worker.ID), slog.Any("error", err))
 		return false, true

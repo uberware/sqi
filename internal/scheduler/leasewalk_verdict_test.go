@@ -192,6 +192,16 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 			want: leaseVerdict{specific: true},
 		},
 		{
+			name: "leased, then out of steps while excluded from another job",
+			setup: func(t *testing.T, st store.Store) {
+				t.Helper()
+				ids := submitReadyIn(t, st, "q1", []*int{&one}, nil)
+				excludeW1(t, st, jobOf(t, st, ids[0]), 10*time.Minute, time.Now().UTC())
+				submitReadyIn(t, st, "q1", []*int{&one}, nil)
+			},
+			want: leaseVerdict{leased: 1, specific: true},
+		},
+		{
 			name: "exclusion ended, probe in flight",
 			setup: func(t *testing.T, st store.Store) {
 				t.Helper()
