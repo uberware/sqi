@@ -458,17 +458,64 @@ handleLeaseRequest(workerID, queueID)
          travels back on the task-status message.
 ```
 
-A parked request is woken when new work becomes available for that queue (job
-submitted, task becomes `ready`, task completes freeing cores, or stale-task
-reaper reclaims a task). A completion's wake is sent once the finished step's
-dependents have been promoted, so a request it wakes sees the dependent step
+A parked request is woken in one of two ways, by what made work leasable.
+**New work** wakes every request parked on the queue and on the wildcard key
+(where workers with no queues park): a job submitted, resumed or released from
+its dependencies, a queue unpaused, a step's dependents promoted, a task
+retried, or a task reclaimed from a stale assignment or an offline worker.
+**Freed capacity** starts a hand-off chain on the queue, which wakes one
+request at a time. Two events start one: a task's terminal report, which frees
+the worker's cores and the attempt's usage-pool slots, and the heartbeat sweep,
+which starts one chain on every queue with leasable ready tasks. A terminal
+report's chain wakes the finishing worker's own parked request first, on
+whichever key it is parked, since that worker's cores just freed. Otherwise,
+and for the sweep, a chain wakes the longest-parked request on the queue's key
+or the wildcard key whose worker is not busy. A request is busy when its walk
+found the worker with no free cores; a chain passes over it, because its cores
+free only through its own terminal report, a reclaim or its hold running out.
+A chain never wakes the same request twice. When nothing at all is parked on
+the two keys, the chain is kept as a pending hand-off (at most four per key)
+that the next request to park there takes at once instead of sleeping.
+
+The woken request walks, and passes the chain on by what its walk found. A walk
+that leased tasks and ran out of free cores or reply room passes it to two more
+requests, since more work may be ready. A walk that passed over work for a
+reason of its own worker's (cores, OS, tags, attributes, queue or farm
+affiliation, EXPR or extension caps, a storage location with no root for it, a
+job that excludes it or is probing it) passes it to one, as does a walk that
+found the worker busy or failed. A walk that found no ready work, or only work
+held back for every worker (a full or unconfigured usage pool, a paused, full
+or deleted queue, a full farm, a paused, terminal, moved or deleted job), stops
+the chain. A walk by a worker affiliated with queues read only those queues, so
+it stops the chain only when the chain's queue is one of them and no request
+the chain has not woken is parked on the wildcard key; otherwise it passes to
+one. A woken request whose walk leases nothing and does not fail parks again
+at the tail of its key for the rest of its original hold, so identical idle
+workers take turns, and replies empty only when that hold (~30 s) runs out;
+the worker then re-requests at once. A completion's hand-off starts once the finished step's
+dependents have been promoted, so the request it wakes sees the dependent step
 ready and leases it ahead of later jobs. Completion and promotion are separate
 writes, so a new request that arrives between them can still lease another
 job's task. A wake that lands after a request has read the store but before it
-parks is not lost: the scheduler counts the wakes on each queue, and a request
-whose count moved since its read returns at once and selects again.
-Unfulfillable requests time out after ~30 s and return an empty batch; the
-worker immediately re-requests.
+parks is not lost: the scheduler counts the broadcasts on each key, and a
+request whose count moved since its read walks again at once; a hand-off that
+finds nothing parked is kept pending for it.
+
+Two backstops bound a lost or stopped chain. Every request walks at least once
+per hold, and every heartbeat-sweep tick (15 s) starts a chain on every queue
+with leasable work, so work a hand-off misses waits at most one tick:
+
+- a chain that finds only busy requests, or requests it has already woken,
+  parked on its keys wakes no one and is not kept pending;
+- a chain kept pending on the job's queue and the wildcard key is not taken by
+  the finishing worker's next request when that parks on another queue's key;
+- a walk that sees no work because the only ready task avoids the walking
+  worker, after failing on it, stops the chain: the avoidance leaves no trace
+  in the walk's verdict.
+
+The `sqi_scheduler_lease_walks_total` and `sqi_scheduler_lease_handoffs_total`
+counters show the walks and chains
+([observability](observability.md#lease-wake-metrics)).
 
 **Compute-location registry.** sqi maintains a curated, auto-populated catalog
 of named compute locations (`compute_locations` table; served at

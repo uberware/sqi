@@ -2340,6 +2340,31 @@ func (s *Scheduler) notifyQueueForJob(ctx context.Context, jobID string) {
 	s.WakeQueue(job.QueueID)
 }
 
+// handOffQueue starts a hand-off chain on queueID for capacity that was freed:
+// it wakes one parked lease request on queueID or the wildcard key, and the
+// woken request passes the wake on as its walk's verdict calls for
+// ([Scheduler.passHandoff]). preferWorker's request is woken first when it
+// has one parked; otherwise the longest-parked request whose worker is not
+// busy is. With nothing parked on those keys, the chain is kept for the next
+// request to park there.
+func (s *Scheduler) handOffQueue(queueID, preferWorker string, origin handoffOrigin) {
+	s.countHandoffs("started", 1)
+	s.waiters.handOff(newHandoff(queueID, origin), preferWorker, 1)
+}
+
+// handOffForJob starts a hand-off chain on the job's queue for a task workerID
+// finished ([Scheduler.handOffQueue]), preferring workerID's own parked
+// request: its cores just freed. If the job cannot be read no chain is
+// started, and the heartbeat sweep's chain or the parked requests' hold leases
+// its work.
+func (s *Scheduler) handOffForJob(ctx context.Context, jobID, workerID string) {
+	job, err := s.store.GetJob(ctx, jobID)
+	if err != nil {
+		return
+	}
+	s.handOffQueue(job.QueueID, workerID, handoffTerminal)
+}
+
 // refreshWorkerGauge reads current worker counts from the store and sets the
 // WorkersTotal Prometheus gauge accordingly. Called after any event that can
 // change worker status (registration, sweep).
@@ -2374,8 +2399,10 @@ func (s *Scheduler) refreshWorkerGauge(ctx context.Context) {
 // refreshQueueDepthGauge queries the store for the current number of leasable
 // ready tasks per queue in the scheduler's farm (backoff elapsed, queue
 // unpaused, job schedulable), updates the SchedulerQueueDepth Prometheus
-// gauge, and wakes lease waiters on every queue with leasable work. The wake
-// backs up scheduleRetryWake's in-process backoff timers across a restart.
+// gauge, and starts one hand-off chain ([Scheduler.handOffQueue]) on every
+// queue with leasable work. The chain is a backstop for a lost wake: it backs
+// up scheduleRetryWake's in-process backoff timers across a restart, and
+// restarts a chain that stopped while a parked worker could still lease.
 //
 // A queue the store no longer reports (its last ready task was leased) is set
 // to 0 rather than dropped, so a scraper sees the depth fall.
@@ -2397,7 +2424,7 @@ func (s *Scheduler) refreshQueueDepthGauge(ctx context.Context) {
 		s.queueDepthSeen[queueID] = struct{}{}
 		s.metrics.SchedulerQueueDepth.WithLabelValues(queueID).Set(float64(n))
 		if n > 0 {
-			s.WakeQueue(queueID)
+			s.handOffQueue(queueID, "", handoffSweep)
 		}
 	}
 	for queueID := range s.queueDepthSeen {
