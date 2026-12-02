@@ -162,9 +162,9 @@ type managed struct {
 }
 
 // StartManaged starts an sqi-server configured for the scenario, waits for it
-// to be ready, refuses it if it speaks another worker protocol version, creates
-// the run's farm, queues and usage pools, and starts the real workers. On
-// any error it stops whatever it had started before returning.
+// to be ready, refuses it if it speaks another worker protocol version or
+// reports none, creates the run's farm, queues and usage pools, and starts the
+// real workers. On any error it stops whatever it had started before returning.
 func StartManaged(ctx context.Context, cfg ManagedConfig) (Target, error) {
 	m, err := newManaged(cfg)
 	if err != nil {

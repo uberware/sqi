@@ -225,8 +225,8 @@ var samePoolName = poolPolicy{name: func(n string) string { return n }}
 // version from the simulated workers this binary builds. That server discards
 // every simulated worker's registration and heartbeat, so a run against it
 // would offer no work and report every worker offline without naming why. A
-// server that reports no version predates the field, and with it every
-// protocol version this binary can speak, so it is refused too.
+// server that reports no version is refused too: it was built before servers
+// reported one, and almost always speaks an older protocol.
 func checkProtocol(ctx context.Context, c *client.Client) error {
 	v, err := c.ServerVersion(ctx)
 	if err != nil {

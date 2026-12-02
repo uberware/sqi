@@ -94,8 +94,8 @@ type attached struct {
 // run never claims slots from a pool somebody else uses; one that already
 // exists fails the setup unless SharedPools says another shard of the run
 // made it. If setup fails part way, Attach deletes what it created. A server
-// speaking another worker protocol version is refused before anything is
-// created (see checkProtocol).
+// that speaks another worker protocol version, or reports none, is refused
+// before anything is created (see checkProtocol).
 func Attach(ctx context.Context, cfg AttachConfig) (Target, error) {
 	if err := validateAttach(cfg); err != nil {
 		return nil, err
