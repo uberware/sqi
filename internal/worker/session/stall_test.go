@@ -285,7 +285,7 @@ func TestRunAction_StallWarningNamesTaskAndAttempt(t *testing.T) {
 		t.Fatalf("runAction error = %v, want a stall", err)
 	}
 	var lines []string
-	for _, l := range strings.Split(buf.String(), "\n") {
+	for l := range strings.SplitSeq(buf.String(), "\n") {
 		if strings.Contains(l, "stall: no CPU time or output") {
 			lines = append(lines, l)
 		}

@@ -100,7 +100,7 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	wantPrintedPIDGone(t, out)
 
 	var stallLines []string
-	for _, l := range strings.Split(logs.String(), "\n") {
+	for l := range strings.SplitSeq(logs.String(), "\n") {
 		if strings.Contains(l, "stall: no CPU time or output") {
 			stallLines = append(stallLines, l)
 		}
@@ -274,15 +274,6 @@ func fireStall(t *testing.T, ticks chan<- time.Time, fired <-chan struct{}) {
 	}
 }
 
-// raceStall runs action with a stall timeout of 1 s, ticks its stall watch
-// until it fires, and runs onFired when it does, before the executor acts on
-// the stall. It returns the task's terminal status.
-func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, treeDone <-chan struct{})) protocol.TaskStatusMsg {
-	t.Helper()
-	m, _ := raceStallLogged(t, action, onFired)
-	return m
-}
-
 // lockedBuffer is a bytes.Buffer safe for concurrent writers.
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -301,9 +292,11 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// raceStallLogged is raceStall that also returns what the executor logged at
-// WARN and above.
-func raceStallLogged(t *testing.T, action *protocol.Action, onFired func(e *Executor, treeDone <-chan struct{})) (protocol.TaskStatusMsg, string) {
+// raceStall runs action with a stall timeout of 1 s, ticks its stall watch
+// until it fires, and runs onFired when it does, before the executor acts on
+// the stall. It returns the task's terminal status and what the executor
+// logged at WARN and above.
+func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, treeDone <-chan struct{})) (protocol.TaskStatusMsg, string) {
 	t.Helper()
 	needsCPUAccounting(t)
 	ticks := make(chan time.Time)
@@ -332,7 +325,7 @@ func raceStallLogged(t *testing.T, action *protocol.Action, onFired func(e *Exec
 // the executor is acting on a stall reports its exit, not a stall.
 func TestRunTask_ExitRacingStallReportsExit(t *testing.T) {
 	// The stall has fired and the task is not stopped yet: let it exit.
-	m, logs := raceStallLogged(t, script("sleep 5", "Start-Sleep 5"), func(_ *Executor, treeDone <-chan struct{}) { <-treeDone })
+	m, logs := raceStall(t, script("sleep 5", "Start-Sleep 5"), func(_ *Executor, treeDone <-chan struct{}) { <-treeDone })
 	if m.Status != "succeeded" || m.Stalled {
 		t.Fatalf("terminal = %q %q (stalled %v), want succeeded", m.Status, m.Message, m.Stalled)
 	}
@@ -344,7 +337,7 @@ func TestRunTask_ExitRacingStallReportsExit(t *testing.T) {
 // TestRunTask_CancelBeatsStall checks that a cancel that arrives while the
 // stall has fired ends the task as canceled.
 func TestRunTask_CancelBeatsStall(t *testing.T) {
-	m, logs := raceStallLogged(t, script("sleep 30", "Start-Sleep 30"), func(e *Executor, _ <-chan struct{}) {
+	m, logs := raceStall(t, script("sleep 30", "Start-Sleep 30"), func(e *Executor, _ <-chan struct{}) {
 		e.Cancel("task-1", "attempt-1")
 	})
 	if m.Status != "canceled" || m.Stalled {
