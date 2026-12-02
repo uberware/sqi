@@ -34,14 +34,14 @@ func (p *reconcileProbe) Identity() string {
 	return p.Broker.Identity()
 }
 
-// logsDurable is the server's durable on SQI_LOGS. The broker creates it with
-// the stream, so the stream keeps log chunks under interest retention; it
-// delivers nothing until the server consumes from it, so countConsumers
+// logsDurable is the server's durable on SQI_LOGS. The server creates it
+// with the stream, so the stream keeps log chunks under interest retention;
+// it delivers nothing until the server consumes from it, so countConsumers
 // leaves it out.
 const logsDurable = "sqi-task-logs-srv"
 
 // countConsumers counts the consumers on every stream of the broker at url,
-// except the SQI_LOGS durable the broker provisions with the stream.
+// except the SQI_LOGS durable the server provisions with the stream.
 func countConsumers(ctx context.Context, url string) (int, error) {
 	nc, err := nats.Connect(url)
 	if err != nil {

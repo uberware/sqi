@@ -149,8 +149,8 @@ func streamDefs(replicas int) []jetstream.StreamConfig {
 // [logsMaxBytes]), and creates the server's durable consumer on SQI_LOGS so
 // the stream keeps chunks from the start (see [ensureLogsStream]). It is
 // idempotent, and brings an existing stream's configuration back to its
-// definition: a SQI_LOGS stream an earlier release created with LimitsPolicy
-// is converted to InterestPolicy in place, keeping the chunks it holds.
+// definition: a SQI_LOGS stream with LimitsPolicy is converted to
+// InterestPolicy in place, keeping the chunks it holds.
 func ensureStreams(ctx context.Context, js jetstream.JetStream, replicas int) error {
 	acct, err := js.AccountInfo(ctx)
 	if err != nil {

@@ -166,8 +166,9 @@ func TestEmbedded_AckedLogChunksLeaveTheStream(t *testing.T) {
 	})
 }
 
-// A stream provisioned by an earlier release keeps acked chunks for MaxAge;
-// provisioning converts it in place, keeping the chunks it holds.
+// A SQI_LOGS stream with limits retention keeps acked chunks for MaxAge;
+// provisioning converts it to interest retention in place, keeping the
+// chunks it holds.
 func TestEnsureStreams_ConvertsRetainedLogsStream(t *testing.T) {
 	b := startEmbedded(t, EmbeddedConfig{MaxStoreMB: 64})
 	c := newClient(t, b)
@@ -183,7 +184,7 @@ func TestEnsureStreams_ConvertsRetainedLogsStream(t *testing.T) {
 	old.Retention = jetstream.LimitsPolicy
 	old.MaxBytes = -1
 	if _, err := c.js.UpdateStream(ctx, old); err != nil {
-		t.Fatalf("restore the earlier configuration: %v", err)
+		t.Fatalf("set limits retention: %v", err)
 	}
 	if _, err := c.js.CreateOrUpdateConsumer(ctx, StreamLogs, jetstream.ConsumerConfig{
 		Durable: taskLogsConsumerName, AckPolicy: jetstream.AckExplicitPolicy,
@@ -263,7 +264,7 @@ func TestEnsureStreams_ConvertsLogsStreamWithoutDurableKeepingChunks(t *testing.
 	old.Retention = jetstream.LimitsPolicy
 	old.MaxBytes = -1
 	if _, err := c.js.UpdateStream(ctx, old); err != nil {
-		t.Fatalf("restore the earlier configuration: %v", err)
+		t.Fatalf("set limits retention: %v", err)
 	}
 	if err := c.js.DeleteConsumer(ctx, StreamLogs, taskLogsConsumerName); err != nil {
 		t.Fatalf("delete the durable: %v", err)

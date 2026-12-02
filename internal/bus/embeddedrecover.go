@@ -305,7 +305,8 @@ func (e *Embedded) verifyAfterRestart(ctx context.Context, durables map[string][
 	}
 	// SQI_LOGS drops a chunk no consumer has interest in, so its durable is
 	// created again at once. It stays named as missing, because the running
-	// server no longer reads it; restarting sqi-server reads the chunks kept.
+	// server does not read the new durable; restarting sqi-server reads the
+	// chunks kept.
 	if err := ensureLogsDurable(opCtx, js); err != nil {
 		e.logger.ErrorContext(ctx, "bus: could not create the task-logs consumer again", slog.Any("error", err))
 	}

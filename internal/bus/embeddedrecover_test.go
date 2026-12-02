@@ -300,7 +300,7 @@ func TestRecovery_VerifyRecreatesStreamAndReportsConsumer(t *testing.T) {
 // TestRecovery_LogsDurableRecreatedAndReported pins that a task-logs durable
 // that did not come back after a restart is created again, so SQI_LOGS keeps
 // the chunks workers publish until sqi-server is restarted to read them, and
-// is still named as missing, since the running server no longer consumes it.
+// is still named as missing, since the running server does not consume it.
 func TestRecovery_LogsDurableRecreatedAndReported(t *testing.T) {
 	clock, probe := &fakeClock{t: t0}, &switchProbe{}
 	probe.pass.Store(true)

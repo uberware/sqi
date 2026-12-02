@@ -672,7 +672,8 @@ This keeps 30 days of daily backups and deletes older ones.
 - **The broker's JetStream state** — the embedded broker's
   `nats.embedded.data_dir`, or sqi's streams on an external cluster. It holds
   only messages the server has not finished with: status reports, log chunks and worker
-  registrations in transit. Everything durable is in the database. A JetStream directory is also never correct beside a database from
+  registrations in transit. Everything durable is in the database. A
+  JetStream directory is also never correct beside a database from
   another moment: an older one replays reports for attempts the database has
   already closed or never saw, a newer one holds reports the database will
   never get. So it is not backed up; `restore` moves the directory aside, or
@@ -1653,8 +1654,8 @@ limit large enough that three quarters of it holds the backlog, and restart
 whole cap on its nodes when the stream is created or changed, so the nodes'
 JetStream storage must have that much room.
 
-**Do not leave other consumers on `SQI_LOGS`.** A chunk leaves the stream only
-once every consumer on it has acknowledged it. A durable consumer you add to
+Remove any consumer you add to `SQI_LOGS` once you are done with it: a chunk
+leaves the stream only once every consumer on it has acknowledged it. A durable consumer you add to
 read logs and then forget keeps every chunk until the cap drops it, so the
 stream stays at its cap and uses that disk space for good. A short-lived
 (ephemeral) consumer is removed by the broker after it goes idle, and then

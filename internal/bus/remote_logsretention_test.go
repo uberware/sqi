@@ -15,9 +15,9 @@ import (
 	"github.com/uberware/sqi/internal/bus/bustest"
 )
 
-// An external farm upgraded from a release whose SQI_LOGS kept every chunk
-// for its MaxAge, with the server's durable lost on the way: restarting with
-// three replicas converts the stream to interest retention in place, caps it
+// An external farm whose SQI_LOGS has limits retention, keeping every chunk
+// for its MaxAge, and has lost the server's durable: restarting with three
+// replicas converts the stream to interest retention in place, caps it
 // at a replica's share of three quarters of the account's flat storage limit,
 // keeps the chunk the server has not read, and leaves room for task status
 // once the stream is full.
@@ -39,7 +39,7 @@ func TestRemote_ConvertsLogsStreamOnAStorageLimitedAccount(t *testing.T) {
 	old.Retention = jetstream.LimitsPolicy
 	old.MaxBytes = -1
 	if _, err := js.UpdateStream(ctx, old); err != nil {
-		t.Fatalf("restore the earlier configuration: %v", err)
+		t.Fatalf("set limits retention: %v", err)
 	}
 	if err := js.DeleteConsumer(ctx, bus.StreamLogs, "sqi-task-logs-srv"); err != nil {
 		t.Fatalf("delete the server's durable: %v", err)
@@ -62,7 +62,7 @@ func TestRemote_ConvertsLogsStreamOnAStorageLimitedAccount(t *testing.T) {
 		t.Errorf("MaxBytes = %d, want %d (3/4 of the flat limit, a third per replica)", info.Config.MaxBytes, capBytes)
 	}
 	if info.State.Msgs != 1 {
-		t.Errorf("SQI_LOGS holds %d messages after the upgrade, want the 1 unread chunk", info.State.Msgs)
+		t.Errorf("SQI_LOGS holds %d messages after the restart, want the 1 unread chunk", info.State.Msgs)
 	}
 
 	chunk := bytes.Repeat([]byte("x"), 64<<10)
