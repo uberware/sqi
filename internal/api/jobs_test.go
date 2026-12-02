@@ -69,12 +69,12 @@ func (f *fakeScheduler) WakeQueue(queueID string) {
 
 // taskWake is one WakeQueueForTasks call.
 type taskWake struct {
-	queueID string
-	tasks   int
+	queueID, farmID string
+	tasks           int
 }
 
-func (f *fakeScheduler) WakeQueueForTasks(queueID string, tasks int) {
-	f.wokenForTasks = append(f.wokenForTasks, taskWake{queueID, tasks})
+func (f *fakeScheduler) WakeQueueForTasks(queueID, farmID string, tasks int) {
+	f.wokenForTasks = append(f.wokenForTasks, taskWake{queueID, farmID, tasks})
 }
 
 func (f *fakeScheduler) ReconcileBlockedJob(ctx context.Context, jobID string) error {
@@ -496,7 +496,7 @@ func TestSubmitJobWakesQueue(t *testing.T) {
 			if rr.Code != http.StatusCreated {
 				t.Fatalf("expected 201, got %d — body: %s", rr.Code, rr.Body)
 			}
-			want := []taskWake{{"queue-1", tc.want}}
+			want := []taskWake{{"queue-1", "farm-1", tc.want}}
 			if !slices.Equal(sched.wokenForTasks, want) {
 				t.Errorf("WakeQueueForTasks calls = %v, want %v", sched.wokenForTasks, want)
 			}

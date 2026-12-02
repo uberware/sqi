@@ -1129,10 +1129,11 @@ func TestTask_CountReadyTasksByQueue(t *testing.T) {
 		t.Fatalf("ParkJob: %v", err)
 	}
 
-	counts, err := s.CountReadyTasksByQueue(ctx, "f1", now)
+	byQueue, err := s.CountReadyTasksByQueue(ctx, "f1", now)
 	if err != nil {
 		t.Fatalf("CountReadyTasksByQueue: %v", err)
 	}
+	counts := store.ReadyByQueue(byQueue)
 	if counts["q1"] != 2 {
 		t.Errorf("q1: got %d, want 2 (backoff and parked-job tasks excluded)", counts["q1"])
 	}

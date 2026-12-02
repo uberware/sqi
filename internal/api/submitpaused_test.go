@@ -121,7 +121,7 @@ func TestProducts_SubmitWakesQueueForReadyTasks(t *testing.T) {
 			}
 			var want []taskWake
 			if !paused {
-				want = []taskWake{{queueID, 1}}
+				want = []taskWake{{queueID, farmID, 1}}
 			}
 			if !slices.Equal(sched.wokenForTasks, want) {
 				t.Errorf("WakeQueueForTasks calls = %v, want %v", sched.wokenForTasks, want)

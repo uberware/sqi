@@ -489,19 +489,21 @@ terminal report or a reclaim of its task, both of which wake its own parked
 request first, or through a reclaim of all its tasks when it goes offline, or
 its hold running out. A chain never wakes the same request twice, and on a
 server that schedules more than one farm it passes over a request whose worker
-belongs to another farm than the queue's: that worker's walk reads only its own
-farm, so it could take none of the chain's work. When nothing at all is parked
-on the two keys, the chain is kept as a pending hand-off (at most four per key)
-that the next request to park there takes at once instead of sleeping. A
-new-work chain whose first wake finds only busy or already-woken requests is
-kept pending as well, and only a request that is not busy takes it, so a request
-that read the store just before the work was committed and parks just after
-leases it at once. A pending hand-off that no request takes within one
-heartbeat-sweep interval (15 s by default) is discarded, since by then the
-sweep's own chain covers its queue; without that, a chain no parked request may
-take (its task avoids the only worker on the queue, or every other worker is
-busy) would hold its slot for good, and a key with all four slots held keeps no
-pending hand-off at all.
+belongs to another farm than the work's jobs: that worker's walk reads only
+jobs of its own farm, so it could take none of the chain's work. A job names
+its farm and its queue separately, so the chain takes the job's farm, not the
+queue's. When nothing at all is parked on the two keys, the chain is kept as a
+pending hand-off (at most four per key) that the next request to park there
+takes at once instead of sleeping. A new-work chain's first wake is kept pending
+whenever it wakes no one, whatever is parked (busy requests, or requests of
+another farm or of a worker the chain skips), and only a request that is not
+busy takes it, so a request that read the store just before the work was
+committed and parks just after leases it at once. A pending hand-off that no
+request takes within one heartbeat-sweep interval (15 s by default) is
+discarded, since by then the sweep's own chain covers its queue; without that, a
+chain no parked request may take (its task avoids the only worker on the queue,
+or every other worker is busy) would hold its slot for good, and a key with all
+four slots held keeps no pending hand-off at all.
 
 The woken request walks, and passes the chain on by what its walk found. A walk
 that leased tasks and ran out of free cores or reply room passes it to two more
@@ -525,21 +527,27 @@ been promoted, so the request it wakes sees the dependent step ready and leases
 it ahead of later jobs. Completion and promotion are separate writes, so a new
 request that arrives between them can still lease another job's task. A wake
 that lands after a request has read the store but before it parks is not lost.
-The scheduler counts the broadcasts on each key, the hand-offs that named each
-worker as the one to wake first, and the new-work chains started on each key,
-and a request whose count moved since its read walks again at once, as one woken
-by that chain: busy or not for a hand-off that named its worker, and only when
-not busy for a new-work chain (a chain that may not wake it, because it skips
-the worker or is for another farm, does not count). A hand-off that finds
-nothing parked is kept pending for a request that parks later still.
+The scheduler counts the broadcasts on each key, and remembers the latest
+hand-off that named each worker as the one to wake first and the latest
+new-work chain started on each key. A request for which one of those has
+happened since its read walks again at once, as one woken by that chain: busy
+or not for a hand-off that named its worker, and only when not busy for a
+new-work chain (a chain that may not wake it, because it skips the worker or is
+for another farm, does not count). The scheduler forgets a chain one to two
+times the longer of the sweep interval and the lease hold (30 s) after it
+remembered it, so workers and queues that come and go do not grow its memory: a
+request that takes longer than that between its read and its park has used up
+its hold by then, and asks again at once instead of sleeping. A hand-off that
+finds nothing parked is kept pending for a request that parks later still.
 
 Two backstops bound a lost or stopped chain. Every request walks at least once
 per hold, and every heartbeat-sweep tick (15 s by default) starts a chain on
-every queue with leasable work, so work a hand-off misses waits at most one
-tick:
+every queue with leasable work, one for each farm whose jobs hold that work, so
+work a hand-off misses waits at most one tick:
 
-- a chain that finds only busy requests, or requests it has already woken,
-  parked on its keys wakes no one and is not kept pending (except a new-work
+- a chain that finds parked on its keys only requests it may not wake (busy
+  requests, requests it has already woken, requests of another farm, or of a
+  worker it skips) wakes no one and is not kept pending (except a new-work
   chain's first wake): it ends, counted as `exhausted`;
 - a walk that sees no work because the only ready task avoids the walking
   worker, after failing on it, stops the chain: the avoidance leaves no trace

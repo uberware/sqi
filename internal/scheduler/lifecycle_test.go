@@ -54,6 +54,27 @@ func TestRun_StartAndStop(t *testing.T) {
 	}
 }
 
+// TestWakeQueueForTasks_DuringRunStartup: the API serves submissions while Run
+// is still starting, so the submission wake must not read state Run sets up.
+// The race detector fails this test if it does.
+func TestWakeQueueForTasks_DuringRunStartup(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	s.WakeQueueForTasks("q1", "f1", 1)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after context cancel")
+	}
+}
+
 func TestStop_BeforeRun_NoPanic(_ *testing.T) {
 	st := fake.New()
 	s := newMetricsScheduler(st, &recordBus{}, "")

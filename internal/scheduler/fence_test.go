@@ -791,7 +791,7 @@ func (s *sweepSpy) ListBlockedJobs(ctx context.Context) ([]store.Job, error) {
 	return s.Store.ListBlockedJobs(ctx)
 }
 
-func (s *sweepSpy) CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[string]int, error) {
+func (s *sweepSpy) CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[store.QueueFarm]int, error) {
 	if err := s.enter("CountReadyTasksByQueue"); err != nil {
 		return nil, err
 	}

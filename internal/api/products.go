@@ -18,7 +18,7 @@ import (
 // productWaker is the part of [scheduler.Scheduler] the product handler uses:
 // the wake for the tasks a submission made ready.
 type productWaker interface {
-	WakeQueueForTasks(queueID string, tasks int)
+	WakeQueueForTasks(queueID, farmID string, tasks int)
 }
 
 type productHandler struct {
@@ -472,7 +472,7 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.sched != nil && !req.Paused {
-		h.sched.WakeQueueForTasks(result.Job.QueueID, readyTaskCount(result.Tasks))
+		h.sched.WakeQueueForTasks(result.Job.QueueID, result.Job.FarmID, readyTaskCount(result.Tasks))
 	}
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, req.DependsOn, "products")

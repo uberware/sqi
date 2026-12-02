@@ -48,7 +48,7 @@ func TestWakeQueueForTasks_WakesAtMostNIdle(t *testing.T) {
 		idle[i] = parkRaw(t, s, key, false, i+2)
 	}
 
-	s.WakeQueueForTasks("q1", 3)
+	s.WakeQueueForTasks("q1", "f1", 3)
 	for i, ch := range idle[:3] {
 		expectNewWorkWake(t, []string{"idle 1", "idle 2", "idle 3"}[i], ch)
 	}
@@ -60,7 +60,7 @@ func TestWakeQueueForTasks_WakesAtMostNIdle(t *testing.T) {
 		t.Errorf(`hand-offs{event="started"} = %d, want 1`, got)
 	}
 
-	s.WakeQueueForTasks("q1", 0)
+	s.WakeQueueForTasks("q1", "f1", 0)
 	expectStillParked(t, "idle 4 after a zero-task wake", idle[3])
 	if got := parkedOn(s.waiters, key); got != 3 {
 		t.Errorf("parked after a zero-task wake = %d, want 3", got)
@@ -73,11 +73,11 @@ func TestWakeQueueForTasks_WakesAtMostNIdle(t *testing.T) {
 	}
 
 	empty := newMetricsScheduler(newCheckedFake(t), &recordBus{}, "f1")
-	empty.WakeQueueForTasks("q1", 0)
+	empty.WakeQueueForTasks("q1", "f1", 0)
 	if got := handoffEvents(empty, "pending_recorded") + handoffEvents(empty, "started"); got != 0 {
 		t.Errorf(`hand-offs{event="pending_recorded"} + {event="started"} after a zero-task wake with nothing parked = %d, want 0`, got)
 	}
-	empty.WakeQueueForTasks("q1", 2)
+	empty.WakeQueueForTasks("q1", "f1", 2)
 	if got := handoffEvents(empty, "pending_recorded"); got != 1 {
 		t.Errorf(`hand-offs{event="pending_recorded"} with nothing parked = %d, want 1`, got)
 	}
@@ -204,7 +204,7 @@ func TestWakeQueueForTasks_WakeBetweenReadAndParkWithOnlyBusyParked(t *testing.T
 	busy := requestLease(s, "w1", "q1")
 	waitParked(t, s.waiters, 1)
 	ids := submitReadyIn(t, inner, "q1", ones(1), nil)
-	st.afterRead = func() { s.WakeQueueForTasks("q1", len(ids)) }
+	st.afterRead = func() { s.WakeQueueForTasks("q1", "f1", len(ids)) }
 
 	res := awaitLease(t, requestLease(s, "w2", "q1"), 5*time.Second)
 	if len(res.ids) != 1 || res.ids[0] != ids[0] {

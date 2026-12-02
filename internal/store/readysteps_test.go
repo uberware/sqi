@@ -333,10 +333,11 @@ func TestListReadyStepDemand_MatchesCountByQueue(t *testing.T) {
 			for _, r := range demandOf(t, st, farm.ID, now) {
 				sum[r.QueueID] += r.Ready
 			}
-			want, err := st.CountReadyTasksByQueue(t.Context(), farm.ID, now)
+			byQueue, err := st.CountReadyTasksByQueue(t.Context(), farm.ID, now)
 			if err != nil {
 				t.Fatalf("CountReadyTasksByQueue: %v", err)
 			}
+			want := store.ReadyByQueue(byQueue)
 			if len(sum) != len(want) || sum[q1] != want[q1] || sum[q2] != want[q2] || want[q1] != 4 || want[q2] != 2 {
 				t.Fatalf("summed Ready = %v, CountReadyTasksByQueue = %v", sum, want)
 			}

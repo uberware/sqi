@@ -938,7 +938,7 @@ func TestParity_ReadyStepDemand(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CountReadyTasksByQueue: %v", err)
 			}
-			if !maps.Equal(perQueue, counted) {
+			if !maps.Equal(perQueue, store.ReadyByQueue(counted)) {
 				t.Fatalf("per-queue demand sum = %v, CountReadyTasksByQueue = %v", perQueue, counted)
 			}
 

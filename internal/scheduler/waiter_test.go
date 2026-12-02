@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -670,7 +671,7 @@ func clockedScheduler(t *testing.T) (*Scheduler, *fakeClock) {
 // not take it, and it counts as dropped.
 func TestHandoff_ExpiredPendingIsNotTaken(t *testing.T) {
 	s, clk := clockedScheduler(t)
-	s.WakeQueueForTasks("q1", 1)
+	s.WakeQueueForTasks("q1", "f1", 1)
 	if got := handoffEvents(s, "pending_recorded"); got != 1 {
 		t.Fatalf(`hand-offs{event="pending_recorded"} = %d, want 1`, got)
 	}
@@ -934,7 +935,7 @@ func TestHandoff_PendingLivesOneSweepInterval(t *testing.T) {
 					ttl = DefaultConfig().HeartbeatSweepInterval
 				}
 
-				s.WakeQueueForTasks("q1", 1)
+				s.WakeQueueForTasks("q1", "f1", 1)
 				clk.advance(tt.age(ttl))
 				woken, by := s.waiters.park(t.Context(),
 					parkSpec{reqID: s.waiters.newRequestID(), key: "q1", workerID: "w1"},
@@ -951,5 +952,146 @@ func TestHandoff_PendingLivesOneSweepInterval(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// chainMarks returns how many workers and keys hold a chain mark.
+func chainMarks(r *waiterRegistry) (workers, keys int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.workerMarks), len(r.keyMarks)
+}
+
+// TestHandoff_ChainMarksExpireWithTheirLifetime: the registry remembers the
+// latest chain that named each worker and the latest new-work chain on each
+// key, for a request that read the store before the chain and parks after it.
+// Those marks are dropped once at least the mark lifetime old, so workers and
+// queues that come and go do not grow the registry; a mark younger than that
+// still wakes the request that missed it.
+func TestHandoff_ChainMarksExpireWithTheirLifetime(t *testing.T) {
+	const ttl = 10 * time.Second
+	for _, tt := range []struct {
+		name  string
+		age   time.Duration
+		woken bool
+	}{
+		{"just before", ttl - time.Nanosecond, true},
+		{"at", ttl, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newWaiterRegistry()
+			clk := &fakeClock{t: time.Now()}
+			r.now = clk.now
+			r.setMarkTTL(ttl)
+
+			ticket := r.ticketFor("q", "w1")
+			// The chain naming w1 is on another key, so only w1's mark, not a
+			// pending hand-off on "q", can wake w1's request below.
+			named := newHandoff("other", handoffTerminal)
+			r.handOff(named, "w1", 1)
+			r.handOff(newHandoff("gone", handoffNewWork), "", 1)
+			w0, k0 := chainMarks(r)
+			if w0 != 1 || k0 == 0 {
+				t.Fatalf("marks = %d workers, %d keys, want 1 worker and some keys", w0, k0)
+			}
+
+			clk.advance(tt.age)
+			r.handOff(newHandoff("q2", handoffTerminal), "w2", 1)
+			wantWorkers, wantKeys := 2, k0
+			if !tt.woken {
+				wantWorkers, wantKeys = 1, 0
+			}
+			if w, k := chainMarks(r); w != wantWorkers || k != wantKeys {
+				t.Fatalf("marks after %v = %d workers, %d keys, want %d, %d", tt.age, w, k, wantWorkers, wantKeys)
+			}
+
+			woken, by := r.park(t.Context(), parkSpec{reqID: r.newRequestID(), key: "q", workerID: "w1"}, ticket, 50*time.Millisecond)
+			if tt.woken && (!woken || by != named) {
+				t.Fatalf("park = (%v, %p), want (true, %p)", woken, by, named)
+			}
+			if !tt.woken && (woken || by != nil) {
+				t.Fatalf("park = (%v, %p), want (false, nil)", woken, by)
+			}
+		})
+	}
+}
+
+// TestHandoff_ChainMarksLiveUpToTwoLifetimes: marks are swept at most once per
+// lifetime, so one recorded just after a sweep survives the next sweep and is
+// dropped by the one after: it lives between one and two lifetimes.
+func TestHandoff_ChainMarksLiveUpToTwoLifetimes(t *testing.T) {
+	const ttl = 10 * time.Second
+	r := newWaiterRegistry()
+	clk := &fakeClock{t: time.Now()}
+	r.now = clk.now
+	r.setMarkTTL(ttl)
+
+	r.handOff(newHandoff("q", handoffTerminal), "early", 1) // sweeps (nothing) at t0
+	clk.advance(ttl / 2)
+	r.handOff(newHandoff("q", handoffTerminal), "late", 1) // no sweep: one at t0
+	clk.advance(ttl / 2)
+	r.pruneMarks() // t0+ttl: early is ttl old, late ttl/2
+	if got := markedWorkers(r); !slices.Equal(got, []string{"late"}) {
+		t.Fatalf("after the sweep at t0+ttl, marked = %v, want [late]", got)
+	}
+	clk.advance(ttl / 2)
+	r.pruneMarks() // t0+1.5ttl: late is ttl old, but the last sweep was ttl/2 ago
+	if got := markedWorkers(r); !slices.Equal(got, []string{"late"}) {
+		t.Fatalf("at t0+1.5ttl, marked = %v, want [late] (no sweep yet)", got)
+	}
+	clk.advance(ttl / 2)
+	r.pruneMarks() // t0+2ttl
+	if got := markedWorkers(r); len(got) != 0 {
+		t.Fatalf("after the sweep at t0+2ttl, marked = %v, want none", got)
+	}
+}
+
+// markedWorkers returns the workers holding a chain mark, sorted.
+func markedWorkers(r *waiterRegistry) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.workerMarks))
+}
+
+// TestNew_ChainMarksOutliveTheLeaseHold pins the lifetime New gives chain
+// marks: at least the sweep interval and at least the lease hold. A request
+// takes its ticket after its hold's deadline is set, so one whose mark was
+// dropped before it parked has passed that deadline, and parks for no time:
+// it replies and asks again at once rather than sleeping beside freed cores.
+func TestNew_ChainMarksOutliveTheLeaseHold(t *testing.T) {
+	for _, interval := range []time.Duration{time.Second, DefaultConfig().HeartbeatSweepInterval, 5 * time.Minute} {
+		t.Run(interval.String(), func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.HeartbeatSweepInterval = interval
+			s := New(cfg, newCheckedFake(t), &recordBus{}, metrics.New(), slog.New(slog.DiscardHandler), ws.NoopNotifier{}, nil)
+			s.waiters.mu.Lock()
+			got := s.waiters.markTTL
+			s.waiters.mu.Unlock()
+			if got < s.leaseHoldTimeout || got < interval {
+				t.Fatalf("mark lifetime = %v, want at least the lease hold %v and the sweep interval %v",
+					got, s.leaseHoldTimeout, interval)
+			}
+		})
+	}
+}
+
+// TestSweep_PrunesChainMarks: a farm that goes quiet starts no chain, so the
+// heartbeat sweep drops expired chain marks itself rather than leaving them,
+// and the chains they hold, until the next hand-off.
+func TestSweep_PrunesChainMarks(t *testing.T) {
+	s := newMetricsScheduler(newCheckedFake(t), &recordBus{}, "f1")
+	clk := &fakeClock{t: time.Now()}
+	s.waiters.now = clk.now
+	s.waiters.handOff(newHandoff("q1", handoffTerminal), "w1", 1)
+	if w, _ := chainMarks(s.waiters); w != 1 {
+		t.Fatalf("marked workers = %d, want 1", w)
+	}
+	s.waiters.mu.Lock()
+	ttl := s.waiters.markTTL
+	s.waiters.mu.Unlock()
+	clk.advance(ttl)
+	s.sweepOnce(t.Context())
+	if w, k := chainMarks(s.waiters); w != 0 || k != 0 {
+		t.Fatalf("marks after a sweep past their lifetime = %d workers, %d keys, want none", w, k)
 	}
 }

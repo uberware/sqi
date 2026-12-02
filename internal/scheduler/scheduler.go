@@ -461,7 +461,7 @@ type Scheduler struct {
 	revokedWorkers sync.Map // worker ID -> struct{}
 
 	// leaseHoldTimeout bounds how long an unfulfillable lease request parks
-	// before replying empty. Overridable in tests.
+	// before replying empty ([defaultLeaseHoldTimeout]). Overridable in tests.
 	leaseHoldTimeout time.Duration
 
 	// leaseRefusalDelay is how long a refused lease request is held before
@@ -651,6 +651,12 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 	// A pending hand-off no request takes is discarded after one sweep
 	// interval: by then the sweep's own chain covers its queue.
 	waiters.setPendingTTL(cfg.HeartbeatSweepInterval)
+	// A chain mark is kept for at least a lease hold. A request sets its
+	// hold's deadline before it takes its ticket, so one that parks after its
+	// mark was dropped has passed that deadline: it parks for no time and asks
+	// again at once, rather than sleeping its hold beside the work it missed.
+	// A busy request needs this: the sweep's chains wake only idle requests.
+	waiters.setMarkTTL(max(cfg.HeartbeatSweepInterval, defaultLeaseHoldTimeout))
 	handoffs := m.SchedulerLeaseHandoffs
 	waiters.setPendingHooks(
 		handoffs.WithLabelValues("pending_recorded").Inc,
@@ -669,7 +675,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		waiters:           waiters,
 		disabledWaiters:   newWaiterRegistry(),
 		attemptCache:      newAttemptOwnerCache(),
-		leaseHoldTimeout:  30 * time.Second,
+		leaseHoldTimeout:  defaultLeaseHoldTimeout,
 		leaseRefusalDelay: time.Second,
 		// About half a minute of refusals at leaseRefusalDelay on one queue:
 		// far longer than a registration takes to land.
@@ -1893,6 +1899,7 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		s.finalizeSettledJobs,
 		s.sweepBlockedJobsOnce,
 		s.pruneReregisterAsks,
+		func(context.Context) { s.waiters.pruneMarks() },
 		// The gauges refresh on the same tick, so there is no separate
 		// metrics loop.
 		s.refreshQueueDepthGauge,
@@ -2369,29 +2376,12 @@ func (s *Scheduler) WakeQueue(queueID string) {
 // them. The chain's first wake is kept for the next request to park on those
 // keys that is not busy when it wakes no one, whatever is parked there, so a
 // request that read the store just before the tasks were committed and parks
-// just after takes it. tasks <= 0 wakes nothing. It reads the queue's farm
-// when the scheduler is not bound to one. Called by the API after a
-// submission; the scheduler's own promotion, retry, requeue and reclaim paths,
-// which know the job, start the same chain without that read.
-func (s *Scheduler) WakeQueueForTasks(queueID string, tasks int) {
-	if tasks <= 0 {
-		return
-	}
-	s.wakeQueueForTasks(queueID, s.queueFarm(s.ctx, queueID), "", "", tasks)
-}
-
-// queueFarm returns the farm a chain for queueID's work covers: the
-// scheduler's own when it is bound to one, else the queue's, read from the
-// store, or "" (unknown) when that read fails.
-func (s *Scheduler) queueFarm(ctx context.Context, queueID string) string {
-	if s.cfg.FarmID != "" {
-		return s.cfg.FarmID
-	}
-	q, err := s.store.GetQueue(ctx, queueID)
-	if err != nil {
-		return ""
-	}
-	return q.FarmID
+// just after takes it. tasks <= 0 wakes nothing. farmID is the job's farm,
+// the one lease walks filter on, which need not be its queue's. Called by the
+// API after a submission; the scheduler's own promotion, retry, requeue and
+// reclaim paths start the same chain from the job they hold.
+func (s *Scheduler) WakeQueueForTasks(queueID, farmID string, tasks int) {
+	s.wakeQueueForTasks(queueID, farmID, "", "", tasks)
 }
 
 // newChain starts a hand-off chain for work in queueID of farmID (the job's
@@ -2515,9 +2505,11 @@ func (s *Scheduler) refreshWorkerGauge(ctx context.Context) {
 // ready tasks per queue in the scheduler's farm (backoff elapsed, queue
 // unpaused, job schedulable), updates the SchedulerQueueDepth Prometheus
 // gauge, and starts one hand-off chain ([Scheduler.handOffQueue]) on every
-// queue with leasable work. The chain is a backstop for a lost wake: it backs
-// up scheduleRetryWake's in-process backoff timers across a restart, and
-// restarts a chain that stopped while a parked worker could still lease.
+// queue with leasable work, for each farm whose jobs hold it: a lease walk
+// filters on the job's farm, which need not be the queue's. The chain is a
+// backstop for a lost wake: it backs up scheduleRetryWake's in-process backoff
+// timers across a restart, and restarts a chain that stopped while a parked
+// worker could still lease.
 //
 // A queue the store no longer reports (its last ready task was leased) is set
 // to 0 rather than dropped, so a scraper sees the depth fall.
@@ -2535,15 +2527,18 @@ func (s *Scheduler) refreshQueueDepthGauge(ctx context.Context) {
 	if s.queueDepthSeen == nil {
 		s.queueDepthSeen = make(map[string]struct{})
 	}
-	for queueID, n := range counts {
-		s.queueDepthSeen[queueID] = struct{}{}
-		s.metrics.SchedulerQueueDepth.WithLabelValues(queueID).Set(float64(n))
+	for k, n := range counts {
 		if n > 0 {
-			s.handOffQueue(queueID, s.queueFarm(ctx, queueID), "", handoffSweep)
+			s.handOffQueue(k.QueueID, k.FarmID, "", handoffSweep)
 		}
 	}
+	byQueue := store.ReadyByQueue(counts)
+	for queueID, n := range byQueue {
+		s.queueDepthSeen[queueID] = struct{}{}
+		s.metrics.SchedulerQueueDepth.WithLabelValues(queueID).Set(float64(n))
+	}
 	for queueID := range s.queueDepthSeen {
-		if _, ok := counts[queueID]; !ok {
+		if _, ok := byQueue[queueID]; !ok {
 			s.metrics.SchedulerQueueDepth.WithLabelValues(queueID).Set(0)
 		}
 	}

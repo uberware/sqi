@@ -188,14 +188,16 @@ func (k *keyWaiters) len() int { return k.idle.n + k.busy.n }
 //
 // A request decides to park after reading the store, and a wake can land
 // between that read and the park. A wake only reaches requests already parked,
-// so the registry also counts wakes: the broadcasts on each key, the new-work
-// chains started on each key, and the hand-offs that named each worker as the
-// one to wake first. A request takes a [waitTicket] before its read, and
-// [waiterRegistry.park] returns at once if, since then, a broadcast has landed
-// on its key, a hand-off has named its worker, or a new-work chain has started
-// on its key and the latest such chain may wake it; it then walks again as one
-// woken by that chain. A chain that wakes no one and is kept pending closes
-// the gap for a request that parks later still.
+// so the registry also counts the broadcasts on each key, and marks the latest
+// new-work chain started on each key and the latest hand-off that named each
+// worker as the one to wake first. A request takes a [waitTicket] before its
+// read, and [waiterRegistry.park] returns at once if, since then, a broadcast
+// has landed on its key, a hand-off has named its worker, or a new-work chain
+// has started on its key and the latest such chain may wake it; it then walks
+// again as one woken by that chain. A chain that wakes no one and is kept
+// pending closes the gap for a request that parks later still. Marks are
+// dropped once older than the mark lifetime ([waiterRegistry.setMarkTTL]), so
+// workers and queues that come and go do not grow the registry.
 type waiterRegistry struct {
 	mu        sync.Mutex
 	parked    map[string]*keyWaiters
@@ -205,14 +207,14 @@ type waiterRegistry struct {
 	lastReqID uint64            // last request ID handed out
 	wakes     map[string]uint64 // notify calls per key
 	wakeAll   uint64            // notifyAll calls
-	// keyChains counts the new-work chains started per key, and lastKeyChain
-	// holds the latest of them.
-	keyChains    map[string]uint64
-	lastKeyChain map[string]*handoff
-	// workerChains counts the hand-offs that named each worker as the one to
-	// wake first, and lastWorkerChain holds the latest of them.
-	workerChains    map[string]uint64
-	lastWorkerChain map[string]*handoff
+	// chainSeq numbers the marks below as they are recorded. keyMarks holds
+	// the latest new-work chain started on each key, and workerMarks the
+	// latest hand-off that named each worker as the one to wake first.
+	chainSeq    uint64
+	keyMarks    map[string]chainMark
+	workerMarks map[string]chainMark
+	lastPrune   time.Time     // when pruneMarksLocked last swept the marks
+	markTTL     time.Duration // how long a mark is kept; 0 keeps it for good
 
 	onRecorded, onConsumed, onDropped, onExhausted func()
 
@@ -221,26 +223,31 @@ type waiterRegistry struct {
 }
 
 // waitTicket is the wake counts a request saw before reading the store: the
-// broadcasts on its key and on every key, the new-work chains started on its
-// key, and the hand-offs that named workerID ("" for no worker) as the one to
-// wake first.
+// broadcasts on its key and on every key, and the registry's chain sequence
+// number, against which the marks of chains recorded since are newer.
+// workerID ("" for no worker) is the worker whose mark the ticket checks.
 type waitTicket struct {
-	key, all, keyChains uint64
-	workerID            string
-	workerChains        uint64
+	key, all, chains uint64
+	workerID         string
+}
+
+// chainMark is a chain a request that has not parked yet may have missed, with
+// the registry's chain sequence number and the time when it was recorded.
+type chainMark struct {
+	seq uint64
+	h   *handoff
+	at  time.Time
 }
 
 func newWaiterRegistry() *waiterRegistry {
 	return &waiterRegistry{
-		parked:          make(map[string]*keyWaiters),
-		byWorker:        make(map[string]map[*parkedReq]struct{}),
-		pending:         make(map[string][]*handoff),
-		wakes:           make(map[string]uint64),
-		keyChains:       make(map[string]uint64),
-		lastKeyChain:    make(map[string]*handoff),
-		workerChains:    make(map[string]uint64),
-		lastWorkerChain: make(map[string]*handoff),
-		now:             time.Now,
+		parked:      make(map[string]*keyWaiters),
+		byWorker:    make(map[string]map[*parkedReq]struct{}),
+		pending:     make(map[string][]*handoff),
+		wakes:       make(map[string]uint64),
+		keyMarks:    make(map[string]chainMark),
+		workerMarks: make(map[string]chainMark),
+		now:         time.Now,
 	}
 }
 
@@ -274,6 +281,18 @@ func (r *waiterRegistry) setExhaustedHook(exhausted func()) {
 	r.onExhausted = exhausted
 }
 
+// setMarkTTL sets how long a chain mark is kept: one recorded at least d ago
+// is dropped at the next sweep of the marks ([waiterRegistry.pruneMarks]).
+// Zero, the default, keeps every mark. A request that read the store before a
+// chain and parks after the chain's mark was dropped misses the chain, so d
+// must outlast the longest wait between a request's ticket and its park that
+// can still end in a sleep.
+func (r *waiterRegistry) setMarkTTL(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markTTL = d
+}
+
 // newRequestID returns a request ID no earlier call returned.
 func (r *waiterRegistry) newRequestID() uint64 {
 	r.mu.Lock()
@@ -293,11 +312,7 @@ func (r *waiterRegistry) ticket(queueID string) waitTicket {
 func (r *waiterRegistry) ticketFor(queueID, workerID string) waitTicket {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	t := waitTicket{key: r.wakes[queueID], all: r.wakeAll, keyChains: r.keyChains[queueID], workerID: workerID}
-	if workerID != "" {
-		t.workerChains = r.workerChains[workerID]
-	}
-	return t
+	return waitTicket{key: r.wakes[queueID], all: r.wakeAll, chains: r.chainSeq, workerID: workerID}
 }
 
 // wait is waitSince with a ticket taken now.
@@ -378,11 +393,11 @@ func (r *waiterRegistry) leave(w *parkedReq) (bool, *handoff) {
 // ([handoff.mayWake]) is not returned. The chain returned is marked as having
 // woken p, and is taken off every key when it was pending (wasPending).
 func (r *waiterRegistry) missedChainLocked(p parkSpec, t waitTicket) (h *handoff, wasPending bool) {
-	if t.workerID != "" && t.workerID == p.workerID && r.workerChains[p.workerID] != t.workerChains {
-		h = r.lastWorkerChain[p.workerID]
+	if t.workerID != "" && t.workerID == p.workerID {
+		h = markedSince(r.workerMarks, p.workerID, t)
 	}
-	if (h == nil || !h.mayWake(p)) && !p.busy && r.keyChains[p.key] != t.keyChains {
-		h = r.lastKeyChain[p.key]
+	if (h == nil || !h.mayWake(p)) && !p.busy {
+		h = markedSince(r.keyMarks, p.key, t)
 	}
 	if h == nil || !h.mayWake(p) {
 		return nil, false
@@ -393,6 +408,52 @@ func (r *waiterRegistry) missedChainLocked(p parkSpec, t waitTicket) (h *handoff
 	}
 	h.visited[p.reqID] = struct{}{}
 	return h, wasPending
+}
+
+// markedSince returns the chain marked for name in marks when it was recorded
+// after ticket t was taken, else nil. The caller holds the registry's lock.
+func markedSince(marks map[string]chainMark, name string, t waitTicket) *handoff {
+	if m, ok := marks[name]; ok && m.seq > t.chains {
+		return m.h
+	}
+	return nil
+}
+
+// newMarkLocked returns a mark for chain h with the next chain sequence
+// number.
+func (r *waiterRegistry) newMarkLocked(h *handoff) chainMark {
+	r.chainSeq++
+	return chainMark{seq: r.chainSeq, h: h, at: r.now()}
+}
+
+// pruneMarks is pruneMarksLocked for a caller that does not hold the lock:
+// the heartbeat sweep, so a farm that goes quiet does not keep its marks, and
+// the chains they hold, until the next hand-off.
+func (r *waiterRegistry) pruneMarks() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pruneMarksLocked()
+}
+
+// pruneMarksLocked drops the chain marks at least the mark lifetime old
+// ([waiterRegistry.setMarkTTL]). It sweeps at most once per lifetime, so a
+// mark lives one to two lifetimes. A zero lifetime keeps every mark.
+func (r *waiterRegistry) pruneMarksLocked() {
+	if r.markTTL <= 0 {
+		return
+	}
+	now := r.now()
+	if now.Sub(r.lastPrune) < r.markTTL {
+		return
+	}
+	r.lastPrune = now
+	for _, marks := range []map[string]chainMark{r.workerMarks, r.keyMarks} {
+		for name, m := range marks {
+			if now.Sub(m.at) >= r.markTTL {
+				delete(marks, name)
+			}
+		}
+	}
 }
 
 func (r *waiterRegistry) addLocked(p parkSpec) *parkedReq {
@@ -491,14 +552,14 @@ func (r *waiterRegistry) handOff(h *handoff, preferWorker string, n int) int {
 		return 0
 	}
 	r.mu.Lock()
+	r.pruneMarksLocked()
 	if preferWorker != "" {
-		r.workerChains[preferWorker]++
-		r.lastWorkerChain[preferWorker] = h
+		r.workerMarks[preferWorker] = r.newMarkLocked(h)
 	}
 	if h.from == handoffNewWork && !h.started {
+		m := r.newMarkLocked(h)
 		for _, key := range h.keys {
-			r.keyChains[key]++
-			r.lastKeyChain[key] = h
+			r.keyMarks[key] = m
 		}
 	}
 	woken := 0

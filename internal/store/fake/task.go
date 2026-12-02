@@ -139,7 +139,7 @@ func (s *Store) ListReadyTasks(_ context.Context, farmID string, queueIDs []stri
 
 	// Build lookups: queue paused state and job priority.
 	// farmID = "" means "all farms".
-	queuePaused := s.queuePausedLocked(farmID)
+	queuePaused := s.queuePausedLocked()
 
 	jobPriority := make(map[string]int)
 	for _, j := range s.jobs {
@@ -385,19 +385,20 @@ func (s *Store) retryResetJobLocked(jobID string, now time.Time) {
 	s.jobs[jobID] = job
 }
 
-// CountReadyTasksByQueue returns the number of leasable ready tasks for each
-// queue in the given farm ("" = all farms), keyed by queue ID — the same
+// CountReadyTasksByQueue returns the number of leasable ready tasks of the
+// given farm's jobs ("" = all farms), keyed by queue and job farm — the same
 // eligibility predicate as ListReadyTasks (see isReadyInFarm).
-func (s *Store) CountReadyTasksByQueue(_ context.Context, farmID string, now time.Time) (map[string]int, error) {
+func (s *Store) CountReadyTasksByQueue(_ context.Context, farmID string, now time.Time) (map[store.QueueFarm]int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	queuePaused := s.queuePausedLocked(farmID)
+	queuePaused := s.queuePausedLocked()
 
-	counts := make(map[string]int)
+	counts := make(map[store.QueueFarm]int)
 	for _, t := range s.tasks {
 		if isReadyInFarm(t, farmID, now, s.jobs, queuePaused) {
-			counts[s.jobs[t.JobID].QueueID]++
+			job := s.jobs[t.JobID]
+			counts[store.QueueFarm{QueueID: job.QueueID, FarmID: job.FarmID}]++
 		}
 	}
 	return counts, nil
@@ -519,14 +520,13 @@ func (s *Store) CommittedCores(_ context.Context, workerID string, fullMachineCo
 	return total, nil
 }
 
-// queuePausedLocked returns each queue of farmID ("" = every farm) keyed by
-// ID to whether it is paused, for [isReadyInFarm]. The caller holds s.mu.
-func (s *Store) queuePausedLocked(farmID string) map[string]bool {
+// queuePausedLocked returns every queue keyed by ID to whether it is paused,
+// for [isReadyInFarm]. It covers every farm because a job's queue may belong
+// to a farm other than the job's. The caller holds s.mu.
+func (s *Store) queuePausedLocked() map[string]bool {
 	paused := make(map[string]bool, len(s.queues))
 	for _, q := range s.queues {
-		if farmID == "" || q.FarmID == farmID {
-			paused[q.ID] = q.Paused
-		}
+		paused[q.ID] = q.Paused
 	}
 	return paused
 }
@@ -590,7 +590,7 @@ func (s *Store) mayLeaseLocked(workerID string, now time.Time) func(store.Task) 
 // (nil = every one), by step and reservation, in the SQL store's row order.
 // The caller holds s.mu.
 func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time.Time, keep func(store.Task) bool) []store.StepDemand {
-	queuePaused := s.queuePausedLocked(farmID)
+	queuePaused := s.queuePausedLocked()
 
 	type key struct {
 		stepID string
@@ -654,7 +654,7 @@ func (s *Store) ListReadyTasksInStep(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	queuePaused := s.queuePausedLocked("")
+	queuePaused := s.queuePausedLocked()
 
 	var tasks []store.Task
 	for _, t := range s.tasks {

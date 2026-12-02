@@ -35,6 +35,10 @@ type leaseReply struct {
 	Assignments []json.RawMessage `json:"assignments"`
 }
 
+// defaultLeaseHoldTimeout is how long a lease request that finds nothing
+// parks before replying empty, so the worker asks again.
+const defaultLeaseHoldTimeout = 30 * time.Second
+
 // handleLeaseRequest decodes a lease request and leases a fitting batch. A
 // request that finds nothing to lease parks in the waiter registry for up to
 // leaseHoldTimeout, and each time it is woken walks again:

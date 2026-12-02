@@ -487,7 +487,7 @@ func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
 		ids := submitReadyIn(t, wc, "q1", ones(3), nil)
 		base := wc.walks()
 
-		s.WakeQueueForTasks("q1", len(ids))
+		s.WakeQueueForTasks("q1", "f1", len(ids))
 		awaitLeased(t, replies, len(ids), time.Second)
 		waitWalks(t, wc, base+9)
 		settleWalks(t, wc, base+9)
@@ -518,7 +518,7 @@ func TestHandoffScenario_NewWorkFindsTheOneWorkerThatFits(t *testing.T) {
 		replies := parkAll(t, s, workers...)
 		ids := submitReadyIn(t, wc, "q1", ones(1), onLinuxOnly)
 
-		s.WakeQueueForTasks("q1", len(ids))
+		s.WakeQueueForTasks("q1", "f1", len(ids))
 		res := awaitLease(t, replies["w6"], time.Second)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
 			t.Fatalf("w6 leased %v, want %v", res.ids, ids)
@@ -544,7 +544,7 @@ func TestHandoffScenario_NewWorkFansOutToEveryIdleWorker(t *testing.T) {
 		replies := parkAll(t, s, workers...)
 		submitReadyIn(t, wc, "q1", ones(50), nil)
 
-		s.WakeQueueForTasks("q1", 50)
+		s.WakeQueueForTasks("q1", "f1", 50)
 		if got := parkedOn(s.waiters, "q1"); got != 0 {
 			t.Fatalf("requests still parked right after the wake = %d, want 0", got)
 		}
@@ -811,7 +811,7 @@ func TestHandoffScenario_OtherFarmWorkerDoesNotStopTheChain(t *testing.T) {
 		bBefore := wc.walksOfWorker("wB")
 
 		ids := submitReadyIn(t, wc, "q1", ones(1), nil)
-		s.WakeQueueForTasks("q1", len(ids))
+		s.WakeQueueForTasks("q1", "f1", len(ids))
 
 		res := awaitLease(t, rA, 2*time.Second)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
@@ -856,6 +856,44 @@ func TestHandoffScenario_SweepChainSkipsOtherFarmWorkers(t *testing.T) {
 		}
 		assertNoReply(t, rB, "wB's request")
 	})
+}
+
+// TestHandoffScenario_ChainCoversTheJobsFarmNotTheQueues: a job of farm f2
+// submitted into queue q1 of farm f1 is visible only to walks that read f2, so
+// on a scheduler bound to no farm both the submission's wake and the sweep's
+// chain must cover f2: they wake f2's worker, and f1's worker, whose walk
+// cannot see the job, does not stop the chain first.
+func TestHandoffScenario_ChainCoversTheJobsFarmNotTheQueues(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		wake func(s *Scheduler)
+	}{
+		{"submission wake", func(s *Scheduler) { s.WakeQueueForTasks("q1", "f2", 1) }},
+		{"sweep", func(s *Scheduler) { s.refreshQueueDepthGauge(s.ctx) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eachHandoffBackendWith(t, "", nil, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+				seedWalkFarm(t, wc, func(w *store.Worker) { w.ID = "wA" })
+				if _, err := wc.CreateFarm(t.Context(), store.Farm{ID: "f2", Name: "F2"}); err != nil {
+					t.Fatal(err)
+				}
+				registerWalkWorker(t, wc, "wB", func(w *store.Worker) { w.FarmID = "f2" })
+				rA := requestLease(s, "wA", bus.WildcardQueueToken)
+				waitParked(t, s.waiters, 1)
+				rB := requestLease(s, "wB", bus.WildcardQueueToken)
+				waitParked(t, s.waiters, 2)
+				ids := submitReadyWith(t, wc, "q1", ones(1), nil, func(sub *store.JobSubmission) { sub.Job.FarmID = "f2" })
+
+				tt.wake(s)
+
+				res := awaitLease(t, rB, 2*time.Second)
+				if len(res.ids) != 1 || res.ids[0] != ids[0] {
+					t.Fatalf("wB leased %v, want %v", res.ids, ids)
+				}
+				assertNoReply(t, rA, "wA's request")
+			})
+		})
+	}
 }
 
 // TestHandoffScenario_FinisherParkedAfterItsHandoffWalksAgain: a one-core
@@ -923,7 +961,7 @@ func TestHandoffScenario_RequestMidWalkDuringANewWorkWakeWalksAgain(t *testing.T
 		r1 := requestLease(s, "w1", "q1")
 		g.awaitRead(t) // w1's walk has read no ready steps
 		ids := submitReadyIn(t, wc, "q1", ones(2), nil)
-		s.WakeQueueForTasks("q1", len(ids))
+		s.WakeQueueForTasks("q1", "f1", len(ids))
 		if res := awaitLease(t, replies["w2"], 2*time.Second); len(res.ids) != 1 {
 			t.Fatalf("w2 leased %v, want one task", res.ids)
 		}

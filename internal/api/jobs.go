@@ -45,8 +45,8 @@ type jobCanceler interface {
 	// job's ready tasks are leased without waiting out the long-poll hold.
 	WakeQueue(queueID string)
 	// WakeQueueForTasks wakes one lease request parked on queueID per task a
-	// submission made ready.
-	WakeQueueForTasks(queueID string, tasks int)
+	// submission of a job in farmID made ready.
+	WakeQueueForTasks(queueID, farmID string, tasks int)
 	// ReconcileBlockedJob releases or cancels jobID if it is blocked, used right
 	// after a resume, which returns a job still holding its dependencies to
 	// blocked.
@@ -443,7 +443,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 	// leased promptly rather than after the long-poll hold elapses. A paused
 	// job has nothing to lease.
 	if !ov.paused {
-		h.sched.WakeQueueForTasks(result.Job.QueueID, readyTaskCount(result.Tasks))
+		h.sched.WakeQueueForTasks(result.Job.QueueID, result.Job.FarmID, readyTaskCount(result.Tasks))
 	}
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, opts.DependsOn, "jobs")
