@@ -376,7 +376,7 @@ func TestCountReadyTasksByQueue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CountReadyTasksByQueue: %v", err)
 	}
-	if counts["q1"] != 2 {
+	if counts := store.ReadyByQueue(counts); counts["q1"] != 2 {
 		t.Errorf("q1 count = %d, want 2", counts["q1"])
 	}
 }
@@ -413,7 +413,7 @@ func TestCountReadyTasksByQueue_ExcludesIneligible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CountReadyTasksByQueue: %v", err)
 	}
-	if counts["q1"] != 1 {
+	if counts := store.ReadyByQueue(counts); counts["q1"] != 1 {
 		t.Errorf("q1 count = %d, want 1 (backoff + parked-job tasks excluded)", counts["q1"])
 	}
 
@@ -421,7 +421,7 @@ func TestCountReadyTasksByQueue_ExcludesIneligible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CountReadyTasksByQueue(all farms): %v", err)
 	}
-	if allFarms["q1"] != 1 {
+	if allFarms := store.ReadyByQueue(allFarms); allFarms["q1"] != 1 {
 		t.Errorf("all-farms q1 count = %d, want 1", allFarms["q1"])
 	}
 }

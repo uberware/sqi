@@ -196,9 +196,9 @@ WHERE  j.farm_id = ?
 	// Used for the sqi_scheduler_queue_depth Prometheus gauge and the
 	// heartbeat-sweep queue wake. farmID = '' means "all farms".
 	sqlCountReadyTasksByQueue = `
-SELECT j.queue_id, COUNT(*)
+SELECT j.queue_id, j.farm_id, COUNT(*)
 ` + sqlLeasableReadyScope + `
-GROUP BY j.queue_id`
+GROUP BY j.queue_id, j.farm_id`
 
 	// sqlLeasableReadyScope is the FROM and WHERE of a read of a farm's
 	// leasable ready tasks: sqlCountReadyTasksByQueue,
@@ -916,23 +916,23 @@ func (s *Store) CountActiveTasksInFarm(ctx context.Context, farmID string) (int,
 }
 
 // CountReadyTasksByQueue implements [store.TaskStore].
-// Returns a map of queue ID → leasable ready-task count for the given farm.
-// Queues with zero leasable tasks are omitted.
-func (s *Store) CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[string]int, error) {
+// Returns a map of (queue ID, job farm ID) → leasable ready-task count for the
+// given farm's jobs. Queues with zero leasable tasks are omitted.
+func (s *Store) CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[store.QueueFarm]int, error) {
 	rows, err := s.stmtCountReadyTasksByQueue.QueryContext(ctx, farmID, farmID, TimeText(now.UTC()))
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	defer rows.Close()
 
-	counts := make(map[string]int)
+	counts := make(map[store.QueueFarm]int)
 	for rows.Next() {
-		var queueID string
+		var k store.QueueFarm
 		var n int
-		if err := rows.Scan(&queueID, &n); err != nil {
+		if err := rows.Scan(&k.QueueID, &k.FarmID, &n); err != nil {
 			return nil, err
 		}
-		counts[queueID] = n
+		counts[k] = n
 	}
 	return counts, rows.Err()
 }

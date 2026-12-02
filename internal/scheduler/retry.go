@@ -75,7 +75,8 @@ func (s *Scheduler) reviveAndRegate(
 // finalizes the job when nothing is left to run, and fans the changes out.
 func (s *Scheduler) regateRetried(ctx context.Context, jobID string, revived []store.Task, now time.Time) error {
 	// Re-gate pending tasks: promote steps whose dependencies are satisfied.
-	if _, err := openjd.ResolveDependencies(ctx, s.store, jobID); err != nil {
+	_, promoted, err := openjd.ResolveDependencies(ctx, s.store, jobID)
+	if err != nil {
 		return fmt.Errorf("scheduler: resolve dependencies for job %s: %w", jobID, err)
 	}
 
@@ -148,8 +149,12 @@ func (s *Scheduler) regateRetried(ctx context.Context, jobID string, revived []s
 			slog.String("job_id", jobID), slog.Any("error", err))
 	}
 
-	// Wake parked lease waiters: newly ready tasks may fit waiting workers.
-	s.notifyQueueForJob(ctx, jobID)
+	// Wake one parked lease request per task made ready: the revived tasks and
+	// those the re-gate promoted. The sum is an upper bound, which only wakes a
+	// few requests more than needed: it also counts revived tasks that
+	// CancelDependents canceled again or that stay pending, and counts twice a
+	// revived task that the re-gate then promoted.
+	s.wakeJobQueueForTasks(ctx, jobID, "", len(revived)+promoted)
 
 	s.logger.InfoContext(ctx, "scheduler: retry complete",
 		slog.String("job_id", jobID), slog.Int("tasks_revived", len(revived)))

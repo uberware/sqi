@@ -62,16 +62,34 @@ func TestParity_CountReadyTasksByQueue(t *testing.T) {
 			mustCreateQueue(t, st, store.Queue{FarmID: g.Farm.ID, Name: "idle"})
 			// Another farm: not counted.
 			other := seedStepA(t, st, graphOpts{}, store.TaskStatusReady)
+			// A job of the other farm in q1: counted for its own farm, under q1.
+			mj := storetest.NewJob(uuid.NewString(), other.Farm.ID, g.Queue.ID).Step("s-"+uuid.NewString(), store.StepStatusReady)
+			mj.Task(uuid.NewString(), mj.Sub.Steps[0].ID, store.TaskStatusReady).Submit(t, st)
+			// A job of the other farm in this farm's paused queue: not counted
+			// for its own farm either, since the queue is paused.
+			pm := storetest.NewJob(uuid.NewString(), other.Farm.ID, paused.ID).Step("s-"+uuid.NewString(), store.StepStatusReady)
+			pm.Task(uuid.NewString(), pm.Sub.Steps[0].ID, store.TaskStatusReady).Submit(t, st)
 
 			got, err := st.CountReadyTasksByQueue(ctx, g.Farm.ID, now)
 			if err != nil {
 				t.Fatalf("CountReadyTasksByQueue: %v", err)
 			}
-			if want := map[string]int{g.Queue.ID: 3}; !maps.Equal(got, want) {
+			if want := map[store.QueueFarm]int{{QueueID: g.Queue.ID, FarmID: g.Farm.ID}: 3}; !maps.Equal(got, want) {
 				t.Fatalf("CountReadyTasksByQueue = %v, want %v", got, want)
 			}
-			if got, err := st.CountReadyTasksByQueue(ctx, other.Farm.ID, now); err != nil || !maps.Equal(got, map[string]int{other.Queue.ID: 1}) {
-				t.Fatalf("other farm = (%v, %v), want {%s: 1}", got, err, other.Queue.ID)
+			wantOther := map[store.QueueFarm]int{
+				{QueueID: other.Queue.ID, FarmID: other.Farm.ID}: 1,
+				{QueueID: g.Queue.ID, FarmID: other.Farm.ID}:     1,
+			}
+			if got, err := st.CountReadyTasksByQueue(ctx, other.Farm.ID, now); err != nil || !maps.Equal(got, wantOther) {
+				t.Fatalf("other farm = (%v, %v), want %v", got, err, wantOther)
+			}
+			all, err := st.CountReadyTasksByQueue(ctx, "", now)
+			if err != nil {
+				t.Fatalf("CountReadyTasksByQueue(all farms): %v", err)
+			}
+			if got := all[store.QueueFarm{QueueID: g.Queue.ID, FarmID: other.Farm.ID}]; got != 1 {
+				t.Fatalf("all farms, q1 under the other farm = %d, want 1 (all = %v)", got, all)
 			}
 		})
 	}

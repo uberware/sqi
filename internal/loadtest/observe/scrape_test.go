@@ -114,6 +114,11 @@ func TestScrape_ParsesCapturedMetrics(t *testing.T) {
 		{"sched.idle_workers", 0},
 		{"workers.online", 0},
 		{"usage.claims{gpu}", 0},
+		{"sched.lease_walks", 10},
+		{"sched.lease_walks{fresh}", 3},
+		{"sched.lease_walks{broadcast}", 7},
+		{"sched.lease_handoffs{started}", 6},
+		{"sched.lease_handoffs{passed}", 4},
 	}
 	for _, g := range gauges {
 		t.Run(g.series, func(t *testing.T) {

@@ -38,6 +38,7 @@ type productTestSrv struct {
 	chi.Router
 
 	st *fake.Store
+	h  *productHandler
 }
 
 // newProductTestServer creates a fake-backed product test server with the
@@ -54,7 +55,7 @@ func newProductTestServer(t *testing.T) *productTestSrv {
 	r.Delete("/api/v1/products/{name}", h.deleteProduct)
 	r.Post("/api/v1/products/{name}/jobs", h.submitProductJob)
 	r.Get("/api/v1/products/{name}/parameters", h.getProductParameters)
-	return &productTestSrv{Router: r, st: st}
+	return &productTestSrv{Router: r, st: st, h: h}
 }
 
 // newProductRouter builds a product router for CRUD-only tests (no Submitter

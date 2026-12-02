@@ -195,6 +195,22 @@ func (s *scrapeState) recordScheduler(rec *measure.Recorder, t time.Time, fams m
 	forEach(fams, "sqi_usage_active_claims", func(m *dto.Metric, v float64) {
 		rec.Add(labeled("usage.claims", labelValue(m, "pool")), "claims", t, v)
 	})
+
+	walks, byTrigger, haveWalks := 0.0, map[string]float64{}, false
+	forEach(fams, "sqi_scheduler_lease_walks_total", func(m *dto.Metric, v float64) {
+		walks += v
+		byTrigger[labelValue(m, "trigger")] += v
+		haveWalks = true
+	})
+	if haveWalks {
+		rec.Add("sched.lease_walks", "walks", t, walks)
+		for trigger, v := range byTrigger {
+			rec.Add(labeled("sched.lease_walks", trigger), "walks", t, v)
+		}
+	}
+	forEach(fams, "sqi_scheduler_lease_handoffs_total", func(m *dto.Metric, v float64) {
+		rec.Add(labeled("sched.lease_handoffs", labelValue(m, "event")), "events", t, v)
+	})
 }
 
 // routeHistograms merges the request-duration histograms by route. The

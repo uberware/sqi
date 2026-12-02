@@ -107,7 +107,7 @@ func (s *Scheduler) releaseBlockedJob(ctx context.Context, job store.Job) error 
 	if !released {
 		return nil // another writer moved the job first, or an upstream is not completed
 	}
-	if _, err := openjd.ResolveDependencies(ctx, s.store, job.ID); err != nil {
+	if _, _, err := openjd.ResolveDependencies(ctx, s.store, job.ID); err != nil {
 		return err
 	}
 	s.WakeQueue(job.QueueID)

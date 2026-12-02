@@ -15,11 +15,12 @@ import (
 
 // TestDispatchHasOneGatedPath is the completeness guard behind exprCapsBlock.
 // The EXPR cap gate lives in judgeRow, which protects exactly one path to a
-// worker: selectLeaseBatch -> leaseWalk.walk -> walkRows -> drainRow ->
-// leaseTask -> buildAssignMsg, where walkRows drains only a row judgeRow
-// passed. A second dispatch path would hand out EXPR assignments without
-// consulting a worker's advertised caps, and every test in exprcaps_test.go
-// would still pass because they all drive the first path.
+// worker: leaseBatch -> leaseWalk.walk -> walkRows -> drainRow -> leaseTask ->
+// buildAssignMsg, where walkRows drains only a row judgeRow passed, and
+// leaseBatch is reached through selectLeaseBatch or selectLeaseBatchVerdict. A
+// second dispatch path would hand out EXPR assignments without consulting a
+// worker's advertised caps, and every test in exprcaps_test.go would still
+// pass because they all drive the first path.
 //
 // It asserts two things and fails on an empty result:
 //
@@ -27,10 +28,11 @@ import (
 //     protocol.AssignMsg, is called from exactly three production functions; and
 //  2. the one that delivers it is leaseTask, reached only through drainRow from
 //     leaseWalk.walkRows, which also calls judgeRow and is itself called only by
-//     leaseWalk.walk, called only by selectLeaseBatch.
+//     leaseWalk.walk, called only by leaseBatch, which selectLeaseBatch and
+//     selectLeaseBatchVerdict call.
 //
-// A new dispatch path must pass the same gate, and this test is then extended to
-// name it.
+// A new dispatch path must pass the same gate, and this test is then extended
+// to name it.
 func TestDispatchHasOneGatedPath(t *testing.T) {
 	callers := productionCallersOf(t, "buildAssignMsg")
 	if len(callers) == 0 {
@@ -66,8 +68,12 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 	if runs := productionCallersOf(t, "walkRows"); len(runs) != 1 || runs[0] != "walk" {
 		t.Fatalf("leaseWalk.walkRows is called from %v; want exactly [walk]", runs)
 	}
-	if runs := productionCallersOf(t, "walk"); len(runs) != 1 || runs[0] != "selectLeaseBatch" {
-		t.Fatalf("leaseWalk.walk is called from %v; want exactly [selectLeaseBatch]", runs)
+	if runs := productionCallersOf(t, "walk"); len(runs) != 1 || runs[0] != "leaseBatch" {
+		t.Fatalf("leaseWalk.walk is called from %v; want exactly [leaseBatch]", runs)
+	}
+	if runs := productionCallersOf(t, "leaseBatch"); !slices.Equal(slices.Sorted(slices.Values(runs)),
+		[]string{"selectLeaseBatch", "selectLeaseBatchVerdict"}) {
+		t.Fatalf("leaseBatch is called from %v; want exactly [selectLeaseBatch selectLeaseBatchVerdict]", runs)
 	}
 
 	// The unschedulable sweep must consult the same gates, or a task no worker

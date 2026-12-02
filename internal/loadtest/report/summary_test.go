@@ -278,3 +278,89 @@ func TestSummary_RendersFaultsReworkAndKnown(t *testing.T) {
 		t.Errorf("a plain run rendered chaos sections:\n%s", b.String())
 	}
 }
+
+func TestSummaryLeaseWalks(t *testing.T) {
+	tests := []struct {
+		name     string
+		series   []measure.Series
+		terminal int64
+		want     []string
+		absent   bool
+	}{
+		{
+			name: "walks per finished task, from the first point",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 100, 1300),
+				values("sched.lease_walks{fresh}", "walks", time.Minute, 100, 900),
+				values("sched.lease_walks{sweep}", "walks", time.Minute, 0, 400),
+			},
+			terminal: 400,
+			want: []string{
+				"## Lease walks",
+				"1200 walks over the run, 3.00 walks per finished task (400 tasks finished).\n",
+				"| fresh | 800 | 2.00 |",
+				"| sweep | 400 | 1.00 |",
+			},
+		},
+		{
+			name: "an attached server's walks from before the run are left out",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 5000, 5100, 5400),
+				values("sched.lease_walks{fresh}", "walks", time.Minute, 5000, 5100, 5400),
+			},
+			terminal: 200,
+			want: []string{
+				"400 walks over the run, 2.00 walks per finished task",
+				"| fresh | 400 | 2.00 |",
+			},
+		},
+		{
+			name: "a server restart mid-run",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 100, 600, 50, 250),
+				values("sched.lease_walks{handoff}", "walks", time.Minute, 100, 600, 50, 250),
+			},
+			terminal: 300,
+			want: []string{
+				"750 walks over the run, 2.50 walks per finished task (300 tasks finished). " +
+					"Counter resets (server restarts): 1; the walks after each reset are added on.",
+				"| handoff | 750 | 2.50 |",
+			},
+		},
+		{
+			name:     "series absent",
+			terminal: 400,
+			absent:   true,
+		},
+		{
+			name: "no terminal tasks",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 0, 30),
+				values("sched.lease_walks{fresh}", "walks", time.Minute, 0, 30),
+			},
+			terminal: 0,
+			want:     []string{"## Lease walks", "30 walks over the run, - walks per finished task", "| fresh | 30 | - |"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseRecord()
+			r.Series = tc.series
+			r.Counters = map[string]int64{CounterTasksTerminal: tc.terminal}
+			var sb strings.Builder
+			summaryLeaseWalks(&sb, r)
+			got := sb.String()
+			if tc.absent {
+				if got != "" {
+					t.Fatalf("want no section, got %q", got)
+				}
+				return
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in:\n%s", w, got)
+				}
+			}
+		})
+	}
+}

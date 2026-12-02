@@ -123,6 +123,23 @@ type FailureSummary struct {
 	DistinctReasons int
 }
 
+// QueueFarm names a queue and the farm of jobs in it, the key of
+// [TaskStore.CountReadyTasksByQueue]. A job names its farm and its queue
+// separately, so one queue may hold jobs of more than one farm.
+type QueueFarm struct {
+	QueueID string
+	FarmID  string
+}
+
+// ReadyByQueue sums counts keyed by [QueueFarm] per queue.
+func ReadyByQueue(counts map[QueueFarm]int) map[string]int {
+	out := make(map[string]int, len(counts))
+	for k, n := range counts {
+		out[k.QueueID] += n
+	}
+	return out
+}
+
 // ReadyStep is one step's leasable ready work at one declared core
 // reservation, as [TaskStore.ListReadySteps] pages it.
 type ReadyStep struct {
@@ -440,16 +457,18 @@ type TaskStore interface {
 	// [TaskStatusRunning] state. Used by the scheduler's per-farm policy gate.
 	CountActiveTasksInFarm(ctx context.Context, farmID string) (int, error)
 
-	// CountReadyTasksByQueue returns the number of leasable ready tasks for
-	// each queue within the given farm, keyed by queue ID: tasks in
-	// [TaskStatusReady] whose backoff has elapsed (RetryAfter unset or <= now)
-	// on an unpaused queue under a schedulable (not paused/terminal) job —
-	// the same eligibility predicate as [ListReadyTasks]. Queues with no such
-	// tasks are omitted from the map. Used by the scheduler to update the
+	// CountReadyTasksByQueue returns the number of leasable ready tasks of
+	// the given farm's jobs ("" = every farm), keyed by queue and job farm
+	// ([QueueFarm]); a lease walk filters on the job's farm, which need not be
+	// the queue's. It counts tasks in [TaskStatusReady] whose backoff has
+	// elapsed (RetryAfter unset or <= now) on an unpaused queue under a
+	// schedulable (not paused/terminal) job: the same eligibility predicate as
+	// [ListReadyTasks]. Queues with no such tasks are omitted from the map.
+	// Used by the scheduler to update the
 	// [SchedulerQueueDepth] Prometheus gauge and to wake lease waiters; the
 	// filters keep it from waking workers for work nothing can lease (tasks
 	// still backing off, or under an auto-parked job).
-	CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[string]int, error)
+	CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[QueueFarm]int, error)
 
 	// ListReadySteps pages the steps of a farm ("" = every farm) and, when
 	// queueIDs is non-empty, of those queues, that hold a leasable ready task
@@ -477,7 +496,7 @@ type TaskStore interface {
 	// ListReadyStepDemand counts the leasable ready tasks of a farm ("" = every
 	// farm), under [ListReadySteps]'s eligibility, by step and declared core
 	// reservation, in [ListReadySteps]'s order: one row per group, the whole
-	// farm at once. Summing Ready per QueueID reproduces
+	// farm at once. Summing Ready per QueueID reproduces [ReadyByQueue] of
 	// [CountReadyTasksByQueue]. The grouping runs in the database; no task row
 	// is loaded, but every leasable ready task is counted, so its cost follows
 	// the farm's ready tasks.

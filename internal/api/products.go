@@ -15,10 +15,16 @@ import (
 	"github.com/uberware/sqi/internal/store"
 )
 
+// productWaker is the part of [scheduler.Scheduler] the product handler uses:
+// the wake for the tasks a submission made ready.
+type productWaker interface {
+	WakeQueueForTasks(queueID, farmID string, tasks int)
+}
+
 type productHandler struct {
 	catalog   *product.Catalog
 	submitter JobSubmitter
-	sched     *scheduler.Scheduler
+	sched     productWaker
 	store     store.Store
 	logger    *slog.Logger
 	// ownerLookup validates a submit-as owner override against known users.
@@ -61,12 +67,18 @@ func newProductHandler(
 	exprDeadline time.Duration,
 	exprLimits openjd.ExprLimits,
 ) *productHandler {
-	return &productHandler{
-		catalog: catalog, submitter: submitter, sched: sched, store: st, logger: logger,
+	h := &productHandler{
+		catalog: catalog, submitter: submitter, store: st, logger: logger,
 		ownerLookup:  newOwnerLookup(st, validateOwner),
 		exprDeadline: exprDeadline,
 		exprLimits:   exprLimits,
 	}
+	// A nil *scheduler.Scheduler stored in the interface would not compare
+	// equal to nil, so the submit handler's nil check would call through it.
+	if sched != nil {
+		h.sched = sched
+	}
+	return h
 }
 
 // productHandlerFor builds the product handler from cfg and deps.
@@ -460,7 +472,7 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.sched != nil && !req.Paused {
-		h.sched.WakeQueue(result.Job.QueueID)
+		h.sched.WakeQueueForTasks(result.Job.QueueID, result.Job.FarmID, readyTaskCount(result.Tasks))
 	}
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, req.DependsOn, "products")

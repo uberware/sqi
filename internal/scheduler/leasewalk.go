@@ -39,7 +39,7 @@ const (
 	refuseFarm  refusalKind = iota // the farm's concurrency cap is reached
 	refuseQueue                    // the queue is paused, gone or at its concurrency cap
 	refusePool                     // a usage pool (lowercased name) is full or not configured
-	refuseJob                      // the job is paused, terminal, moved or gone, this worker's binary cannot run it, or it is probing this worker and its one task is taken or in flight
+	refuseJob                      // the job is paused, terminal, moved or gone (blocked for every worker), or this worker's binary cannot run it or it is probing this worker and its one task is taken or in flight (specific to this worker)
 	refuseStep                     // the step's assignment cannot be built for this worker
 )
 
@@ -57,6 +57,48 @@ const (
 	leaseRowRefused                   // a refusal now covers the row: end it
 	leaseWalkStopped                  // end the whole walk
 )
+
+// leaseVerdict is why a lease walk ended, for passing a hand-off on.
+type leaseVerdict struct {
+	leased   int  // tasks leased into the batch
+	full     bool // ended with no free cores or no reply room
+	specific bool // skipped work for a reason specific to this worker, or exclusions/probes in play
+	busy     bool // the worker had no free cores before the walk
+	failed   bool // a store error, a fence, or leaseWalkStopped
+}
+
+// handoffs is how many more waiters a walk with this verdict wakes: two after
+// a walk that leased and ended full, since more work may be ready; one when the
+// walk failed, found the worker busy, or skipped work another worker may take;
+// none when every skip was blocked for every worker.
+func (v leaseVerdict) handoffs() int {
+	switch {
+	case v.failed, v.busy:
+		return 1
+	case v.leased > 0 && v.full:
+		return 2
+	case v.specific:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// outcome is the verdict's metric label.
+func (v leaseVerdict) outcome() string {
+	switch {
+	case v.failed:
+		return "error"
+	case v.busy:
+		return "busy"
+	case v.leased > 0:
+		return "leased"
+	case v.specific:
+		return "worker_specific"
+	default:
+		return "blocked"
+	}
+}
 
 // maxConsecutiveLostLeases is how many lost leases in a row have the walk check
 // whether its leases can still land (see [leaseWalk.lostLease]). Losing a race
@@ -96,6 +138,12 @@ type leaseWalk struct {
 	// built counts the assignments the walk built (buildAssignMsg calls, each
 	// of which parses the job's template).
 	built int
+	// specific is set once the walk skips work for a reason specific to this
+	// worker, which another worker may not share ([leaseWalk.skipFor]).
+	specific bool
+	// stopped is set when a lease's outcome ended the whole walk
+	// ([leaseWalkStopped]).
+	stopped bool
 
 	// Per-walk memos: each record and count is read at most once per walk.
 	jobs        map[string]store.Job
@@ -190,6 +238,18 @@ func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
 	}
 }
 
+// verdict is why the walk ended, given err, what walk returned. It does not
+// look at the worker's exclusions, which leave jobs out of the steps walked;
+// a walk that steers a hand-off chain adds them ([Scheduler.chainVerdict]).
+func (w *leaseWalk) verdict(err error) leaseVerdict {
+	return leaseVerdict{
+		leased:   len(w.batch),
+		full:     w.full(),
+		specific: w.specific,
+		failed:   err != nil || w.stopped,
+	}
+}
+
 // loadProbes reads the jobs whose exclusion of the worker has ended without a
 // success since, which may each give it one task to probe the job: one whose
 // probe is already in flight is refused for the whole walk, and each other is
@@ -201,7 +261,7 @@ func (w *leaseWalk) loadProbes(ctx context.Context) error {
 	}
 	for _, p := range probes {
 		if p.InFlight {
-			w.refuse(refuseJob, p.JobID)
+			w.refuseFor(refuseJob, p.JobID)
 			continue
 		}
 		w.probing[p.JobID] = true
@@ -215,7 +275,7 @@ func (w *leaseWalk) endProbe(row store.ReadyStep) bool {
 	if !w.probing[row.Step.JobID] {
 		return false
 	}
-	w.refuse(refuseJob, row.Step.JobID)
+	w.refuseFor(refuseJob, row.Step.JobID)
 	return true
 }
 
@@ -259,6 +319,19 @@ func (w *leaseWalk) refuse(kind refusalKind, id string) {
 	w.refused[refusalKey{kind, id}] = true
 }
 
+// refuseFor records a refusal for the rest of the walk whose reason is
+// specific to this worker ([leaseWalk.skipFor]).
+func (w *leaseWalk) refuseFor(kind refusalKind, id string) {
+	w.refuse(kind, id)
+	w.skipFor()
+}
+
+// skipFor notes that the walk skipped work for a reason specific to this
+// worker, so the work may still be another worker's.
+func (w *leaseWalk) skipFor() {
+	w.specific = true
+}
+
 // refuseIfGone refuses kind id and reports true when err says that record no
 // longer exists: it was deleted after its step was listed, so the step cannot
 // be leased, which ends the row, not the walk (as in [leaseWalk.rowLeasable]).
@@ -297,10 +370,15 @@ func stepPools(step store.Step) []string {
 // The checks run cheapest first, so a recorded refusal, a core misfit or a
 // worker mismatch costs no store read.
 func (w *leaseWalk) judgeRow(ctx context.Context, row store.ReadyStep) (bool, error) {
-	if w.covered(row) || !w.coresFit(ctx, row) {
+	if w.covered(row) {
+		return false, nil
+	}
+	if !w.coresFit(ctx, row) {
+		w.skipFor()
 		return false, nil
 	}
 	if _, ok := stepMatchesWorker(w.worker, row.FarmID, row.QueueID, row.Step); !ok {
+		w.skipFor()
 		return false, nil
 	}
 	job, err := w.compatJob(ctx, row)
@@ -318,7 +396,7 @@ func (w *leaseWalk) judgeRow(ctx context.Context, row store.ReadyStep) (bool, er
 	// reason onto it while that sweep is enabled. See exprcaps.go and
 	// extcaps.go.
 	if workerCompatBlock(w.exprShortfall, w.worker, job) != "" {
-		w.refuse(refuseJob, row.Step.JobID)
+		w.refuseFor(refuseJob, row.Step.JobID)
 		return false, nil
 	}
 	if ok, err := w.capsAllow(ctx, row); err != nil || !ok {
@@ -456,20 +534,21 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		if room <= 0 {
 			return false, nil
 		}
-		// The first page holds what can still be leased, so a lease that takes
-		// every task on it makes no further read. A later page is read only
-		// because tasks of the one before were not leased (skipped for a refused
-		// location, lost to another lease, or settled as undeliverable), and
-		// doubles up to maxReadyTaskPage, so a step of skipped tasks costs a few
-		// reads. A page is fetched only after a full one: a short page is the end
-		// of the row.
-		limit = max(room, min(2*limit, maxReadyTaskPage))
+		// The first page holds what can still be leased and one task more, so
+		// a lease that takes all it can ends on that task, seen to remain
+		// ([leaseWalk.outOfRoom]), or on a short page, and makes no further
+		// read. A later page is read only because tasks of the one before were
+		// not leased (skipped for a refused location, lost to another lease, or
+		// settled as undeliverable), and doubles up to maxReadyTaskPage, so a
+		// step of skipped tasks costs a few reads. A page is fetched only after
+		// a full one: a short page is the end of the row.
+		limit = max(room+1, min(2*limit, maxReadyTaskPage))
 		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.worker.ID, w.now, after, limit)
 		if err != nil {
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}
 		for _, task := range tasks {
-			if w.room(cost) <= 0 {
+			if w.outOfRoom(w.room(cost)) { // task remains, unleased
 				return false, nil
 			}
 			next, err := w.leaseTask(ctx, row, rec, task)
@@ -480,6 +559,7 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 			case leaseRowRefused:
 				return false, nil
 			case leaseWalkStopped:
+				w.stopped = true
 				return true, nil
 			case leaseNext:
 			}
@@ -490,6 +570,20 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		last := tasks[len(tasks)-1]
 		after = store.TaskCursor{CreatedAt: last.CreatedAt, ID: last.ID}
 	}
+}
+
+// outOfRoom reports whether room, the tasks of a row the walk can still
+// lease, is none, with a ready task of the row known to remain. A walk that is
+// not full has run out of room because that task needs more cores than are
+// left: a misfit specific to this worker, as in [leaseWalk.coresFit].
+func (w *leaseWalk) outOfRoom(room int) bool {
+	if room > 0 {
+		return false
+	}
+	if !w.full() {
+		w.skipFor()
+	}
+	return true
 }
 
 // drainRecords reads the records drainRow builds row's assignments and claims
@@ -538,6 +632,7 @@ func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowR
 func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowRecords, task store.Task) (leaseStep, error) {
 	s := w.s
 	if w.namesRefusedLocation(task) {
+		w.skipFor()
 		return leaseNext, nil
 	}
 	// The assignment is built before the lease, so a failure commits nothing
@@ -636,7 +731,7 @@ func (w *leaseWalk) stepAfterFailure(row store.ReadyStep, task store.Task) lease
 	if paramsReferenceLocs(task.Parameters) {
 		return leaseNext
 	}
-	w.refuse(refuseStep, row.Step.ID)
+	w.refuseFor(refuseStep, row.Step.ID)
 	return leaseRowRefused
 }
 
@@ -653,9 +748,10 @@ func (w *leaseWalk) afterNoRoot(row store.ReadyStep, task store.Task, buildErr e
 	if noRoot, ok := errors.AsType[*openjd.NoRootError](buildErr); ok &&
 		paramsReferenceLoc(task.Parameters, func(name string) bool { return name == noRoot.Location }) {
 		w.refusedLocs[noRoot.Location] = true
+		w.skipFor()
 		return leaseNext
 	}
-	w.refuse(refuseStep, row.Step.ID)
+	w.refuseFor(refuseStep, row.Step.ID)
 	return leaseRowRefused
 }
 

@@ -12,9 +12,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/uberware/sqi/internal/bus"
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -33,13 +35,25 @@ type leaseReply struct {
 	Assignments []json.RawMessage `json:"assignments"`
 }
 
-// handleLeaseRequest decodes a lease request, leases a fitting batch, and on an
-// empty result parks the request in the waiter registry until new work appears
-// or leaseHoldTimeout elapses, then replies once more.
+// defaultLeaseHoldTimeout is how long a lease request that finds nothing
+// parks before replying empty, so the worker asks again.
+const defaultLeaseHoldTimeout = 30 * time.Second
+
+// handleLeaseRequest decodes a lease request and leases a fitting batch. A
+// request that finds nothing to lease parks in the waiter registry for up to
+// leaseHoldTimeout, and each time it is woken walks again:
+//
+//   - A walk that leases tasks replies with them.
+//   - A walk that finds nothing parks the request again, at the tail, for what
+//     is left of its hold, marked busy when the worker had no free cores. A
+//     request whose hold has run out replies empty.
+//   - A request woken by a hand-off passes it on to as many more waiters as its
+//     walk's verdict calls for ([Scheduler.passHandoff]).
 //
 // A lease fenced part way through a batch (see fence.go) stops the batch: the
 // reply carries the tasks leased before it, which are committed and must reach
-// the worker, and the request does not park. A scheduler already fenced leases
+// the worker, and the request does not park. A walk that fails replies with
+// what it leased, which may be nothing. A scheduler already fenced leases
 // nothing and answers after leaseRefusalDelay, so the worker's lease loop does
 // not spin against it. A request from a worker the store does not hold or
 // cannot read is answered the same way.
@@ -110,11 +124,15 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 	}
 	s.instanceRefusals.Delete(instanceRefusalKey{workerID, req.InstanceID})
 
-	// Taken before selection reads the ready tasks, so a submission that
-	// commits after that read and wakes the queue before the park below is not
-	// slept through for the whole hold.
-	woken := s.waiters.ticket(queueID)
-	batch, err := s.selectLeaseBatchLocked(ctx, worker)
+	reqID := s.waiters.newRequestID()
+	deadline := time.Now().Add(s.leaseHoldTimeout)
+	// Taken before selection reads the worker's cores and the ready tasks, so
+	// a submission that commits after that read and wakes the queue, or a
+	// finished task whose hand-off names this worker, before the park below is
+	// not slept through for the whole hold.
+	woken := s.waiters.ticketFor(queueID, workerID)
+	batch, v, err := s.selectLeaseBatchVerdict(ctx, worker)
+	s.countLeaseWalk(leaseTriggerFresh, v)
 	if err != nil {
 		// A store error part way through a batch still delivers what was leased
 		// before it: those tasks are committed as assigned, and dropping them
@@ -128,16 +146,162 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		return marshalLeaseReply(batch)
 	}
 
-	// Park until work appears or the hold elapses, then try once more. The park
-	// happens outside the per-worker lock; only the selection is serialized, so
-	// a re-woken request reads the up-to-date committed cores.
+	// The park happens outside the per-worker lock; only the selection is
+	// serialized, so a woken request reads the up-to-date committed cores.
 	s.logger.DebugContext(ctx, "scheduler: no work for the lease request; parking it",
 		slog.String("worker_id", workerID), slog.String("queue_id", queueID),
 		slog.Duration("hold", s.leaseHoldTimeout))
-	if s.waiters.waitSince(ctx, queueID, woken, s.leaseHoldTimeout) {
-		return marshalLeaseReply(s.leaseAfterPark(ctx, workerID, req.InstanceID))
+	p := parkSpec{reqID: reqID, key: queueID, workerID: workerID, farmID: s.leaseFarm(worker), busy: v.busy}
+	return marshalLeaseReply(s.parkLeaseRequest(ctx, p, woken, deadline, req.InstanceID))
+}
+
+// Lease walk triggers, the trigger label of [metrics.Metrics.SchedulerLeaseWalks].
+const (
+	leaseTriggerFresh     = "fresh"
+	leaseTriggerBroadcast = "broadcast"
+	leaseTriggerHandoff   = "handoff"
+	leaseTriggerSweep     = "sweep"
+	leaseTriggerNewWork   = "new_work"
+)
+
+// parkLeaseRequest parks request p until deadline, walking again each time it
+// is woken (see [Scheduler.handleLeaseRequest]), and returns the batch to
+// reply with. woken is the ticket taken before the walk that found nothing.
+func (s *Scheduler) parkLeaseRequest(
+	ctx context.Context, p parkSpec, woken waitTicket, deadline time.Time, instanceID string,
+) [][]byte {
+	for {
+		ok, h := s.waiters.park(ctx, p, woken, time.Until(deadline))
+		if !ok {
+			return nil
+		}
+		woken = s.waiters.ticketFor(p.key, p.workerID)
+		batch, v, w, walked := s.leaseAfterPark(ctx, p.workerID, instanceID)
+		if !walked {
+			// Refused before walking: this request learned nothing about the
+			// work, so the wake goes to the next waiter.
+			if h != nil {
+				s.passHandoffOn(h, 1)
+			}
+			return nil
+		}
+		if h != nil {
+			v = s.chainVerdict(ctx, w, v)
+		}
+		s.countLeaseWalk(wakeTrigger(h), v)
+		if h != nil {
+			s.passHandoff(h, w, v)
+		}
+		if len(batch) > 0 || v.failed || !time.Now().Before(deadline) {
+			return batch
+		}
+		p.busy, p.farmID = v.busy, s.leaseFarm(w)
 	}
-	return marshalLeaseReply(nil)
+}
+
+// wakeTrigger is the walk trigger for a request woken by h: a broadcast when
+// h is nil, otherwise the event that started h's chain.
+func wakeTrigger(h *handoff) string {
+	if h == nil {
+		return leaseTriggerBroadcast
+	}
+	switch h.origin() {
+	case handoffSweep:
+		return leaseTriggerSweep
+	case handoffNewWork:
+		return leaseTriggerNewWork
+	default:
+		return leaseTriggerHandoff
+	}
+}
+
+// passHandoff passes chain h on after worker's walk ended with verdict v: to
+// v.handoffs() more waiters, or to one when the verdict would stop the chain
+// but does not cover every waiter it could reach
+// ([Scheduler.verdictCoversChain]).
+func (s *Scheduler) passHandoff(h *handoff, worker store.Worker, v leaseVerdict) {
+	n := v.handoffs()
+	if n == 0 && !s.verdictCoversChain(worker, h) {
+		n = 1
+	}
+	if n == 0 {
+		s.countHandoffs("stopped", 1)
+		return
+	}
+	s.passHandoffOn(h, n)
+}
+
+// passHandoffOn wakes up to n more waiters for chain h and counts them.
+func (s *Scheduler) passHandoffOn(h *handoff, n int) {
+	s.countHandoffs("passed", s.waiters.handOff(h, "", n))
+}
+
+// chainVerdict is v, the verdict of worker's walk, made ready to steer chain
+// h: a walk that would pass no hand-off on (it did not end full, fail, or skip
+// anything for this worker's sake) reads the worker's exclusions, since the
+// steps it walked leave out the jobs excluding the worker, so a current
+// exclusion means work this worker did not see may be another's. A walk that
+// steers no chain skips that read.
+func (s *Scheduler) chainVerdict(ctx context.Context, worker store.Worker, v leaseVerdict) leaseVerdict {
+	if v.full || v.specific || v.failed || v.busy {
+		return v
+	}
+	v.specific, v.failed = s.workerExcluded(ctx, worker.ID)
+	return v
+}
+
+// workerExcluded reports whether a job currently excludes workerID, and failed
+// when that could not be read.
+func (s *Scheduler) workerExcluded(ctx context.Context, workerID string) (excluded, failed bool) {
+	rows, err := s.store.ListWorkerExclusions(ctx, workerID)
+	if err != nil {
+		// Not the walk's error: the batch stands, and a failed verdict still
+		// passes a hand-off on.
+		s.logger.DebugContext(ctx, "scheduler: lease verdict: list worker exclusions",
+			slog.String("worker_id", workerID), slog.Any("error", err))
+		return false, true
+	}
+	now := time.Now()
+	for _, r := range rows {
+		if r.ExcludedUntil != nil && r.ExcludedUntil.After(now) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// verdictCoversChain reports whether worker's walk read every queue a waiter
+// that chain h could still wake may lease from. On a scheduler bound to no
+// farm, a walk by a worker of one farm reads only that farm, so it covers the
+// chain only when the chain's work is known to be in that farm. A walk by a
+// worker with no queues reads every queue of the farm it reads. A walk by a
+// queue-affiliated worker covers the chain's own queue key when that queue is
+// one of its own, and the wildcard key only when no request h has not woken is
+// parked there, since a wildcard request may lease from queues the walk did
+// not read.
+func (s *Scheduler) verdictCoversChain(worker store.Worker, h *handoff) bool {
+	if s.cfg.FarmID == "" && worker.FarmID != "" && worker.FarmID != h.farmID {
+		return false
+	}
+	if len(worker.QueueIDs) == 0 {
+		return true
+	}
+	if !slices.Contains(worker.QueueIDs, h.queue()) {
+		return false
+	}
+	return !s.waiters.hasUnvisited(h, bus.WildcardQueueToken)
+}
+
+// countLeaseWalk counts one lease walk by trigger and v's outcome.
+func (s *Scheduler) countLeaseWalk(trigger string, v leaseVerdict) {
+	s.metrics.SchedulerLeaseWalks.WithLabelValues(trigger, v.outcome()).Inc()
+}
+
+// countHandoffs adds n to the hand-off counter for event.
+func (s *Scheduler) countHandoffs(event string, n int) {
+	if n > 0 {
+		s.metrics.SchedulerLeaseHandoffs.WithLabelValues(event).Add(float64(n))
+	}
 }
 
 // holdDisabledLease answers the lease request of a worker that may not take
@@ -148,15 +312,20 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 // would spin its lease loop) or after a short delay (which would still have it
 // ask about once a second per queue for as long as it stays so).
 // [Scheduler.WakeWorker], called when the worker is enabled or registers awake
-// again, ends the park early, and the request then makes the one retry a
-// parked request makes, which leases work only if the worker may take it by
-// then. It holds no lock while parked. enabled is the wake ticket taken before
-// the worker read that found it unable to take work.
+// again, ends the park early, and the request then walks once
+// ([Scheduler.leaseAfterPark]), which leases work only if the worker may take
+// it by then, and replies with what that walk leased. It holds no lock while
+// parked. enabled is the wake ticket taken before the worker read that found
+// it unable to take work.
 func (s *Scheduler) holdDisabledLease(ctx context.Context, workerID, instanceID string, enabled waitTicket) [][]byte {
-	if s.disabledWaiters.waitSince(ctx, workerID, enabled, s.leaseHoldTimeout) {
-		return s.leaseAfterPark(ctx, workerID, instanceID)
+	if !s.disabledWaiters.waitSince(ctx, workerID, enabled, s.leaseHoldTimeout) {
+		return nil
 	}
-	return nil
+	batch, v, _, walked := s.leaseAfterPark(ctx, workerID, instanceID)
+	if walked {
+		s.countLeaseWalk(leaseTriggerBroadcast, v)
+	}
+	return batch
 }
 
 // refuseLeaseAfterDelay answers a lease request this scheduler will not serve
@@ -178,14 +347,16 @@ func (s *Scheduler) refuseLeaseAfterDelay(ctx context.Context) []byte {
 	return marshalLeaseReply(nil)
 }
 
-// leaseAfterPark is the one retry a parked lease request makes once woken: it
-// re-reads the worker and, unless the worker may no longer take new work
-// ([store.Worker.MayTakeNewWork]), was taken offline, had its credential
+// leaseAfterPark is the walk a parked lease request makes each time it is
+// woken: it re-reads the worker and, unless the worker may no longer take new
+// work ([store.Worker.MayTakeNewWork]), was taken offline, had its credential
 // revoked ([Scheduler.NoteWorkerRevoked]), or re-registered from another
-// process while the request was parked, selects a batch. A failure to
-// read the worker is an empty batch; a failure part way through selection
-// returns the tasks already leased, which must reach the worker (see
-// [Scheduler.selectLeaseBatch]).
+// process while the request was parked, selects a batch. It returns the batch,
+// the walk's verdict, the worker as read, and whether it walked: false when
+// the request was refused before walking (including a failure to read the
+// worker or a fenced scheduler), with an empty batch. A failure part way
+// through selection returns the tasks already leased, which must reach the
+// worker (see [Scheduler.selectLeaseBatch]), with a failed verdict.
 //
 // The offline check is here and not at the front of the handler. A worker
 // that went offline while its request was parked (a graceful deregister, or
@@ -195,20 +366,22 @@ func (s *Scheduler) refuseLeaseAfterDelay(ctx context.Context) []byte {
 // lands, and for good if the reregister request never reached it; here it is
 // refused once and its next request is served (the offline-worker known gap in
 // docs/architecture.md).
-func (s *Scheduler) leaseAfterPark(ctx context.Context, workerID, instanceID string) [][]byte {
+func (s *Scheduler) leaseAfterPark(
+	ctx context.Context, workerID, instanceID string,
+) ([][]byte, leaseVerdict, store.Worker, bool) {
 	if s.deposed() {
-		return nil // fenced while parked: lease nothing
+		return nil, leaseVerdict{}, store.Worker{}, false // fenced while parked: lease nothing
 	}
 	w, err := s.store.GetWorker(ctx, workerID)
 	if err != nil || !w.MayTakeNewWork() || w.Status == store.WorkerStatusOffline ||
 		s.workerRevoked(workerID) || s.leaseFromUnregisteredInstance(ctx, w, instanceID) {
-		return nil
+		return nil, leaseVerdict{}, w, false
 	}
-	batch, err := s.selectLeaseBatchLocked(ctx, w)
+	batch, v, err := s.selectLeaseBatchVerdict(ctx, w)
 	if err != nil && !s.stopIfFenced(ctx, err) {
 		s.logLeaseSelectionFailure(ctx, workerID, len(batch), err)
 	}
-	return batch
+	return batch, v, w, true
 }
 
 // logLeaseSelectionFailure records a store error during lease selection and how
@@ -299,15 +472,16 @@ func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, ins
 	)
 }
 
-// selectLeaseBatchLocked runs selectLeaseBatch while holding the per-worker
-// lease lock so concurrent requests for the same worker select one-at-a-time
-// (the loser then reads the committed cores the winner already claimed).
-// Requests for different workers proceed in parallel.
-func (s *Scheduler) selectLeaseBatchLocked(ctx context.Context, worker store.Worker) ([][]byte, error) {
+// selectLeaseBatchVerdict runs [Scheduler.leaseBatch] while holding the
+// per-worker lease lock so concurrent requests for the same worker select
+// one-at-a-time (the loser then reads the committed cores the winner already
+// claimed). Requests for different workers proceed in parallel. It returns the
+// batch, why the walk ended ([leaseVerdict]) and any error.
+func (s *Scheduler) selectLeaseBatchVerdict(ctx context.Context, worker store.Worker) ([][]byte, leaseVerdict, error) {
 	mu := s.workerLeaseLock(worker.ID)
 	mu.Lock()
 	defer mu.Unlock()
-	return s.selectLeaseBatch(ctx, worker)
+	return s.leaseBatch(ctx, worker)
 }
 
 // workerLeaseLock returns the per-worker mutex for lease selection, creating it
@@ -342,29 +516,33 @@ func marshalLeaseReply(batch [][]byte) []byte {
 // is the job's, and in both cases the walk continues past it; a store read
 // failure stops the walk.
 func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) ([][]byte, error) {
+	batch, _, err := s.leaseBatch(ctx, worker)
+	return batch, err
+}
+
+// leaseBatch is selectLeaseBatch that also returns why the walk ended
+// ([leaseVerdict]): busy when the worker has no free cores, failed with any
+// error.
+func (s *Scheduler) leaseBatch(ctx context.Context, worker store.Worker) ([][]byte, leaseVerdict, error) {
 	full := worker.CPUCount
 	if full <= 0 {
 		full = 1 // a worker advertising no cores can still run one undeclared task
 	}
 	committed, err := s.store.CommittedCores(ctx, worker.ID, full)
 	if err != nil {
-		return nil, fmt.Errorf("lease: committed cores for %s: %w", worker.ID, err)
+		return nil, leaseVerdict{failed: true}, fmt.Errorf("lease: committed cores for %s: %w", worker.ID, err)
 	}
 	free := full - committed
 	if free <= 0 {
-		return nil, nil
+		return nil, leaseVerdict{busy: true}, nil
 	}
 
 	walk := s.newLeaseWalk(worker, free)
 
 	// Scope the steps to the worker's queues and farm. A scheduler bound to one
 	// farm keeps that farm; the matcher refuses a worker bound to another.
-	farmID := s.cfg.FarmID
-	if farmID == "" {
-		farmID = worker.FarmID
-	}
-	err = walk.walk(ctx, farmID)
-	return walk.batch, err
+	err = walk.walk(ctx, s.leaseFarm(worker))
+	return walk.batch, walk.verdict(err), err
 }
 
 // logLeaseRefused records why [store.TaskStore.LeaseTask] did not lease a task.

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,14 +37,15 @@ import (
 // fakeScheduler implements [jobCanceler] for tests so cancelJob and retryJob
 // can run without a live NATS/scheduler instance.
 type fakeScheduler struct {
-	cancelErr      error    // non-nil forces CancelJob to return this error
-	retryCount     int      // value returned by RetryJob
-	retryErr       error    // non-nil forces RetryJob to return this error
-	reconcileErr   error    // non-nil forces ReconcileDependents to return this error
-	wokenQueue     []string // queue IDs passed to WakeQueue, in call order
-	canceledJobs   []string // job IDs passed to CancelJob, in call order
-	retriedJobs    []string // job IDs passed to RetryJob, in call order
-	reconciledJobs []string // upstream job IDs passed to ReconcileDependents, in call order
+	cancelErr      error      // non-nil forces CancelJob to return this error
+	retryCount     int        // value returned by RetryJob
+	retryErr       error      // non-nil forces RetryJob to return this error
+	reconcileErr   error      // non-nil forces ReconcileDependents to return this error
+	wokenQueue     []string   // queue IDs passed to WakeQueue, in call order
+	wokenForTasks  []taskWake // WakeQueueForTasks calls, in call order
+	canceledJobs   []string   // job IDs passed to CancelJob, in call order
+	retriedJobs    []string   // job IDs passed to RetryJob, in call order
+	reconciledJobs []string   // upstream job IDs passed to ReconcileDependents, in call order
 	// reconciledBlocked are the job IDs passed to ReconcileBlockedJob, in call
 	// order; onReconcileBlocked, when set, runs for each and its error is
 	// returned.
@@ -63,6 +65,16 @@ func (f *fakeScheduler) RetryJob(_ context.Context, id string) (int, error) {
 
 func (f *fakeScheduler) WakeQueue(queueID string) {
 	f.wokenQueue = append(f.wokenQueue, queueID)
+}
+
+// taskWake is one WakeQueueForTasks call.
+type taskWake struct {
+	queueID, farmID string
+	tasks           int
+}
+
+func (f *fakeScheduler) WakeQueueForTasks(queueID, farmID string, tasks int) {
+	f.wokenForTasks = append(f.wokenForTasks, taskWake{queueID, farmID, tasks})
 }
 
 func (f *fakeScheduler) ReconcileBlockedJob(ctx context.Context, jobID string) error {
@@ -430,32 +442,68 @@ func TestSubmitJob_PersistsRetryPolicy(t *testing.T) {
 	}
 }
 
-// TestSubmitJobWakesQueue verifies that a successful submission wakes parked
-// lease waiters on the created job's queue.
+// twoStepOpenJDJSON is a template whose step Later, of two tasks, depends on
+// step First, of four.
+const twoStepOpenJDJSON = `{
+  "specificationVersion": "jobtemplate-2023-09",
+  "name": "TwoStep",
+  "steps": [
+    {
+      "name": "First",
+      "parameterSpace": { "taskParameterDefinitions": [ { "name": "F", "type": "INT", "range": "1-4" } ] },
+      "script": { "actions": { "onRun": { "command": "echo", "args": ["{{Task.Param.F}}"] } } }
+    },
+    {
+      "name": "Later",
+      "dependencies": [ { "dependsOn": "First" } ],
+      "parameterSpace": { "taskParameterDefinitions": [ { "name": "F", "type": "INT", "range": "1-2" } ] },
+      "script": { "actions": { "onRun": { "command": "echo", "args": ["{{Task.Param.F}}"] } } }
+    }
+  ]
+}`
+
+// TestSubmitJobWakesQueue verifies that a successful submission wakes the
+// created job's queue for as many lease requests as it made tasks ready, and
+// sends no broadcast.
 func TestSubmitJobWakesQueue(t *testing.T) {
-	st := fake.New()
-	ctx := t.Context()
-	if _, err := st.CreateFarm(ctx, store.Farm{ID: "farm-1", Name: "farm-one"}); err != nil {
-		t.Fatalf("create farm: %v", err)
+	cases := []struct {
+		name     string
+		template string
+		want     int
+	}{
+		{"one step", minimalOpenJDJSON("WakeTest"), 1},
+		{"dependent step held back", twoStepOpenJDJSON, 4},
 	}
-	if _, err := st.CreateQueue(ctx, store.Queue{ID: "queue-1", FarmID: "farm-1", Name: "render"}); err != nil {
-		t.Fatalf("create queue: %v", err)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := fake.New()
+			ctx := t.Context()
+			if _, err := st.CreateFarm(ctx, store.Farm{ID: "farm-1", Name: "farm-one"}); err != nil {
+				t.Fatalf("create farm: %v", err)
+			}
+			if _, err := st.CreateQueue(ctx, store.Queue{ID: "queue-1", FarmID: "farm-1", Name: "render"}); err != nil {
+				t.Fatalf("create queue: %v", err)
+			}
 
-	sched := &fakeScheduler{}
-	r := newJobRouter(st, sched)
+			sched := &fakeScheduler{}
+			r := newJobRouter(st, sched)
 
-	body := strings.NewReader(minimalOpenJDJSON("WakeTest"))
-	req := newReq(t, http.MethodPost, "/api/v1/jobs?farm_id=farm-1&queue_id=queue-1", body)
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, req)
+			req := newReq(t, http.MethodPost, "/api/v1/jobs?farm_id=farm-1&queue_id=queue-1", strings.NewReader(tc.template))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d — body: %s", rr.Code, rr.Body)
-	}
-	if len(sched.wokenQueue) != 1 || sched.wokenQueue[0] != "queue-1" {
-		t.Errorf("WakeQueue calls = %v, want [queue-1]", sched.wokenQueue)
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("expected 201, got %d — body: %s", rr.Code, rr.Body)
+			}
+			want := []taskWake{{"queue-1", "farm-1", tc.want}}
+			if !slices.Equal(sched.wokenForTasks, want) {
+				t.Errorf("WakeQueueForTasks calls = %v, want %v", sched.wokenForTasks, want)
+			}
+			if len(sched.wokenQueue) != 0 {
+				t.Errorf("WakeQueue calls = %v, want none", sched.wokenQueue)
+			}
+		})
 	}
 }
 

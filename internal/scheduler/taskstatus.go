@@ -470,13 +470,17 @@ func (s *Scheduler) handleTaskTerminal(
 		return err
 	}
 
-	// Wake any parked lease waiters: the attempt's usage claims were released
-	// whether or not the task moved, and a completed task frees the worker's
-	// cores, so pending tasks may now fit. The wake runs after the step and its
-	// dependents are settled, so a woken request sees a dependent step ready
-	// and leases it ahead of later jobs in the queue. It also runs when that
-	// settling fails, since the slots and cores are already free.
-	defer s.notifyQueueForJob(ctx, task.JobID)
+	// Hand the freed capacity to a parked lease request: the attempt's usage
+	// claims were released whether or not the task moved, and a completed task
+	// frees the worker's cores, so a ready task may now fit. The hand-off wakes
+	// the finishing worker's own request first, and each woken request passes
+	// it on only as far as its walk says another worker may lease. It runs
+	// after the step and its dependents are settled, so a woken request sees a
+	// dependent step ready and leases it ahead of later jobs in the queue (the
+	// promotion itself wakes one waiter per task it made ready, as new work).
+	// It also runs when that settling fails, since the slots and cores are
+	// already free.
+	defer s.handOffForJob(ctx, task.JobID, attempt.WorkerID)
 
 	if res.Rejected {
 		// The task no longer holds a status this report can move it from, so
@@ -574,7 +578,7 @@ func (s *Scheduler) checkStepCompletion(ctx context.Context, stepID, jobID strin
 // redelivery is safe.
 func (s *Scheduler) propagateStepDependencies(ctx context.Context, jobID string, newStepStatus store.StepStatus) error {
 	if newStepStatus == store.StepStatusCompleted {
-		n, err := openjd.ResolveDependencies(ctx, s.store, jobID)
+		n, tasks, err := openjd.ResolveDependencies(ctx, s.store, jobID)
 		if err != nil {
 			return fmt.Errorf("scheduler: resolve dependencies for job %s: %w", jobID, err)
 		}
@@ -583,10 +587,11 @@ func (s *Scheduler) propagateStepDependencies(ctx context.Context, jobID string,
 				ctx, "scheduler: promoted dependent steps to ready",
 				slog.String("job_id", jobID),
 				slog.Int("steps_promoted", n),
+				slog.Int("tasks_ready", tasks),
 			)
-			// Wake parked lease waiters: newly ready tasks may fit waiting workers.
-			s.notifyQueueForJob(ctx, jobID)
 		}
+		// Wake one parked lease request per task the promotion made ready.
+		s.wakeJobQueueForTasks(ctx, jobID, "", tasks)
 		return nil
 	}
 

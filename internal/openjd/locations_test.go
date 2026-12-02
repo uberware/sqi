@@ -300,7 +300,7 @@ func TestResolveDependencies_NoDeps(t *testing.T) {
 		store.Task{ID: "t1", StepID: "step1", Status: store.TaskStatusPending},
 	)
 
-	n, err := openjd.ResolveDependencies(ctx, s, "j1")
+	n, _, err := openjd.ResolveDependencies(ctx, s, "j1")
 	if err != nil {
 		t.Fatalf("ResolveDependencies: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestResolveDependencies_BlockedStep(t *testing.T) {
 		{ID: "step2", Name: "Step2", Status: store.StepStatusPending, DependsOn: []string{"Step1"}},
 	})
 
-	n, err := openjd.ResolveDependencies(ctx, s, "j1")
+	n, _, err := openjd.ResolveDependencies(ctx, s, "j1")
 	if err != nil {
 		t.Fatalf("ResolveDependencies: %v", err)
 	}
@@ -358,12 +358,39 @@ func TestResolveDependencies_DepsCompleted(t *testing.T) {
 		store.Task{ID: "t2", StepID: "step2", Status: store.TaskStatusPending},
 	)
 
-	n, err := openjd.ResolveDependencies(ctx, s, "j1")
+	n, _, err := openjd.ResolveDependencies(ctx, s, "j1")
 	if err != nil {
 		t.Fatalf("ResolveDependencies: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("promoted = %d, want 1", n)
+	}
+}
+
+// TestResolveDependencies_ReportsReleasedTasks pins the task count: the tasks
+// the released steps made ready, summed.
+func TestResolveDependencies_ReportsReleasedTasks(t *testing.T) {
+	s := fake.New()
+	defer s.Close()
+
+	submitSteps(
+		t, s,
+		[]store.Step{
+			{ID: "stepA", Name: "A", Status: store.StepStatusCompleted},
+			{ID: "stepB", Name: "B", StepOrder: 1, Status: store.StepStatusPending, DependsOn: []string{"A"}},
+		},
+		store.Task{ID: "tA", StepID: "stepA", Status: store.TaskStatusSucceeded},
+		store.Task{ID: "tB1", StepID: "stepB", Status: store.TaskStatusPending},
+		store.Task{ID: "tB2", StepID: "stepB", Status: store.TaskStatusPending},
+		store.Task{ID: "tB3", StepID: "stepB", Status: store.TaskStatusPending},
+	)
+
+	steps, tasks, err := openjd.ResolveDependencies(t.Context(), s, "j1")
+	if err != nil {
+		t.Fatalf("ResolveDependencies: %v", err)
+	}
+	if steps != 1 || tasks != 3 {
+		t.Errorf("ResolveDependencies = (%d, %d), want (1, 3)", steps, tasks)
 	}
 }
 
@@ -376,7 +403,7 @@ func TestResolveDependencies_SkipsNonPending(t *testing.T) {
 		{ID: "step1", Name: "Step1", Status: store.StepStatusRunning}, // already running, not pending
 	})
 
-	n, err := openjd.ResolveDependencies(ctx, s, "j1")
+	n, _, err := openjd.ResolveDependencies(ctx, s, "j1")
 	if err != nil {
 		t.Fatalf("ResolveDependencies: %v", err)
 	}

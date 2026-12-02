@@ -548,8 +548,8 @@ func TestHandleLeaseRequest_ConcurrentSameWorkerDoesNotOverLease(t *testing.T) {
 }
 
 // TestReclaimOfflineWorkerTasks_WakesParkedWaiters verifies Fix 2b: a bulk
-// reclaim that returns tasks to ready broadcasts a wake so parked workers
-// re-lease without waiting out leaseHoldTimeout.
+// reclaim that returns tasks to ready wakes parked workers on their queue so
+// they re-lease without waiting out leaseHoldTimeout.
 func TestReclaimOfflineWorkerTasks_WakesParkedWaiters(t *testing.T) {
 	st := newCheckedFake(t)
 	s := newMetricsScheduler(st, &recordBus{}, "f1")
@@ -574,7 +574,7 @@ func TestReclaimOfflineWorkerTasks_WakesParkedWaiters(t *testing.T) {
 	select {
 	case got := <-woke:
 		if !got {
-			t.Error("parked waiter not woken by reclaim (want notifyAll broadcast)")
+			t.Error("parked waiter not woken by reclaim")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("waiter did not return after reclaim")

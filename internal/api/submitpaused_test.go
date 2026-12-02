@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,8 +65,11 @@ func TestSubmitJob_Paused(t *testing.T) {
 			if resp.Status != tc.wantStatus {
 				t.Errorf("status = %q, want %q", resp.Status, tc.wantStatus)
 			}
-			if woke := len(sched.wokenQueue) > 0; woke != tc.wantWake {
-				t.Errorf("WakeQueue called = %v, want %v", woke, tc.wantWake)
+			if woke := len(sched.wokenForTasks) > 0; woke != tc.wantWake {
+				t.Errorf("WakeQueueForTasks called = %v, want %v", woke, tc.wantWake)
+			}
+			if len(sched.wokenQueue) != 0 {
+				t.Errorf("WakeQueue calls = %v, want none", sched.wokenQueue)
 			}
 		})
 	}
@@ -90,6 +95,38 @@ func TestProducts_SubmitPaused(t *testing.T) {
 	}
 	if resp.Status != "paused" {
 		t.Errorf("status = %q, want paused", resp.Status)
+	}
+}
+
+// TestProducts_SubmitWakesQueueForReadyTasks pins the product route's wake: a
+// submission wakes its queue for the tasks it made ready, a paused one
+// wakes nothing.
+func TestProducts_SubmitWakesQueueForReadyTasks(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paused=%v", paused), func(t *testing.T) {
+			srv := newProductTestServer(t)
+			sched := &fakeScheduler{}
+			srv.h.sched = sched
+			farmID, queueID := seedProductSubmitPrereqs(t, srv)
+
+			body := jsonBody(t, map[string]any{
+				"farm_id": farmID, "queue_id": queueID, "paused": paused,
+				"parameters": map[string]string{"Command": "echo hi"},
+			})
+			req := newReq(t, http.MethodPost, "/api/v1/products/script/jobs", bytes.NewReader(body.Bytes()))
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("submit status = %d body=%s", rec.Code, rec.Body)
+			}
+			var want []taskWake
+			if !paused {
+				want = []taskWake{{queueID, farmID, 1}}
+			}
+			if !slices.Equal(sched.wokenForTasks, want) {
+				t.Errorf("WakeQueueForTasks calls = %v, want %v", sched.wokenForTasks, want)
+			}
+		})
 	}
 }
 

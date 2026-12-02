@@ -366,19 +366,34 @@ func mustAttemptOf(t *testing.T, st store.Store, id string) store.TaskAttempt {
 }
 
 // parkWaiter parks a lease waiter on queueID and returns a channel that
-// receives true once a notify wakes it. It returns only after the waiter is
-// registered, so a notify that follows cannot be missed.
+// receives true once a wake reaches it. It returns only after the waiter is
+// registered, so a wake that follows cannot be missed. A waiter that returns
+// at once, by taking a hand-off left pending by the test's setup (a reclaim
+// with nothing parked), is parked again.
 func parkWaiter(t *testing.T, s *Scheduler, queueID string) <-chan bool {
 	t.Helper()
-	woke := make(chan bool, 1)
-	go func() { woke <- s.waiters.wait(t.Context(), queueID, 30*time.Second) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters[queueID])
-		s.waiters.mu.Unlock()
-		if parked > 0 {
+		woke := make(chan bool, 1)
+		go func() { woke <- s.waiters.wait(t.Context(), queueID, 30*time.Second) }()
+		if waitForPark(t, s, queueID, woke, deadline) {
 			return woke
+		}
+	}
+}
+
+// waitForPark polls until a waiter is parked on queueID (true) or the waiter
+// behind woke returns before parking (false), failing at deadline.
+func waitForPark(t *testing.T, s *Scheduler, queueID string, woke <-chan bool, deadline time.Time) bool {
+	t.Helper()
+	for {
+		if parkedOn(s.waiters, queueID) > 0 {
+			return true
+		}
+		select {
+		case <-woke:
+			return false
+		default:
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("lease waiter never parked")

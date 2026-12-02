@@ -650,9 +650,7 @@ func TestParkedLeaseFromASupersededProcessGetsNoWork(t *testing.T) {
 			go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 			deadline := time.Now().Add(5 * time.Second)
 			for {
-				s.waiters.mu.Lock()
-				parked := len(s.waiters.waiters["q1"])
-				s.waiters.mu.Unlock()
+				parked := parkedOn(s.waiters, "q1")
 				if parked > 0 {
 					break
 				}
@@ -825,9 +823,7 @@ func TestEnablingAWorkerWakesItsHeldLease(t *testing.T) {
 		go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			s.disabledWaiters.mu.Lock()
-			parked := len(s.disabledWaiters.waiters[w.ID])
-			s.disabledWaiters.mu.Unlock()
+			parked := parkedOn(s.disabledWaiters, w.ID)
 			if parked > 0 {
 				return done
 			}
@@ -904,9 +900,7 @@ func TestParkedLeaseOfAWorkerDisabledMeanwhileGetsNoWork(t *testing.T) {
 	go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters["q1"])
-		s.waiters.mu.Unlock()
+		parked := parkedOn(s.waiters, "q1")
 		if parked > 0 {
 			break
 		}
@@ -1114,7 +1108,7 @@ func TestPartialLeaseBatchIsDelivered(t *testing.T) {
 }
 
 // TestPartialLeaseBatchIsDeliveredAfterPark is the same rule on the
-// request that parked and was woken: the one retry it makes also delivers the
+// request that parked and was woken: the walk it makes also delivers the
 // tasks leased before a store error rather than answering empty.
 func TestPartialLeaseBatchIsDeliveredAfterPark(t *testing.T) {
 	base := newCheckedFake(t)
@@ -1122,8 +1116,12 @@ func TestPartialLeaseBatchIsDeliveredAfterPark(t *testing.T) {
 	s := newMetricsScheduler(st, &recordBus{}, "f1")
 	one := 1
 	w, _ := seedLeaseFixture(t, base, []*int{&one, &one})
-	if got := s.leaseAfterPark(t.Context(), w.ID, ""); len(got) != 1 {
-		t.Fatalf("assignments after park = %d, want the 1 leased before the failure", len(got))
+	got, v, _, walked := s.leaseAfterPark(t.Context(), w.ID, "")
+	if !walked || len(got) != 1 {
+		t.Fatalf("assignments after park = %d (walked %v), want the 1 leased before the failure", len(got), walked)
+	}
+	if !v.failed {
+		t.Fatalf("verdict = %+v, want failed", v)
 	}
 }
 
@@ -1254,9 +1252,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork(t *testing.T) {
 	go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters["q1"])
-		s.waiters.mu.Unlock()
+		parked := parkedOn(s.waiters, "q1")
 		if parked > 0 {
 			break
 		}
@@ -1267,7 +1263,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork(t *testing.T) {
 	}
 
 	// While it is parked the worker deregisters, which returns its task to
-	// ready, and the reclaim wakes every parked request.
+	// ready, and a broadcast wakes the parked request.
 	reclaimed, offlined, err := st.OfflineWorker(t.Context(), w.ID, "", time.Now().UTC())
 	if err != nil || !offlined || len(reclaimed) != 1 {
 		t.Fatalf("OfflineWorker = (%d reclaimed, %v, %v), want (1, true, nil)", len(reclaimed), offlined, err)
@@ -1338,9 +1334,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineWhileLeasingGetsNoWork(t *testing.T) {
 				go func() { done <- s.handleLeaseRequest(w.ID, "q1", req) }()
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					s.waiters.mu.Lock()
-					parked := len(s.waiters.waiters["q1"])
-					s.waiters.mu.Unlock()
+					parked := parkedOn(s.waiters, "q1")
 					if parked > 0 {
 						break
 					}
@@ -1361,6 +1355,12 @@ func TestParkedLeaseOfAWorkerTakenOfflineWhileLeasingGetsNoWork(t *testing.T) {
 					RequiredCores: &one,
 				}
 				storetest.Submit(t, st, store.JobSubmission{Job: heldJob, Steps: []store.Step{heldStep}, Tasks: []store.Task{fresh}})
+				s.waiters.notifyAll()
+
+				// The woken walk leases nothing and the request parks again for
+				// the rest of its hold; the next wake reads the worker gone and
+				// answers it.
+				waitParked(t, s.waiters, 1)
 				s.waiters.notifyAll()
 
 				select {

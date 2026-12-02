@@ -632,7 +632,7 @@ func TestLease_FencedAfterParkRepliesEmpty(t *testing.T) {
 			return s.handleLeaseRequest(w.ID, bus.WildcardQueueToken, leaseRequestBody(t, w.ID))
 		})
 	}()
-	waitParked(t, s, bus.WildcardQueueToken)
+	waitParked(t, s.waiters, 1)
 
 	one := 1
 	seedLeaseTaskInQueue(t, st, &one)
@@ -674,24 +674,6 @@ func TestLease_RefusedOnceFenced(t *testing.T) {
 	}
 	if n := spy.leases.Load(); n != 0 {
 		t.Errorf("LeaseTask called %d times after the fence, want none", n)
-	}
-}
-
-// waitParked waits until a lease request is parked on queueID.
-func waitParked(t *testing.T, s *Scheduler, queueID string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		s.waiters.mu.Lock()
-		parked := len(s.waiters.waiters[queueID])
-		s.waiters.mu.Unlock()
-		if parked > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the lease request never parked")
-		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -809,7 +791,7 @@ func (s *sweepSpy) ListBlockedJobs(ctx context.Context) ([]store.Job, error) {
 	return s.Store.ListBlockedJobs(ctx)
 }
 
-func (s *sweepSpy) CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[string]int, error) {
+func (s *sweepSpy) CountReadyTasksByQueue(ctx context.Context, farmID string, now time.Time) (map[store.QueueFarm]int, error) {
 	if err := s.enter("CountReadyTasksByQueue"); err != nil {
 		return nil, err
 	}

@@ -769,6 +769,25 @@ func TestProcessTaskStatus_SucceededStep_UnblocksDependentStep(t *testing.T) {
 	}
 }
 
+// handedOffOn reports whether a capacity hand-off chain was started on
+// queueID: with nothing parked, the chain is kept pending on the queue's key.
+func handedOffOn(s *Scheduler, queueID string) bool {
+	return pendingFrom(s, queueID, handoffTerminal)
+}
+
+// pendingFrom reports whether a chain started by origin on queueID is kept
+// pending on the queue's key.
+func pendingFrom(s *Scheduler, queueID string, origin handoffOrigin) bool {
+	s.waiters.mu.Lock()
+	defer s.waiters.mu.Unlock()
+	for _, h := range s.waiters.pending[queueID] {
+		if h.queue() == queueID && h.origin() == origin {
+			return true
+		}
+	}
+	return false
+}
+
 // TestProcessTaskStatus_WakesParkedLeasesAfterDependentStepIsReady covers a
 // worker whose lease request is parked while it finishes a task: the wake its
 // freed cores trigger must come after the finished step's dependents are
@@ -782,11 +801,10 @@ func TestProcessTaskStatus_WakesParkedLeasesAfterDependentStepIsReady(t *testing
 	st := &finalizeObserverSt{Store: inner}
 	s := newStatusTestScheduler(st)
 	s.ctx = t.Context()
-	before := s.waiters.ticket("queue-1")
 	released, wokeBeforeRelease := false, false
 	st.onRelease = func() {
 		released = true
-		wokeBeforeRelease = s.waiters.ticket("queue-1") != before
+		wokeBeforeRelease = pendingFrom(s, "queue-1", handoffNewWork) || handedOffOn(s, "queue-1")
 	}
 
 	s.handleTaskStatusMessage(succeededMsg(t, task1.ID, g.attempts[task1.ID].ID))
@@ -797,8 +815,11 @@ func TestProcessTaskStatus_WakesParkedLeasesAfterDependentStepIsReady(t *testing
 	if wokeBeforeRelease {
 		t.Error("queue woken before the dependent step was promoted to ready")
 	}
-	if s.waiters.ticket("queue-1") == before {
-		t.Error("queue not woken after the task completed")
+	if !pendingFrom(s, "queue-1", handoffNewWork) {
+		t.Error("no new-work wake after the dependent step was promoted")
+	}
+	if !handedOffOn(s, "queue-1") {
+		t.Error("no hand-off started after the task completed")
 	}
 	if got := mustTask(t, inner, task2.ID).Status; got != store.TaskStatusReady {
 		t.Errorf("dependent task status = %q, want ready", got)
@@ -816,7 +837,6 @@ func TestProcessTaskStatus_WakesParkedLeasesWhenReportIsRefused(t *testing.T) {
 	if err := s.CancelTask(t.Context(), task.ID); err != nil {
 		t.Fatalf("CancelTask: %v", err)
 	}
-	before := s.waiters.ticket("queue-1")
 
 	msg := succeededMsg(t, task.ID, attempt.ID)
 	s.handleTaskStatusMessage(msg)
@@ -827,8 +847,8 @@ func TestProcessTaskStatus_WakesParkedLeasesWhenReportIsRefused(t *testing.T) {
 	if got := mustTask(t, st, task.ID).Status; got != store.TaskStatusCanceled {
 		t.Errorf("task status = %q, want canceled (the late report must not move it)", got)
 	}
-	if s.waiters.ticket("queue-1") == before {
-		t.Error("queue not woken after a refused report released the attempt's slots")
+	if !handedOffOn(s, "queue-1") {
+		t.Error("no hand-off started after a refused report released the attempt's slots")
 	}
 }
 
@@ -843,7 +863,6 @@ func TestProcessTaskStatus_WakesParkedLeasesWhenStepFinalizeFails(t *testing.T) 
 	st := &finalizeObserverSt{Store: inner, finalizeErr: errInjectedLog}
 	s := newStatusTestScheduler(st)
 	s.ctx = t.Context()
-	before := s.waiters.ticket("queue-1")
 
 	msg := succeededMsg(t, task1.ID, g.attempts[task1.ID].ID)
 	s.handleTaskStatusMessage(msg)
@@ -851,8 +870,8 @@ func TestProcessTaskStatus_WakesParkedLeasesWhenStepFinalizeFails(t *testing.T) 
 	if !msg.nacked {
 		t.Error("FinalizeStep error should cause the message to be nacked")
 	}
-	if s.waiters.ticket("queue-1") == before {
-		t.Error("queue not woken after the completion write freed the task's cores")
+	if !handedOffOn(s, "queue-1") {
+		t.Error("no hand-off started after the completion write freed the task's cores")
 	}
 }
 

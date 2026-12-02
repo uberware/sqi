@@ -41,9 +41,12 @@ import (
 type jobCanceler interface {
 	CancelJob(ctx context.Context, jobID string) error
 	RetryJob(ctx context.Context, jobID string) (int, error)
-	// WakeQueue wakes parked lease waiters on queueID so a newly-submitted
+	// WakeQueue wakes every lease request parked on queueID, so a resumed
 	// job's ready tasks are leased without waiting out the long-poll hold.
 	WakeQueue(queueID string)
+	// WakeQueueForTasks wakes one lease request parked on queueID per task a
+	// submission of a job in farmID made ready.
+	WakeQueueForTasks(queueID, farmID string, tasks int)
 	// ReconcileBlockedJob releases or cancels jobID if it is blocked, used right
 	// after a resume, which returns a job still holding its dependencies to
 	// blocked.
@@ -436,16 +439,29 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Wake any workers parked on this queue so the new ready tasks are leased
-	// promptly rather than after the long-poll hold elapses. A paused job has
-	// nothing to lease.
+	// Wake one parked lease request per ready task so the new tasks are leased
+	// without waiting out the long-poll hold. A paused job has nothing to
+	// lease.
 	if !ov.paused {
-		h.sched.WakeQueue(result.Job.QueueID)
+		h.sched.WakeQueueForTasks(result.Job.QueueID, result.Job.FarmID, readyTaskCount(result.Tasks))
 	}
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, opts.DependsOn, "jobs")
 
 	writeJSON(w, http.StatusCreated, toJobResponse(respJob))
+}
+
+// readyTaskCount returns how many of a submission's tasks are ready. A step
+// waiting on another step, or a job waiting on another job, holds its tasks
+// pending.
+func readyTaskCount(tasks []store.Task) int {
+	n := 0
+	for _, t := range tasks {
+		if t.Status == store.TaskStatusReady {
+			n++
+		}
+	}
+	return n
 }
 
 // submitOverrides are the optional per-job values of a submission's query: the

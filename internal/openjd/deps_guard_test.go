@@ -114,12 +114,12 @@ func TestResolveDependencies_StepMovedByAnotherWriterIsNotRevived(t *testing.T) 
 	seedDepsJob(t, inner, depsSeed{"step1", "Step1", 0, store.StepStatusCanceled, nil, store.TaskStatusCanceled})
 	st := &staleListStore{Store: inner, stalePending: map[string]bool{"step1": true}}
 
-	n, err := openjd.ResolveDependencies(t.Context(), st, "j1")
+	n, tasks, err := openjd.ResolveDependencies(t.Context(), st, "j1")
 	if err != nil {
 		t.Fatalf("ResolveDependencies: %v", err)
 	}
-	if n != 0 {
-		t.Errorf("promoted = %d, want 0 (the guarded release declined)", n)
+	if n != 0 || tasks != 0 {
+		t.Errorf("ResolveDependencies = (%d, %d), want (0, 0) (the guarded release declined)", n, tasks)
 	}
 	if got := depsStepStatus(t, inner, "step1"); got != store.StepStatusCanceled {
 		t.Errorf("step status = %q, want canceled (not revived)", got)

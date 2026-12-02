@@ -957,9 +957,7 @@ func waitParkedDisabled(t *testing.T, s *Scheduler, workerID string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.disabledWaiters.mu.Lock()
-		parked := len(s.disabledWaiters.waiters[workerID])
-		s.disabledWaiters.mu.Unlock()
+		parked := parkedOn(s.disabledWaiters, workerID)
 		if parked > 0 {
 			return
 		}
