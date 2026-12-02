@@ -803,21 +803,20 @@ func (r *run) check(ctx context.Context) {
 	share := sampleShare(r.sc, accepted)
 	_, procs := r.sc.WorkerCounts()
 	in := verify.Input{
-		Jobs:                accepted,
-		Ledger:              r.ledger,
-		Scenario:            r.sc,
-		PoolNames:           poolNames(r.tgt, r.sc),
-		FarmID:              r.tgt.FarmID(),
-		LiveWorkers:         r.fleet.Live() + procs,
-		LogSample:           share,
-		LogOverflowExpected: logOverflowExpected(r.sc),
-		AttemptSample:       share,
-		Seed:                uint64(r.seed), //nolint:gosec // G115: a seed is a bit pattern
-		CanceledAt:          verify.CancelTimes(records),
-		ConvergeWithin:      convergeWithin(r.sc),
-		Simulated:           r.fleet.Simulates,
-		TaskSeen:            r.taskSeen,
-		Orphans:             r.orphans,
+		Jobs:           accepted,
+		Ledger:         r.ledger,
+		Scenario:       r.sc,
+		PoolNames:      poolNames(r.tgt, r.sc),
+		FarmID:         r.tgt.FarmID(),
+		LiveWorkers:    r.fleet.Live() + procs,
+		LogSample:      share,
+		AttemptSample:  share,
+		Seed:           uint64(r.seed), //nolint:gosec // G115: a seed is a bit pattern
+		CanceledAt:     verify.CancelTimes(records),
+		ConvergeWithin: convergeWithin(r.sc),
+		Simulated:      r.fleet.Simulates,
+		TaskSeen:       r.taskSeen,
+		Orphans:        r.orphans,
 	}
 	r.chaosInput(&in)
 	if r.o.BeforeVerify != nil {

@@ -2658,7 +2658,7 @@ deregistration.
 |---|---|---|---|
 | `work.lease.<worker_id>.<queue>` | Core NATS request/reply | worker → server (request); server → worker (reply) | Worker requests a batch of tasks; server replies with assignments or empty on timeout |
 | `task.status.<worker_id>.<job_id>` | JetStream (`SQI_TASK`, MaxAge 24 h) | worker → server | Terminal and first-`running` reports, published with a stream ack, a `Nats-Msg-Id` of `<attemptID>:<kind>` and retried until acked; progress snapshots are plain publishes |
-| `task.logs.<worker_id>.<task_id>` | JetStream (`SQI_LOGS`, MaxAge 96 h) | worker → server | Log chunk delivery |
+| `task.logs.<worker_id>.<task_id>` | JetStream (`SQI_LOGS`, removed on ack, MaxAge 96 h) | worker → server | Log chunk delivery |
 | `task.cancel.<worker_id>` | JetStream (`SQI_CANCEL`, MaxAge 5 min) | server → worker | Cancellation signal for a run the worker holds; the worker interrupts the process. Each worker receives its own on one core subscription made before its first lease request, and nothing reads the stream's copy. An `attempt_id` limits it to that attempt (sent for an attempt the server has closed: in answer to a `running` report, or while heartbeats still list it) |
 | `worker.register.<worker_id>` | JetStream (`SQI_WORKER`, MaxAge 2 min) | worker → server | Registration at startup and on reconnect; carries the worker process's `instance_id` (a changed one reclaims the previous process's tasks); the broker's timestamp for it orders registrations (one stamped earlier than the recorded one is discarded) |
 | `worker.heartbeat.<worker_id>` | JetStream (`SQI_WORKER`, MaxAge 2 min) | worker → server | Liveness heartbeat |
@@ -2691,7 +2691,12 @@ external broker are ordinary client connections, with their own TLS settings
 (`nats.external.tls`).
 
 JetStream streams use file-backed storage and age messages out by `MaxAge`.
-On the embedded broker the account's storage is capped by
+`SQI_LOGS` also removes each chunk once the server's consumer acks it
+(interest retention), and is capped at three quarters of the account's
+storage (768 MiB on an account with no storage limit), past which it drops its
+oldest chunks: an account at its storage
+limit refuses writes to every stream, so the log stream must not be able to
+fill it. On the embedded broker the account's storage is capped by
 `nats.embedded.max_store_mb`; on an external broker storage limits are the
 account's, set by the cluster's operator, and each stream keeps
 `nats.external.stream_replicas` copies.

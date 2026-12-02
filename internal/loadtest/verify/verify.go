@@ -171,9 +171,6 @@ type Input struct {
 	LiveWorkers int
 	// LogSample is the share of tasks whose logs are compared, 1.0 for all.
 	LogSample float64
-	// LogOverflowExpected says the scenario overflows the broker's store on
-	// purpose, so losing a task's oldest whole chunks is allowed.
-	LogOverflowExpected bool
 	// AttemptSample is the share of tasks whose attempts are read, 1.0 for
 	// all. Each sampled task costs one GET /tasks/{id}/attempts.
 	AttemptSample float64

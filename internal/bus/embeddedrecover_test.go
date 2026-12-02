@@ -297,6 +297,52 @@ func TestRecovery_VerifyRecreatesStreamAndReportsConsumer(t *testing.T) {
 	stayRestarts(t, b, 1, 300*time.Millisecond)
 }
 
+// TestRecovery_LogsDurableRecreatedAndReported pins that a task-logs durable
+// that did not come back after a restart is created again, so SQI_LOGS keeps
+// the chunks workers publish until sqi-server is restarted to read them, and
+// is still named as missing, since the running server does not consume it.
+func TestRecovery_LogsDurableRecreatedAndReported(t *testing.T) {
+	clock, probe := &fakeClock{t: t0}, &switchProbe{}
+	probe.pass.Store(true)
+	b := recoveryBroker(t, clock, probe, slog.New(slog.DiscardHandler))
+	createServerDurables(t, b)
+	streams := filepath.Join(b.cfg.DataDir, "jetstream", DefaultAccount, "streams")
+	b.mu.Lock()
+	b.afterStopHook = func() {
+		if err := os.RemoveAll(filepath.Join(streams, StreamLogs, "obs", taskLogsConsumerName)); err != nil {
+			t.Errorf("remove the consumer: %v", err)
+		}
+	}
+	b.mu.Unlock()
+
+	injectBreak(t, b, StreamTask)
+	waitRestarts(t, b, 1)
+	checkSays(t, b, StreamLogs+"/"+taskLogsConsumerName, "restart sqi-server")
+
+	c, err := b.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.js.Consumer(t.Context(), StreamLogs, taskLogsConsumerName); err != nil {
+		t.Fatalf("durable %s after the restart: %v", taskLogsConsumerName, err)
+	}
+	if _, err := c.js.Publish(t.Context(), TaskLogsSubject("w1", "task-1"), []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.js.Stream(t.Context(), StreamLogs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 1 {
+		t.Errorf("SQI_LOGS holds %d messages, want the chunk published after the restart", info.State.Msgs)
+	}
+}
+
 // requireStreams fails unless every one of sqi's streams exists.
 func requireStreams(t *testing.T, b *Embedded) {
 	t.Helper()

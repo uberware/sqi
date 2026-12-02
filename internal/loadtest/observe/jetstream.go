@@ -80,8 +80,8 @@ func (r *jsReader) close() {
 	}
 }
 
-// sample records every stream's bytes and messages and every consumer's
-// pending count. A stream that cannot be read is reported by name in failures,
+// sample records every stream's bytes, messages and byte cap and every
+// consumer's pending count. A stream that cannot be read is reported by name in failures,
 // and does not stop the others.
 func (r *jsReader) sample(ctx context.Context, rec *measure.Recorder, t time.Time) (failures map[string]error) {
 	failures = map[string]error{}
@@ -103,6 +103,9 @@ func (r *jsReader) sampleStream(ctx context.Context, rec *measure.Recorder, t ti
 	info := stream.CachedInfo()
 	rec.Add(labeled("js.bytes", name), "bytes", t, float64(info.State.Bytes))
 	rec.Add(labeled("js.msgs", name), "msgs", t, float64(info.State.Msgs))
+	if info.Config.MaxBytes > 0 {
+		rec.Add(labeled("js.max_bytes", name), "bytes", t, float64(info.Config.MaxBytes))
+	}
 
 	lister := stream.ListConsumers(ctx)
 	for ci := range lister.Info() {

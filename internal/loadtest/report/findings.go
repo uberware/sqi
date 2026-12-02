@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/bus"
-	"github.com/uberware/sqi/internal/config"
 	"github.com/uberware/sqi/internal/loadtest/measure"
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 )
@@ -69,7 +68,7 @@ const (
 	rssBudgetBytes = 1 << 30
 	// walWindow is the span in which a WAL must be seen to shrink.
 	walWindow = 5 * time.Minute
-	// capFraction is the share of max_store_mb at which a stream is "at cap".
+	// capFraction is the share of its byte cap at which a stream is "at cap".
 	capFraction = 0.95
 	// rejectedErrorPct is the share of submission attempts, in percent, above
 	// which rejected submissions are an error rather than a warning.
@@ -79,12 +78,9 @@ const (
 	maxDrainFraction = 0.25
 )
 
-// streamLogs is the JetStream stream of task logs, the one that fills first.
+// streamLogs is the JetStream stream of task logs, which holds the chunks
+// the server has not stored yet.
 const streamLogs = bus.StreamLogs
-
-// defaultMaxStoreMB is the server's own nats.embedded.max_store_mb default,
-// used when the scenario does not override it.
-var defaultMaxStoreMB = config.DefaultConfig().NATS.Embedded.MaxStoreMB
 
 // Findings applies the rules to a record. steadyFrom is the end of warmup:
 // the growth and worker-count rules look only at samples at or after it.
@@ -301,33 +297,17 @@ func (r *Record) NoneAccepted() bool {
 	return r.Scenario != nil && len(r.Scenario.Jobs) > 0 && r.Counters[CounterJobsSubmitted] == 0
 }
 
-// StreamCapMB is the JetStream store cap the run's server was configured
-// with: nats.embedded.max_store_mb from the scenario's server config, else the
-// server default.
-func StreamCapMB(sc *scenario.Scenario) float64 {
-	def := float64(defaultMaxStoreMB)
-	if sc == nil {
-		return def
-	}
-	switch v := nested(sc.Server.Config, "nats", "embedded")["max_store_mb"].(type) {
-	case int:
-		return float64(v)
-	case int64:
-		return float64(v)
-	case uint64:
-		return float64(v)
-	case float64:
-		return v
-	}
-	return def
-}
-
+// streamAtCap reports SQI_LOGS reaching its byte cap, as the broker reported
+// it while the run was sampled (js.max_bytes). A run that recorded no cap (a
+// stream with none, or a run whose observer could not read JetStream) gets no
+// finding.
 func streamAtCap(r *Record, _ time.Time) *Finding {
 	s := findSeries(r, "js.bytes{"+streamLogs+"}")
-	if s == nil || len(s.Points) == 0 {
+	limit := findSeries(r, "js.max_bytes{"+streamLogs+"}")
+	if s == nil || len(s.Points) == 0 || limit == nil || len(limit.Points) == 0 {
 		return nil
 	}
-	capBytes := StreamCapMB(r.Scenario) * (1 << 20)
+	capBytes := limit.Points[len(limit.Points)-1].V
 	peak := 0.0
 	for _, p := range s.Points {
 		peak = math.Max(peak, p.V)
@@ -337,22 +317,9 @@ func streamAtCap(r *Record, _ time.Time) *Finding {
 	}
 	return &Finding{
 		Rule: RuleStreamAtCap, Severity: SeverityWarn,
-		Message: fmt.Sprintf("stream %s reached %s of its %s cap (nats.embedded.max_store_mb); the broker evicts the oldest log chunks from here on",
+		Message: fmt.Sprintf("stream %s reached %s of its %s cap: the server is not storing log chunks as fast as workers send them, and the broker drops the oldest unstored chunks from here on",
 			streamLogs, fmtBytes(peak), fmtBytes(capBytes)),
 	}
-}
-
-// nested returns the map at path under m, or nil when any step is missing or
-// not a map. Indexing a nil map is safe, so callers need no check.
-func nested(m map[string]any, path ...string) map[string]any {
-	for _, k := range path {
-		next, ok := m[k].(map[string]any)
-		if !ok {
-			return nil
-		}
-		m = next
-	}
-	return m
 }
 
 // hasChurn reports whether any worker group crashes or disconnects.

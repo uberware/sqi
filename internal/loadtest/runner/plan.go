@@ -187,24 +187,3 @@ func orphanJobs(farm map[string]client.Job, accepted, rejected []driver.Submitte
 	}
 	return out
 }
-
-// logOverflowExpected reports whether the scenario plans to write more task
-// log bytes than the server's log stream keeps (its max_store_mb), in which
-// case the broker evicting a task's oldest whole chunks is not a defect. The
-// plan is the jobs the classes submit (total, or rate over the duration),
-// times their tasks, times the mean log lines per task and the line size. The
-// cap is read from the scenario's server config, so against an attached
-// server, whose own cap the harness cannot see, a lower cap there turns an
-// expected eviction into a logs violation.
-func logOverflowExpected(sc *scenario.Scenario) bool {
-	var planned float64
-	for _, j := range sc.Jobs {
-		jobs := float64(j.Total)
-		if j.Rate.PerSecond > 0 {
-			jobs = j.Rate.PerSecond * sc.Duration.Seconds()
-		}
-		tasks := jobs * float64(max(j.Steps, 1)*j.TasksPerStep)
-		planned += tasks * j.Task.LogLines.Mean() * float64(j.Task.LogLineBytes)
-	}
-	return planned > report.StreamCapMB(sc)*(1<<20)
-}

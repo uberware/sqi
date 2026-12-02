@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 name: logs-heavy
-description: logs - 500 workers each streaming about 1 MB/min (8,000 lines x 128 bytes per 60 s task); SQI_LOGS growth and eviction, 1 h
+description: logs - 500 workers each streaming about 1 MB/min (8,000 lines x 128 bytes per 60 s task); whether ingest keeps SQI_LOGS near empty, 1 h
 duration: 1h
 warmup: 3m
 

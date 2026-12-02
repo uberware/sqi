@@ -16,7 +16,7 @@ sqi produces two kinds of log output, with different purposes and flows.
 | **What** | stdout/stderr of a task process running under a worker | sqi-server's and sqi-worker's own structured `slog` output |
 | **Who writes** | The task's child process | The sqi binaries themselves |
 | **Transport** | NATS JetStream `task.logs.<workerID>.<taskID>` | Core NATS `worker.diag.<workerID>` (best-effort); server logs go in-process |
-| **Persistence** | Durable; retained ~96 h in JetStream, also written to the state store | In-memory ring buffer on the server; lost on server restart |
+| **Persistence** | Durable; held in JetStream until the server writes it to the state store (up to 96 h, or until the stream's share of broker storage is full) | In-memory ring buffer on the server; lost on server restart |
 | **Where to read** | Task detail → log tab in the web UI | Worker detail panel, Admin → Server log, or REST/WS API |
 | **Disable** | Not configurable (always streamed for running tasks) | Server: `SQI_DIAGNOSTICS_BUFFER_SIZE=0`; worker: `SQI_DIAGNOSTICS_ENABLED=false` |
 

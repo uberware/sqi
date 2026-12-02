@@ -672,9 +672,8 @@ This keeps 30 days of daily backups and deletes older ones.
 - **The broker's JetStream state** — the embedded broker's
   `nats.embedded.data_dir`, or sqi's streams on an external cluster. It holds
   only messages the server has not finished with: status reports, log chunks and worker
-  registrations in transit (the log stream also keeps chunks for 96 h after
-  they are stored, but nothing reads them back). Everything durable is in the
-  database. A JetStream directory is also never correct beside a database from
+  registrations in transit. Everything durable is in the database. A
+  JetStream directory is also never correct beside a database from
   another moment: an older one replays reports for attempts the database has
   already closed or never saw, a newer one holds reports the database will
   never get. So it is not backed up; `restore` moves the directory aside, or
@@ -1630,6 +1629,37 @@ without `ha.enabled` one server runs per account (see
 it is stopped no work is leased. With it, several servers share the account
 and a standby takes over (see
 [Running more than one server](#running-more-than-one-server-high-availability)).
+
+### Sizing the log stream
+
+Log chunks wait in the `SQI_LOGS` stream until the server writes them to the
+database, and leave it as soon as it does. They pile up only while the server
+is down, has no leader, or falls behind. The stream is capped so that a pile-up
+can never fill the account's storage, because an account at its limit refuses
+writes to every stream, task status and heartbeats included. Past the cap the
+broker drops the oldest waiting chunks, which are then missing from their
+tasks' logs.
+
+- On an account with a storage limit (`jetstream: {max_store: …}` in its
+  config), the cap is three quarters of that limit. A flat limit counts every
+  replica's copy, so with `stream_replicas: 3` each copy of the stream gets a
+  third of that. A limit on one stream's size lowers the cap further.
+- On an account with no storage limit, which is what
+  `sqi-server nats external init` writes, the cap is 768 MiB per copy, as on
+  a default embedded broker.
+
+To keep more log output through a long outage, give sqi's account a storage
+limit large enough that three quarters of it holds the backlog, and restart
+`sqi-server`, which applies the new cap. The broker reserves the stream's
+whole cap on its nodes when the stream is created or changed, so the nodes'
+JetStream storage must have that much room.
+
+Remove any consumer you add to `SQI_LOGS` once you are done with it: a chunk
+leaves the stream only once every consumer on it has acknowledged it. A durable consumer you add to
+read logs and then forget keeps every chunk until the cap drops it, so the
+stream stays at its cap and uses that disk space for good. A short-lived
+(ephemeral) consumer is removed by the broker after it goes idle, and then
+holds nothing.
 
 ### Supported nats-server versions
 

@@ -233,7 +233,7 @@ func TestObserver_AgainstServer(t *testing.T) {
 	for _, want := range []string{
 		"server.rss_bytes", "server.goroutines", "server.heap_bytes", "server.cpu_cores",
 		"workers.online",
-		"js.bytes{SQI_TASK}", "js.msgs{SQI_TASK}", "js.bytes{SQI_LOGS}", "js.bytes{SQI_WORKER}", "js.bytes{SQI_CANCEL}",
+		"js.bytes{SQI_TASK}", "js.msgs{SQI_TASK}", "js.bytes{SQI_LOGS}", "js.max_bytes{SQI_LOGS}", "js.bytes{SQI_WORKER}", "js.bytes{SQI_CANCEL}",
 		"gen.cpu_cores", "gen.goroutines", "gen.sched_lag_p99_s",
 	} {
 		if !slices.Contains(names, want) {
