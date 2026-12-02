@@ -486,6 +486,66 @@ func mustRegisterInstance(t *testing.T, st store.Store, w store.Worker, instance
 	return reg.Reclaimed
 }
 
+// TestLeaseFromUnregisteredWorkerIsHeldForTheRefusalDelay pins that a worker
+// the store does not hold yet (its registration is still in the consumer's
+// backlog, or was lost) is answered with no work only after leaseRefusalDelay.
+// The worker's lease loop re-requests as soon as a reply arrives, so an
+// immediate answer spins it, and each spin costs a store read: with hundreds
+// of workers waiting to register, those reads take the store's connections
+// from the registrations themselves.
+func TestLeaseFromUnregisteredWorkerIsHeldForTheRefusalDelay(t *testing.T) {
+	for name, st := range raceBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := newMetricsScheduler(st, &recordBus{}, "f1")
+			s.ctx = t.Context()
+			s.leaseHoldTimeout = 30 * time.Second // a park would show as a slow answer
+			s.leaseRefusalDelay = 50 * time.Millisecond
+
+			assertLeaseRefusedAfterDelay(t, s, "never-registered")
+		})
+	}
+}
+
+// unreadableWorkerStore fails every GetWorker with an error other than
+// store.ErrNotFound, as a store that cannot be reached does.
+type unreadableWorkerStore struct {
+	store.Store
+}
+
+func (unreadableWorkerStore) GetWorker(context.Context, string) (store.Worker, error) {
+	return store.Worker{}, errors.New("connection refused")
+}
+
+// TestLeaseWhenTheWorkerCannotBeReadIsHeldForTheRefusalDelay pins that a store
+// read error is answered like an unregistered worker: no work, after
+// leaseRefusalDelay. Answered at once, every worker in the farm would spin
+// against a store that is already failing.
+func TestLeaseWhenTheWorkerCannotBeReadIsHeldForTheRefusalDelay(t *testing.T) {
+	s := newMetricsScheduler(unreadableWorkerStore{Store: newCheckedFake(t)}, &recordBus{}, "f1")
+	s.ctx = t.Context()
+	s.leaseHoldTimeout = 30 * time.Second
+	s.leaseRefusalDelay = 50 * time.Millisecond
+
+	assertLeaseRefusedAfterDelay(t, s, "w-1")
+}
+
+// assertLeaseRefusedAfterDelay sends one lease request for workerID and
+// fails unless it is answered with no work, no sooner than s.leaseRefusalDelay
+// and well short of s.leaseHoldTimeout (a parked request would take that long).
+func assertLeaseRefusedAfterDelay(t *testing.T, s *Scheduler, workerID string) {
+	t.Helper()
+	got, took := leaseAs(t, s, workerID, "p1")
+	if len(got) != 0 {
+		t.Fatalf("lease for %s = %v, want no assignments", workerID, got)
+	}
+	if took < s.leaseRefusalDelay {
+		t.Fatalf("lease for %s answered in %v, want at least the refusal delay %v", workerID, took, s.leaseRefusalDelay)
+	}
+	if took > 5*time.Second {
+		t.Fatalf("lease for %s took %v: the refusal parked instead of answering after the delay", workerID, took)
+	}
+}
+
 // TestLeaseHeldBackUntilARestartedProcessRegisters pins the lease side of the
 // restart reclaim: a restarted worker process can ask for work before the server has consumed its new registration, and a task leased to it
 // then would be handed back to ready by that registration's reclaim (which

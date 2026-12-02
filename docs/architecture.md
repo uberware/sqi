@@ -1899,9 +1899,14 @@ The store does not close the following.
   ID) asks about once a second per queue for as long as that lasts, and gets no
   work. Once such a process has been refused 30 times
   in a row the server logs a Warn naming the worker and both instance IDs, at
-  most once every 5 minutes per process. The request for an unknown worker ID
-  is answered at once, with no such backoff. A disabled worker does not do
-  this: its requests are parked for the full lease hold.
+  most once every 5 minutes per process. A request from a worker ID the store
+  does not hold (its registration has not landed yet, or never will), or one
+  the store fails to read, is held for the same `leaseRefusalDelay` but counts
+  toward no Warn. Without that delay every worker waiting to register would ask
+  again immediately, each ask a store read, and on PostgreSQL those reads take
+  the connections the registrations need, so a large fleet starting together
+  would stop registering. A disabled worker does not do this: its requests are
+  parked for the full lease hold.
 - **A retry whose dependency resolution fails with the server up can
   finalize a pending step `failed`.** The start-up reconcile closes the window
   for a server stop between `RetryTasks` and `ResolveDependencies`, but

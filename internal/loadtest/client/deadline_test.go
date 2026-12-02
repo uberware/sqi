@@ -93,7 +93,7 @@ func TestDialWS_TrustsACustomCA(t *testing.T) {
 		t.Fatalf("DialWS with the server's CA: %v", err)
 	}
 	defer conn.Close()
-	if err := conn.Subscribe(ctx, ws.SubjectJobs, 0); err != nil {
+	if _, err := conn.Subscribe(ctx, ws.SubjectJobs, 0); err != nil {
 		t.Fatalf("Subscribe over TLS: %v", err)
 	}
 }

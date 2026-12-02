@@ -34,7 +34,7 @@ func TestWS_SubscribeAndReceive(t *testing.T) {
 		t.Fatalf("DialWS: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.Subscribe(ctx, ws.SubjectJobs, 0); err != nil {
+	if _, err := conn.Subscribe(ctx, ws.SubjectJobs, 0); err != nil {
 		t.Fatalf("Subscribe: %v", err)
 	}
 
@@ -82,8 +82,24 @@ func TestWS_SubscribeRefused(t *testing.T) {
 		t.Fatalf("DialWS: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.Subscribe(t.Context(), "not/a/subject", 0); err == nil {
+	if _, err := conn.Subscribe(t.Context(), "not/a/subject", 0); err == nil {
 		t.Fatal("Subscribe to an invalid subject succeeded, want the ack error")
+	}
+}
+
+func TestWS_SubscribeReportsReplayGap(t *testing.T) {
+	srv := testserver.Start(t, testserver.Options{})
+	conn, err := client.DialWS(t.Context(), srv.HTTPURL(), "")
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if gap, err := conn.Subscribe(t.Context(), ws.SubjectWorkers, 0); err != nil || gap {
+		t.Fatalf("Subscribe from 0 = (gap %v, %v), want no gap", gap, err)
+	}
+	// A cursor this server never handed out, as after a restart.
+	if gap, err := conn.Subscribe(t.Context(), ws.SubjectJobs, 5); err != nil || !gap {
+		t.Fatalf("Subscribe from a foreign cursor = (gap %v, %v), want a gap", gap, err)
 	}
 }
 

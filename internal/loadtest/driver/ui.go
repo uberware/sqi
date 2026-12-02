@@ -49,7 +49,7 @@ var standardSubscriptions = []string{SubJobs, SubWorkers, SubOwnJobTasks, SubOwn
 // WSStream is the part of a WebSocket connection a UI client uses.
 // *client.WSConn implements it.
 type WSStream interface {
-	Subscribe(ctx context.Context, subject string, sinceSeq uint64) error
+	Subscribe(ctx context.Context, subject string, sinceSeq uint64) (replayGap bool, err error)
 	Next(ctx context.Context) (ws.Envelope, error)
 	Close() error
 }
@@ -175,11 +175,15 @@ const maxTrackedHoles = 1024
 
 // subjectSeqs is the sequence state of one subject.
 type subjectSeqs struct {
-	last uint64
-	// cursor is the since_seq the current connection subscribed with; 0 when
-	// it asked for no replay or has already seen the server's counter restart.
-	cursor  uint64
+	last    uint64
 	missing map[uint64]struct{}
+
+	// pending is set while a resubscription from last awaits its ack.
+	// pendingDrops and pendingMax are the drops counted and the highest seq
+	// seen meanwhile, so a replay gap in the ack can take them back.
+	pending      bool
+	pendingDrops int64
+	pendingMax   uint64
 }
 
 // seqTracker finds holes in the per-subject sequence numbers a client sees.
@@ -201,19 +205,46 @@ func (t *seqTracker) get(subject string) *subjectSeqs {
 }
 
 // subscribeCursor returns the since_seq a new connection should subscribe to
-// subject with, and records it as the connection's cursor: noReplay for a
-// subject never seen, else the last sequence number seen, so the server
-// replays only what the client missed.
+// subject with: noReplay for a subject never seen, else the last sequence
+// number seen, so the server replays only what the client missed. Call
+// subscribed with the ack.
 func (t *seqTracker) subscribeCursor(subject string) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.get(subject)
+	st.pending, st.pendingDrops, st.pendingMax = false, 0, 0
 	if st.last == 0 {
-		st.cursor = 0
 		return noReplay
 	}
-	st.cursor = st.last
+	st.pending = true
 	return st.last
+}
+
+// subscribed records the ack of the subscription subscribeCursor started and
+// returns the change in the number of missed pushes. When the server reports
+// a replay gap (it restarted, changed leader or dropped the subject's
+// buffer), its seqs no longer continue from the cursor: the drops counted
+// since the subscribe went out measure that jump, not lost pushes, so they
+// are taken back and the highest seq seen meanwhile becomes the baseline (or
+// the next push does, if none was seen). The ack does not say why there is a
+// gap, so pushes that did leave the buffer while the client was away (more
+// than 256 on the subject) are taken back too: ws.drops counts pushes dropped
+// to a connected client, not those missed across a reconnect.
+func (t *seqTracker) subscribed(subject string, replayGap bool) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.get(subject)
+	if !st.pending {
+		return 0
+	}
+	correction := -st.pendingDrops
+	st.pending, st.pendingDrops = false, 0
+	if !replayGap {
+		return 0
+	}
+	st.last = st.pendingMax
+	clear(st.missing)
+	return correction
 }
 
 // observe records seq as received on subject and returns the change in the
@@ -222,20 +253,24 @@ func (t *seqTracker) subscribeCursor(subject string) uint64 {
 // the server numbers a subject across every client, so a late subscriber starts
 // anywhere. The server registers a subscription before it replays, so a live
 // push can arrive ahead of replayed ones; the replayed ones then fill the hole
-// the live one opened, and the net count is zero. A push at or below the
-// cursor the connection subscribed with cannot be a replay, so the server's
-// counter restarted and that push is the new baseline.
+// the live one opened, and the net count is zero.
 func (t *seqTracker) observe(subject string, seq uint64) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.get(subject)
+	delta := st.record(seq)
+	if st.pending {
+		st.pendingDrops += delta
+		st.pendingMax = max(st.pendingMax, seq)
+	}
+	return delta
+}
+
+// record is observe for one subject's state.
+func (st *subjectSeqs) record(seq uint64) int64 {
 	switch {
 	case st.last == 0:
 		st.last = seq
-		return 0
-	case st.cursor > 0 && seq <= st.cursor:
-		st.last, st.cursor = seq, 0
-		clear(st.missing)
 		return 0
 	case seq > st.last:
 		gap := seq - st.last - 1
@@ -341,7 +376,7 @@ func (u *UIClients) wsSession(ctx context.Context, rng *rand.Rand, st *wsState, 
 		if since != noReplay {
 			st.setCutoff(subject, time.Now())
 		}
-		if err := conn.Subscribe(ctx, subject, since); err != nil {
+		if err := u.subscribe(ctx, conn, st, subject, since); err != nil {
 			cancel()
 			<-drained
 			return err
@@ -402,7 +437,7 @@ func (u *UIClients) subscribeOwn(ctx context.Context, conn WSStream, rng *rand.R
 
 	if wantJob {
 		subject := fmt.Sprintf(ws.SubjectJobTasksFmt, job.ID)
-		if err := conn.Subscribe(ctx, subject, st.seqs.subscribeCursor(subject)); err != nil {
+		if err := u.subscribe(ctx, conn, st, subject, st.seqs.subscribeCursor(subject)); err != nil {
 			return err
 		}
 		st.add(subject)
@@ -419,13 +454,26 @@ func (u *UIClients) subscribeOwn(ctx context.Context, conn WSStream, rng *rand.R
 			return nil
 		}
 		subject := fmt.Sprintf(ws.SubjectTaskLogsFmt, tasks.Items[0].ID)
-		if err := conn.Subscribe(ctx, subject, st.seqs.subscribeCursor(subject)); err != nil {
+		if err := u.subscribe(ctx, conn, st, subject, st.seqs.subscribeCursor(subject)); err != nil {
 			return err
 		}
 		st.add(subject)
 		st.mu.Lock()
 		st.ownTask = true
 		st.mu.Unlock()
+	}
+	return nil
+}
+
+// subscribe subscribes conn to subject from since and hands the ack's replay
+// gap to the seq tracker, which may correct the drop count.
+func (u *UIClients) subscribe(ctx context.Context, conn WSStream, st *wsState, subject string, since uint64) error {
+	gap, err := conn.Subscribe(ctx, subject, since)
+	if err != nil {
+		return err
+	}
+	if delta := st.seqs.subscribed(subject, gap); delta != 0 {
+		u.m.WSDrops.Add(delta)
 	}
 	return nil
 }

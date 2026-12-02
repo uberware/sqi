@@ -464,13 +464,15 @@ type Scheduler struct {
 	// before replying empty. Overridable in tests.
 	leaseHoldTimeout time.Duration
 
-	// leaseRefusalDelay is how long a lease request from a worker process
-	// whose registration has not landed is held before its empty reply (see
-	// [Scheduler.leaseFromUnregisteredInstance]). The worker re-requests as
+	// leaseRefusalDelay is how long a refused lease request is held before
+	// its empty reply (see [Scheduler.refuseLeaseAfterDelay]): a fenced
+	// scheduler, a worker the store does not hold or cannot read, or a worker
+	// process whose registration has not landed
+	// ([Scheduler.leaseFromUnregisteredInstance]). The worker re-requests as
 	// soon as a reply arrives, so answering at once would make its lease loop
-	// spin. It is short because the registration normally lands within it; a
-	// disabled worker's request is held for leaseHoldTimeout instead. Overridable
-	// in tests.
+	// spin. It is short because a registration normally lands within it; a
+	// disabled worker's request is held for leaseHoldTimeout instead.
+	// Overridable in tests.
 	leaseRefusalDelay time.Duration
 
 	// wg tracks all internal goroutines so [Run] can wait for clean exit.
@@ -1150,11 +1152,11 @@ func (s *Scheduler) routeWorkerMessage(msg jetstream.Msg) {
 // The message is acked, never nacked. A version does not change on redelivery,
 // so nacking would wedge the consumer replaying one unreadable message. A
 // worker whose registration is discarded is absent from the store, and
-// [Scheduler.handleLeaseRequest] replies empty for a worker it cannot look up,
-// so it is offered no work at all. A worker that registered before this server
-// started, and whose heartbeats are now discarded, goes stale and is retired by
-// the heartbeat sweep, which reclaims its in-flight tasks, so no explicit
-// mark-offline path is needed here.
+// [Scheduler.handleLeaseRequest] replies empty, after leaseRefusalDelay, for a
+// worker it cannot look up, so it is offered no work at all. A worker that
+// registered before this server started, and whose heartbeats are now
+// discarded, goes stale and is retired by the heartbeat sweep, which reclaims
+// its in-flight tasks, so no explicit mark-offline path is needed here.
 //
 // level is the caller's, because the three channels differ in rate: a
 // registration happens once per connect and reconnect, and a task status once

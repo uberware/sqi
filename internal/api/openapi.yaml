@@ -5736,19 +5736,32 @@ paths:
 
         | `type`   | Description |
         |----------|-------------|
-        | `push`   | Event for a subscribed subject. `seq` is the per-subject, hub-assigned push counter. |
-        | `ack`    | Acknowledges a client message. Payload: `{ "client_seq": N, "error": "" }`. |
+        | `push`   | Event for a subscribed subject. `seq` is the hub-assigned push sequence number. |
+        | `ack`    | Acknowledges a client message. Payload: `{ "client_seq": N, "error": "...", "replay_gap": true }`; `error` is omitted on success and `replay_gap` when false. |
         | `error`  | Protocol-level error. Payload: `{ "code": "...", "message": "..." }`. |
         | `pong`   | Reply to `ping`. No payload; `seq` is 0. |
 
         ## Sequence numbers and resumable subscriptions
 
-        Server push messages carry a `seq` assigned per subject by the hub,
-        starting at 1 and increasing globally across connections (not per
-        connection).  Store the last `seq` you received and, on reconnect, send
-        it as `since_seq` in the `subscribe` payload to replay buffered events
-        with `seq > since_seq`.  A `since_seq` of 0 (the default) replays every
-        buffered event for the subject, because hub sequences start at 1.
+        Server push messages carry the subject's `seq`.  While the server
+        keeps a subject's replay buffer (its last 256 pushes), consecutive
+        pushes on that subject get consecutive values.  A new buffer, after a
+        server restart, an HA leader change, or the eviction of a buffer that
+        had no subscriber for 5 minutes, starts at the server clock in Unix
+        microseconds, above the values before it unless the clock stepped
+        back (after a leader change: unless the new leader's clock is behind
+        the old one's).  Store the last `seq` you received and, on reconnect,
+        send it as `since_seq` in the `subscribe` payload to replay buffered
+        events with `seq > since_seq`.  A `since_seq` of 0 (the default) replays every
+        buffered event for the subject, because the hub never assigns 0.
+        When `since_seq` is non-zero and the server cannot replay every event
+        after it (they left the buffer, they happened while the subject had
+        no subscriber and were not buffered, or `since_seq` predates a
+        restart, a leader change or an eviction), the `ack` carries
+        `"replay_gap": true`; refetch current state over REST if you need
+        every event.  While a subject has no subscriber the server buffers
+        only `tasks/{task_id}/logs` events, and `jobs` events when auth is
+        enabled.
 
         ## Subject formats
 
