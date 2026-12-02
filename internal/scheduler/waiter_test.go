@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/store"
 )
 
 func TestWaiterRegistry_WakeOnNotify(t *testing.T) {
@@ -574,5 +575,153 @@ func TestHandoff_SkippedWorkerIsNeverWokenOrHandedTheChain(t *testing.T) {
 	woken, by = r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "D"}, r.ticket("q"), 5*time.Second)
 	if !woken || by != pending {
 		t.Fatalf("D's park = (%v, %p), want (true, %p)", woken, by, pending)
+	}
+}
+
+// TestHandoff_SkippedWildcardRequestIsNotReachable pins that a request of a
+// worker the chain skips does not count as one the chain could still reach,
+// so a queue-affiliated walk's verdict may stop the chain past it.
+func TestHandoff_SkippedWildcardRequestIsNotReachable(t *testing.T) {
+	ctx := t.Context()
+	s := newMetricsScheduler(newCheckedFake(t), &recordBus{}, "f1")
+	r := s.waiters
+	h := newHandoff("q1", handoffNewWork)
+	h.skipWorker("B")
+	walker := store.Worker{ID: "A", QueueIDs: []string{"q1"}}
+	startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "B"}, 1)
+	if r.hasUnvisited(h, bus.WildcardQueueToken) {
+		t.Error("hasUnvisited = true with only the skipped worker's request on the wildcard key")
+	}
+	if !s.verdictCoversChain(walker, h) {
+		t.Error("verdictCoversChain = false, want true: the only wildcard request is one the chain skips")
+	}
+	startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "C"}, 2)
+	if !r.hasUnvisited(h, bus.WildcardQueueToken) {
+		t.Error("hasUnvisited = false with C's request on the wildcard key")
+	}
+	if s.verdictCoversChain(walker, h) {
+		t.Error("verdictCoversChain = true, want false: C's wildcard request is reachable")
+	}
+}
+
+// TestHandoff_BusyParkerUnderASkip pins a chain's skip on a busy request: a
+// skipped busy request is not woken even when preferred, and does not take
+// the chain's pending hand-off, which a busy request of another worker takes
+// (a capacity chain is taken by busy requests).
+func TestHandoff_BusyParkerUnderASkip(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	a := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A", busy: true}, 1)
+	h := newHandoff("q", handoffTerminal)
+	h.skipWorker("A")
+	if got := r.handOff(h, "A", 1); got != 0 {
+		t.Fatalf("handOff preferring the skipped busy A = %d, want 0", got)
+	}
+	expectStillParked(t, "A", a)
+
+	pending := newHandoff("q2", handoffTerminal)
+	pending.skipWorker("A")
+	if got := r.handOff(pending, "", 1); got != 0 {
+		t.Fatalf("handOff with nothing parked on q2 = %d, want 0", got)
+	}
+	woken, by := r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q2", workerID: "A", busy: true}, r.ticket("q2"), 50*time.Millisecond)
+	if woken || by != nil {
+		t.Fatalf("A's busy park = (%v, %p), want (false, nil)", woken, by)
+	}
+	woken, by = r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q2", workerID: "B", busy: true}, r.ticket("q2"), 5*time.Second)
+	if !woken || by != pending {
+		t.Fatalf("B's busy park = (%v, %p), want (true, %p)", woken, by, pending)
+	}
+}
+
+// fakeClock is a settable time source for a waiter registry.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// clockedScheduler returns a scheduler whose lease waiter registry reads clk.
+func clockedScheduler(t *testing.T) (*Scheduler, *fakeClock) {
+	t.Helper()
+	s := newMetricsScheduler(newCheckedFake(t), &recordBus{}, "f1")
+	clk := &fakeClock{t: time.Now()}
+	s.waiters.now = clk.now
+	return s, clk
+}
+
+// TestHandoff_ExpiredPendingIsNotTaken pins a pending hand-off's expiry: one
+// heartbeat-sweep interval after it was recorded, a request that parks does
+// not take it, and it counts as dropped.
+func TestHandoff_ExpiredPendingIsNotTaken(t *testing.T) {
+	s, clk := clockedScheduler(t)
+	s.WakeQueueForTasks("q1", 1)
+	if got := handoffEvents(s, "pending_recorded"); got != 1 {
+		t.Fatalf(`hand-offs{event="pending_recorded"} = %d, want 1`, got)
+	}
+
+	clk.advance(s.cfg.HeartbeatSweepInterval)
+	woken, by := s.waiters.park(t.Context(), parkSpec{reqID: s.waiters.newRequestID(), key: "q1", workerID: "w1"},
+		s.waiters.ticket("q1"), 50*time.Millisecond)
+	if woken || by != nil {
+		t.Fatalf("park after the expiry = (%v, %p), want (false, nil)", woken, by)
+	}
+	if got := handoffEvents(s, "pending_consumed"); got != 0 {
+		t.Errorf(`hand-offs{event="pending_consumed"} = %d, want 0`, got)
+	}
+	if got := handoffEvents(s, "pending_dropped"); got != 1 {
+		t.Errorf(`hand-offs{event="pending_dropped"} = %d, want 1 (the expired hand-off)`, got)
+	}
+}
+
+// pendingOn returns how many hand-offs are pending on key.
+func pendingOn(r *waiterRegistry, key string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pending[key])
+}
+
+// TestHandoff_SkippedPendingExpiresOnASingleWorkerQueue covers a queue whose
+// only worker is skipped by every requeue wake (the task avoids it): each wake
+// is kept pending, and none is ever taken. The pending hand-offs fill the
+// queue's key up to the cap and then expire, so after a sweep interval the key
+// takes a new pending hand-off again and never holds more than the cap.
+func TestHandoff_SkippedPendingExpiresOnASingleWorkerQueue(t *testing.T) {
+	s, clk := clockedScheduler(t)
+	startPark(t.Context(), t, s.waiters, parkSpec{reqID: s.waiters.newRequestID(), key: "q1", workerID: "w1"}, 1)
+	requeue := func() { s.wakeQueueForTasks("q1", "", "w1", 1) }
+
+	for range maxPendingHandoffs + 2 {
+		requeue()
+		if got := pendingOn(s.waiters, "q1"); got > maxPendingHandoffs {
+			t.Fatalf("pending on q1 = %d, want at most %d", got, maxPendingHandoffs)
+		}
+	}
+	if got := handoffEvents(s, "pending_recorded"); got != maxPendingHandoffs {
+		t.Fatalf(`hand-offs{event="pending_recorded"} = %d, want %d`, got, maxPendingHandoffs)
+	}
+
+	clk.advance(s.cfg.HeartbeatSweepInterval)
+	requeue()
+	if got := handoffEvents(s, "pending_recorded"); got != maxPendingHandoffs+1 {
+		t.Errorf(`hand-offs{event="pending_recorded"} after the expiry = %d, want %d`, got, maxPendingHandoffs+1)
+	}
+	if got := pendingOn(s.waiters, "q1"); got != 1 {
+		t.Errorf("pending on q1 after the expiry = %d, want 1 (the new hand-off)", got)
+	}
+	if got := handoffEvents(s, "pending_dropped"); got != 2+maxPendingHandoffs {
+		t.Errorf(`hand-offs{event="pending_dropped"} = %d, want %d (2 past the cap, %d expired)`,
+			got, 2+maxPendingHandoffs, maxPendingHandoffs)
 	}
 }

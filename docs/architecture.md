@@ -492,7 +492,12 @@ kept as a pending hand-off (at most four per key) that the next request to
 park there takes at once instead of sleeping. A new-work chain whose first
 wake finds only busy or already-woken requests is kept pending as well, and
 only a request that is not busy takes it, so a request that read the store
-just before the work was committed and parks just after leases it at once.
+just before the work was committed and parks just after leases it at once. A
+pending hand-off that no request takes within one heartbeat-sweep interval
+(15 s) is discarded, since by then the sweep's own chain covers its queue;
+without that, a chain no parked request may take (its task avoids the only
+worker on the queue, or every other worker is busy) would hold its slot for
+good, and a key with all four slots held keeps no pending hand-off at all.
 
 The woken request walks, and passes the chain on by what its walk found. A walk
 that leased tasks and ran out of free cores or reply room passes it to two more

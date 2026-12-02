@@ -35,13 +35,14 @@ const (
 // ([handoff.skipWorker]). Its mutable state is guarded by the mutex of the
 // registry it is used with.
 type handoff struct {
-	queueID string
-	from    handoffOrigin
-	keys    []string
-	visited map[uint64]struct{}
-	skipped map[string]struct{} // worker IDs whose requests it never wakes
-	pending bool                // recorded as pending on at least one key
-	started bool                // handOff has run for it at least once
+	queueID   string
+	from      handoffOrigin
+	keys      []string
+	visited   map[uint64]struct{}
+	skipped   map[string]struct{} // worker IDs whose requests it never wakes
+	pending   bool                // recorded as pending on at least one key
+	pendingAt time.Time           // when it was last recorded as pending
+	started   bool                // handOff has run for it at least once
 }
 
 // newHandoff starts a chain for queueID. Its keys are queueID and the wildcard
@@ -162,7 +163,9 @@ func (k *keyWaiters) len() int { return k.idle.n + k.busy.n }
 //     hand-off, which the next request to park on one of its keys consumes,
 //     when nothing at all is parked on its keys; a new-work chain's first wake
 //     is also kept when only busy or already-woken requests are parked there,
-//     and only a request that is not busy consumes a new-work chain.
+//     and only a request that is not busy consumes a new-work chain. A
+//     pending hand-off no request takes expires after the registry's pending
+//     lifetime ([waiterRegistry.setPendingTTL]).
 //
 // A woken request is removed from the registry before it is signaled. Safe for
 // concurrent use.
@@ -184,6 +187,9 @@ type waiterRegistry struct {
 	wakeAll   uint64            // notifyAll calls
 
 	onRecorded, onConsumed, onDropped func()
+
+	now        func() time.Time // the clock pending hand-offs expire by
+	pendingTTL time.Duration    // how long a hand-off stays pending; 0 keeps it until taken
 }
 
 // waitTicket is the wake count a request saw before reading the store.
@@ -195,11 +201,26 @@ func newWaiterRegistry() *waiterRegistry {
 		byWorker: make(map[string]map[*parkedReq]struct{}),
 		pending:  make(map[string][]*handoff),
 		wakes:    make(map[string]uint64),
+		now:      time.Now,
 	}
 }
 
+// setPendingTTL sets how long a pending hand-off is kept: one recorded at
+// least d ago is discarded, as dropped, the next time a request parks on or a
+// hand-off is recorded on one of its keys. Zero, the default, keeps it until a
+// request takes it. A chain no request may take (every request on its keys
+// skipped by it, or busy under a new-work chain) would otherwise hold its
+// slots for good, and a key with no free slot drops every later pending
+// hand-off.
+func (r *waiterRegistry) setPendingTTL(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pendingTTL = d
+}
+
 // setPendingHooks sets callbacks run when a pending hand-off is recorded,
-// consumed by a park, or dropped for want of room. Any of them may be nil.
+// consumed by a park, or dropped, for want of room or because it expired
+// ([waiterRegistry.setPendingTTL]). Any of them may be nil.
 func (r *waiterRegistry) setPendingHooks(recorded, consumed, dropped func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -246,14 +267,18 @@ func (r *waiterRegistry) park(ctx context.Context, p parkSpec, t waitTicket, tim
 		r.mu.Unlock()
 		return true, nil
 	}
-	if h := r.takePendingLocked(p); h != nil {
+	h, expired := r.takePendingLocked(p)
+	dropped := r.onDropped
+	if h != nil {
 		consumed := r.onConsumed
 		r.mu.Unlock()
+		runHookN(dropped, expired)
 		runHook(consumed)
 		return true, h
 	}
 	w := r.addLocked(p)
 	r.mu.Unlock()
+	runHookN(dropped, expired)
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -382,11 +407,14 @@ func (r *waiterRegistry) handOff(h *handoff, preferWorker string, n int) int {
 		woken++
 	}
 	var hook func()
+	expired := 0
 	if woken == 0 && r.keepPendingLocked(h) {
-		hook = r.recordPendingLocked(h)
+		hook, expired = r.recordPendingLocked(h)
 	}
 	h.started = true
+	dropped := r.onDropped
 	r.mu.Unlock()
+	runHookN(dropped, expired)
 	runHook(hook)
 	return woken
 }
@@ -470,30 +498,36 @@ func (r *waiterRegistry) hasUnvisited(h *handoff, key string) bool {
 }
 
 // recordPendingLocked records h as pending on each of its keys that holds
-// fewer than maxPendingHandoffs, and returns the hook to run: recorded, or
-// dropped when it fit on no key. A chain already pending is left as it is.
-func (r *waiterRegistry) recordPendingLocked(h *handoff) func() {
+// fewer than maxPendingHandoffs once its expired hand-offs are discarded
+// ([waiterRegistry.expirePendingLocked]). It returns the hook to run,
+// recorded or dropped when h fit on no key, and how many expired hand-offs it
+// discarded. A chain already pending is left as it is.
+func (r *waiterRegistry) recordPendingLocked(h *handoff) (hook func(), expired int) {
 	if h.pending {
-		return nil
+		return nil, 0
 	}
 	for _, key := range h.keys {
+		expired += r.expirePendingLocked(key)
 		if len(r.pending[key]) < maxPendingHandoffs {
 			r.pending[key] = append(r.pending[key], h)
 			h.pending = true
 		}
 	}
 	if h.pending {
-		return r.onRecorded
+		h.pendingAt = r.now()
+		return r.onRecorded, expired
 	}
-	return r.onDropped
+	return r.onDropped, expired
 }
 
 // takePendingLocked consumes, for request p parking, the oldest hand-off
 // pending on p's key that may wake p ([handoff.mayWake]), passing over
 // new-work chains when p is busy, since a worker with no free cores cannot
-// take new work: it is removed from every key and marked as visiting p.
-// Returns nil when there is none.
-func (r *waiterRegistry) takePendingLocked(p parkSpec) *handoff {
+// take new work: it is removed from every key and marked as visiting p. It
+// discards the key's expired hand-offs first, and returns the hand-off it
+// consumed (nil for none) and how many expired ones it discarded.
+func (r *waiterRegistry) takePendingLocked(p parkSpec) (taken *handoff, expired int) {
+	expired = r.expirePendingLocked(p.key)
 	for _, h := range r.pending[p.key] {
 		if !h.mayWake(p) {
 			continue
@@ -501,23 +535,53 @@ func (r *waiterRegistry) takePendingLocked(p parkSpec) *handoff {
 		if p.busy && h.from == handoffNewWork {
 			continue
 		}
-		for _, k := range h.keys {
-			rest := slices.DeleteFunc(r.pending[k], func(q *handoff) bool { return q == h })
-			if len(rest) == 0 {
-				delete(r.pending, k)
-			} else {
-				r.pending[k] = rest
-			}
-		}
-		h.pending = false
+		r.unpendLocked(h)
 		h.visited[p.reqID] = struct{}{}
-		return h
+		return h, expired
 	}
-	return nil
+	return nil, expired
+}
+
+// expirePendingLocked discards, from every one of its keys, each hand-off
+// pending on key that has been pending for the registry's pending lifetime or
+// longer ([waiterRegistry.setPendingTTL]), and returns how many it discarded.
+func (r *waiterRegistry) expirePendingLocked(key string) int {
+	if r.pendingTTL <= 0 || len(r.pending[key]) == 0 {
+		return 0
+	}
+	now := r.now()
+	expired := 0
+	for _, h := range slices.Clone(r.pending[key]) {
+		if now.Sub(h.pendingAt) >= r.pendingTTL {
+			r.unpendLocked(h)
+			expired++
+		}
+	}
+	return expired
+}
+
+// unpendLocked removes pending hand-off h from every one of its keys.
+func (r *waiterRegistry) unpendLocked(h *handoff) {
+	for _, k := range h.keys {
+		rest := slices.DeleteFunc(r.pending[k], func(q *handoff) bool { return q == h })
+		if len(rest) == 0 {
+			delete(r.pending, k)
+		} else {
+			r.pending[k] = rest
+		}
+	}
+	h.pending = false
 }
 
 func runHook(hook func()) {
 	if hook != nil {
 		hook()
+	}
+}
+
+// runHookN runs hook n times.
+func runHookN(hook func(), n int) {
+	for range n {
+		runHook(hook)
 	}
 }

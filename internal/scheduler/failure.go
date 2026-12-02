@@ -415,6 +415,8 @@ func (a retryAvoidance) at(t time.Time) string {
 //
 // The task's wake goes first, so it picks its worker before the freed-cores
 // chain, which the failing worker's walk may pass on, can reach that worker.
+// That orders only which request each chain wakes, not the walks: the two
+// woken requests walk concurrently, and either may lease the task.
 func (s *Scheduler) wakeRequeued(queueID, failingWorker, skipWorker string) {
 	s.wakeQueueForTasks(queueID, "", skipWorker, 1)
 	s.handOffQueue(queueID, failingWorker, handoffTerminal)

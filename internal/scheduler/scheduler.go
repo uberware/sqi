@@ -648,6 +648,9 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		rec = newReconciler(cfg.ReconcileGrace, cfg.WorkerTimeout)
 	}
 	waiters := newWaiterRegistry()
+	// A pending hand-off no request takes is discarded after one sweep
+	// interval: by then the sweep's own chain covers its queue.
+	waiters.setPendingTTL(cfg.HeartbeatSweepInterval)
 	handoffs := m.SchedulerLeaseHandoffs
 	waiters.setPendingHooks(
 		handoffs.WithLabelValues("pending_recorded").Inc,
