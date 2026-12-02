@@ -46,11 +46,16 @@ func (t *Tree) CPUTime() (time.Duration, error) {
 // one that has exited is. Under hidepid=1 or systemd's ProtectProc=noaccess,
 // /proc denies a worker other accounts' processes, and none of those is a
 // member: a task runs as the worker's account, or as another account only
-// when the worker is root, from whom /proc hides nothing. The one member this
-// misses is a process that switches itself to another account on such a
-// host: its time is not counted.
+// when the worker is root with CAP_SYS_PTRACE, from whom /proc hides nothing.
+// Without that capability root is denied too, and a task isolated to another
+// account cannot be read. The group then has no visible member, which is an
+// error rather than a reading of zero, so the caller treats the sample as
+// unknown instead of as a task using no CPU. The one member this misses on a
+// host that hides processes is one that switches itself to another account:
+// its time is not counted.
 func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (int64, error) {
 	var ticks int64
+	members := 0
 	for _, pid := range pids {
 		fields, err := read(pid)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) || errors.Is(err, fs.ErrPermission) {
@@ -65,6 +70,7 @@ func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (i
 		if pgid, err := strconv.Atoi(fields[statPGRP]); err != nil || pgid != leader {
 			continue
 		}
+		members++
 		for _, i := range [...]int{statUTime, statSTime, statCUTime, statCSTime} {
 			n, err := strconv.ParseInt(fields[i], 10, 64)
 			if err != nil {
@@ -75,6 +81,9 @@ func groupTicks(leader int, pids []int, read func(pid int) ([]string, error)) (i
 			}
 			ticks += n
 		}
+	}
+	if members == 0 {
+		return 0, fmt.Errorf("process group %d: no process of the group was readable or visible in /proc", leader)
 	}
 	return ticks, nil
 }

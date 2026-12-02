@@ -156,3 +156,43 @@ func TestGroupTicks_OtherReadErrorsFail(t *testing.T) {
 		t.Fatalf("groupTicks error = %v, want EIO", err)
 	}
 }
+
+// TestGroupTicks_NoVisibleMemberIsAnError: a root worker without
+// CAP_SYS_PTRACE is denied every other account's process, and under
+// ProtectProc=invisible does not see them at all. Reading nothing is not the
+// same as a task using no CPU, so the sample is an error and the watch fails
+// open.
+func TestGroupTicks_NoVisibleMemberIsAnError(t *testing.T) {
+	const leader = 100
+	denied := func(pid int) ([]string, error) {
+		return nil, &fs.PathError{Op: "open", Path: "/proc/" + strconv.Itoa(pid) + "/stat", Err: syscall.EACCES}
+	}
+	otherGroup := func(int) ([]string, error) {
+		f := make([]string, statCSTime+1)
+		for i := range f {
+			f[i] = "0"
+		}
+		f[statState], f[statPGRP] = "S", "7"
+		return f, nil
+	}
+	tests := []struct {
+		name string
+		pids []int
+		read func(pid int) ([]string, error)
+	}{
+		{"every process denied, leader included", []int{1, leader, 101}, denied},
+		{"no process in the group", []int{1, 50, 101}, otherGroup},
+		{"nothing listed", nil, denied},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := groupTicks(leader, tt.pids, tt.read)
+			if err == nil {
+				t.Fatalf("groupTicks = %d, nil; want an error", got)
+			}
+			if !strings.Contains(err.Error(), "no process of the group") {
+				t.Fatalf("error = %q, want it to say no process of the group was visible", err)
+			}
+		})
+	}
+}
