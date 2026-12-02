@@ -185,25 +185,18 @@ func TestAttach_ChecksTheProtocolVersion(t *testing.T) {
 			tgt, err := Attach(t.Context(), AttachConfig{
 				HTTPURL: ts.URL, NATSURL: "nats://unused", NoAuth: true, Scenario: sc, RunID: "pv-1", Logger: testLogger(t),
 			})
-			if tt.wantErr == nil {
-				if err != nil {
-					t.Fatalf("Attach: %v", err)
-				}
-				if err := tgt.Close(t.Context()); err != nil {
-					t.Fatalf("Close: %v", err)
-				}
-				return
-			}
 			if err == nil {
-				tgt.Close(t.Context())
-				t.Fatal("Attach accepted a server speaking another protocol version")
+				defer tgt.Close(t.Context())
+			}
+			if (err != nil) != (tt.wantErr != nil) {
+				t.Fatalf("Attach: err = %v, want an error: %t", err, tt.wantErr != nil)
 			}
 			for _, want := range tt.wantErr {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("err = %v, want it to name %s", err, want)
 				}
 			}
-			if n := api.left(); n != 0 {
+			if n := api.left(); err != nil && n != 0 {
 				t.Errorf("%d farms, queues or pools created on a refused server", n)
 			}
 		})

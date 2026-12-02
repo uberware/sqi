@@ -221,7 +221,6 @@ func setupFarm(ctx context.Context, c *client.Client, name string, spec scenario
 // pools take the scenario's names, and on which none can exist already.
 var samePoolName = poolPolicy{name: func(n string) string { return n }}
 
-// isStatus reports whether err is an API error with HTTP status code.
 // checkProtocol refuses a server that speaks a different worker wire-protocol
 // version from the simulated workers this binary builds. That server discards
 // every simulated worker's registration and heartbeat, so a run against it
@@ -236,18 +235,19 @@ func checkProtocol(ctx context.Context, c *client.Client, logger *slog.Logger) e
 	case protocol.ProtocolVersion:
 		return nil
 	case "":
-		logger.WarnContext(ctx, "target: the server does not report its worker protocol version; if it differs from this sqi-load's, the server discards every simulated worker and the run reports them offline",
+		logger.WarnContext(ctx, "target: the server does not report its worker protocol version, so it cannot be checked",
 			slog.String("server_version", v.Version),
 			slog.String("server_commit", v.Commit),
 			slog.String("sqi_load_protocol", protocol.ProtocolVersion))
 		return nil
 	default:
-		return fmt.Errorf("target: the server (sqi-server %s, commit %s) speaks worker protocol version %q but this sqi-load speaks %q, "+
-			"so the server would discard every simulated worker; use an sqi-load built from the server's commit",
+		return fmt.Errorf("target: the server (sqi-server %s, commit %s) speaks worker protocol %q and this sqi-load %q; "+
+			"use an sqi-load built from the server's commit",
 			v.Version, v.Commit, v.ProtocolVersion, protocol.ProtocolVersion)
 	}
 }
 
+// isStatus reports whether err is an API error with HTTP status code.
 func isStatus(err error, code int) bool {
 	var apiErr *client.APIError
 	return errors.As(err, &apiErr) && apiErr.Status == code
