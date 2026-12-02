@@ -19,6 +19,7 @@ import (
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 	"github.com/uberware/sqi/internal/loadtest/simworker"
 	"github.com/uberware/sqi/internal/tlsutil"
+	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
 // Target is the server a run drives and the farm it owns there.
@@ -221,6 +222,32 @@ func setupFarm(ctx context.Context, c *client.Client, name string, spec scenario
 var samePoolName = poolPolicy{name: func(n string) string { return n }}
 
 // isStatus reports whether err is an API error with HTTP status code.
+// checkProtocol refuses a server that speaks a different worker wire-protocol
+// version from the simulated workers this binary builds. That server discards
+// every simulated worker's registration and heartbeat, so a run against it
+// would offer no work and report every worker offline without naming why. A
+// server too old to report its version is let through with a warning.
+func checkProtocol(ctx context.Context, c *client.Client, logger *slog.Logger) error {
+	v, err := c.ServerVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("target: read the server's version: %w", err)
+	}
+	switch v.ProtocolVersion {
+	case protocol.ProtocolVersion:
+		return nil
+	case "":
+		logger.WarnContext(ctx, "target: the server does not report its worker protocol version; if it differs from this sqi-load's, the server discards every simulated worker and the run reports them offline",
+			slog.String("server_version", v.Version),
+			slog.String("server_commit", v.Commit),
+			slog.String("sqi_load_protocol", protocol.ProtocolVersion))
+		return nil
+	default:
+		return fmt.Errorf("target: the server (sqi-server %s, commit %s) speaks worker protocol version %q but this sqi-load speaks %q, "+
+			"so the server would discard every simulated worker; use an sqi-load built from the server's commit",
+			v.Version, v.Commit, v.ProtocolVersion, protocol.ProtocolVersion)
+	}
+}
+
 func isStatus(err error, code int) bool {
 	var apiErr *client.APIError
 	return errors.As(err, &apiErr) && apiErr.Status == code

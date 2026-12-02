@@ -1468,6 +1468,9 @@ class ServerVersion:
     """RFC 3339 build timestamp, or ``"unknown"``."""
     go_version: str
     """Go toolchain version, or ``"unknown"``."""
+    protocol_version: str
+    """Worker wire-protocol version the server speaks; ``""`` from a server
+    that predates the field."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ServerVersion:
@@ -1482,6 +1485,7 @@ class ServerVersion:
             commit=_as_str(data.get("commit")),
             build_date=_as_str(data.get("build_date")),
             go_version=_as_str(data.get("go_version")),
+            protocol_version=_as_str(data.get("protocol_version")),
         )
 
 

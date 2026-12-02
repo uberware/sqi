@@ -13,6 +13,8 @@
 //	-X github.com/uberware/sqi/internal/version.GoVersion=go1.26.3
 package version
 
+import "github.com/uberware/sqi/internal/worker/protocol"
+
 // Version is the semantic version tag, e.g. "v0.1.0" or "dev".
 var Version = "dev"
 
@@ -33,14 +35,19 @@ type Info struct {
 	Commit    string `json:"commit"`
 	BuildDate string `json:"build_date"`
 	GoVersion string `json:"go_version"`
+	// ProtocolVersion is the worker wire-protocol version this build speaks
+	// ([protocol.ProtocolVersion]). A worker, or a simulated one, built with a
+	// different value has every message discarded by the server.
+	ProtocolVersion string `json:"protocol_version"`
 }
 
 // Get returns the current build metadata as an [Info].
 func Get() Info {
 	return Info{
-		Version:   Version,
-		Commit:    Commit,
-		BuildDate: BuildDate,
-		GoVersion: GoVersion,
+		Version:         Version,
+		Commit:          Commit,
+		BuildDate:       BuildDate,
+		GoVersion:       GoVersion,
+		ProtocolVersion: protocol.ProtocolVersion,
 	}
 }

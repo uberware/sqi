@@ -3036,7 +3036,13 @@ sqi-server version
 
 ```text
 sqi-server v0.4.0
-  commit:  abc1234
-  built:   2026-11-24T12:00:00Z
-  go:      go1.26.3
+  commit:   abc1234
+  built:    2026-11-24T12:00:00Z
+  go:       go1.26.3
+  protocol: 11
 ```
+
+`protocol` is the worker wire-protocol version. A server and its workers must
+report the same one: the server discards every message from a worker that
+speaks another, and that worker gets no work. `GET /api/v1/version` reports it
+as `protocol_version`.

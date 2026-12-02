@@ -15,14 +15,17 @@ import (
 
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 	"github.com/uberware/sqi/internal/loadtest/simworker"
+	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
 // fakeAPI is a minimal in-memory sqi REST API: farms, queues, usage pools,
 // jobs and workers, enough for an attached target's setup and teardown. With
 // throttle set it answers every other /api/v1 request 429, as the server's
-// rate limiter does to a client over its budget.
+// rate limiter does to a client over its budget. GET /version reports
+// protocol as the server's worker wire-protocol version.
 type fakeAPI struct {
 	throttle bool
+	protocol string
 
 	mu      sync.Mutex
 	next    int
@@ -38,6 +41,7 @@ type fakeAPI struct {
 func newFakeAPI(throttle bool) *fakeAPI {
 	return &fakeAPI{
 		throttle: throttle,
+		protocol: protocol.ProtocolVersion,
 		farms:    map[string]string{}, queues: map[string]string{}, pools: map[string]string{},
 		jobs: map[string]bool{}, workers: map[string]bool{},
 	}
@@ -72,6 +76,8 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	kind, id, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	stores := map[string]map[string]string{"farms": f.farms, "queues": f.queues, "usage-pools": f.pools}
 	switch {
+	case r.Method == http.MethodGet && path == "/version":
+		writeJSON(w, http.StatusOK, map[string]string{"version": "v9.9.9", "commit": "abc1234", "protocol_version": f.protocol})
 	case r.Method == http.MethodPost && id == "" && stores[kind] != nil:
 		var body struct {
 			Name string `json:"name"`
@@ -155,6 +161,52 @@ func TestAttach_RidesOutTheRateLimiter(t *testing.T) {
 	}
 	if api.throttled.Load() == 0 {
 		t.Error("the fake server throttled nothing; the test proves nothing")
+	}
+}
+
+// TestAttach_ChecksTheProtocolVersion attaches to servers reporting each kind
+// of worker protocol version: another one is refused before anything is
+// created, naming both versions, and a server too old to report one is let
+// through.
+func TestAttach_ChecksTheProtocolVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name, protocol string
+		wantErr        []string
+	}{
+		{"same", protocol.ProtocolVersion, nil},
+		{"unreported", "", nil},
+		{"different", "other", []string{`"other"`, `"` + protocol.ProtocolVersion + `"`, "v9.9.9", "abc1234"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeAPI(false)
+			api.protocol = tt.protocol
+			ts := api.start(t)
+			sc := &scenario.Scenario{Farm: scenario.FarmSpec{Queues: []scenario.QueueSpec{{Name: "render"}}}}
+			tgt, err := Attach(t.Context(), AttachConfig{
+				HTTPURL: ts.URL, NATSURL: "nats://unused", NoAuth: true, Scenario: sc, RunID: "pv-1", Logger: testLogger(t),
+			})
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Fatalf("Attach: %v", err)
+				}
+				if err := tgt.Close(t.Context()); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				tgt.Close(t.Context())
+				t.Fatal("Attach accepted a server speaking another protocol version")
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want it to name %s", err, want)
+				}
+			}
+			if n := api.left(); n != 0 {
+				t.Errorf("%d farms, queues or pools created on a refused server", n)
+			}
+		})
 	}
 }
 

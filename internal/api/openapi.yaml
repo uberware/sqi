@@ -1424,7 +1424,7 @@ components:
     # ── Version ───────────────────────────────────────────────────────────────
     VersionResponse:
       type: object
-      required: [version, commit, build_date, go_version]
+      required: [version, commit, build_date, go_version, protocol_version]
       properties:
         version:
           type: string
@@ -1438,6 +1438,11 @@ components:
         go_version:
           type: string
           description: Go toolchain version, or "unknown".
+        protocol_version:
+          type: string
+          description: |
+            Worker wire-protocol version this server speaks. The server
+            discards every message from a worker that reports another.
 
     # ── Farms ─────────────────────────────────────────────────────────────────
     Farm:
@@ -4366,8 +4371,9 @@ paths:
       summary: Server build metadata
       tags: [meta]
       description: |
-        Returns the running server's version, git commit, build date, and Go
-        runtime version. Development builds report "dev" / "unknown".
+        Returns the running server's version, git commit, build date, Go
+        runtime version and worker wire-protocol version. Development builds
+        report "dev" / "unknown" for the first four.
       responses:
         "200":
           description: Server build metadata.

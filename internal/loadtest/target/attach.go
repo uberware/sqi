@@ -93,7 +93,9 @@ type attached struct {
 // server. The pools are the run's own, named load_<PoolRunID>_<pool>, so the
 // run never claims slots from a pool somebody else uses; one that already
 // exists fails the setup unless SharedPools says another shard of the run
-// made it. If setup fails part way, Attach deletes what it created.
+// made it. If setup fails part way, Attach deletes what it created. A server
+// speaking another worker protocol version is refused before anything is
+// created (see checkProtocol).
 func Attach(ctx context.Context, cfg AttachConfig) (Target, error) {
 	if err := validateAttach(cfg); err != nil {
 		return nil, err
@@ -110,6 +112,9 @@ func Attach(ctx context.Context, cfg AttachConfig) (Target, error) {
 		logger: discardIfNil(cfg.Logger).With(slog.String("target", "attach")),
 		client: c,
 		creds:  simworker.NoCredentials{},
+	}
+	if err := checkProtocol(ctx, c, a.logger); err != nil {
+		return nil, err
 	}
 	if !cfg.NoAuth {
 		a.creds = simworker.JoinTokenCredentials(c, cfg.JoinToken)

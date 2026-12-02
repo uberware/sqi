@@ -15,10 +15,11 @@ func TestGetVersion(t *testing.T) {
 	t.Parallel()
 
 	info := version.Info{
-		Version:   "v1.2.3",
-		Commit:    "abc1234",
-		BuildDate: "2026-06-22T00:00:00Z",
-		GoVersion: "go1.26.3",
+		Version:         "v1.2.3",
+		Commit:          "abc1234",
+		BuildDate:       "2026-06-22T00:00:00Z",
+		GoVersion:       "go1.26.3",
+		ProtocolVersion: "11",
 	}
 	h := newVersionHandler(info)
 

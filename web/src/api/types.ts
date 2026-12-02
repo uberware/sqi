@@ -35,6 +35,8 @@ export interface VersionInfo {
   commit: string
   build_date: string
   go_version: string
+  /** Worker wire-protocol version the server speaks. */
+  protocol_version: string
 }
 
 // ── Pagination ────────────────────────────────────────────────────────────────
