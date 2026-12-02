@@ -35,12 +35,12 @@ func script(posix, windows string) *protocol.Action {
 }
 
 // needsCPUAccounting skips a test that needs the stall watcher to read the
-// tree's CPU time, which macOS does not provide yet: there the watcher fails
+// tree's CPU time, which macOS does not provide: there the watcher fails
 // open and nothing stalls.
 func needsCPUAccounting(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "darwin" {
-		t.Skip("the process tree's CPU time is not read on macOS yet")
+		t.Skip("the process tree's CPU time is not read on macOS")
 	}
 }
 

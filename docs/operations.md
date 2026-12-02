@@ -2342,7 +2342,7 @@ it off.
 The worker samples each running task's whole process tree every 30 seconds:
 the CPU time (user and system) of every process in it, and whether the task
 wrote anything. A sample is quiet when, since the one before, the tree used
-less than 1% of one core (300 ms of CPU time in 30 seconds) **and** the task
+less than 1% of one core (300 ms of CPU time in 30 seconds) and the task
 wrote no byte to stdout or stderr. A task stalls once every sample in its
 stall timeout has been quiet; any sample that is not quiet starts the count
 again. The first sample of a task is only a baseline, so a task that hangs from
@@ -2353,7 +2353,7 @@ seconds at a one-minute timeout).
   still uses CPU, so it is left alone however long it takes. A process blocked
   on a dialog or on an unresponsive network mount uses next to none.
 - **Why 1% and not "any".** A blocked application's idle background threads
-  still tick: a hung `hython` measured up to 78 ms of CPU time per 30
+  still tick: a hung `hython` can use tens of milliseconds of CPU time per 30
   seconds, which "any change" would read as alive forever. Real work,
   including the host process of a GPU render, uses whole seconds in the same
   window. The threshold is fixed. A task that really works at under 1% of a
@@ -2374,7 +2374,7 @@ seconds at a one-minute timeout).
   `fflush(stdout)` after each line, or `setvbuf(stdout, NULL, _IOLBF, 0)` once.
 - **The whole tree counts.** Most presets run a launcher (`/bin/sh -c`, the
   PowerShell wrapper, `hython`) whose own CPU time is flat while its child
-  works; the child's time keeps the task alive. On Windows the time of a
+  works; the child's time keeps the task alive. On Windows the CPU time of a
   process that has already exited still counts. A task is watched until its
   whole tree has finished, so a launcher that starts its work in the
   background and exits is still watched while that work runs.
@@ -2424,12 +2424,12 @@ running is not.
 
 - **A process that leaves the task's process tree.** A process that detaches
   into a session or process group of its own (`setsid`, a daemon that forks
-  away) escapes the tree, as it already escapes the task's kill and the
+  away) escapes the tree, as it escapes the task's kill and the
   worker's orphan sweep. Its CPU time is not counted, so if the rest of the
   tree is idle and silent while it works, the task stalls. The same is true of
   a service the task hands its work to. Such a task stays safe if it prints
   something while it waits.
-- **macOS.** The worker cannot read a process tree's CPU time on macOS yet, so
+- **macOS.** The worker cannot read a process tree's CPU time on macOS, so
   stall detection is off there: no watch is started for a task or environment
   action, and the worker logs `stall detection unavailable on this platform`
   (with the `os`) at INFO once, when the first watched action starts.

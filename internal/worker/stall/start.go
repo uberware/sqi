@@ -14,9 +14,9 @@ import (
 // Start watches a running process's tree for a stall: it samples the tree's CPU
 // time and act's output on every tick and returns a channel that delivers one
 // [Stall] and closes, when the tree has been quiet for cfg.Timeout. The caller
-// that stops the task for it logs [LogStopped]. The watch ends when ctx
-// ends, when exited closes (so a process that has exited is never reported
-// stalled), when the channel closes, or when stop is called.
+// that stops the task for it logs [LogStopped]. The watch ends when ctx ends,
+// when exited closes (so a process that has exited is never reported stalled),
+// when the channel closes, or when stop is called.
 //
 // The channel is nil, which never fires, and stop does nothing, when
 // cfg.Timeout is zero or less, or when this platform cannot read a tree's CPU

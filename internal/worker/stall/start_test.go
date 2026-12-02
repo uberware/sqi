@@ -93,9 +93,9 @@ func TestStart_ProcessExitEndsTheWatch(t *testing.T) {
 }
 
 // TestStart_UnsupportedPlatformStartsNothing checks that where a tree's CPU
-// time cannot be read, Start returns a channel that never fires and never
-// reads the source, and that the one INFO line saying so is logged once per
-// process, not once per watch.
+// time cannot be read, Start returns no channel and never reads the source,
+// and that the one INFO line saying so is logged once per process, not once
+// per watch.
 func TestStart_UnsupportedPlatformStartsNothing(t *testing.T) {
 	setSupported(t, false)
 	const msg = "stall detection unavailable on this platform"

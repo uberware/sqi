@@ -53,9 +53,9 @@ type farmResponse struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
-	// StallTimeoutSeconds is how long, in seconds, a running task may use no
-	// CPU time and write no output before it counts as stalled. Nil means
-	// inherit; 0 means off.
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 
 	// FailureAlertReason says why the farm's workers are failing across the
@@ -76,9 +76,9 @@ type createFarmRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
-	// StallTimeoutSeconds is how long, in seconds, a running task may use no
-	// CPU time and write no output before it counts as stalled. Nil means
-	// inherit; 0 means off.
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 }
 
@@ -94,9 +94,9 @@ type updateFarmRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
-	// StallTimeoutSeconds is how long, in seconds, a running task may use no
-	// CPU time and write no output before it counts as stalled. Nil means
-	// inherit; 0 means off.
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 }
 

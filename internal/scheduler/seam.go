@@ -35,8 +35,8 @@ func BuildAssignPayload(
 	attemptID string,
 	locStore store.StorageLocationStore,
 ) ([]byte, error) {
-	// A stall timeout of 0 leaves it off: it is configuration, not part of the
-	// preset, and the goldens pin the argv a preset produces.
+	// A stall timeout of 0 leaves stall detection off: it comes from queue,
+	// farm and server configuration, not from the preset.
 	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, 0, newStorageLocations(locStore))
 	if err != nil {
 		return nil, err

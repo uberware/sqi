@@ -1253,7 +1253,7 @@ class SqiClient:
                 an excluded worker stays excluded from a job, in seconds.
                 Omitted means inherit (server default).
             stall_timeout_seconds: Farm-level override for how long a running
-                task may use no CPU time and emit no output before it is failed
+                task may use under 1% of a core and emit no output before it is failed
                 as stalled, in seconds; ``0`` turns detection off, otherwise
                 60-86400.
                 Omitted means inherit (server default).
@@ -1370,7 +1370,7 @@ class SqiClient:
                 an excluded worker stays excluded from a job, in seconds.
                 Omitted means inherit (farm -> server default).
             stall_timeout_seconds: Queue-level override for how long a running
-                task may use no CPU time and emit no output before it is failed
+                task may use under 1% of a core and emit no output before it is failed
                 as stalled, in seconds; ``0`` turns detection off, otherwise
                 60-86400.
                 Omitted means inherit (farm -> server default).

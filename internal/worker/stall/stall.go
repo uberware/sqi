@@ -2,11 +2,11 @@
 
 // Package stall detects a task whose process tree has gone quiet: it has used
 // next to no CPU and written no output for a whole timeout. [Start] samples the
-// tree on a fixed interval and closes a channel when every sample in the
-// timeout was quiet, leaving the kill to the caller. The channel delivers one
-// [Stall] describing the quiet run; the caller logs it with [LogStopped] once
-// it has committed to stopping the task, so a task that exits or is canceled
-// as the watch fires is never reported stalled.
+// tree on a fixed interval and, when every sample in the timeout was quiet,
+// delivers one [Stall] describing the quiet run on a channel and closes it. The
+// kill is left to the caller, which logs the stall with [LogStopped] once it
+// has committed to stopping the task, so a task that exits or is canceled as
+// the watch fires is never reported stalled.
 //
 // A sample is quiet when the tree's CPU time grew by less than one percent of
 // one core over the interval and no output arrived. The threshold is a
@@ -26,7 +26,7 @@ import (
 const DefaultInterval = 30 * time.Second
 
 // ErrStalled is matched by the errors a session returns when it stops a task
-// whose [Start] channel closed.
+// because its stall watch fired.
 var ErrStalled = errors.New("stalled")
 
 // Error returns an error whose text is reason and that matches [ErrStalled],
@@ -106,9 +106,8 @@ type Config struct {
 
 // watch samples the task's CPU and output on every tick and returns a channel
 // that delivers one [Stall] and closes, when the tree has been quiet for
-// cfg.Timeout. The
-// goroutine exits when ctx ends, when exited closes, or after the channel
-// closes. cfg's Interval and Logger must be set.
+// cfg.Timeout. The goroutine exits when ctx ends, when exited closes, or after
+// the channel closes. cfg's Interval and Logger must be set.
 //
 // The first tick records a baseline and is not a sample. Every later tick is
 // one sample, however late it arrives.

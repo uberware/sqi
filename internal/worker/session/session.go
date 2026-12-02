@@ -439,7 +439,7 @@ type Manager struct {
 	// on this data directory can kill the ones a killed worker left running.
 	// Nil records nothing.
 	ledger *proctree.Ledger
-	// stallSampleInterval is how often a stalled-action watch samples; zero is
+	// stallSampleInterval is how often a stall watch samples; zero is
 	// [stall.DefaultInterval]. Handed to every session.
 	stallSampleInterval time.Duration
 }
@@ -1298,7 +1298,7 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // POSIX, and in a job object on Windows that it joins before it runs (see
 // internal/worker/proctree), so the tree includes every process it starts.
 // When ctx is canceled, action.TimeoutSeconds elapses, or the action has gone
-// quiet for action.StallTimeoutSeconds (no CPU time in its tree, no output;
+// quiet for action.StallTimeoutSeconds (almost no CPU time in its tree, no output;
 // see package stall) while the action's own process is still running, the
 // whole tree is stopped by the action's own cancelation method: killed at
 // once for TERMINATE (the default), or notified and killed once the notify
@@ -1482,8 +1482,8 @@ func readAction(out *procout.Output, act *stall.Activity, lineHandler func(strea
 }
 
 // awaitAction waits for the action to finish, delivered on done. If
-// action.TimeoutSeconds elapses, ctx ends or the stall watch fires (stalled
-// closes) while the action's own process is still running, it stops the
+// action.TimeoutSeconds elapses, ctx ends or the stall watch fires (a stall
+// arrives on stalled) while the action's own process is still running, it stops the
 // action's whole tree by the action's cancelation method, waits for the action
 // to finish, and returns the reason for the stop as stopErr. A timer, not a
 // derived context, measures the timeout, so a timeout stays distinguishable

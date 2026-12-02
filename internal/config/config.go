@@ -493,10 +493,10 @@ type SchedulerConfig struct {
 	RetryDelay time.Duration `yaml:"retry_delay"`
 
 	// DefaultStallTimeout is the server-level fallback for how long a task
-	// may run using no CPU time and writing no output before the worker kills
-	// and fails it as stalled. It is the bottom tier of the stall timeout
-	// (Queue -> Farm -> Server). 0 turns stall detection off. Valid: 0, or
-	// 1m to 24h. Default: 15m.
+	// may run using under 1% of a core and writing no output before the worker
+	// kills and fails it as stalled. It is the bottom tier of the stall
+	// timeout (Queue -> Farm -> Server). 0 turns stall detection off. Valid:
+	// 0, or 1m to 24h. Default: 15m.
 	// Env: SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT
 	DefaultStallTimeout time.Duration `yaml:"default_stall_timeout"`
 

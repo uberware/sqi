@@ -61,7 +61,7 @@ type Metrics struct {
 	SchedulerTasksReconciled prometheus.Counter
 
 	// SchedulerTasksStalledTotal counts the attempts a worker killed because
-	// the task used no CPU time and wrote no output for its stall timeout,
+	// the task used under 1% of a core and wrote no output for its stall timeout,
 	// partitioned by the job's queue ID. Counted once per attempt, when the
 	// stalled failure first closes it.
 	SchedulerTasksStalledTotal *prometheus.CounterVec
@@ -284,7 +284,7 @@ func New() *Metrics {
 				Namespace: "sqi",
 				Subsystem: "scheduler",
 				Name:      "task_stalls_total",
-				Help:      "Task attempts killed by a worker for using no CPU time and writing no output for the stall timeout, partitioned by queue ID.",
+				Help:      "Task attempts killed by a worker for using under 1% of a core and writing no output for the stall timeout, partitioned by queue ID.",
 			},
 			[]string{"queue"},
 		),

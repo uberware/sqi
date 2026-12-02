@@ -113,7 +113,7 @@ type harness struct {
 	ticks     chan time.Time
 	processed chan struct{}
 	stalled   <-chan Stall
-	got       Stall // the value the watch delivered, once fired reports true
+	got       Stall // the value the watch delivered, set once isFired is true
 	isFired   bool
 	exited    chan struct{}
 	cancel    context.CancelFunc

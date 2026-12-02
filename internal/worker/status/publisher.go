@@ -212,7 +212,7 @@ func (p *Publisher) Running(msg *protocol.AssignMsg, sessionID string, at time.T
 // "failed" whose reason is [protocol.MessageWorkerShutdown] is the worker
 // giving the attempt back. fault is [protocol.FaultWorker] when the failure is
 // certainly the worker's own, and empty otherwise. stalled is true when the
-// worker killed the run for using no CPU time and writing no output.
+// worker killed the run for using almost no CPU time and writing no output.
 // lastProgress is the most-recently seen openjd_progress value, or nil.
 // endedAt is when the task ended; it must keep its monotonic clock reading
 // (do not pass it through UTC, Round or JSON), since ended_ago_ms is measured

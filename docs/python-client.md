@@ -200,8 +200,8 @@ overrides for [worker exclusion](operations.md#what-the-server-does-by-itself)
 
 `stall_timeout_seconds` is a farm and queue setting only, accepted by
 `create_farm`/`update_farm` and `create_queue`/`update_queue` and returned on
-`Farm` and `Queue`: how long, in seconds, a running task may use no CPU time
-and write no output before its worker kills it and fails it as
+`Farm` and `Queue`: how long, in seconds, a running task may use under 1% of a
+core and write no output before its worker kills it and fails it as
 [stalled](operations.md#when-a-task-hangs). `0` turns stall detection off,
 `60`-`86400` sets the timeout, and `None` inherits (a queue its farm's value, a
 farm the server's `scheduler.default_stall_timeout`, 15 minutes unless

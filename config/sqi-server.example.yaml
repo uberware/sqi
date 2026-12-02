@@ -404,9 +404,9 @@ scheduler:
     # Type: float   Env: SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION
     max_fraction: 0.2
 
-  # How long a running task may use no CPU time and write no output before its
-  # worker kills it and fails it as stalled. 0 turns stall detection off; any
-  # other value is 1m to 24h. Farms and queues may override it
+  # How long a running task may use under 1% of a core and write no output
+  # before its worker kills it and fails it as stalled. 0 turns stall detection
+  # off; any other value is 1m to 24h. Farms and queues may override it
   # (stall_timeout_seconds).
   # Type: duration   Env: SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT
   default_stall_timeout: "15m"

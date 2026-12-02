@@ -67,7 +67,7 @@ const (
 	stopNone    stopCause = iota // the process exited by itself
 	stopTimeout                  // the action's OnRun.TimeoutSeconds elapsed
 	stopCancel                   // a per-task cancel or the shutdown drain
-	stopStall                    // the tree used no CPU time and wrote no output for the stall timeout
+	stopStall                    // the tree used almost no CPU time and wrote no output for the stall timeout
 )
 
 // duration returns the wall-clock execution time of the process.
@@ -286,7 +286,7 @@ func (e *Executor) runTask(
 		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, nil, lp, result)
 
 	case result.Cause == stopStall:
-		// The tree used no CPU time and wrote no output for the stall timeout.
+		// The tree used almost no CPU time and wrote no output for the stall timeout.
 		failed = true
 		e.failStalled(ctx, msg, sess.ID, result, lp)
 
@@ -880,8 +880,9 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 // ── Stall watch ───────────────────────────────────────────────────────────────
 
 // startStallWatch starts watching the task's tree for a stall when the action
-// has a stall timeout, and returns the channel the watch closes when it fires
-// (nil, which never fires, without a timeout) and the function that stops it.
+// has a stall timeout, and returns the channel on which the watch delivers a
+// stall (nil, which never fires, without a timeout) and the function that stops
+// it.
 // The watch also stops once the task's tree has finished (treeDone closes) or
 // ctx ends.
 func (e *Executor) startStallWatch(
@@ -936,8 +937,8 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 // ── Wait helpers ──────────────────────────────────────────────────────────────
 
 // waitForExit blocks until the process exits, the per-task timeout elapses
-// (only when timeout is positive), ctx is canceled or the stall watch fires
-// (stalled closes), whichever comes first. cancelation is the OpenJD
+// (only when timeout is positive), ctx is canceled or the stall watch fires (a
+// stall arrives on stalled), whichever comes first. cancelation is the OpenJD
 // Action.cancelation method honored when the process must be forcibly
 // terminated. treeDone closes once the process and its tree have finished,
 // before waitDone reports it after the output drain.

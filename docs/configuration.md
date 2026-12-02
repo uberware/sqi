@@ -1547,7 +1547,7 @@ up to 2 more attempts. To turn auto-retry off, set
 A worker kills a running task whose process tree has used no CPU time and
 written no output for the stall timeout, and reports it `failed` with the
 reason `stalled: no CPU time or output for <timeout>`. The failure then goes
-through the retry policy like any other. Stall detection is **on by default**,
+through the retry policy like any other. Stall detection is on by default,
 with a timeout of 15 minutes. See
 [When a task hangs](operations.md#when-a-task-hangs) for what counts as a stall
 and what it cannot see.
@@ -1564,8 +1564,8 @@ and what it cannot see.
 
 The server's default stall timeout, used for a task whose queue and farm set
 none. `0` turns stall detection off for those tasks. Any other value under one
-minute, or above 24 hours, fails start-up validation: the one-minute floor
-keeps a typo such as `15s` for `15m` from killing healthy work.
+minute, or above 24 hours, fails start-up validation; the one-minute floor
+guards against a typo such as `15s` for `15m` killing healthy work.
 
 ```yaml
 scheduler:

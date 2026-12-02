@@ -15,9 +15,9 @@ const (
 	MaxStallTimeout = 24 * time.Hour
 )
 
-// ResolveStallTimeout is how long a task may run using no CPU time and writing
-// no output before its worker kills and fails it, for a task of a job in queue
-// and farm: the queue's value, else the farm's, else def (the server default).
+// ResolveStallTimeout is how long a task may run using under 1% of a core and
+// writing no output before its worker kills and fails it, for a task of a job
+// in queue and farm: the queue's value, else the farm's, else def (the server default).
 // A nil value inherits and 0 turns stall detection off, so a queue's 0 turns it
 // off under a farm that sets one, and a queue's value turns it on under a farm
 // that has turned it off. There is no job or step level.

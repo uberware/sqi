@@ -259,9 +259,9 @@ type Config struct {
 	RetryDelay time.Duration
 
 	// DefaultStallTimeout is the server-level fallback tier of the stall
-	// timeout (Queue -> Farm -> Server): how long a task may run using no CPU
-	// time and writing no output before its worker kills and fails it. 0 is
-	// a legitimate "off" setting and is not coerced in [New]. Default: 15 m.
+	// timeout (Queue -> Farm -> Server): how long a task may run using under
+	// 1% of a core and writing no output before its worker kills and fails it.
+	// 0 turns stall detection off and is not coerced in [New]. Default: 15 m.
 	DefaultStallTimeout time.Duration
 
 	// DefaultFailureLimit is the server-level fallback default job-level

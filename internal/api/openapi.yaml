@@ -1500,10 +1500,9 @@ components:
           nullable: true
           description: >-
             Farm-level override for how long, in seconds, a running task may
-            use no CPU time and write no output before its worker kills it as
-            stalled. Between 60 and 86400,
-            or 0 = off (no stall detection); 1 to 59 is refused. Absent or
-            null = inherit (server default).
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (server default).
         failure_alert_reason:
           type: string
           description: >-
@@ -1564,10 +1563,9 @@ components:
           nullable: true
           description: >-
             Farm-level override for how long, in seconds, a running task may
-            use no CPU time and write no output before its worker kills it as
-            stalled. Between 60 and 86400,
-            or 0 = off (no stall detection); 1 to 59 is refused. Absent or
-            null = inherit (server default).
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (server default).
 
     UpdateFarmRequest:
       type: object
@@ -1618,10 +1616,9 @@ components:
           nullable: true
           description: >-
             Farm-level override for how long, in seconds, a running task may
-            use no CPU time and write no output before its worker kills it as
-            stalled. Between 60 and 86400,
-            or 0 = off (no stall detection); 1 to 59 is refused. Absent or
-            null = inherit (server default).
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (server default).
 
     # ── Queues ────────────────────────────────────────────────────────────────
     Queue:
@@ -1702,10 +1699,9 @@ components:
           nullable: true
           description: >-
             Queue-level override for how long, in seconds, a running task may
-            use no CPU time and write no output before its worker kills it as
-            stalled. Between 60 and 86400,
-            or 0 = off (no stall detection); 1 to 59 is refused. Absent or
-            null = inherit (farm -> server default).
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1781,10 +1777,9 @@ components:
           nullable: true
           description: >-
             Queue-level override for how long, in seconds, a running task may
-            use no CPU time and write no output before its worker kills it as
-            stalled. Between 60 and 86400,
-            or 0 = off (no stall detection); 1 to 59 is refused. Absent or
-            null = inherit (farm -> server default).
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1862,10 +1857,9 @@ components:
           nullable: true
           description: >-
             Queue-level override for how long, in seconds, a running task may
-            use no CPU time and write no output before its worker kills it as
-            stalled. Between 60 and 86400,
-            or 0 = off (no stall detection); 1 to 59 is refused. Absent or
-            null = inherit (farm -> server default).
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true

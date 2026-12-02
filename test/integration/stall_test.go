@@ -53,8 +53,8 @@ func stallServer(t *testing.T) *testServer {
 }
 
 // cancelJobAtEnd cancels jobID when the test ends, so its sleeping task does
-// not outlive the assertions. A job already settled answers 409, which is
-// fine.
+// not outlive the assertions. A job already settled answers 409 and is left
+// alone.
 func cancelJobAtEnd(t *testing.T, ts *testServer, jobID string) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -82,8 +82,7 @@ func stallSeries(queueID string) string {
 // ten minutes under a one-minute stall timeout, with two attempts allowed. Its
 // worker kills it and fails the first attempt with the stall reason, the
 // server counts the stall, and the second attempt runs on the other worker,
-// because a stall is the job's fault and the retry avoids the worker that just
-// failed it.
+// because a retry avoids the worker that just failed it.
 func TestStall_SilentTaskIsFailedAndRetried(t *testing.T) {
 	t.Parallel()
 	ts := stallServer(t)

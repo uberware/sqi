@@ -75,9 +75,9 @@ type queueResponse struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
-	// StallTimeoutSeconds is how long, in seconds, a running task may use no
-	// CPU time and write no output before it counts as stalled. Nil means
-	// inherit; 0 means off.
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup are the OS identity tasks in this queue execute
 	// as. Nil RunAsUser means no isolation: tasks run as the worker's own
@@ -169,9 +169,9 @@ type createQueueRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
-	// StallTimeoutSeconds is how long, in seconds, a running task may use no
-	// CPU time and write no output before it counts as stalled. Nil means
-	// inherit; 0 means off.
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup set the queue's OS identity. Setting either
 	// requires the isolation.manage permission (admin only) — see
@@ -195,9 +195,9 @@ type updateQueueRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
-	// StallTimeoutSeconds is how long, in seconds, a running task may use no
-	// CPU time and write no output before it counts as stalled. Nil means
-	// inherit; 0 means off.
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup set the queue's OS identity. Setting either
 	// requires the isolation.manage permission (admin only); see
