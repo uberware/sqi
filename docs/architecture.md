@@ -543,7 +543,8 @@ finds nothing parked is kept pending for a request that parks later still.
 Two backstops bound a lost or stopped chain. Every request walks at least once
 per hold, and every heartbeat-sweep tick (15 s by default) starts a chain on
 every queue with leasable work, one for each farm whose jobs hold that work, so
-work a hand-off misses waits at most one tick:
+work a hand-off misses waits at most one tick. A chain ends early, leaving its
+work to these backstops, in two cases:
 
 - a chain that finds parked on its keys only requests it may not wake (busy
   requests, requests it has already woken, requests of another farm, or of a

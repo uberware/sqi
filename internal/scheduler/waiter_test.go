@@ -612,7 +612,7 @@ func TestHandoff_SkippedWildcardRequestIsNotReachable(t *testing.T) {
 // TestHandoff_BusyParkerUnderASkip pins a chain's skip on a busy request: a
 // skipped busy request is not woken even when preferred, and does not take
 // the chain's pending hand-off, which a busy request of another worker takes
-// (a capacity chain is taken by busy requests).
+// (only a new-work chain's pending hand-off is withheld from busy requests).
 func TestHandoff_BusyParkerUnderASkip(t *testing.T) {
 	ctx := t.Context()
 	r := newWaiterRegistry()
@@ -909,9 +909,9 @@ func TestHandoff_PassesOverOtherFarms(t *testing.T) {
 }
 
 // TestHandoff_PendingLivesOneSweepInterval pins the pending hand-off's
-// lifetime to the scheduler's configured heartbeat-sweep interval: a request
-// parking just before the interval has passed takes the pending hand-off, and
-// one parking once it has passed does not.
+// lifetime to the scheduler's heartbeat-sweep interval (the default when the
+// configured one is 0): a request parking just before the interval has passed
+// takes the pending hand-off, and one parking once it has passed does not.
 func TestHandoff_PendingLivesOneSweepInterval(t *testing.T) {
 	for _, interval := range []time.Duration{0, 7 * time.Second} {
 		for _, tt := range []struct {
@@ -1056,8 +1056,8 @@ func markedWorkers(r *waiterRegistry) []string {
 // TestNew_ChainMarksOutliveTheLeaseHold pins the lifetime New gives chain
 // marks: at least the sweep interval and at least the lease hold. A request
 // takes its ticket after its hold's deadline is set, so one whose mark was
-// dropped before it parked has passed that deadline, and parks for no time:
-// it replies and asks again at once rather than sleeping beside freed cores.
+// dropped before it parked has passed that deadline, parks for no time, and
+// asks again at once.
 func TestNew_ChainMarksOutliveTheLeaseHold(t *testing.T) {
 	for _, interval := range []time.Duration{time.Second, DefaultConfig().HeartbeatSweepInterval, 5 * time.Minute} {
 		t.Run(interval.String(), func(t *testing.T) {

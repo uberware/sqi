@@ -459,12 +459,12 @@ type TaskStore interface {
 
 	// CountReadyTasksByQueue returns the number of leasable ready tasks of
 	// the given farm's jobs ("" = every farm), keyed by queue and job farm
-	// ([QueueFarm]); the job's farm, not the queue's, is the one a lease walk
-	// filters on, and nothing makes them agree. It counts tasks in
-	// [TaskStatusReady] whose backoff has elapsed (RetryAfter unset or <= now)
-	// on an unpaused queue under a schedulable (not paused/terminal) job —
-	// the same eligibility predicate as [ListReadyTasks]. Queues with no such
-	// tasks are omitted from the map. Used by the scheduler to update the
+	// ([QueueFarm]); a lease walk filters on the job's farm, which need not be
+	// the queue's. It counts tasks in [TaskStatusReady] whose backoff has
+	// elapsed (RetryAfter unset or <= now) on an unpaused queue under a
+	// schedulable (not paused/terminal) job: the same eligibility predicate as
+	// [ListReadyTasks]. Queues with no such tasks are omitted from the map.
+	// Used by the scheduler to update the
 	// [SchedulerQueueDepth] Prometheus gauge and to wake lease waiters; the
 	// filters keep it from waking workers for work nothing can lease (tasks
 	// still backing off, or under an auto-parked job).

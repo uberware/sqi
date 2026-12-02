@@ -439,9 +439,9 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Wake one worker parked on this queue per ready task so the new tasks are
-	// leased promptly rather than after the long-poll hold elapses. A paused
-	// job has nothing to lease.
+	// Wake one parked lease request per ready task so the new tasks are leased
+	// without waiting out the long-poll hold. A paused job has nothing to
+	// lease.
 	if !ov.paused {
 		h.sched.WakeQueueForTasks(result.Job.QueueID, result.Job.FarmID, readyTaskCount(result.Tasks))
 	}

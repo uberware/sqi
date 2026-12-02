@@ -391,8 +391,8 @@ func (s *Scheduler) retryTaskAfterFailure(
 		s.wakeRequeued(job.QueueID, job.FarmID, workerID, avoid.at(now))
 		return nil
 	}
-	// The task's own wake waits for its backoff; the failing worker's freed
-	// cores are woken for now.
+	// The task's own wake waits for its backoff; the hand-off for the failing
+	// worker's freed cores goes out at once.
 	s.handOffQueue(job.QueueID, job.FarmID, workerID, handoffTerminal)
 	s.scheduleRetryWake(job.QueueID, job.FarmID, avoid, policy.RetryDelay)
 	return nil

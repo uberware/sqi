@@ -475,8 +475,8 @@ func numberedWorkers(n int) []string {
 // TestHandoffScenario_SubmissionWakesOnePerReadyTask: a submission of three
 // ready tasks wakes three of ten idle parked workers, not all ten, and the
 // three tasks are leased within a second. Each woken one-core worker that
-// leases ends full and passes the chain to two more, so the chain walks at
-// most three plus six times.
+// leases ends full and passes the chain to two more, so the chain walks nine
+// times: three walks that lease and six that find nothing.
 func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
@@ -820,8 +820,8 @@ func TestHandoffScenario_OtherFarmWorkerDoesNotStopTheChain(t *testing.T) {
 		if got := wc.walksOfWorker("wB") - bBefore; got != 0 {
 			t.Errorf("wB walked %d times for f1's task, want 0", got)
 		}
-		// wA leased the only task and its walk then stops the chain, as it
-		// should; what must not happen is a walk that found the farm blocked.
+		// wA's walk leases the only task and ends the chain; no new-work walk
+		// finds the farm blocked.
 		if got := walksOf(s, leaseTriggerNewWork, "blocked"); got != 0 {
 			t.Errorf("new-work walks blocked = %d, want 0", got)
 		}
