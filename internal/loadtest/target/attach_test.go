@@ -165,16 +165,15 @@ func TestAttach_RidesOutTheRateLimiter(t *testing.T) {
 }
 
 // TestAttach_ChecksTheProtocolVersion attaches to servers reporting each kind
-// of worker protocol version: another one is refused before anything is
-// created, naming both versions, and a server too old to report one is let
-// through.
+// of worker protocol version: another one, or none, is refused before anything
+// is created, naming the server's build and this sqi-load's version.
 func TestAttach_ChecksTheProtocolVersion(t *testing.T) {
 	for _, tt := range []struct {
 		name, protocol string
 		wantErr        []string
 	}{
 		{"same", protocol.ProtocolVersion, nil},
-		{"unreported", "", nil},
+		{"unreported", "", []string{"does not report", `"` + protocol.ProtocolVersion + `"`, "v9.9.9", "abc1234"}},
 		{"different", "other", []string{`"other"`, `"` + protocol.ProtocolVersion + `"`, "v9.9.9", "abc1234"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

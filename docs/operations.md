@@ -343,14 +343,16 @@ status the worker drops (it crashed, or its shutdown's status flush ran out)
 is recovered by [reconciliation](#reconciliation), at the cost of running that
 task again.
 
-Upgrade the server first, then its workers. The wire protocol is version `8`.
-The server discards the messages of a worker whose wire protocol does not
-match its own, registration included, logging `scheduler: discarding worker
-message — wire protocol version mismatch`, and leases it nothing until the
-worker is upgraded. A worker that relies on mDNS connects only to a server
-that advertises its broker in a `nats_url` record, and skips an advertisement
-without one; a worker with an explicit `nats.url` does not use discovery, but
-is still subject to the protocol check.
+Upgrade the server first, then its workers. Each binary's `version` command
+prints the wire protocol version it speaks as `protocol` (see [Version
+information](#version-information)). The server discards the messages of a
+worker whose wire protocol does not match its own, registration included,
+logging `scheduler: discarding worker message — wire protocol version
+mismatch`, and leases it nothing until the worker is upgraded. A worker that
+relies on mDNS connects only to a server that advertises its broker in a
+`nats_url` record, and skips an advertisement without one; a worker with an
+explicit `nats.url` does not use discovery, but is still subject to the
+protocol check.
 
 After any server start, worker-offline detection waits about 3 minutes (at
 the defaults) before acting, so a worker that died while the server was down

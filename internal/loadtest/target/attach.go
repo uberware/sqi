@@ -113,7 +113,7 @@ func Attach(ctx context.Context, cfg AttachConfig) (Target, error) {
 		client: c,
 		creds:  simworker.NoCredentials{},
 	}
-	if err := checkProtocol(ctx, c, a.logger); err != nil {
+	if err := checkProtocol(ctx, c); err != nil {
 		return nil, err
 	}
 	if !cfg.NoAuth {

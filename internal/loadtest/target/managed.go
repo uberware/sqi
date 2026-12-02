@@ -575,7 +575,7 @@ func (m *managed) authenticate(ctx context.Context) error {
 }
 
 func (m *managed) checkProtocol(ctx context.Context) error {
-	return checkProtocol(ctx, m.client, m.logger)
+	return checkProtocol(ctx, m.client)
 }
 
 func (m *managed) createFarm(ctx context.Context) error {

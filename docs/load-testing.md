@@ -189,9 +189,9 @@ Things to know before attaching:
   `sqi-load version` and `sqi-server version` both print as `protocol`. The
   simulated workers are built into `sqi-load`, and a server discards every
   message from a worker with another version, so the run refuses to start
-  (exit 3) when the server reports a different one, naming both. Use an
-  `sqi-load` built from the server's commit. A server too old to report its
-  version is let through with a warning.
+  (exit 3) when the server reports a different one, naming both, or reports
+  none (a server built before the version was reported speaks an older one).
+  Use an `sqi-load` built from the server's commit.
 - Scenarios with `workers[].real` need a managed target and are rejected in
   attach mode. `--server-bin` and `--worker-bin` apply only to a managed run.
 - Managed runs turn the HTTP rate limiter off (`http.rate_limit.enabled:
