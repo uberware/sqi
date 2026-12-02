@@ -572,9 +572,10 @@ task, attempt, command, `timeout`, `max_cpu_delta` and `last_active`.
 
 The worker also logs, at WARN, `stall: cannot read the task's CPU time; no
 stall is detected until a read succeeds` after three failed reads in a row,
-once for each task or environment action. On macOS, where the CPU time cannot be
-read, stall detection is off: the worker logs `stall detection unavailable
-on this platform` at INFO, with the `os`, once per worker process.
+once for each task or environment action. Stall detection works on Linux,
+macOS and Windows. On any other system, where the CPU time cannot be read, it is
+off: the worker logs `stall detection unavailable on this platform` at INFO,
+with the `os`, once per worker process.
 
 ---
 
