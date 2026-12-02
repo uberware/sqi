@@ -212,6 +212,17 @@ type Session struct {
 	// stallInterval is the Manager's stall sampling interval; see
 	// [WithStallSampleInterval].
 	stallInterval time.Duration
+
+	// taskID and attemptID name the assignment this session was created for,
+	// so the log lines of its environment actions can be traced to a task.
+	taskID    string
+	attemptID string
+}
+
+// actionLogger returns logger with the session's task and attempt attached,
+// for the log lines of an environment action.
+func (s *Session) actionLogger(logger *slog.Logger) *slog.Logger {
+	return logger.With(slog.String("task_id", s.taskID), slog.String("attempt_id", s.attemptID))
 }
 
 // ResolveAction returns the action to start for a: the same one when its
@@ -358,7 +369,7 @@ func (s *Session) ExitEnvironments(ctx context.Context, logger *slog.Logger) err
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(ctx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, logger, s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		if err := runAction(ctx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 			logger.WarnContext(
 				ctx, "session: environment exit action failed — continuing teardown",
 				slog.String("session_id", s.ID),
@@ -726,6 +737,8 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 		commands:       m.commands,
 		ledger:         m.ledger,
 		stallInterval:  m.stallSampleInterval,
+		taskID:         msg.TaskID,
+		attemptID:      msg.AttemptID,
 		// Fresh per assignment, and set before enterEnvironments runs so
 		// every environment table built during entry shares it. See the
 		// exprBudget field.
@@ -869,7 +882,7 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(ctx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, logger, s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		if err := runAction(ctx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -1337,9 +1350,10 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	act := &stall.Activity{}
 	done := make(chan actionOutcome, 1)
 	go func() { done <- readAction(out, act, lineHandler) }()
-	stalled, stopWatch := stall.Start(ctx, stallConfig(action, sessionID, stallInterval, logger), tree, act, out.Exited())
+	stallCfg := stallConfig(action, sessionID, stallInterval, logger)
+	stalled, stopWatch := stall.Start(ctx, stallCfg, tree, act, out.Exited())
 	defer stopWatch()
-	res, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, logger)
+	res, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, logger, stallCfg.Attrs)
 	logActionOutcome(ctx, logger, action.Command, res)
 	if stopErr != nil {
 		return stopErr
@@ -1348,7 +1362,8 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 }
 
 // stallConfig is the stall watch's configuration for action: the timeout it
-// carries, sampled every interval.
+// carries, sampled every interval. logger already names the task and attempt
+// (see [Session.actionLogger]).
 func stallConfig(action *protocol.Action, sessionID string, interval time.Duration, logger *slog.Logger) stall.Config {
 	return stall.Config{
 		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
@@ -1478,13 +1493,14 @@ func readAction(out *procout.Output, act *stall.Activity, lineHandler func(strea
 // which arrives only after the output drain: an action that has exited is
 // never stopped, so a timeout, cancel or stall during the drain, or at the same
 // moment as the exit, cannot kill a service the action left running.
-func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tree, exited, stalled <-chan struct{}, done <-chan actionOutcome, logger *slog.Logger) (res actionOutcome, stopErr error) {
+func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tree, exited <-chan struct{}, stalled <-chan stall.Stall, done <-chan actionOutcome, logger *slog.Logger, stallAttrs []slog.Attr) (res actionOutcome, stopErr error) {
 	var timeout <-chan time.Time
 	if action.TimeoutSeconds > 0 {
 		timer := time.NewTimer(time.Duration(action.TimeoutSeconds) * time.Second)
 		defer timer.Stop()
 		timeout = timer.C
 	}
+	var stallFacts *stall.Stall
 	select {
 	case <-exited:
 		return <-done, nil
@@ -1492,8 +1508,9 @@ func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tr
 		stopErr = fmt.Errorf("command %q: timed out after %ds", action.Command, action.TimeoutSeconds)
 	case <-ctx.Done():
 		stopErr = fmt.Errorf("command %q: %w", action.Command, ctx.Err())
-	case <-stalled:
+	case st := <-stalled:
 		stopErr = stallError(ctx, action)
+		stallFacts = &st
 	}
 	// select chooses at random among ready cases, so the exit may have come
 	// first even though the timer, ctx or stall was chosen.
@@ -1501,6 +1518,11 @@ func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tr
 	case <-exited:
 		return <-done, nil
 	default:
+	}
+	if stallFacts != nil && errors.Is(stopErr, stall.ErrStalled) {
+		// The stop is committed: the action has not exited and ctx has not
+		// ended, so the stall stands.
+		stall.LogStopped(logger, *stallFacts, stallAttrs...)
 	}
 	notify, period := proctree.Resolve(action.Cancelation, envActionDefaultNotifyPeriod)
 	if err := tree.Stop(notify, period); err != nil {

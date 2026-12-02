@@ -3,7 +3,10 @@
 // Package stall detects a task whose process tree has gone quiet: it has used
 // next to no CPU and written no output for a whole timeout. [Start] samples the
 // tree on a fixed interval and closes a channel when every sample in the
-// timeout was quiet, leaving the kill to the caller.
+// timeout was quiet, leaving the kill to the caller. The channel delivers one
+// [Stall] describing the quiet run; the caller logs it with [LogStopped] once
+// it has committed to stopping the task, so a task that exits or is canceled
+// as the watch fires is never reported stalled.
 //
 // A sample is quiet when the tree's CPU time grew by less than one percent of
 // one core over the interval and no output arrived. The threshold is a
@@ -35,6 +38,34 @@ type stalledError struct{ reason string }
 func (e stalledError) Error() string { return e.reason }
 
 func (stalledError) Is(target error) bool { return target == ErrStalled }
+
+// Stall describes the quiet run that ended a watch.
+type Stall struct {
+	// Timeout is how long the tree had to stay quiet.
+	Timeout time.Duration
+	// MaxCPUDelta is the largest CPU growth over one interval during the run.
+	MaxCPUDelta time.Duration
+	// LastActive is when the tree last showed CPU time or output.
+	LastActive time.Time
+}
+
+// LogStopped logs at WARN that the caller stopped a task or environment action
+// because s fired, with attrs (task, attempt, command) and s's facts. The
+// watcher itself only logs them at DEBUG, because the caller may still find the
+// tree exited or its context ended.
+func LogStopped(logger *slog.Logger, s Stall, attrs ...slog.Attr) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	all := make([]slog.Attr, 0, len(attrs)+3)
+	all = append(all, attrs...)
+	all = append(all,
+		slog.Duration("timeout", s.Timeout),
+		slog.Duration("max_cpu_delta", s.MaxCPUDelta),
+		slog.Time("last_active", s.LastActive),
+	)
+	logger.LogAttrs(context.Background(), slog.LevelWarn, "stall: no CPU time or output", all...)
+}
 
 // busyDivisor sets the quiet threshold: a sample moved when CPU grew by at
 // least Interval/busyDivisor, one percent of one core.
@@ -73,19 +104,20 @@ type Config struct {
 }
 
 // watch samples the task's CPU and output on every tick and returns a channel
-// that is closed once, when the tree has been quiet for cfg.Timeout. The
+// that delivers one [Stall] and closes, when the tree has been quiet for
+// cfg.Timeout. The
 // goroutine exits when ctx ends, when exited closes, or after the channel
 // closes. cfg's Interval and Logger must be set.
 //
 // The first tick records a baseline and is not a sample. Every later tick is
 // one sample, however late it arrives.
-func watch(ctx context.Context, cfg Config, cpu CPUSource, act *Activity, exited <-chan struct{}) <-chan struct{} {
-	stalled := make(chan struct{})
+func watch(ctx context.Context, cfg Config, cpu CPUSource, act *Activity, exited <-chan struct{}) <-chan Stall {
+	stalled := make(chan Stall, 1)
 	go run(ctx, cfg, newWatcher(cfg, cpu, act), exited, stalled)
 	return stalled
 }
 
-func run(ctx context.Context, cfg Config, w *watcher, exited <-chan struct{}, stalled chan<- struct{}) {
+func run(ctx context.Context, cfg Config, w *watcher, exited <-chan struct{}, stalled chan<- Stall) {
 	if cfg.onExit != nil {
 		defer cfg.onExit()
 	}
@@ -103,8 +135,9 @@ func run(ctx context.Context, cfg Config, w *watcher, exited <-chan struct{}, st
 			return
 		case <-ticks:
 		}
-		fired := w.tick()
+		s, fired := w.tick()
 		if fired {
+			stalled <- s
 			close(stalled)
 		}
 		if cfg.afterTick != nil {
@@ -147,26 +180,34 @@ func newWatcher(cfg Config, cpu CPUSource, act *Activity) *watcher {
 	}
 }
 
-// tick handles one sampling tick and reports whether the tree has stalled.
-func (w *watcher) tick() bool {
+// tick handles one sampling tick and reports whether the tree has stalled,
+// with the facts of the quiet run when it has.
+func (w *watcher) tick() (Stall, bool) {
 	cur, err := w.cpu.CPUTime()
 	moved := w.observe(cur, err, w.act.Bytes())
 	if !w.started {
 		w.started = true
-		return false
+		return Stall{}, false
 	}
 	if moved {
 		w.quiet = 0
 		w.maxDelta = 0
 		w.lastActive = time.Now()
-		return false
+		return Stall{}, false
 	}
 	w.quiet++
 	if w.quiet < w.needed {
-		return false
+		return Stall{}, false
 	}
-	w.logStall()
-	return true
+	s := Stall{Timeout: w.cfg.Timeout, MaxCPUDelta: w.maxDelta, LastActive: w.lastActive}
+	w.log(
+		slog.LevelDebug,
+		"stall: quiet for the whole timeout",
+		slog.Duration("timeout", s.Timeout),
+		slog.Duration("max_cpu_delta", s.MaxCPUDelta),
+		slog.Time("last_active", s.LastActive),
+	)
+	return s, true
 }
 
 // observe folds one reading into the state and reports whether the tree showed
@@ -210,16 +251,6 @@ func (w *watcher) noteReadError(err error) {
 	}
 	w.warned = true
 	w.log(slog.LevelWarn, "stall: cannot read the task's CPU time; no stall is detected until a read succeeds", slog.Any("error", err))
-}
-
-func (w *watcher) logStall() {
-	w.log(
-		slog.LevelWarn,
-		"stall: no CPU time or output",
-		slog.Duration("timeout", w.cfg.Timeout),
-		slog.Duration("max_cpu_delta", w.maxDelta),
-		slog.Time("last_active", w.lastActive),
-	)
 }
 
 func (w *watcher) log(level slog.Level, msg string, extra ...slog.Attr) {

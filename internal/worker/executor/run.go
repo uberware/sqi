@@ -874,7 +874,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// default; NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify
 	// period).
 	timeout := time.Duration(action.TimeoutSeconds) * time.Second
-	return e.waitForExit(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, timeout, action.Cancelation)
+	return e.waitForExit(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, timeout, action)
 }
 
 // ── Stall watch ───────────────────────────────────────────────────────────────
@@ -887,7 +887,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 func (e *Executor) startStallWatch(
 	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
 	tree *proctree.Tree, act *stall.Activity, treeDone <-chan struct{},
-) (stalled <-chan struct{}, stop func()) {
+) (stalled <-chan stall.Stall, stop func()) {
 	cfg := stall.Config{
 		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
 		Interval: e.cfg.StallSampleInterval,
@@ -908,8 +908,9 @@ func (e *Executor) startStallWatch(
 // already finished (treeDone is closed) is not stopped (ok is false), so its
 // exit is reported. A task whose context has ended is stopped as canceled: a
 // cancel and the shutdown drain take precedence over a stall. Any other is
-// stopped as stalled.
-func (e *Executor) stallStop(ctx context.Context, treeDone <-chan struct{}) (cause stopCause, ok bool) {
+// stopped as stalled, and the stall's facts are logged at WARN here, where the
+// stop is committed.
+func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, s stall.Stall, treeDone <-chan struct{}) (cause stopCause, ok bool) {
 	if e.stallHooks != nil && e.stallHooks.fired != nil {
 		e.stallHooks.fired(treeDone)
 	}
@@ -923,6 +924,11 @@ func (e *Executor) stallStop(ctx context.Context, treeDone <-chan struct{}) (cau
 	if ctx.Err() != nil {
 		return stopCancel, true
 	}
+	stall.LogStopped(e.logger, s,
+		slog.String("task_id", run.taskID),
+		slog.String("attempt_id", run.attemptID),
+		slog.String("command", command),
+	)
 	return stopStall, true
 }
 
@@ -939,12 +945,14 @@ func (e *Executor) waitForExit(
 	tree *proctree.Tree,
 	run *taskRun,
 	waitDone <-chan error,
-	treeDone, stalled <-chan struct{},
+	treeDone <-chan struct{},
+	stalled <-chan stall.Stall,
 	startedAt time.Time,
 	pid int,
 	timeout time.Duration,
-	cancelation *protocol.CancelationMethod,
+	action *protocol.Action,
 ) processResult {
+	cancelation := action.Cancelation
 	var timedOut <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -959,9 +967,9 @@ func (e *Executor) waitForExit(
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopTimeout, cancelation)
 		case <-ctx.Done():
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
-		case <-stalled:
+		case s := <-stalled:
 			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, treeDone); ok {
+			if cause, ok := e.stallStop(ctx, run, action.Command, s, treeDone); ok {
 				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
 			}
 		}

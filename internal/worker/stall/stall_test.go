@@ -112,7 +112,9 @@ type harness struct {
 	t         *testing.T
 	ticks     chan time.Time
 	processed chan struct{}
-	stalled   <-chan struct{}
+	stalled   <-chan Stall
+	got       Stall // the value the watch delivered, once fired reports true
+	isFired   bool
 	exited    chan struct{}
 	cancel    context.CancelFunc
 	log       *recorder
@@ -152,11 +154,13 @@ func (h *harness) tickAt(at time.Time) {
 
 func (h *harness) fired() bool {
 	select {
-	case <-h.stalled:
-		return true
+	case s, ok := <-h.stalled:
+		if ok {
+			h.got, h.isFired = s, true
+		}
 	default:
-		return false
 	}
+	return h.isFired
 }
 
 func (h *harness) wantOpen(after string) {
@@ -309,7 +313,11 @@ func TestWatch_OneTickAfterLongGapIsOneSample(t *testing.T) {
 	h.wantFired("third sample")
 }
 
-func TestWatch_FiringLogsDiagnostics(t *testing.T) {
+// TestWatch_FiringDeliversFactsAndLogsNoWarning: the watch itself logs only at
+// DEBUG, because its caller may still find the tree exited or its context
+// ended; the WARN comes from LogStopped, which the caller that commits to the
+// stop calls with the delivered facts.
+func TestWatch_FiringDeliversFactsAndLogsNoWarning(t *testing.T) {
 	s := time.Second
 	cfg := threeSamples
 	cfg.Attrs = []slog.Attr{slog.String("task_id", "t1")}
@@ -318,11 +326,30 @@ func TestWatch_FiringLogsDiagnostics(t *testing.T) {
 		h.tick()
 	}
 	h.wantFired("flat run")
+	if got := h.log.messages(slog.LevelWarn); len(got) != 0 {
+		t.Fatalf("the watch logged WARN lines %q before its caller committed to a stop", got)
+	}
+	const debugMsg = "stall: quiet for the whole timeout"
+	if got := h.log.messages(slog.LevelDebug); len(got) != 1 || got[0] != debugMsg {
+		t.Fatalf("DEBUG lines = %q, want one %q", got, debugMsg)
+	}
+	if h.got.Timeout != 90*time.Second {
+		t.Errorf("Timeout = %v", h.got.Timeout)
+	}
+	if h.got.MaxCPUDelta != 250*time.Millisecond {
+		t.Errorf("MaxCPUDelta = %v, want 250ms", h.got.MaxCPUDelta)
+	}
+	if h.got.LastActive.IsZero() {
+		t.Error("LastActive missing")
+	}
+
+	rec := &recorder{}
+	LogStopped(slog.New(rec), h.got, slog.String("task_id", "t1"))
 	const msg = "stall: no CPU time or output"
-	if got := h.log.messages(slog.LevelWarn); len(got) != 1 || got[0] != msg {
+	if got := rec.messages(slog.LevelWarn); len(got) != 1 || got[0] != msg {
 		t.Fatalf("WARN lines = %q", got)
 	}
-	attrs := h.log.attrs(msg)
+	attrs := rec.attrs(msg)
 	if got := attrs["task_id"].String(); got != "t1" {
 		t.Errorf("task_id = %q", got)
 	}

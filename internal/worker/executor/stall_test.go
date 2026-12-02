@@ -3,10 +3,13 @@
 package executor
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,6 +74,8 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	needsCPUAccounting(t)
 	out := &recordingHandler{}
 	e, rec, obs := stallExecutor(t, out, nil)
+	logs := &lockedBuffer{}
+	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	// The task prints the PID of its sleeping child (on Windows, its own) and
 	// then does nothing.
 	action := script(`sleep 30 & echo "$!"; wait`, `$PID; Start-Sleep 30`)
@@ -93,6 +98,21 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	}
 
 	wantPrintedPIDGone(t, out)
+
+	var stallLines []string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, "stall: no CPU time or output") {
+			stallLines = append(stallLines, l)
+		}
+	}
+	if len(stallLines) != 1 {
+		t.Fatalf("stall WARN lines = %q, want exactly one", stallLines)
+	}
+	for _, want := range []string{"task_id=task-1", "attempt_id=attempt-1", "command=", "timeout=1s", "max_cpu_delta=", "last_active="} {
+		if !strings.Contains(stallLines[0], want) {
+			t.Errorf("stall WARN %q lacks %q", stallLines[0], want)
+		}
+	}
 }
 
 // wantPrintedPIDGone checks that the process whose PID the task printed on its
@@ -259,6 +279,32 @@ func fireStall(t *testing.T, ticks chan<- time.Time, fired <-chan struct{}) {
 // the stall. It returns the task's terminal status.
 func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, treeDone <-chan struct{})) protocol.TaskStatusMsg {
 	t.Helper()
+	m, _ := raceStallLogged(t, action, onFired)
+	return m
+}
+
+// lockedBuffer is a bytes.Buffer safe for concurrent writers.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// raceStallLogged is raceStall that also returns what the executor logged at
+// WARN and above.
+func raceStallLogged(t *testing.T, action *protocol.Action, onFired func(e *Executor, treeDone <-chan struct{})) (protocol.TaskStatusMsg, string) {
+	t.Helper()
 	needsCPUAccounting(t)
 	ticks := make(chan time.Time)
 	fired := make(chan struct{})
@@ -271,32 +317,41 @@ func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, 
 		},
 	}
 	e, rec, _ := stallExecutor(t, DiscardOutput{}, hooks)
+	logs := &lockedBuffer{}
+	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	action.StallTimeoutSeconds = 1
 	if err := e.Dispatch(context.Background(), faultAssign(action)); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	fireStall(t, ticks, fired)
-	return waitTerminal(t, rec)
+	m := waitTerminal(t, rec)
+	return m, logs.String()
 }
 
 // TestRunTask_ExitRacingStallReportsExit checks that a task that exits while
 // the executor is acting on a stall reports its exit, not a stall.
 func TestRunTask_ExitRacingStallReportsExit(t *testing.T) {
 	// The stall has fired and the task is not stopped yet: let it exit.
-	m := raceStall(t, script("sleep 5", "Start-Sleep 5"), func(_ *Executor, treeDone <-chan struct{}) { <-treeDone })
+	m, logs := raceStallLogged(t, script("sleep 5", "Start-Sleep 5"), func(_ *Executor, treeDone <-chan struct{}) { <-treeDone })
 	if m.Status != "succeeded" || m.Stalled {
 		t.Fatalf("terminal = %q %q (stalled %v), want succeeded", m.Status, m.Message, m.Stalled)
+	}
+	if strings.Contains(logs, "stall:") || strings.Contains(logs, "task stalled") {
+		t.Errorf("a task that exited was logged as stalled:\n%s", logs)
 	}
 }
 
 // TestRunTask_CancelBeatsStall checks that a cancel that arrives while the
 // stall has fired ends the task as canceled.
 func TestRunTask_CancelBeatsStall(t *testing.T) {
-	m := raceStall(t, script("sleep 30", "Start-Sleep 30"), func(e *Executor, _ <-chan struct{}) {
+	m, logs := raceStallLogged(t, script("sleep 30", "Start-Sleep 30"), func(e *Executor, _ <-chan struct{}) {
 		e.Cancel("task-1", "attempt-1")
 	})
 	if m.Status != "canceled" || m.Stalled {
 		t.Fatalf("terminal = %q %q (stalled %v), want canceled", m.Status, m.Message, m.Stalled)
+	}
+	if strings.Contains(logs, "stall:") || strings.Contains(logs, "task stalled") {
+		t.Errorf("a canceled task was logged as stalled:\n%s", logs)
 	}
 }
 

@@ -12,8 +12,9 @@ import (
 )
 
 // Start watches a running process's tree for a stall: it samples the tree's CPU
-// time and act's output on every tick and returns a channel that is closed
-// once, when the tree has been quiet for cfg.Timeout. The watch ends when ctx
+// time and act's output on every tick and returns a channel that delivers one
+// [Stall] and closes, when the tree has been quiet for cfg.Timeout. The caller
+// that stops the task for it logs [LogStopped]. The watch ends when ctx
 // ends, when exited closes (so a process that has exited is never reported
 // stalled), when the channel closes, or when stop is called.
 //
@@ -23,7 +24,7 @@ import (
 // INFO.
 func Start(
 	ctx context.Context, cfg Config, cpu CPUSource, act *Activity, exited <-chan struct{},
-) (stalled <-chan struct{}, stop func()) {
+) (stalled <-chan Stall, stop func()) {
 	if cfg.Timeout <= 0 {
 		return nil, func() {}
 	}

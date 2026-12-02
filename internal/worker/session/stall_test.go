@@ -3,11 +3,14 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,13 +95,14 @@ func TestAwaitAction_ExitedActionNeverStalled(t *testing.T) {
 	for range 200 {
 		exited := make(chan struct{})
 		close(exited)
-		stalled := make(chan struct{})
+		stalled := make(chan stall.Stall, 1)
+		stalled <- stall.Stall{}
 		close(stalled)
 		done := make(chan actionOutcome, 1)
 		done <- actionOutcome{}
 
 		action := &protocol.Action{Command: "x", StallTimeoutSeconds: 1}
-		if _, stopErr := awaitAction(context.Background(), action, nil, exited, stalled, done, nopLogger()); stopErr != nil {
+		if _, stopErr := awaitAction(context.Background(), action, nil, exited, stalled, done, nopLogger(), nil); stopErr != nil {
 			t.Fatalf("awaitAction stop error = %v, want none for an action that exited", stopErr)
 		}
 	}
@@ -109,7 +113,8 @@ func TestAwaitAction_ExitedActionNeverStalled(t *testing.T) {
 func TestAwaitAction_CancelBeatsStall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stalled := make(chan struct{})
+	stalled := make(chan stall.Stall, 1)
+	stalled <- stall.Stall{}
 	close(stalled)
 	for range 6 {
 		action := script("sleep 30", "Start-Sleep 30")
@@ -121,7 +126,7 @@ func TestAwaitAction_CancelBeatsStall(t *testing.T) {
 		done := make(chan actionOutcome, 1)
 		go func() { done <- readAction(out, &stall.Activity{}, nil) }()
 
-		_, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, nopLogger())
+		_, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, nopLogger(), nil)
 		if relErr := tree.Release(); relErr != nil {
 			t.Errorf("release: %v", relErr)
 		}
@@ -174,5 +179,123 @@ func TestResolveAction_KeepsStallTimeout(t *testing.T) {
 				t.Errorf("resolved onEnter StallTimeoutSeconds = %d, want %d", resolved.StallTimeoutSeconds, want)
 			}
 		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the concurrent writes of an action's
+// goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func bufferLogger() (*slog.Logger, *syncBuffer) {
+	buf := &syncBuffer{}
+	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})), buf
+}
+
+// TestAwaitAction_NoStallWarningWhenExitOrCancelWins checks that the WARN saying
+// an action stalled is logged only where the stop is committed: a stall that
+// fires as the action exits, or as ctx ends, is reported as the exit or the
+// cancel and leaves no stall line behind.
+func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
+	firedStall := func() <-chan stall.Stall {
+		ch := make(chan stall.Stall, 1)
+		ch <- stall.Stall{Timeout: time.Second}
+		close(ch)
+		return ch
+	}
+	t.Run("exited", func(t *testing.T) {
+		logger, buf := bufferLogger()
+		for range 200 {
+			exited := make(chan struct{})
+			close(exited)
+			done := make(chan actionOutcome, 1)
+			done <- actionOutcome{}
+			action := &protocol.Action{Command: "x", StallTimeoutSeconds: 1}
+			if _, stopErr := awaitAction(context.Background(), action, nil, exited, firedStall(), done, logger, nil); stopErr != nil {
+				t.Fatalf("stop error = %v", stopErr)
+			}
+		}
+		if got := buf.String(); strings.Contains(got, "stall:") {
+			t.Fatalf("an action that exited logged a stall:\n%s", got)
+		}
+	})
+	t.Run("canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		logger, buf := bufferLogger()
+		action := script("sleep 30", "Start-Sleep 30")
+		action.StallTimeoutSeconds = 1
+		out, tree, err := startContainedAction(action, t.TempDir(), nil, nil, nil, "", nopLogger())
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		done := make(chan actionOutcome, 1)
+		go func() { done <- readAction(out, &stall.Activity{}, nil) }()
+		_, stopErr := awaitAction(ctx, action, tree, out.Exited(), firedStall(), done, logger, nil)
+		if relErr := tree.Release(); relErr != nil {
+			t.Errorf("release: %v", relErr)
+		}
+		if errors.Is(stopErr, stall.ErrStalled) {
+			t.Fatalf("stop error = %v, want the cancel", stopErr)
+		}
+		if got := buf.String(); strings.Contains(got, "stall:") {
+			t.Fatalf("a canceled action logged a stall:\n%s", got)
+		}
+	})
+}
+
+// TestRunAction_StallWarningNamesTaskAndAttempt checks the one WARN for a
+// stalled environment action carries the session, the command, and the task and
+// attempt of the assignment the session was created for.
+func TestRunAction_StallWarningNamesTaskAndAttempt(t *testing.T) {
+	needsCPUAccounting(t)
+	mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil),
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+	s, err := mgr.Create(context.Background(), &protocol.AssignMsg{JobID: "j", TaskID: "task-7", AttemptID: "att-3"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	defer mgr.Cleanup(context.Background(), s, false)
+
+	logger, buf := bufferLogger()
+	action := script("sleep 30", "Start-Sleep 30")
+	action.StallTimeoutSeconds = 1
+	err = awaitRunAction(t, func() <-chan error {
+		result := make(chan error, 1)
+		go func() {
+			result <- runAction(context.Background(), action, s.WorkDir, nil, nil, nil, s.ID, s.actionLogger(logger), stallInterval, nil)
+		}()
+		return result
+	}(), 20*time.Second)
+	if !errors.Is(err, stall.ErrStalled) {
+		t.Fatalf("runAction error = %v, want a stall", err)
+	}
+	var lines []string
+	for _, l := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(l, "stall: no CPU time or output") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("stall WARN lines = %q, want exactly one", lines)
+	}
+	for _, want := range []string{"task_id=task-7", "attempt_id=att-3", "session_id=" + s.ID, "command=", "timeout=1s", "max_cpu_delta=", "last_active="} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("stall WARN %q lacks %q", lines[0], want)
+		}
 	}
 }
