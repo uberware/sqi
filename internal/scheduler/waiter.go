@@ -32,10 +32,12 @@ const (
 // on the queue's key and the wildcard key, and remembers every request it has
 // woken (by request ID) so it never wakes one twice. It never wakes, or hands
 // its pending hand-off to, a request of a worker it skips
-// ([handoff.skipWorker]). Its mutable state is guarded by the mutex of the
-// registry it is used with.
+// ([handoff.skipWorker]), nor one whose walks read another farm than the
+// chain's work is in ([handoff.inFarm]). Its mutable state is guarded by the
+// mutex of the registry it is used with.
 type handoff struct {
 	queueID   string
+	farmID    string // the farm the chain's work is in; "" when unknown
 	from      handoffOrigin
 	keys      []string
 	visited   map[uint64]struct{}
@@ -61,6 +63,14 @@ func (h *handoff) queue() string { return h.queueID }
 // origin returns the event that started the chain.
 func (h *handoff) origin() handoffOrigin { return h.from }
 
+// inFarm records the farm the chain's work is in, so the chain passes over
+// requests whose walks read only another farm ([parkSpec.farmID]). Call it
+// before the chain's first wake; "" (unknown) passes over no one.
+func (h *handoff) inFarm(farmID string) *handoff {
+	h.farmID = farmID
+	return h
+}
+
 // skipWorker has the chain never wake workerID's requests, nor hand them its
 // pending hand-off: a requeued task's wake skips the worker the task avoids,
 // which could not see it. Call it before the chain's first wake; "" skips no
@@ -76,9 +86,13 @@ func (h *handoff) skipWorker(workerID string) {
 }
 
 // mayWake reports whether the chain may wake request w: one it has not woken,
-// of a worker it does not skip.
+// of a worker it does not skip, whose walks read the chain's farm (every farm,
+// or the chain's farm when both are known).
 func (h *handoff) mayWake(w parkSpec) bool {
 	if _, seen := h.visited[w.reqID]; seen {
+		return false
+	}
+	if h.farmID != "" && w.farmID != "" && w.farmID != h.farmID {
 		return false
 	}
 	_, skip := h.skipped[w.workerID]
@@ -87,11 +101,12 @@ func (h *handoff) mayWake(w parkSpec) bool {
 
 // parkSpec describes a request to park. reqID comes from
 // [waiterRegistry.newRequestID] and stays the same across a request's re-parks;
-// busy marks a request whose worker had no free cores.
+// farmID is the farm the worker's lease walks read, "" for every farm; busy
+// marks a request whose worker had no free cores.
 type parkSpec struct {
-	reqID         uint64
-	key, workerID string
-	busy          bool
+	reqID                 uint64
+	key, workerID, farmID string
+	busy                  bool
 }
 
 // parkedReq is one parked request.
@@ -157,25 +172,30 @@ func (k *keyWaiters) len() int { return k.idle.n + k.busy.n }
 //     every request parked on the key, busy or not.
 //   - A hand-off ([waiterRegistry.handOff]) wakes a few requests on a chain's
 //     keys: the finishing worker's request first, then the longest-parked
-//     requests that are not busy, never one the chain has already woken. A
+//     requests that are not busy, never one the chain has already woken, one
+//     of a worker it skips, or one whose walks read only another farm. A
 //     chain for freed capacity starts with one wake, a chain for new work with
 //     one per task made ready. A chain that wakes no one is kept as a pending
 //     hand-off, which the next request to park on one of its keys consumes,
 //     when nothing at all is parked on its keys; a new-work chain's first wake
-//     is also kept when only busy or already-woken requests are parked there,
-//     and only a request that is not busy consumes a new-work chain. A
-//     pending hand-off no request takes expires after the registry's pending
-//     lifetime ([waiterRegistry.setPendingTTL]).
+//     is kept whatever is parked there, and only a request that is not busy
+//     consumes a new-work chain. Any other chain that wakes no one ends,
+//     exhausted. A pending hand-off no request takes expires after the
+//     registry's pending lifetime ([waiterRegistry.setPendingTTL]).
 //
 // A woken request is removed from the registry before it is signaled. Safe for
 // concurrent use.
 //
 // A request decides to park after reading the store, and a wake can land
-// between that read and the park. A broadcast only reaches requests already
-// parked, so the registry also counts the broadcasts on each key: a request
-// takes a [waitTicket] before its read, and [waiterRegistry.park] returns at
-// once if a broadcast has landed since. A pending hand-off closes the same gap
-// for hand-offs.
+// between that read and the park. A wake only reaches requests already parked,
+// so the registry also counts wakes: the broadcasts on each key, the new-work
+// chains started on each key, and the hand-offs that named each worker as the
+// one to wake first. A request takes a [waitTicket] before its read, and
+// [waiterRegistry.park] returns at once if, since then, a broadcast has landed
+// on its key, a hand-off has named its worker, or a new-work chain has started
+// on its key and the latest such chain may wake it; it then walks again as one
+// woken by that chain. A chain that wakes no one and is kept pending closes
+// the gap for a request that parks later still.
 type waiterRegistry struct {
 	mu        sync.Mutex
 	parked    map[string]*keyWaiters
@@ -185,23 +205,42 @@ type waiterRegistry struct {
 	lastReqID uint64            // last request ID handed out
 	wakes     map[string]uint64 // notify calls per key
 	wakeAll   uint64            // notifyAll calls
+	// keyChains counts the new-work chains started per key, and lastKeyChain
+	// holds the latest of them.
+	keyChains    map[string]uint64
+	lastKeyChain map[string]*handoff
+	// workerChains counts the hand-offs that named each worker as the one to
+	// wake first, and lastWorkerChain holds the latest of them.
+	workerChains    map[string]uint64
+	lastWorkerChain map[string]*handoff
 
-	onRecorded, onConsumed, onDropped func()
+	onRecorded, onConsumed, onDropped, onExhausted func()
 
 	now        func() time.Time // the clock pending hand-offs expire by
 	pendingTTL time.Duration    // how long a hand-off stays pending; 0 keeps it until taken
 }
 
-// waitTicket is the wake count a request saw before reading the store.
-type waitTicket struct{ key, all uint64 }
+// waitTicket is the wake counts a request saw before reading the store: the
+// broadcasts on its key and on every key, the new-work chains started on its
+// key, and the hand-offs that named workerID ("" for no worker) as the one to
+// wake first.
+type waitTicket struct {
+	key, all, keyChains uint64
+	workerID            string
+	workerChains        uint64
+}
 
 func newWaiterRegistry() *waiterRegistry {
 	return &waiterRegistry{
-		parked:   make(map[string]*keyWaiters),
-		byWorker: make(map[string]map[*parkedReq]struct{}),
-		pending:  make(map[string][]*handoff),
-		wakes:    make(map[string]uint64),
-		now:      time.Now,
+		parked:          make(map[string]*keyWaiters),
+		byWorker:        make(map[string]map[*parkedReq]struct{}),
+		pending:         make(map[string][]*handoff),
+		wakes:           make(map[string]uint64),
+		keyChains:       make(map[string]uint64),
+		lastKeyChain:    make(map[string]*handoff),
+		workerChains:    make(map[string]uint64),
+		lastWorkerChain: make(map[string]*handoff),
+		now:             time.Now,
 	}
 }
 
@@ -227,6 +266,14 @@ func (r *waiterRegistry) setPendingHooks(recorded, consumed, dropped func()) {
 	r.onRecorded, r.onConsumed, r.onDropped = recorded, consumed, dropped
 }
 
+// setExhaustedHook sets a callback run when a hand-off wakes no one and is not
+// kept pending, which ends its chain ([waiterRegistry.handOff]). It may be nil.
+func (r *waiterRegistry) setExhaustedHook(exhausted func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onExhausted = exhausted
+}
+
 // newRequestID returns a request ID no earlier call returned.
 func (r *waiterRegistry) newRequestID() uint64 {
 	r.mu.Lock()
@@ -235,12 +282,22 @@ func (r *waiterRegistry) newRequestID() uint64 {
 	return r.lastReqID
 }
 
-// ticket returns the wake count for queueID now. Take it before the store read
-// that decides whether to park.
+// ticket returns the wake counts for queueID now, for a request of no worker.
+// Take it before the store read that decides whether to park.
 func (r *waiterRegistry) ticket(queueID string) waitTicket {
+	return r.ticketFor(queueID, "")
+}
+
+// ticketFor returns the wake counts for workerID's request on queueID now.
+// Take it before the store read that decides whether to park.
+func (r *waiterRegistry) ticketFor(queueID, workerID string) waitTicket {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return waitTicket{key: r.wakes[queueID], all: r.wakeAll}
+	t := waitTicket{key: r.wakes[queueID], all: r.wakeAll, keyChains: r.keyChains[queueID], workerID: workerID}
+	if workerID != "" {
+		t.workerChains = r.workerChains[workerID]
+	}
+	return t
 }
 
 // wait is waitSince with a ticket taken now.
@@ -258,19 +315,28 @@ func (r *waiterRegistry) waitSince(ctx context.Context, queueID string, t waitTi
 // park blocks until the request is woken, ctx is done, or timeout elapses. It
 // returns (true, nil) when woken by a broadcast, including one that landed
 // since t was taken (it then returns at once); (true, h) when woken by hand-off
-// h, or at once when it consumes h's pending hand-off on p.key; and
-// (false, nil) on timeout or when ctx is done. A wake that lands before the
-// request leaves on timeout or ctx is returned, so a hand-off is never lost.
+// h, and at once when chain h reached for the request since t was taken
+// ([waiterRegistry.missedChainLocked]) or when it consumes h's pending
+// hand-off on p.key; and (false, nil) on timeout or when ctx is done. A wake
+// that lands before the request leaves on timeout or ctx is returned, so a
+// hand-off is never lost.
 func (r *waiterRegistry) park(ctx context.Context, p parkSpec, t waitTicket, timeout time.Duration) (bool, *handoff) {
 	r.mu.Lock()
 	if r.wakes[p.key] != t.key || r.wakeAll != t.all {
 		r.mu.Unlock()
 		return true, nil
 	}
+	consumed := r.onConsumed
+	if h, wasPending := r.missedChainLocked(p, t); h != nil {
+		r.mu.Unlock()
+		if wasPending {
+			runHook(consumed)
+		}
+		return true, h
+	}
 	h, expired := r.takePendingLocked(p)
 	dropped := r.onDropped
 	if h != nil {
-		consumed := r.onConsumed
 		r.mu.Unlock()
 		runHookN(dropped, expired)
 		runHook(consumed)
@@ -302,6 +368,31 @@ func (r *waiterRegistry) leave(w *parkedReq) (bool, *handoff) {
 	}
 	r.mu.Unlock()
 	return true, <-w.wake
+}
+
+// missedChainLocked returns a chain that reached for request p since t was
+// taken, which p would have been woken by had it been parked: the latest
+// hand-off that named p's worker as the one to wake first, busy or not, when
+// one has since; otherwise the latest new-work chain started on p's key, when
+// one has since and p is not busy. A chain that may not wake p
+// ([handoff.mayWake]) is not returned. The chain returned is marked as having
+// woken p, and is taken off every key when it was pending (wasPending).
+func (r *waiterRegistry) missedChainLocked(p parkSpec, t waitTicket) (h *handoff, wasPending bool) {
+	if t.workerID != "" && t.workerID == p.workerID && r.workerChains[p.workerID] != t.workerChains {
+		h = r.lastWorkerChain[p.workerID]
+	}
+	if (h == nil || !h.mayWake(p)) && !p.busy && r.keyChains[p.key] != t.keyChains {
+		h = r.lastKeyChain[p.key]
+	}
+	if h == nil || !h.mayWake(p) {
+		return nil, false
+	}
+	wasPending = h.pending
+	if wasPending {
+		r.unpendLocked(h)
+	}
+	h.visited[p.reqID] = struct{}{}
+	return h, wasPending
 }
 
 func (r *waiterRegistry) addLocked(p parkSpec) *parkedReq {
@@ -383,16 +474,33 @@ func (r *waiterRegistry) broadcastLocked(key string) {
 }
 
 // handOff wakes up to n requests for chain h and returns how many it woke.
-// When preferWorker has a request parked on any key that h has not visited,
-// that request is woken first, busy or not. The rest are the longest-parked
-// requests on h's keys that are neither busy nor visited by h. When it wakes
-// none, h is recorded as pending on each of its keys with room, for the next
-// request to park there ([waiterRegistry.keepPendingLocked] says when).
+// When preferWorker has a request parked on any key that h may wake
+// ([handoff.mayWake]), that request is woken first, busy or not. The rest are
+// the longest-parked requests on h's keys that are not busy and that h may
+// wake. When it wakes none, h is recorded as pending on each of its keys with
+// room, for the next request to park there
+// ([waiterRegistry.keepPendingLocked] says when); otherwise the chain ends
+// there, exhausted.
+//
+// A request that read the store before this call and parks after it is not
+// parked yet to be woken, so the call is counted for its ticket
+// ([waiterRegistry.park]): against preferWorker when one is named, and against
+// each of h's keys when it starts a new-work chain.
 func (r *waiterRegistry) handOff(h *handoff, preferWorker string, n int) int {
 	if n <= 0 {
 		return 0
 	}
 	r.mu.Lock()
+	if preferWorker != "" {
+		r.workerChains[preferWorker]++
+		r.lastWorkerChain[preferWorker] = h
+	}
+	if h.from == handoffNewWork && !h.started {
+		for _, key := range h.keys {
+			r.keyChains[key]++
+			r.lastKeyChain[key] = h
+		}
+	}
 	woken := 0
 	if w := r.preferredLocked(h, preferWorker); w != nil {
 		r.wakeLocked(w, h)
@@ -408,8 +516,12 @@ func (r *waiterRegistry) handOff(h *handoff, preferWorker string, n int) int {
 	}
 	var hook func()
 	expired := 0
-	if woken == 0 && r.keepPendingLocked(h) {
-		hook, expired = r.recordPendingLocked(h)
+	if woken == 0 {
+		if r.keepPendingLocked(h) {
+			hook, expired = r.recordPendingLocked(h)
+		} else {
+			hook = r.onExhausted
+		}
 	}
 	h.started = true
 	dropped := r.onDropped

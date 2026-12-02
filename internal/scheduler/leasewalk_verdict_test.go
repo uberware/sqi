@@ -89,9 +89,13 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 		scheduler func(*Scheduler)
 		wrap      func(store.Store) store.Store // nil for the store itself
 		// setup seeds the work, after w1 (4 cores, linux, farm f1) registers.
-		setup   func(t *testing.T, st store.Store)
-		want    leaseVerdict
-		wantErr bool
+		setup func(t *testing.T, st store.Store)
+		// want is the verdict a walk that steers a hand-off chain acts on
+		// ([Scheduler.chainVerdict]); wantFresh, when set, is the verdict the
+		// walk itself returns, which differs only where an exclusion is read.
+		want      leaseVerdict
+		wantFresh *leaseVerdict
+		wantErr   bool
 	}{
 		{
 			name: "pool full",
@@ -103,13 +107,19 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 			want: leaseVerdict{},
 		},
 		{
-			name: "queue paused",
+			name: "queue at its cap",
 			setup: func(t *testing.T, st store.Store) {
 				t.Helper()
-				submitReadyIn(t, st, "q1", []*int{&one}, nil)
-				if _, err := st.SetQueuePaused(t.Context(), "q1", true); err != nil {
-					t.Fatalf("SetQueuePaused: %v", err)
+				q, err := st.GetQueue(t.Context(), "q1")
+				if err != nil {
+					t.Fatalf("GetQueue: %v", err)
 				}
+				q.MaxConcurrentTasks = 1
+				if _, err := st.UpdateQueue(t.Context(), q); err != nil {
+					t.Fatalf("UpdateQueue: %v", err)
+				}
+				holdOne(t, st, "q1", nil, store.LeaseRequest{WorkerID: "w-other"}, true)
+				submitReadyIn(t, st, "q1", []*int{&one}, nil)
 			},
 			want: leaseVerdict{},
 		},
@@ -199,7 +209,8 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 				ids := submitReadyIn(t, st, "q1", []*int{&one}, nil)
 				excludeW1(t, st, jobOf(t, st, ids[0]), 10*time.Minute, time.Now().UTC())
 			},
-			want: leaseVerdict{specific: true},
+			want:      leaseVerdict{specific: true},
+			wantFresh: &leaseVerdict{},
 		},
 		{
 			name: "leased, then out of steps while excluded from another job",
@@ -209,7 +220,8 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 				excludeW1(t, st, jobOf(t, st, ids[0]), 10*time.Minute, time.Now().UTC())
 				submitReadyIn(t, st, "q1", []*int{&one}, nil)
 			},
-			want: leaseVerdict{leased: 1, specific: true},
+			want:      leaseVerdict{leased: 1, specific: true},
+			wantFresh: &leaseVerdict{leased: 1},
 		},
 		{
 			name: "exclusion ended, probe in flight",
@@ -247,15 +259,22 @@ func TestSelectLeaseBatchVerdict(t *testing.T) {
 					w := seedWalkFarm(t, st, tc.worker)
 					tc.setup(t, st)
 
-					batch, got, err := s.selectLeaseBatchVerdict(t.Context(), w)
+					batch, fresh, err := s.selectLeaseBatchVerdict(t.Context(), w)
 					if (err != nil) != tc.wantErr {
 						t.Fatalf("selectLeaseBatchVerdict err = %v, want error %v", err, tc.wantErr)
 					}
-					if got != tc.want {
-						t.Errorf("verdict = %+v, want %+v", got, tc.want)
+					wantFresh := tc.want
+					if tc.wantFresh != nil {
+						wantFresh = *tc.wantFresh
 					}
-					if got.leased != len(batch) {
-						t.Errorf("verdict leased %d, batch holds %d", got.leased, len(batch))
+					if fresh != wantFresh {
+						t.Errorf("walk verdict = %+v, want %+v", fresh, wantFresh)
+					}
+					if got := s.chainVerdict(t.Context(), w, fresh); got != tc.want {
+						t.Errorf("chain verdict = %+v, want %+v", got, tc.want)
+					}
+					if fresh.leased != len(batch) {
+						t.Errorf("verdict leased %d, batch holds %d", fresh.leased, len(batch))
 					}
 				})
 			}

@@ -78,8 +78,17 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 
 	s.countStall(firstClose, job, m)
 
-	if proceed, err := s.countFirstClose(ctx, firstClose, job, attempt, workerFault, reclassified, policy, m); err != nil || !proceed {
+	proceed, err := s.countFirstClose(ctx, firstClose, job, attempt, workerFault, reclassified, policy, m)
+	if err != nil {
 		return err
+	}
+	if !proceed {
+		// The attempt is closed (by this report or by whatever closed it
+		// first, such as a cancel) and its cores are free, but nothing below
+		// wakes the worker: its parked request may be marked busy, which no
+		// other wake reaches.
+		s.handOffQueue(job.QueueID, job.FarmID, attempt.WorkerID, handoffTerminal)
+		return nil
 	}
 
 	parked := policy.FailureLimit > 0 && jobFailed >= policy.FailureLimit
@@ -177,12 +186,15 @@ func (s *Scheduler) tryWorkerFault(
 	if !requeued {
 		s.logger.InfoContext(ctx, "scheduler: worker fault requeue skipped — task no longer in flight or attempt superseded",
 			slog.String("task_id", m.TaskID), slog.String("attempt_id", attempt.ID))
+		// The attempt is closed and its cores free; wake the worker's request,
+		// which may be parked busy.
+		s.handOffQueue(job.QueueID, job.FarmID, attempt.WorkerID, handoffTerminal)
 		return m, false, true, nil
 	}
 	s.logger.InfoContext(ctx, "scheduler: worker fault — task returned to ready, no attempt used",
 		slog.String("task_id", m.TaskID), slog.String("worker_id", attempt.WorkerID))
 	s.notifyTaskReady(task, time.Now().UTC())
-	s.wakeRequeued(job.QueueID, attempt.WorkerID, attempt.WorkerID)
+	s.wakeRequeued(job.QueueID, job.FarmID, attempt.WorkerID, attempt.WorkerID)
 	return m, false, true, nil
 }
 
@@ -362,6 +374,9 @@ func (s *Scheduler) retryTaskAfterFailure(
 		s.logger.InfoContext(ctx, "scheduler: retry requeue skipped — task no longer in flight or attempt superseded",
 			slog.String("task_id", m.TaskID),
 			slog.String("attempt_id", m.AttemptID))
+		// The failed attempt is closed and its cores free; wake the worker's
+		// request, which may be parked busy.
+		s.handOffQueue(job.QueueID, job.FarmID, workerID, handoffTerminal)
 		return nil
 	}
 	s.metrics.TaskRetriesTotal.WithLabelValues(job.QueueID).Inc()
@@ -373,13 +388,13 @@ func (s *Scheduler) retryTaskAfterFailure(
 	s.notifyTaskReady(task, now)
 	avoid := retryAvoidance{workerID: workerID, until: avoidUntil}
 	if policy.RetryDelay <= 0 {
-		s.wakeRequeued(job.QueueID, workerID, avoid.at(now))
+		s.wakeRequeued(job.QueueID, job.FarmID, workerID, avoid.at(now))
 		return nil
 	}
 	// The task's own wake waits for its backoff; the failing worker's freed
 	// cores are woken for now.
-	s.handOffQueue(job.QueueID, workerID, handoffTerminal)
-	s.scheduleRetryWake(job.QueueID, avoid, policy.RetryDelay)
+	s.handOffQueue(job.QueueID, job.FarmID, workerID, handoffTerminal)
+	s.scheduleRetryWake(job.QueueID, job.FarmID, avoid, policy.RetryDelay)
 	return nil
 }
 
@@ -417,9 +432,9 @@ func (a retryAvoidance) at(t time.Time) string {
 // chain, which the failing worker's walk may pass on, can reach that worker.
 // That orders only which request each chain wakes, not the walks: the two
 // woken requests walk concurrently, and either may lease the task.
-func (s *Scheduler) wakeRequeued(queueID, failingWorker, skipWorker string) {
-	s.wakeQueueForTasks(queueID, "", skipWorker, 1)
-	s.handOffQueue(queueID, failingWorker, handoffTerminal)
+func (s *Scheduler) wakeRequeued(queueID, farmID, failingWorker, skipWorker string) {
+	s.wakeQueueForTasks(queueID, farmID, "", skipWorker, 1)
+	s.handOffQueue(queueID, farmID, failingWorker, handoffTerminal)
 }
 
 // parkJobAtFailureLimit transitions job to paused because its cumulative
@@ -461,16 +476,16 @@ func (s *Scheduler) failureReportStillCurrent(ctx context.Context, taskID, attem
 	return latest.ID == attemptID, nil
 }
 
-// scheduleRetryWake wakes one lease request on the task's queue
-// ([Scheduler.WakeQueueForTasks]) once its backoff delay elapses so a parked
-// worker re-leases promptly, never a request of the worker the task still
-// avoids then. The heartbeat sweep is the authoritative (restart-safe) wake;
-// this AfterFunc is a latency optimization. Timers are tracked in
+// scheduleRetryWake wakes one lease request on the task's queue, queueID in
+// farmID ([Scheduler.WakeQueueForTasks]), once its backoff delay elapses so a
+// parked worker re-leases promptly, never a request of the worker the task
+// still avoids then. The heartbeat sweep is the authoritative (restart-safe)
+// wake; this AfterFunc is a latency optimization. Timers are tracked in
 // retryWakeTimers (each removes itself on fire) so shutdown can stop the
 // stragglers instead of leaving them alive past [Run].
-func (s *Scheduler) scheduleRetryWake(queueID string, avoid retryAvoidance, delay time.Duration) {
+func (s *Scheduler) scheduleRetryWake(queueID, farmID string, avoid retryAvoidance, delay time.Duration) {
 	if delay <= 0 {
-		s.wakeQueueForTasks(queueID, "", avoid.at(time.Now().UTC()), 1)
+		s.wakeQueueForTasks(queueID, farmID, "", avoid.at(time.Now().UTC()), 1)
 		return
 	}
 	if s.ctx.Err() != nil {
@@ -484,7 +499,7 @@ func (s *Scheduler) scheduleRetryWake(queueID string, avoid retryAvoidance, dela
 		s.retryWakeMu.Lock()
 		delete(s.retryWakeTimers, t)
 		s.retryWakeMu.Unlock()
-		s.wakeQueueForTasks(queueID, "", avoid.at(time.Now().UTC()), 1)
+		s.wakeQueueForTasks(queueID, farmID, "", avoid.at(time.Now().UTC()), 1)
 	})
 	s.retryWakeTimers[t] = struct{}{}
 }

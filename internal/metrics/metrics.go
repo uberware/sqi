@@ -108,7 +108,7 @@ type Metrics struct {
 	SchedulerLeaseWalks *prometheus.CounterVec
 
 	// SchedulerLeaseHandoffs counts hand-off wakes of parked lease requests,
-	// by event: started, passed, stopped, pending_recorded,
+	// by event: started, passed, stopped, exhausted, pending_recorded,
 	// pending_consumed, pending_dropped.
 	SchedulerLeaseHandoffs *prometheus.CounterVec
 
@@ -335,7 +335,7 @@ func New() *Metrics {
 				Namespace: "sqi",
 				Subsystem: "scheduler",
 				Name:      "lease_handoffs_total",
-				Help:      "Hand-off wakes of parked lease requests, partitioned by event (started, passed, stopped, pending_recorded, pending_consumed, pending_dropped).",
+				Help:      "Hand-off wakes of parked lease requests, partitioned by event (started, passed, stopped, exhausted, pending_recorded, pending_consumed, pending_dropped).",
 			},
 			[]string{"event"},
 		),
@@ -644,7 +644,7 @@ func New() *Metrics {
 			m.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)
 		}
 	}
-	for _, event := range []string{"started", "passed", "stopped", "pending_recorded", "pending_consumed", "pending_dropped"} {
+	for _, event := range []string{"started", "passed", "stopped", "exhausted", "pending_recorded", "pending_consumed", "pending_dropped"} {
 		m.SchedulerLeaseHandoffs.WithLabelValues(event)
 	}
 

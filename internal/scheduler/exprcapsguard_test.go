@@ -15,12 +15,12 @@ import (
 
 // TestDispatchHasOneGatedPath is the completeness guard behind exprCapsBlock.
 // The EXPR cap gate lives in judgeRow, which protects exactly one path to a
-// worker: leaseBatch -> leaseWalk.walk -> walkRows -> drainRow ->
-// leaseTask -> buildAssignMsg, where walkRows drains only a row judgeRow
-// passed, and leaseBatch is reached through selectLeaseBatch or
-// selectLeaseBatchVerdict. A second dispatch path would hand out EXPR assignments without
-// consulting a worker's advertised caps, and every test in exprcaps_test.go
-// would still pass because they all drive the first path.
+// worker: leaseBatch -> leaseWalk.walk -> walkRows -> drainRow -> leaseTask ->
+// buildAssignMsg, where walkRows drains only a row judgeRow passed, and
+// leaseBatch is reached through selectLeaseBatch or selectLeaseBatchVerdict. A
+// second dispatch path would hand out EXPR assignments without consulting a
+// worker's advertised caps, and every test in exprcaps_test.go would still
+// pass because they all drive the first path.
 //
 // It asserts two things and fails on an empty result:
 //
@@ -31,8 +31,8 @@ import (
 //     leaseWalk.walk, called only by leaseBatch, which selectLeaseBatch and
 //     selectLeaseBatchVerdict call.
 //
-// A new dispatch path must pass the same gate, and this test is then extended to
-// name it.
+// A new dispatch path must pass the same gate, and this test is then extended
+// to name it.
 func TestDispatchHasOneGatedPath(t *testing.T) {
 	callers := productionCallersOf(t, "buildAssignMsg")
 	if len(callers) == 0 {

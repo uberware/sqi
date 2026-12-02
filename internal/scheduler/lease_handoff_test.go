@@ -5,7 +5,9 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,28 +20,41 @@ import (
 )
 
 // walkCounter is a store that counts ListReadySteps calls, one per page of a
-// lease walk. Safe for concurrent use.
+// lease walk, in all and by worker. Safe for concurrent use.
 type walkCounter struct {
 	store.Store
 
-	n atomic.Int64
+	n        atomic.Int64
+	mu       sync.Mutex
+	byWorker map[string]int
 }
 
 // newWalkCounter wraps st.
 func newWalkCounter(st store.Store) *walkCounter {
-	return &walkCounter{Store: st}
+	return &walkCounter{Store: st, byWorker: make(map[string]int)}
 }
 
 func (c *walkCounter) ListReadySteps(
 	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {
 	c.n.Add(1)
+	c.mu.Lock()
+	c.byWorker[workerID]++
+	c.mu.Unlock()
 	return c.Store.ListReadySteps(ctx, farmID, queueIDs, workerID, now, after, limit)
 }
 
 // walks returns how many ListReadySteps calls the store has served.
 func (c *walkCounter) walks() int {
 	return int(c.n.Load())
+}
+
+// walksOfWorker returns how many ListReadySteps calls the store has served
+// for workerID's walks.
+func (c *walkCounter) walksOfWorker(workerID string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.byWorker[workerID]
 }
 
 // waitWalks polls until c has served exactly n ListReadySteps calls, and
@@ -440,4 +455,141 @@ func TestLease_WalkMetrics(t *testing.T) {
 	if got := testutil.ToFloat64(handoffs.WithLabelValues("passed")); got != 0 {
 		t.Errorf(`sqi_scheduler_lease_handoffs_total{event="passed"} = %v, want 0`, got)
 	}
+}
+
+// busyParkedOn returns how many requests are parked busy on key.
+func busyParkedOn(r *waiterRegistry, key string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kw := r.parked[key]
+	if kw == nil {
+		return 0
+	}
+	return kw.busy.n
+}
+
+// TestLease_WokenRequestReparksBusy pins that a request parked idle, woken,
+// whose walk then finds its worker's cores taken, parks again marked busy, so
+// a chain for new work passes over it.
+func TestLease_WokenRequestReparksBusy(t *testing.T) {
+	s, wc := handoffScheduler(t)
+	s.leaseHoldTimeout = 30 * time.Second
+	seedWalkFarm(t, wc, func(w *store.Worker) { w.CPUCount = 1 })
+	ch := requestLease(s, "w1", "q1")
+	waitParked(t, s.waiters, 1)
+	if got := busyParkedOn(s.waiters, "q1"); got != 0 {
+		t.Fatalf("busy requests on q1 = %d, want 0 before the core is taken", got)
+	}
+	holdOne(t, wc, "q1", nil, store.LeaseRequest{WorkerID: "w1"}, false)
+
+	if got := s.waiters.handOff(newHandoff("q1", handoffTerminal), "", 1); got != 1 {
+		t.Fatalf("handOff woke %d, want 1", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for busyParkedOn(s.waiters, "q1") != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("busy requests on q1 = %d, want 1 after the busy walk", busyParkedOn(s.waiters, "q1"))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := walksOf(s, leaseTriggerHandoff, "busy"); got != 1 {
+		t.Errorf("hand-off walks that found the worker busy = %d, want 1", got)
+	}
+	if got := s.waiters.handOff(newHandoff("q1", handoffNewWork), "", 1); got != 0 {
+		t.Errorf("new-work handOff woke %d, want the busy request passed over", got)
+	}
+	assertNoReply(t, ch, "w1's request")
+}
+
+// failingWalk is a walk-counting store whose ListReadySteps fails once armed.
+type failingWalk struct {
+	*walkCounter
+
+	fail atomic.Bool
+}
+
+func (f *failingWalk) ListReadySteps(
+	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
+) ([]store.ReadyStep, error) {
+	if f.fail.Load() {
+		return nil, errors.New("injected walk failure")
+	}
+	return f.walkCounter.ListReadySteps(ctx, farmID, queueIDs, workerID, now, after, limit)
+}
+
+// TestLease_FailedWalkAfterParkReplies pins that a woken request whose walk
+// fails replies at once instead of parking again for the rest of its hold.
+func TestLease_FailedWalkAfterParkReplies(t *testing.T) {
+	f := &failingWalk{walkCounter: newWalkCounter(newCheckedFake(t))}
+	s := newMetricsScheduler(f, &recordBus{}, "f1")
+	ctx, cancel := context.WithCancel(context.Background())
+	s.ctx = ctx
+	t.Cleanup(cancel)
+	s.leaseHoldTimeout = 30 * time.Second
+	seedWalkFarm(t, f, nil)
+	ch := requestLease(s, "w1", "q1")
+	waitParked(t, s.waiters, 1)
+
+	f.fail.Store(true)
+	if got := s.waiters.handOff(newHandoff("q1", handoffTerminal), "", 1); got != 1 {
+		t.Fatalf("handOff woke %d, want 1", got)
+	}
+	res := awaitLease(t, ch, 2*time.Second)
+	if len(res.ids) != 0 {
+		t.Fatalf("leased %v, want nothing", res.ids)
+	}
+	if got := walksOf(s, leaseTriggerHandoff, "error"); got != 1 {
+		t.Errorf("hand-off walks that failed = %d, want 1", got)
+	}
+	waitParked(t, s.waiters, 0)
+}
+
+// TestLease_ReparkTicketIsTakenBeforeTheWalk pins the ticket a woken request
+// parks again with: taken before its walk, so a broadcast that lands during
+// the walk sends it straight back to walk (and lease the work the broadcast
+// was for), while a broadcast that woke it does not keep waking it.
+func TestLease_ReparkTicketIsTakenBeforeTheWalk(t *testing.T) {
+	t.Run("broadcast during the walk", func(t *testing.T) {
+		wc := newWalkCounter(newCheckedFake(t))
+		g := newGatedWalk(wc, "w1", false)
+		s := newMetricsScheduler(g, &recordBus{}, "f1")
+		ctx, cancel := context.WithCancel(context.Background())
+		s.ctx = ctx
+		t.Cleanup(cancel)
+		s.leaseHoldTimeout = 30 * time.Second
+		seedWalkFarm(t, wc, nil)
+		ch := requestLease(s, "w1", "q1")
+		waitParked(t, s.waiters, 1)
+
+		g.armed.Store(true)
+		if got := s.waiters.handOff(newHandoff("q1", handoffTerminal), "", 1); got != 1 {
+			t.Fatalf("handOff woke %d, want 1", got)
+		}
+		g.awaitRead(t)
+		ids := submitReadyIn(t, wc, "q1", ones(1), nil)
+		s.waiters.notify("q1")
+		close(g.release)
+
+		res := awaitLease(t, ch, 2*time.Second)
+		if len(res.ids) != 1 || res.ids[0] != ids[0] {
+			t.Fatalf("leased %v, want %v", res.ids, ids)
+		}
+	})
+	t.Run("woken by a broadcast", func(t *testing.T) {
+		s, wc := handoffScheduler(t)
+		s.leaseHoldTimeout = 30 * time.Second
+		seedWalkFarm(t, wc, nil)
+		ch := requestLease(s, "w1", "q1")
+		waitParked(t, s.waiters, 1)
+
+		base := wc.walks()
+		s.waiters.notify("q1")
+		waitWalks(t, wc, base+1)
+		waitParked(t, s.waiters, 1)
+		time.Sleep(50 * time.Millisecond)
+		if got := wc.walks() - base; got != 1 {
+			t.Errorf("walks after the broadcast = %d, want 1", got)
+		}
+		assertNoReply(t, ch, "w1's request")
+	})
 }

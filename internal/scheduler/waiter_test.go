@@ -4,13 +4,17 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/metrics"
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/ws"
 )
 
 func TestWaiterRegistry_WakeOnNotify(t *testing.T) {
@@ -700,7 +704,7 @@ func pendingOn(r *waiterRegistry, key string) int {
 func TestHandoff_SkippedPendingExpiresOnASingleWorkerQueue(t *testing.T) {
 	s, clk := clockedScheduler(t)
 	startPark(t.Context(), t, s.waiters, parkSpec{reqID: s.waiters.newRequestID(), key: "q1", workerID: "w1"}, 1)
-	requeue := func() { s.wakeQueueForTasks("q1", "", "w1", 1) }
+	requeue := func() { s.wakeQueueForTasks("q1", "f1", "", "w1", 1) }
 
 	for range maxPendingHandoffs + 2 {
 		requeue()
@@ -723,5 +727,229 @@ func TestHandoff_SkippedPendingExpiresOnASingleWorkerQueue(t *testing.T) {
 	if got := handoffEvents(s, "pending_dropped"); got != 2+maxPendingHandoffs {
 		t.Errorf(`hand-offs{event="pending_dropped"} = %d, want %d (2 past the cap, %d expired)`,
 			got, 2+maxPendingHandoffs, maxPendingHandoffs)
+	}
+}
+
+// TestHandoff_PendingRecordedOnTheKeysWithRoom pins that a chain that wakes no
+// one is recorded as pending on each of its keys that has room, and not
+// dropped while at least one key took it: with the wildcard key full, a chain
+// for q is pending on q alone, a request parking on the wildcard key does not
+// take it, and one parking on q does.
+func TestHandoff_PendingRecordedOnTheKeysWithRoom(t *testing.T) {
+	r := newWaiterRegistry()
+	hooks := countHooks(r)
+	for i := range maxPendingHandoffs {
+		if got := r.handOff(newHandoff("r", handoffSweep), "", 1); got != 0 {
+			t.Fatalf("handOff %d on r = %d, want 0", i, got)
+		}
+	}
+	h := newHandoff("q", handoffSweep)
+	if got := r.handOff(h, "", 1); got != 0 {
+		t.Fatalf("handOff on q = %d, want 0", got)
+	}
+	if got := pendingOn(r, "q"); got != 1 {
+		t.Fatalf("pending on q = %d, want 1", got)
+	}
+	if got := pendingOn(r, bus.WildcardQueueToken); got != maxPendingHandoffs {
+		t.Fatalf("pending on the wildcard key = %d, want %d", got, maxPendingHandoffs)
+	}
+	if recorded, _, dropped := hooks.get(); recorded != maxPendingHandoffs+1 || dropped != 0 {
+		t.Fatalf("hooks recorded, dropped = %d, %d; want %d, 0", recorded, dropped, maxPendingHandoffs+1)
+	}
+
+	woken, by := r.park(context.Background(), parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken},
+		r.ticket(bus.WildcardQueueToken), time.Second)
+	if !woken || by == nil || by == h || by.queue() != "r" {
+		t.Fatalf("wildcard park = (%v, %p), want an r chain", woken, by)
+	}
+	woken, by = r.park(context.Background(), parkSpec{reqID: r.newRequestID(), key: "q"}, r.ticket("q"), time.Second)
+	if !woken || by != h {
+		t.Fatalf("q park = (%v, %p), want (true, %p)", woken, by, h)
+	}
+	if got := pendingOn(r, "q"); got != 0 {
+		t.Errorf("pending on q after the take = %d, want 0", got)
+	}
+}
+
+// TestHandoff_PreferredWorkerCountsTowardN pins handOff with n > 1 and a
+// preferred worker: the preferred worker's request is woken first, busy or
+// not, and counts as one of the n; the rest are the longest-parked idle
+// requests.
+func TestHandoff_PreferredWorkerCountsTowardN(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	x := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "X"}, 1)
+	y := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "Y"}, 2)
+	z := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "Z"}, 3)
+	w := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "other", workerID: "W", busy: true}, 4)
+
+	h := newHandoff("q", handoffTerminal)
+	if got := r.handOff(h, "W", 3); got != 3 {
+		t.Fatalf("handOff = %d, want 3", got)
+	}
+	expectWoken(t, "W", w, h)
+	expectWoken(t, "X", x, h)
+	expectWoken(t, "Y", y, h)
+	expectStillParked(t, "Z", z)
+}
+
+// TestHandoff_WorkerTicketSeesAHandOffNamingIt covers a request that read the
+// store before a hand-off named its worker and parks after it: the hand-off
+// woke no one (the only request parked was busy) and was not kept pending, yet
+// the late request walks again as woken by it, busy or not. A request of
+// another worker, or one whose ticket was taken after the hand-off, parks.
+func TestHandoff_WorkerTicketSeesAHandOffNamingIt(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("busy=%v", busy), func(t *testing.T) {
+			ctx := t.Context()
+			r := newWaiterRegistry()
+			hooks := countHooks(r)
+			exhausted := 0
+			r.setExhaustedHook(func() { exhausted++ })
+			startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "B", busy: true}, 1)
+			before := r.ticketFor("q", "W")
+			other := r.ticketFor("q", "V")
+
+			h := newHandoff("q", handoffTerminal)
+			if got := r.handOff(h, "W", 1); got != 0 {
+				t.Fatalf("handOff = %d, want 0", got)
+			}
+			if recorded, _, _ := hooks.get(); recorded != 0 || exhausted != 1 {
+				t.Fatalf("pending recorded, exhausted = %d, %d; want 0, 1", recorded, exhausted)
+			}
+
+			woken, by := r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "W", busy: busy}, before, time.Second)
+			if !woken || by != h {
+				t.Fatalf("W's park = (%v, %p), want (true, %p)", woken, by, h)
+			}
+			woken, by = r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "V"}, other, 50*time.Millisecond)
+			if woken || by != nil {
+				t.Errorf("V's park = (%v, %p), want (false, nil)", woken, by)
+			}
+			woken, by = r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "W", busy: busy},
+				r.ticketFor("q", "W"), 50*time.Millisecond)
+			if woken || by != nil {
+				t.Errorf("W's park with a ticket taken after = (%v, %p), want (false, nil)", woken, by)
+			}
+		})
+	}
+}
+
+// TestHandoff_KeyTicketSeesANewWorkChain covers a request that read the store
+// before a new-work chain started on its key and parks after the chain woke
+// someone else: an idle request walks again as woken by the chain; a busy one,
+// one the chain skips, and one whose ticket names another key park.
+func TestHandoff_KeyTicketSeesANewWorkChain(t *testing.T) {
+	tests := []struct {
+		name  string
+		spec  parkSpec
+		key   string
+		woken bool
+	}{
+		{"idle on the chain's key", parkSpec{key: "q", workerID: "V"}, "q", true},
+		{"idle on the wildcard key", parkSpec{key: bus.WildcardQueueToken, workerID: "V"}, bus.WildcardQueueToken, true},
+		{"busy", parkSpec{key: "q", workerID: "V", busy: true}, "q", false},
+		{"skipped by the chain", parkSpec{key: "q", workerID: "S"}, "q", false},
+		{"another key", parkSpec{key: "r", workerID: "V"}, "r", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newWaiterRegistry()
+			a := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, 1)
+			ticket := r.ticketFor(tt.key, tt.spec.workerID)
+
+			h := newHandoff("q", handoffNewWork)
+			h.skipWorker("S")
+			if got := r.handOff(h, "", 1); got != 1 {
+				t.Fatalf("handOff = %d, want 1", got)
+			}
+			expectWoken(t, "A", a, h)
+
+			p := tt.spec
+			p.reqID = r.newRequestID()
+			woken, by := r.park(ctx, p, ticket, 50*time.Millisecond)
+			if tt.woken && (!woken || by != h) {
+				t.Fatalf("park = (%v, %p), want (true, %p)", woken, by, h)
+			}
+			if !tt.woken && (woken || by != nil) {
+				t.Fatalf("park = (%v, %p), want (false, nil)", woken, by)
+			}
+		})
+	}
+}
+
+// TestHandoff_PassesOverOtherFarms pins a chain whose farm is known: it never
+// wakes a request whose walks read only another farm, preferred or not, and
+// wakes requests of its own farm and of every farm.
+func TestHandoff_PassesOverOtherFarms(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	b := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "B", farmID: "f2"}, 1)
+	a := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "A", farmID: "f1"}, 2)
+	u := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "U"}, 3)
+
+	h := newHandoff("q", handoffTerminal).inFarm("f1")
+	if got := r.handOff(h, "B", 3); got != 2 {
+		t.Fatalf("handOff = %d, want 2", got)
+	}
+	expectWoken(t, "A", a, h)
+	expectWoken(t, "U", u, h)
+	expectStillParked(t, "B", b)
+	if r.hasUnvisited(h, bus.WildcardQueueToken) {
+		t.Error("hasUnvisited(wildcard) = true with only f2's request parked there, want false")
+	}
+
+	unknown := newHandoff("q", handoffTerminal)
+	if got := r.handOff(unknown, "", 1); got != 1 {
+		t.Fatalf("handOff of a chain of no known farm = %d, want 1", got)
+	}
+	expectWoken(t, "B by a chain of no known farm", b, unknown)
+}
+
+// TestHandoff_PendingLivesOneSweepInterval pins the pending hand-off's
+// lifetime to the scheduler's configured heartbeat-sweep interval: a request
+// parking just before the interval has passed takes the pending hand-off, and
+// one parking once it has passed does not.
+func TestHandoff_PendingLivesOneSweepInterval(t *testing.T) {
+	for _, interval := range []time.Duration{0, 7 * time.Second} {
+		for _, tt := range []struct {
+			name  string
+			age   func(ttl time.Duration) time.Duration
+			taken bool
+		}{
+			{"just before", func(ttl time.Duration) time.Duration { return ttl - time.Nanosecond }, true},
+			{"at", func(ttl time.Duration) time.Duration { return ttl }, false},
+		} {
+			t.Run(fmt.Sprintf("interval=%v/%s", interval, tt.name), func(t *testing.T) {
+				cfg := DefaultConfig()
+				cfg.FarmID = "f1"
+				cfg.HeartbeatSweepInterval = interval
+				s := New(cfg, newCheckedFake(t), &recordBus{}, metrics.New(), slog.New(slog.DiscardHandler), ws.NoopNotifier{}, nil)
+				s.ctx = t.Context()
+				clk := &fakeClock{t: time.Now()}
+				s.waiters.now = clk.now
+				ttl := 7 * time.Second
+				if interval == 0 {
+					ttl = DefaultConfig().HeartbeatSweepInterval
+				}
+
+				s.WakeQueueForTasks("q1", 1)
+				clk.advance(tt.age(ttl))
+				woken, by := s.waiters.park(t.Context(),
+					parkSpec{reqID: s.waiters.newRequestID(), key: "q1", workerID: "w1"},
+					s.waiters.ticketFor("q1", "w1"), 50*time.Millisecond)
+				if woken != tt.taken || (by != nil) != tt.taken {
+					t.Fatalf("park after %v = (%v, %p), want taken=%v", tt.age(ttl), woken, by, tt.taken)
+				}
+				wantDropped := 0
+				if !tt.taken {
+					wantDropped = 1
+				}
+				if got := handoffEvents(s, "pending_dropped"); got != wantDropped {
+					t.Errorf(`hand-offs{event="pending_dropped"} = %d, want %d`, got, wantDropped)
+				}
+			})
+		}
 	}
 }

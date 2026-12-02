@@ -238,41 +238,16 @@ func (w *leaseWalk) walk(ctx context.Context, farmID string) error {
 	}
 }
 
-// verdict is why the walk ended, given err, what walk returned. A walk that
-// would pass no hand-off on (it did not end full, fail, or skip anything for
-// this worker's sake) reads the worker's exclusions: the steps it walked leave
-// out the jobs excluding the worker, so a current exclusion means work this
-// worker did not see may be another's.
-func (w *leaseWalk) verdict(ctx context.Context, err error) leaseVerdict {
-	v := leaseVerdict{
+// verdict is why the walk ended, given err, what walk returned. It does not
+// look at the worker's exclusions, which leave jobs out of the steps walked;
+// a walk that steers a hand-off chain adds them ([Scheduler.chainVerdict]).
+func (w *leaseWalk) verdict(err error) leaseVerdict {
+	return leaseVerdict{
 		leased:   len(w.batch),
 		full:     w.full(),
 		specific: w.specific,
 		failed:   err != nil || w.stopped,
 	}
-	if !v.full && !v.specific && !v.failed {
-		v.specific, v.failed = w.excluded(ctx)
-	}
-	return v
-}
-
-// excluded reports whether a job currently excludes the worker, and failed
-// when that could not be read.
-func (w *leaseWalk) excluded(ctx context.Context) (excluded, failed bool) {
-	rows, err := w.s.store.ListWorkerExclusions(ctx, w.worker.ID)
-	if err != nil {
-		// Not the walk's error: the batch stands, and a failed verdict
-		// still passes a hand-off on.
-		w.s.logger.DebugContext(ctx, "scheduler: lease verdict: list worker exclusions",
-			slog.String("worker_id", w.worker.ID), slog.Any("error", err))
-		return false, true
-	}
-	for _, r := range rows {
-		if r.ExcludedUntil != nil && r.ExcludedUntil.After(w.now) {
-			return true, false
-		}
-	}
-	return false, false
 }
 
 // loadProbes reads the jobs whose exclusion of the worker has ended without a

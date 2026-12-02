@@ -657,6 +657,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		handoffs.WithLabelValues("pending_consumed").Inc,
 		handoffs.WithLabelValues("pending_dropped").Inc,
 	)
+	waiters.setExhaustedHook(handoffs.WithLabelValues("exhausted").Inc)
 	return &Scheduler{
 		cfg:               cfg,
 		store:             st,
@@ -2330,17 +2331,18 @@ func (s *Scheduler) wakeForReclaimed(ctx context.Context, reclaimed []store.Task
 	for _, task := range reclaimed {
 		perJob[task.JobID]++
 	}
-	perQueue := make(map[string]int)
+	type queueInFarm struct{ queueID, farmID string }
+	perQueue := make(map[queueInFarm]int)
 	for jobID, n := range perJob {
 		job, err := s.store.GetJob(ctx, jobID)
 		if err != nil {
 			s.waiters.notifyAll()
 			return
 		}
-		perQueue[job.QueueID] += n
+		perQueue[queueInFarm{job.QueueID, job.FarmID}] += n
 	}
-	for queueID, n := range perQueue {
-		s.WakeQueueForTasks(queueID, n)
+	for q, n := range perQueue {
+		s.wakeQueueForTasks(q.queueID, q.farmID, "", "", n)
 	}
 }
 
@@ -2348,8 +2350,8 @@ func (s *Scheduler) wakeForReclaimed(ctx context.Context, reclaimed []store.Task
 // under [bus.WildcardQueueToken] by queue-unaffiliated workers, which are
 // eligible for any queue's work. It is the wake for new work whose amount the
 // caller does not know: a job resumed or released from its dependencies, a
-// queue unpaused, a retry of a worker's failures whose re-gate failed after
-// its write. A caller that knows how many tasks it made ready calls
+// queue unpaused, a retry of a worker's failures that failed after its write
+// may have committed. A caller that knows how many tasks it made ready calls
 // [Scheduler.WakeQueueForTasks] instead.
 func (s *Scheduler) WakeQueue(queueID string) {
 	s.waiters.notify(queueID)
@@ -2361,25 +2363,66 @@ func (s *Scheduler) WakeQueue(queueID string) {
 // WakeQueueForTasks wakes lease requests for tasks newly made ready in
 // queueID: it starts a hand-off chain that wakes up to tasks parked requests
 // on queueID and the wildcard key at once, longest-parked first and passing
-// over busy ones, and each woken request passes the chain on as its walk's
-// verdict calls for ([Scheduler.passHandoff]), so work only some workers can
-// take still reaches them. With nothing parked on those keys, the chain is
-// kept for the next request to park there. tasks <= 0 wakes nothing. Called by
-// the API after a submission, and by the scheduler's own promotion, retry,
-// requeue and reclaim paths.
+// over busy ones and those whose walks read only another farm, and each woken
+// request passes the chain on as its walk's verdict calls for
+// ([Scheduler.passHandoff]), so work only some workers can take still reaches
+// them. The chain's first wake is kept for the next request to park on those
+// keys that is not busy when it wakes no one, whatever is parked there, so a
+// request that read the store just before the tasks were committed and parks
+// just after takes it. tasks <= 0 wakes nothing. It reads the queue's farm
+// when the scheduler is not bound to one. Called by the API after a
+// submission; the scheduler's own promotion, retry, requeue and reclaim paths,
+// which know the job, start the same chain without that read.
 func (s *Scheduler) WakeQueueForTasks(queueID string, tasks int) {
-	s.wakeQueueForTasks(queueID, "", "", tasks)
+	if tasks <= 0 {
+		return
+	}
+	s.wakeQueueForTasks(queueID, s.queueFarm(s.ctx, queueID), "", "", tasks)
 }
 
-// wakeQueueForTasks is [Scheduler.WakeQueueForTasks] that wakes preferWorker's
-// parked request first, busy or not, when it has one, and never wakes
-// skipWorker's requests ([handoff.skipWorker]). "" names no worker for either.
-func (s *Scheduler) wakeQueueForTasks(queueID, preferWorker, skipWorker string, tasks int) {
+// queueFarm returns the farm a chain for queueID's work covers: the
+// scheduler's own when it is bound to one, else the queue's, read from the
+// store, or "" (unknown) when that read fails.
+func (s *Scheduler) queueFarm(ctx context.Context, queueID string) string {
+	if s.cfg.FarmID != "" {
+		return s.cfg.FarmID
+	}
+	q, err := s.store.GetQueue(ctx, queueID)
+	if err != nil {
+		return ""
+	}
+	return q.FarmID
+}
+
+// newChain starts a hand-off chain for work in queueID of farmID (the job's
+// farm, "" when unknown). On a scheduler bound to a farm every walk reads that
+// farm, so the chain covers it whatever farmID says.
+func (s *Scheduler) newChain(queueID, farmID string, origin handoffOrigin) *handoff {
+	if s.cfg.FarmID != "" {
+		farmID = s.cfg.FarmID
+	}
+	return newHandoff(queueID, origin).inFarm(farmID)
+}
+
+// leaseFarm returns the farm worker's lease walks read: the scheduler's own
+// when it is bound to one, else the worker's, where "" is every farm.
+func (s *Scheduler) leaseFarm(worker store.Worker) string {
+	if s.cfg.FarmID != "" {
+		return s.cfg.FarmID
+	}
+	return worker.FarmID
+}
+
+// wakeQueueForTasks is [Scheduler.WakeQueueForTasks] for work in farmID that
+// wakes preferWorker's parked request first, busy or not, when it has one, and
+// never wakes skipWorker's requests ([handoff.skipWorker]). "" names no worker
+// for either.
+func (s *Scheduler) wakeQueueForTasks(queueID, farmID, preferWorker, skipWorker string, tasks int) {
 	if tasks <= 0 {
 		return
 	}
 	s.countHandoffs("started", 1)
-	h := newHandoff(queueID, handoffNewWork)
+	h := s.newChain(queueID, farmID, handoffNewWork)
 	h.skipWorker(skipWorker)
 	s.waiters.handOff(h, preferWorker, tasks)
 }
@@ -2407,19 +2450,21 @@ func (s *Scheduler) wakeJobQueueForTasks(ctx context.Context, jobID, preferWorke
 	if err != nil {
 		return
 	}
-	s.wakeQueueForTasks(job.QueueID, preferWorker, "", tasks)
+	s.wakeQueueForTasks(job.QueueID, job.FarmID, preferWorker, "", tasks)
 }
 
-// handOffQueue starts a hand-off chain on queueID for capacity that was freed:
-// it wakes one parked lease request on queueID or the wildcard key, and the
-// woken request passes the wake on as its walk's verdict calls for
-// ([Scheduler.passHandoff]). preferWorker's request is woken first when it
-// has one parked; otherwise the longest-parked request whose worker is not
-// busy is. With nothing parked on those keys, the chain is kept for the next
-// request to park there.
-func (s *Scheduler) handOffQueue(queueID, preferWorker string, origin handoffOrigin) {
+// handOffQueue starts a hand-off chain on queueID for capacity that was freed
+// in farmID ("" when unknown): it wakes one parked lease request on queueID or
+// the wildcard key, and the woken request passes the wake on as its walk's
+// verdict calls for ([Scheduler.passHandoff]). preferWorker's request is woken
+// first when it has one parked, and walks again at once when it parks after
+// this call having read the store before it ([waiterRegistry.handOff]);
+// otherwise the longest-parked request whose worker is not busy and whose
+// walks read farmID is. With nothing parked on those keys, the chain is kept
+// for the next request to park there.
+func (s *Scheduler) handOffQueue(queueID, farmID, preferWorker string, origin handoffOrigin) {
 	s.countHandoffs("started", 1)
-	s.waiters.handOff(newHandoff(queueID, origin), preferWorker, 1)
+	s.waiters.handOff(s.newChain(queueID, farmID, origin), preferWorker, 1)
 }
 
 // handOffForJob starts a hand-off chain on the job's queue for a task workerID
@@ -2432,7 +2477,7 @@ func (s *Scheduler) handOffForJob(ctx context.Context, jobID, workerID string) {
 	if err != nil {
 		return
 	}
-	s.handOffQueue(job.QueueID, workerID, handoffTerminal)
+	s.handOffQueue(job.QueueID, job.FarmID, workerID, handoffTerminal)
 }
 
 // refreshWorkerGauge reads current worker counts from the store and sets the
@@ -2494,7 +2539,7 @@ func (s *Scheduler) refreshQueueDepthGauge(ctx context.Context) {
 		s.queueDepthSeen[queueID] = struct{}{}
 		s.metrics.SchedulerQueueDepth.WithLabelValues(queueID).Set(float64(n))
 		if n > 0 {
-			s.handOffQueue(queueID, "", handoffSweep)
+			s.handOffQueue(queueID, s.queueFarm(ctx, queueID), "", handoffSweep)
 		}
 	}
 	for queueID := range s.queueDepthSeen {

@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,10 +31,25 @@ import (
 // scheduler's context ends with the subtest, answering every parked request.
 func eachHandoffBackend(t *testing.T, scenario func(t *testing.T, s *Scheduler, wc *walkCounter)) {
 	t.Helper()
+	eachHandoffBackendWith(t, "f1", nil, scenario)
+}
+
+// eachHandoffBackendWith is [eachHandoffBackend] with the scheduler bound to
+// farmID ("" for none, as a production scheduler is) and, when wrap is not
+// nil, reading the store through wrap(wc).
+func eachHandoffBackendWith(
+	t *testing.T, farmID string, wrap func(*walkCounter) store.Store,
+	scenario func(t *testing.T, s *Scheduler, wc *walkCounter),
+) {
+	t.Helper()
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			wc := newWalkCounter(st)
-			s := newMetricsScheduler(wc, &recordBus{}, "f1")
+			var read store.Store = wc
+			if wrap != nil {
+				read = wrap(wc)
+			}
+			s := newMetricsScheduler(read, &recordBus{}, farmID)
 			ctx, cancel := context.WithCancel(context.Background())
 			s.ctx = ctx
 			t.Cleanup(func() {
@@ -101,7 +117,8 @@ func reportSucceeded(t *testing.T, s *Scheduler, a store.TaskAttempt) {
 }
 
 // parkAll sends one lease request on q1 for each worker in order, waiting for
-// each to park before sending the next, so they park in that order. It returns each request's reply channel by worker ID.
+// each to park before sending the next, so they park in that order. It returns
+// each request's reply channel by worker ID.
 func parkAll(t *testing.T, s *Scheduler, workerIDs ...string) map[string]<-chan leaseOutcome {
 	t.Helper()
 	replies := make(map[string]<-chan leaseOutcome, len(workerIDs))
@@ -154,11 +171,16 @@ func TestHandoffScenario_PoolFullOneWalk(t *testing.T) {
 		replies := parkAll(t, s, "w1", "w2", "w3", "w4", "w5", "w6")
 		base := wc.walks()
 
+		w6Before := wc.walksOfWorker("w6")
+
 		reportSucceeded(t, s, finishing)
 		waitWalks(t, wc, base+1)
 		waitParked(t, s.waiters, 6)
 		settleWalks(t, wc, base+1)
 
+		if got := wc.walksOfWorker("w6") - w6Before; got != 1 {
+			t.Errorf("w6's walks after its report = %d, want 1 (the finisher's)", got)
+		}
 		if got := walksOf(s, leaseTriggerHandoff, "blocked"); got != 1 {
 			t.Errorf("hand-off walks finding the pool full = %d, want 1 (w6's)", got)
 		}
@@ -674,7 +696,7 @@ func TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker(t *testing.T) {
 		waitParked(t, s.waiters, 2)
 		// Another worker's finished task wakes w2, which also finds nothing,
 		// leaving w1 the longest-parked request when the backoff elapses.
-		s.handOffQueue("q1", "w2", handoffTerminal)
+		s.handOffQueue("q1", "f1", "w2", handoffTerminal)
 		waitWalks(t, wc, base+2)
 		waitParked(t, s.waiters, 2)
 
@@ -716,4 +738,238 @@ func TestHandoffScenario_WorkerFaultWakesTheFaultingWorkerForItsCoresOnly(t *tes
 		}
 		assertNoReply(t, replies["w1"], "w1's request")
 	})
+}
+
+// gatedWalk is a walk-counting store that, once armed, holds one read by
+// worker's walk: its next CommittedCores call when cores is set, otherwise its
+// next ListReadySteps call. The held read has completed; it closes read and
+// returns once release is closed.
+type gatedWalk struct {
+	*walkCounter
+
+	worker  string
+	cores   bool
+	armed   atomic.Bool
+	read    chan struct{}
+	release chan struct{}
+}
+
+// newGatedWalk wraps wc, holding worker's read of its cores, when cores is
+// set, or of its ready steps.
+func newGatedWalk(wc *walkCounter, worker string, cores bool) *gatedWalk {
+	return &gatedWalk{walkCounter: wc, worker: worker, cores: cores, read: make(chan struct{}), release: make(chan struct{})}
+}
+
+// hold blocks a read by workerID's walk of the gated kind, once armed.
+func (g *gatedWalk) hold(workerID string, cores bool) {
+	if workerID == g.worker && cores == g.cores && g.armed.CompareAndSwap(true, false) {
+		close(g.read)
+		<-g.release
+	}
+}
+
+func (g *gatedWalk) CommittedCores(ctx context.Context, workerID string, full int) (int, error) {
+	n, err := g.walkCounter.CommittedCores(ctx, workerID, full)
+	g.hold(workerID, true)
+	return n, err
+}
+
+func (g *gatedWalk) ListReadySteps(
+	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
+) ([]store.ReadyStep, error) {
+	rows, err := g.walkCounter.ListReadySteps(ctx, farmID, queueIDs, workerID, now, after, limit)
+	g.hold(workerID, false)
+	return rows, err
+}
+
+// awaitRead waits until the gated read has happened.
+func (g *gatedWalk) awaitRead(t *testing.T) {
+	t.Helper()
+	select {
+	case <-g.read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gated read did not happen")
+	}
+}
+
+// TestHandoffScenario_OtherFarmWorkerDoesNotStopTheChain: on a scheduler bound
+// to no farm, as in production, each walk reads only its worker's farm. A
+// queue-less worker of farm f2, parked on the wildcard key ahead of farm f1's,
+// could take none of f1's work, so f1's new task wakes f1's worker and never
+// f2's.
+func TestHandoffScenario_OtherFarmWorkerDoesNotStopTheChain(t *testing.T) {
+	eachHandoffBackendWith(t, "", nil, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		seedWalkFarm(t, wc, func(w *store.Worker) { w.ID = "wA" })
+		if _, err := wc.CreateFarm(t.Context(), store.Farm{ID: "f2", Name: "F2"}); err != nil {
+			t.Fatal(err)
+		}
+		registerWalkWorker(t, wc, "wB", func(w *store.Worker) { w.FarmID = "f2" })
+		rB := requestLease(s, "wB", bus.WildcardQueueToken)
+		waitParked(t, s.waiters, 1)
+		rA := requestLease(s, "wA", bus.WildcardQueueToken)
+		waitParked(t, s.waiters, 2)
+		bBefore := wc.walksOfWorker("wB")
+
+		ids := submitReadyIn(t, wc, "q1", ones(1), nil)
+		s.WakeQueueForTasks("q1", len(ids))
+
+		res := awaitLease(t, rA, 2*time.Second)
+		if len(res.ids) != 1 || res.ids[0] != ids[0] {
+			t.Fatalf("wA leased %v, want %v", res.ids, ids)
+		}
+		if got := wc.walksOfWorker("wB") - bBefore; got != 0 {
+			t.Errorf("wB walked %d times for f1's task, want 0", got)
+		}
+		// wA leased the only task and its walk then stops the chain, as it
+		// should; what must not happen is a walk that found the farm blocked.
+		if got := walksOf(s, leaseTriggerNewWork, "blocked"); got != 0 {
+			t.Errorf("new-work walks blocked = %d, want 0", got)
+		}
+		assertNoReply(t, rB, "wB's request")
+	})
+}
+
+// TestHandoffScenario_SweepChainSkipsOtherFarmWorkers: on a scheduler bound to
+// no farm, the heartbeat sweep's chain for farm f1's queue passes over a
+// parked worker of farm f2 and wakes f1's.
+func TestHandoffScenario_SweepChainSkipsOtherFarmWorkers(t *testing.T) {
+	eachHandoffBackendWith(t, "", nil, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		seedWalkFarm(t, wc, func(w *store.Worker) { w.ID = "wA" })
+		if _, err := wc.CreateFarm(t.Context(), store.Farm{ID: "f2", Name: "F2"}); err != nil {
+			t.Fatal(err)
+		}
+		registerWalkWorker(t, wc, "wB", func(w *store.Worker) { w.FarmID = "f2" })
+		rB := requestLease(s, "wB", bus.WildcardQueueToken)
+		waitParked(t, s.waiters, 1)
+		rA := requestLease(s, "wA", bus.WildcardQueueToken)
+		waitParked(t, s.waiters, 2)
+		ids := submitReadyIn(t, wc, "q1", ones(1), nil)
+
+		s.refreshQueueDepthGauge(s.ctx)
+
+		res := awaitLease(t, rA, 2*time.Second)
+		if len(res.ids) != 1 || res.ids[0] != ids[0] {
+			t.Fatalf("wA leased %v, want %v", res.ids, ids)
+		}
+		if got := walksOf(s, leaseTriggerSweep, "leased"); got != 1 {
+			t.Errorf("sweep walks that leased = %d, want 1", got)
+		}
+		assertNoReply(t, rB, "wB's request")
+	})
+}
+
+// TestHandoffScenario_FinisherParkedAfterItsHandoffWalksAgain: a one-core
+// worker's request reads its cores as busy, and before it parks its task
+// finishes. The terminal report's hand-off names the worker but finds it not
+// parked yet, and the only other parked request is busy, so the chain wakes no
+// one. The request must still walk again as it parks, and lease the next task,
+// rather than sleep its hold beside it.
+func TestHandoffScenario_FinisherParkedAfterItsHandoffWalksAgain(t *testing.T) {
+	var g *gatedWalk
+	wrap := func(wc *walkCounter) store.Store {
+		g = newGatedWalk(wc, "w1", true)
+		return g
+	}
+	eachHandoffBackendWith(t, "f1", wrap, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
+		seedWalkFarm(t, wc, oneCore)
+		registerWalkWorker(t, wc, "w2", oneCore)
+		a1 := runOn(t, wc, "w1", nil)
+		runOn(t, wc, "w2", nil)
+		submitReadyIn(t, wc, "q1", ones(5), nil)
+		r2 := requestLease(s, "w2", "q1")
+		waitParked(t, s.waiters, 1)
+
+		g.armed.Store(true)
+		r1 := requestLease(s, "w1", "q1")
+		g.awaitRead(t) // w1's walk has read its cores: busy
+		reportSucceeded(t, s, a1)
+		close(g.release)
+
+		res := awaitLease(t, r1, 2*time.Second)
+		if len(res.ids) != 1 {
+			t.Fatalf("w1 leased %v, want one task", res.ids)
+		}
+		if got := walksOf(s, leaseTriggerHandoff, "leased"); got != 1 {
+			t.Errorf("hand-off walks that leased = %d, want 1 (w1's, for its own finished task)", got)
+		}
+		if got := handoffEvents(s, "exhausted"); got < 1 {
+			t.Errorf(`hand-offs{event="exhausted"} = %d, want at least 1 (the report's chain found only w2, busy)`, got)
+		}
+		assertNoReply(t, r2, "w2's request")
+	})
+}
+
+// TestHandoffScenario_RequestMidWalkDuringANewWorkWakeWalksAgain: a request
+// reads the ready steps before a submission commits and parks after the
+// submission's wake has woken another idle request. That woken request leases
+// one task and passes the chain on, finding only a busy request parked, so the
+// chain ends. The late request must walk again as it parks, and lease the
+// other task.
+func TestHandoffScenario_RequestMidWalkDuringANewWorkWakeWalksAgain(t *testing.T) {
+	var g *gatedWalk
+	wrap := func(wc *walkCounter) store.Store {
+		g = newGatedWalk(wc, "w1", false)
+		return g
+	}
+	eachHandoffBackendWith(t, "f1", wrap, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
+		seedWalkFarm(t, wc, oneCore)
+		registerWalkWorkers(t, wc, oneCore, "w2", "w3")
+		runOn(t, wc, "w3", nil)
+		replies := parkAll(t, s, "w3", "w2")
+
+		g.armed.Store(true)
+		r1 := requestLease(s, "w1", "q1")
+		g.awaitRead(t) // w1's walk has read no ready steps
+		ids := submitReadyIn(t, wc, "q1", ones(2), nil)
+		s.WakeQueueForTasks("q1", len(ids))
+		if res := awaitLease(t, replies["w2"], 2*time.Second); len(res.ids) != 1 {
+			t.Fatalf("w2 leased %v, want one task", res.ids)
+		}
+		close(g.release)
+
+		res := awaitLease(t, r1, 2*time.Second)
+		if len(res.ids) != 1 {
+			t.Fatalf("w1 leased %v, want one task", res.ids)
+		}
+		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != 2 {
+			t.Errorf("new-work walks that leased = %d, want 2 (w2's and w1's)", got)
+		}
+		assertNoReply(t, replies["w3"], "w3's request")
+	})
+}
+
+// TestHandoffScenario_FreedCoresWithoutARequeueWakeTheWorker: a one-core
+// worker's failure report finds its attempt already closed by a cancel, so the
+// task is not requeued. The cancel freed the worker's core, and its request,
+// parked busy, must be woken for it and lease the next task rather than sleep
+// its hold.
+func TestHandoffScenario_FreedCoresWithoutARequeueWakeTheWorker(t *testing.T) {
+	for _, fault := range []bool{false, true} {
+		t.Run(fmt.Sprintf("worker fault %v", fault), func(t *testing.T) {
+			eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+				s.cfg.DefaultMaxAttempts = 3
+				s.cfg.RetryDelay = 0
+				oneCore := func(w *store.Worker) { w.CPUCount = 1 }
+				seedWalkFarm(t, wc, oneCore)
+				registerWalkWorker(t, wc, "w2", oneCore)
+				a := runOn(t, wc, "w1", nil)
+				runOn(t, wc, "w2", nil)
+				submitReadyIn(t, wc, "q1", ones(3), nil)
+				replies := parkAll(t, s, "w2", "w1")
+
+				if _, canceled, err := wc.CancelTaskExecution(t.Context(), a.TaskID, store.FailureReasonCanceledByUser, time.Now().UTC()); err != nil || !canceled {
+					t.Fatalf("CancelTaskExecution = (%v, %v), want canceled", canceled, err)
+				}
+				reportFailed(t, s, a, fault)
+
+				res := awaitLease(t, replies["w1"], 2*time.Second)
+				if len(res.ids) != 1 {
+					t.Fatalf("w1 leased %v, want one task", res.ids)
+				}
+				assertNoReply(t, replies["w2"], "w2's request")
+			})
+		})
+	}
 }

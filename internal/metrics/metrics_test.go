@@ -208,6 +208,7 @@ func TestNew_ServesLeaseWakeMetrics(t *testing.T) {
 		`sqi_scheduler_lease_handoffs_total{event="passed"} 2`,
 		`sqi_scheduler_lease_handoffs_total{event="started"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="stopped"} 0`,
+		`sqi_scheduler_lease_handoffs_total{event="exhausted"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="pending_recorded"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="pending_consumed"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="pending_dropped"} 0`,
