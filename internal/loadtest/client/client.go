@@ -526,6 +526,22 @@ func (c *Client) Ready(ctx context.Context) error {
 	return c.do(ctx, call{method: http.MethodGet, path: "/readyz", root: true, noRetry: true}, nil)
 }
 
+// ServerVersion is the build metadata GET /version reports.
+type ServerVersion struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	// ProtocolVersion is the worker wire-protocol version the server speaks,
+	// "" from a server that predates the field.
+	ProtocolVersion string `json:"protocol_version"`
+}
+
+// ServerVersion returns the server's build metadata (GET /version).
+func (c *Client) ServerVersion(ctx context.Context) (ServerVersion, error) {
+	var v ServerVersion
+	err := c.do(ctx, call{method: http.MethodGet, path: "/version"}, &v)
+	return v, err
+}
+
 // CreateFarm creates a farm (POST /farms) and returns its id.
 func (c *Client) CreateFarm(ctx context.Context, name string) (string, error) {
 	var out struct {

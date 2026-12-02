@@ -185,6 +185,12 @@ Things to know before attaching:
 - Server-process measurements come only from `/metrics`: no disk sizes without
   `--data-dir`, and no JetStream stream sizes when broker authentication is on
   (the observer connects anonymously). The report lists what was unavailable.
+- The server must speak the same worker protocol version as `sqi-load`, which
+  `sqi-load version` and `sqi-server version` both print as `protocol`. The
+  simulated workers are built into `sqi-load`, and a server discards every
+  message from a worker with another version, so the run refuses to start
+  (exit 3) when the server reports a different one, naming both, or reports
+  none. Use an `sqi-load` built from the server's commit.
 - Scenarios with `workers[].real` need a managed target and are rejected in
   attach mode. `--server-bin` and `--worker-bin` apply only to a managed run.
 - Managed runs turn the HTTP rate limiter off (`http.rate_limit.enabled:
@@ -728,7 +734,10 @@ warning above the table: the deltas are still shown, but they describe a
 saturated generator or a run cut short. Compare runs of the same scenario
 on comparable hardware; comparing server revisions with one harness is valid
 only while both revisions speak the harness's worker protocol and accept its
-configuration keys.
+configuration keys. A run against a server with another protocol version, or
+none, refuses to start (see [Attach mode](#attach-mode)), and the server of a
+managed run started with `--server-bin` is checked the same way. Real workers
+from `--worker-bin` are not checked: build them from the server's commit.
 
 ---
 

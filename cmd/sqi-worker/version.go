@@ -3,7 +3,7 @@
 package main
 
 import (
-	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -16,11 +16,8 @@ import (
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version and build metadata",
-	Long:  `Print the sqi-worker version, git commit, build date, and Go runtime version.`,
+	Long:  `Print the sqi-worker version, git commit, build date, Go runtime version and worker wire-protocol version.`,
 	Run: func(_ *cobra.Command, _ []string) {
-		fmt.Printf("sqi-worker %s\n", version.Version)
-		fmt.Printf("  commit:  %s\n", version.Commit)
-		fmt.Printf("  built:   %s\n", version.BuildDate)
-		fmt.Printf("  go:      %s\n", version.GoVersion)
+		version.Fprint(os.Stdout, "sqi-worker")
 	},
 }

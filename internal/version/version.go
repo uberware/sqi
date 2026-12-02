@@ -13,6 +13,13 @@
 //	-X github.com/uberware/sqi/internal/version.GoVersion=go1.26.3
 package version
 
+import (
+	"fmt"
+	"io"
+
+	"github.com/uberware/sqi/internal/worker/protocol"
+)
+
 // Version is the semantic version tag, e.g. "v0.1.0" or "dev".
 var Version = "dev"
 
@@ -33,14 +40,30 @@ type Info struct {
 	Commit    string `json:"commit"`
 	BuildDate string `json:"build_date"`
 	GoVersion string `json:"go_version"`
+	// ProtocolVersion is the worker wire-protocol version this build speaks
+	// ([protocol.ProtocolVersion]). A worker, or a simulated one, built with a
+	// different value has every message discarded by the server.
+	ProtocolVersion string `json:"protocol_version"`
 }
 
 // Get returns the current build metadata as an [Info].
 func Get() Info {
 	return Info{
-		Version:   Version,
-		Commit:    Commit,
-		BuildDate: BuildDate,
-		GoVersion: GoVersion,
+		Version:         Version,
+		Commit:          Commit,
+		BuildDate:       BuildDate,
+		GoVersion:       GoVersion,
+		ProtocolVersion: protocol.ProtocolVersion,
 	}
+}
+
+// Fprint writes the build metadata to w as a binary's version command prints
+// it, headed by the binary's name.
+func Fprint(w io.Writer, binary string) {
+	i := Get()
+	fmt.Fprintf(w, "%s %s\n", binary, i.Version)
+	fmt.Fprintf(w, "  commit:   %s\n", i.Commit)
+	fmt.Fprintf(w, "  built:    %s\n", i.BuildDate)
+	fmt.Fprintf(w, "  go:       %s\n", i.GoVersion)
+	fmt.Fprintf(w, "  protocol: %s\n", i.ProtocolVersion)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 	"github.com/uberware/sqi/internal/loadtest/simworker"
 	"github.com/uberware/sqi/internal/tlsutil"
+	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
 // Target is the server a run drives and the farm it owns there.
@@ -219,6 +220,31 @@ func setupFarm(ctx context.Context, c *client.Client, name string, spec scenario
 // samePoolName is the pool policy of a managed target: a fresh server, whose
 // pools take the scenario's names, and on which none can exist already.
 var samePoolName = poolPolicy{name: func(n string) string { return n }}
+
+// checkProtocol refuses a server that speaks a different worker wire-protocol
+// version from the simulated workers this binary builds. That server discards
+// every simulated worker's registration and heartbeat, so a run against it
+// would offer no work and report every worker offline without naming why. A
+// server that reports no version is refused too: it was built before servers
+// reported one, and almost always speaks an older protocol.
+func checkProtocol(ctx context.Context, c *client.Client) error {
+	v, err := c.ServerVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("target: read the server's version: %w", err)
+	}
+	switch v.ProtocolVersion {
+	case protocol.ProtocolVersion:
+		return nil
+	case "":
+		return fmt.Errorf("target: the server (sqi-server %s, commit %s) does not report its worker protocol version, "+
+			"so it predates this sqi-load, which speaks %q; use an sqi-load built from the server's commit",
+			v.Version, v.Commit, protocol.ProtocolVersion)
+	default:
+		return fmt.Errorf("target: the server (sqi-server %s, commit %s) speaks worker protocol %q, but this sqi-load speaks %q; "+
+			"use an sqi-load built from the server's commit",
+			v.Version, v.Commit, v.ProtocolVersion, protocol.ProtocolVersion)
+	}
+}
 
 // isStatus reports whether err is an API error with HTTP status code.
 func isStatus(err error, code int) bool {

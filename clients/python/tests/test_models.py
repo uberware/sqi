@@ -526,6 +526,7 @@ def test_server_version_fields() -> None:
     assert info.commit == "c6ef195"
     assert info.build_date == "2026-06-22T12:00:00Z"
     assert info.go_version == "go1.24.0"
+    assert info.protocol_version == "11"
 
 
 def test_server_version_mistyped_fields_fall_back_to_empty() -> None:
@@ -534,6 +535,7 @@ def test_server_version_mistyped_fields_fall_back_to_empty() -> None:
     assert info.commit == ""
     assert info.build_date == ""
     assert info.go_version == ""
+    assert info.protocol_version == ""
 
 
 # ── Farm, Queue, StorageLocation, UsagePool ─────────────────────────

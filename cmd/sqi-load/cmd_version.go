@@ -3,8 +3,6 @@
 package main
 
 import (
-	"fmt"
-
 	"github.com/spf13/cobra"
 
 	"github.com/uberware/sqi/internal/version"
@@ -17,11 +15,7 @@ func versionCmd() *cobra.Command {
 		Short: "Print version and build metadata",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "sqi-load %s\n", version.Version)
-			fmt.Fprintf(out, "  commit:  %s\n", version.Commit)
-			fmt.Fprintf(out, "  built:   %s\n", version.BuildDate)
-			fmt.Fprintf(out, "  go:      %s\n", version.GoVersion)
+			version.Fprint(cmd.OutOrStdout(), "sqi-load")
 		},
 	}
 }
