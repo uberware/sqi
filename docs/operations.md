@@ -2430,10 +2430,9 @@ running is not.
   a service the task hands its work to. Such a task stays safe if it prints
   something while it waits.
 - **macOS.** The worker cannot read a process tree's CPU time on macOS yet, so
-  stall detection is off there: a task or environment action stops being
-  watched at its first sample, and the worker logs `stall detection
-  unavailable on this platform` (with the `os`) at INFO once, the first time
-  it tries.
+  stall detection is off there: no watch is started for a task or environment
+  action, and the worker logs `stall detection unavailable on this platform`
+  (with the `os`) at INFO once, when the first watched action starts.
 - **A read that fails.** On Linux and Windows a sample whose CPU time cannot
   be read counts as active, so a sampling error is never a stall. After three
   failed reads in a row the worker logs `stall: cannot read the task's CPU
@@ -2444,9 +2443,13 @@ running is not.
   `ProtectProc=noaccess`, the worker cannot read other accounts' processes and
   skips them. A task's processes run as the worker's account, or, under
   [task isolation](auth.md#task-isolation), as another account with the worker
-  running as root, from whom `/proc` hides nothing, so all of them are
-  counted. The exception is a process in the task that switches itself to
-  another account: on such a host its CPU time is not counted.
+  running as root. Root with `CAP_SYS_PTRACE` sees every process, so all of
+  them are counted. Root without that capability (a unit whose
+  `CapabilityBoundingSet` drops it) is denied another account's processes
+  too, so an isolated task's CPU time cannot be read: the sample counts as a
+  failed read, the watch fails open for that task, and the worker logs the
+  `cannot read the task's CPU time` WARN above. A process in the task that
+  switches itself to another account is not counted on such a host either.
 - **A hung mount before the task starts.** That is the worker's
   `health.required_paths` check (see
   [`health`](worker-configuration.md#health--worker-health-checks)), which

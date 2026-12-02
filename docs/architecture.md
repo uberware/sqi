@@ -621,7 +621,7 @@ beside the action's OpenJD timeout by the executor (`onRun`,
 every 30 s (`stall.DefaultInterval`): the tree's total CPU time from
 `proctree.Tree.CPUTime` (the job object's accounting on Windows; `utime +
 stime + cutime + cstime` of every process in the process group from `/proc` on
-Linux; not yet available on macOS, where a read fails) and the bytes read from
+Linux; not yet available on macOS, where no watch is started) and the bytes read from
 the action's stdout and stderr pipes (`stall.Activity`). A sample is quiet when
 the CPU time grew by less than a hundredth of the interval and no byte arrived;
 `ceil(timeout / interval)` quiet samples in a row, after a first baseline
