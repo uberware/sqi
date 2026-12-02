@@ -180,8 +180,12 @@ func TestExecProcess_StopsWhenADescendantOutsideTheGroupKeepsTheOutputOpen(t *te
 			if elapsed > 10*time.Second {
 				t.Fatalf("execProcess took %v after the stop: it waited for the helper holding the output", elapsed)
 			}
-			if result.Canceled != tc.cancel || result.TimedOut != !tc.cancel {
-				t.Errorf("result = %+v, want Canceled %v and TimedOut %v", result, tc.cancel, !tc.cancel)
+			want := stopTimeout
+			if tc.cancel {
+				want = stopCancel
+			}
+			if result.Cause != want {
+				t.Errorf("result = %+v, want Cause %v", result, want)
 			}
 			if !strings.Contains(strings.Join(lines, "\n"), "started") {
 				t.Errorf("output %q lost the line written before the stop", lines)

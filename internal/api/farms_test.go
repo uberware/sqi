@@ -13,6 +13,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -560,5 +561,101 @@ func TestFarmResponse_FailureAlert(t *testing.T) {
 	}
 	if m["failure_alert_at"] != "2026-11-28T10:00:00Z" {
 		t.Errorf("failure_alert_at = %v", m["failure_alert_at"])
+	}
+}
+
+// intPtrEq reports whether two optional ints are both nil or hold the same value.
+func intPtrEq(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+const stallTimeoutProblem = "stall_timeout_seconds must be 0 (off) or between 60 and 86400"
+
+// TestFarmStallTimeout round-trips stall_timeout_seconds through create and
+// update (a PUT replaces it, so an omitted key clears it like the retry
+// fields) and rejects out-of-range values on both.
+func TestFarmStallTimeout(t *testing.T) {
+	st := fake.New()
+	defer st.Close()
+	r := newFarmRouter(st)
+
+	ptr := func(v int) *int { return &v }
+	cases := []struct {
+		name string
+		body map[string]any
+		want *int
+	}{
+		{"set", map[string]any{"stall_timeout_seconds": 900}, ptr(900)},
+		{"off", map[string]any{"stall_timeout_seconds": 0}, ptr(0)},
+		{"absent", map[string]any{}, nil},
+	}
+	for _, tc := range cases {
+		t.Run("create "+tc.name, func(t *testing.T) {
+			body := map[string]any{"name": "stall-create-" + tc.name}
+			maps.Copy(body, tc.body)
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, http.MethodPost, "/api/v1/farms", jsonBody(t, body)))
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("want 201, got %d: %s", rr.Code, rr.Body)
+			}
+			var resp farmResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if !intPtrEq(resp.StallTimeoutSeconds, tc.want) {
+				t.Errorf("response stall_timeout_seconds = %v, want %v", resp.StallTimeoutSeconds, tc.want)
+			}
+			stored, err := st.GetFarm(t.Context(), resp.ID)
+			if err != nil {
+				t.Fatalf("GetFarm: %v", err)
+			}
+			if !intPtrEq(stored.StallTimeoutSeconds, tc.want) {
+				t.Errorf("stored stall timeout = %v, want %v", stored.StallTimeoutSeconds, tc.want)
+			}
+		})
+	}
+
+	id := mustCreateFarmViaAPI(t, r, "stall-update-farm")
+	for _, tc := range cases {
+		t.Run("update "+tc.name, func(t *testing.T) {
+			body := map[string]any{"name": "stall-update-farm"}
+			maps.Copy(body, tc.body)
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, http.MethodPut, "/api/v1/farms/"+id, jsonBody(t, body)))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("want 200, got %d: %s", rr.Code, rr.Body)
+			}
+			var resp farmResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if !intPtrEq(resp.StallTimeoutSeconds, tc.want) {
+				t.Errorf("response stall_timeout_seconds = %v, want %v", resp.StallTimeoutSeconds, tc.want)
+			}
+			stored, err := st.GetFarm(t.Context(), id)
+			if err != nil {
+				t.Fatalf("GetFarm: %v", err)
+			}
+			if !intPtrEq(stored.StallTimeoutSeconds, tc.want) {
+				t.Errorf("stored stall timeout = %v, want %v", stored.StallTimeoutSeconds, tc.want)
+			}
+		})
+	}
+
+	for _, v := range []int{30, 59, 90000, -1} {
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			url := "/api/v1/farms"
+			if method == http.MethodPut {
+				url += "/" + id
+			}
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, method, url, jsonBody(t, map[string]any{"name": "stall-bad", "stall_timeout_seconds": v})))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), stallTimeoutProblem) {
+				t.Errorf("%s stall_timeout_seconds=%d: code %d body %q, want 400 containing %q", method, v, rr.Code, rr.Body, stallTimeoutProblem)
+			}
+		}
 	}
 }

@@ -183,3 +183,82 @@ describe('QueueForm worker-failure overrides', () => {
     expect(body).not.toHaveProperty('worker_failure_cooldown_seconds')
   })
 })
+
+describe('QueueForm stall timeout', () => {
+  const queue = {
+    id: 'queue-1',
+    farm_id: 'farm-1',
+    name: 'lighting',
+    description: 'main',
+    priority: 50,
+    max_concurrent_tasks: 0,
+    paused: false,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+
+  function serve(q: Record<string, unknown>) {
+    fetchMock.mockImplementation((input, init) => {
+      if (init?.method === 'PUT' || init?.method === 'POST') return Promise.resolve(ok(q))
+      return Promise.resolve(ok(String(input).includes('/queues/') ? q : farms))
+    })
+  }
+
+  function sentBody(method: string): Record<string, unknown> {
+    const call = fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === method,
+    )
+    if (!call) throw new Error(`expected a ${method} call`)
+    return JSON.parse((call[1] as RequestInit).body as string) as Record<string, unknown>
+  }
+
+  it.each([
+    [null, null],
+    ['15', 900],
+    ['0', 0],
+  ] as const)('sends %s minutes as %s', async (typed, want) => {
+    serve({ id: 'queue-1' })
+    renderAt('/queues/new')
+    await screen.findByRole('option', { name: 'render' })
+    const input = screen.getByLabelText(/stall timeout/i)
+    expect(input).toHaveAttribute('placeholder', 'Inherit farm default')
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'lighting' } })
+    if (typed !== null) fireEvent.change(input, { target: { value: typed } })
+    fireEvent.click(screen.getByRole('button', { name: /create queue/i }))
+    await waitFor(() => expect(screen.getByText('queue list')).toBeInTheDocument())
+    expect(sentBody('POST')).toHaveProperty('stall_timeout_seconds', want)
+  })
+
+  it('blocks submit with an error when the value is above a day', async () => {
+    serve({ id: 'queue-1' })
+    renderAt('/queues/new')
+    await screen.findByRole('option', { name: 'render' })
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'lighting' } })
+    fireEvent.change(screen.getByLabelText(/stall timeout/i), { target: { value: '2000' } })
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create queue/i })).toBeDisabled()
+  })
+
+  it('shows 600 seconds as 10 minutes and sends it back unchanged', async () => {
+    serve({ ...queue, stall_timeout_seconds: 600 })
+    renderAt('/queues/queue-1/edit')
+
+    fireEvent.change(await screen.findByDisplayValue('main'), { target: { value: 'renamed' } })
+    expect(screen.getByLabelText(/stall timeout/i)).toHaveValue(10)
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('queue list')).toBeInTheDocument())
+    expect(sentBody('PUT')).toHaveProperty('stall_timeout_seconds', 600)
+  })
+
+  it('sends null when an inheriting queue is saved untouched', async () => {
+    serve(queue)
+    renderAt('/queues/queue-1/edit')
+
+    await screen.findByDisplayValue('main')
+    fireEvent.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(screen.getByText('queue list')).toBeInTheDocument())
+    expect(sentBody('PUT')).toHaveProperty('stall_timeout_seconds', null)
+  })
+})

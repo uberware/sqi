@@ -198,6 +198,18 @@ overrides for [worker exclusion](operations.md#what-the-server-does-by-itself)
 `get_job` also returns `Job.excluded_workers` (`ExcludedWorker`: `worker_id`,
 `worker_name`, `failures`, `excluded_until`).
 
+`stall_timeout_seconds` is a farm and queue setting only, accepted by
+`create_farm`/`update_farm` and `create_queue`/`update_queue` and returned on
+`Farm` and `Queue`: how long, in seconds, a running task may use under 1% of a
+core and write no output before its worker kills it and fails it as
+[stalled](operations.md#when-a-task-hangs). `0` turns stall detection off,
+`60`-`86400` sets the timeout, and `None` inherits (a queue its farm's value, a
+farm the server's `scheduler.default_stall_timeout`, 15 minutes unless
+configured); other values raise `BadRequestError`.
+Since `update_farm` and `update_queue` replace the whole resource, leaving it
+`None` there returns the farm or queue to inheriting. Jobs have no stall
+setting, so `submit_job` does not take it.
+
 ```python
 from pathlib import Path
 
@@ -328,8 +340,8 @@ reset, so pass every field you want to keep.
 
 | Family | Create | List | Get / Update / Delete |
 |---|---|---|---|
-| Farms | `create_farm(*, name, description=None, max_concurrent_tasks=0, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None)` | `list_farms() -> list[Farm]`, `iter_farms()` | `get_farm`, `update_farm`, `delete_farm` |
-| Queues | `create_queue(*, farm_id, name, description=None, priority=0, max_concurrent_tasks=0, paused=False, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None)` | `list_queues(*, farm_id, paused, sort_by, sort_dir, limit, offset, include_timing=False) -> Page[Queue]`, `iter_queues(...)` | `get_queue(queue_id, *, include_timing=False)`, `update_queue`, `delete_queue` |
+| Farms | `create_farm(*, name, description=None, max_concurrent_tasks=0, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, stall_timeout_seconds=None)` | `list_farms() -> list[Farm]`, `iter_farms()` | `get_farm`, `update_farm`, `delete_farm` |
+| Queues | `create_queue(*, farm_id, name, description=None, priority=0, max_concurrent_tasks=0, paused=False, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, stall_timeout_seconds=None)` | `list_queues(*, farm_id, paused, sort_by, sort_dir, limit, offset, include_timing=False) -> Page[Queue]`, `iter_queues(...)` | `get_queue(queue_id, *, include_timing=False)`, `update_queue`, `delete_queue` |
 | Storage locations | `create_storage_location(*, name, description=None, roots=None)` | `list_storage_locations() -> list[StorageLocation]`, `iter_storage_locations()` | `get_storage_location`, `update_storage_location`, `delete_storage_location` |
 | Compute locations | `create_compute_location(*, name, description=None)` | `list_compute_locations() -> list[ComputeLocation]`, `iter_compute_locations()` | `get_compute_location`, `update_compute_location`, `delete_compute_location` |
 | Usage pools | `create_usage_pool(*, name, max_concurrent, server_hint=None)` | `list_usage_pools() -> list[UsagePool]`, `iter_usage_pools()` | `get_usage_pool`, `update_usage_pool`, `delete_usage_pool` |

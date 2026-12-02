@@ -60,6 +60,12 @@ type Metrics struct {
 	// stopped reporting them (scheduler.reconcile_grace).
 	SchedulerTasksReconciled prometheus.Counter
 
+	// SchedulerTasksStalledTotal counts the attempts a worker killed because
+	// the task used under 1% of a core and wrote no output for its stall timeout,
+	// partitioned by the job's queue ID. Counted once per attempt, when the
+	// stalled failure first closes it.
+	SchedulerTasksStalledTotal *prometheus.CounterVec
+
 	// SchedulerCancelsResent counts the cancels the heartbeat sweep sends to a
 	// worker whose heartbeat still lists an attempt the store has closed
 	// (cause "closed") or has no record of (cause "unknown").
@@ -271,6 +277,16 @@ func New() *Metrics {
 				Name:      "tasks_reconciled_total",
 				Help:      "Attempts reclaimed because their live worker no longer reported them.",
 			},
+		),
+
+		SchedulerTasksStalledTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "task_stalls_total",
+				Help:      "Task attempts killed by a worker for using under 1% of a core and writing no output for the stall timeout, partitioned by queue ID.",
+			},
+			[]string{"queue"},
 		),
 
 		SchedulerCancelsResent: prometheus.NewCounterVec(
@@ -549,6 +565,7 @@ func New() *Metrics {
 		m.SchedulerQueueDepth,
 		m.SchedulerTasksTotal,
 		m.SchedulerTasksReconciled,
+		m.SchedulerTasksStalledTotal,
 		m.SchedulerCancelsResent,
 		m.SchedulerAssignmentDuration,
 		m.SchedulerIdleWorkers,

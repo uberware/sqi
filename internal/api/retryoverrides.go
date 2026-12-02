@@ -11,21 +11,27 @@ import (
 	"github.com/uberware/sqi/internal/scheduler"
 )
 
-// Bounds of worker_failure_cooldown_seconds: the scheduler's.
+// Bounds of worker_failure_cooldown_seconds and of a non-zero
+// stall_timeout_seconds: the scheduler's.
 const (
 	minWorkerFailureCooldownSeconds = int(scheduler.MinWorkerFailureCooldown / time.Second)
 	maxWorkerFailureCooldownSeconds = int(scheduler.MaxWorkerFailureCooldown / time.Second)
+	minStallTimeoutSeconds          = int(scheduler.MinStallTimeout / time.Second)
+	maxStallTimeoutSeconds          = int(scheduler.MaxStallTimeout / time.Second)
 )
 
-// validateRetryOverrides checks the optional retry-policy and worker-failure
-// override fields shared by farm/queue/job/product writes and job submission.
-// Bounds mirror the server-level config validation (internal/config):
-// max_attempts >= 1, retry_delay_seconds >= 0, failure_limit >= 0 (an
-// explicit 0 disables an inherited limit), worker_failure_limit >= 0 (0 turns
-// exclusion off) and worker_failure_cooldown_seconds within the scheduler's
-// cooldown bounds. Nil means "inherit" and is always valid. Returns "" when
-// valid, else the problem detail for a 400 response.
-func validateRetryOverrides(maxAttempts, retryDelaySeconds, failureLimit, workerFailureLimit, workerFailureCooldownSeconds *int) string {
+// validateRetryOverrides checks the optional retry-policy, worker-failure and
+// stall-timeout override fields shared by farm/queue/job/product writes and
+// job submission. Bounds mirror the server-level config validation
+// (internal/config): max_attempts >= 1, retry_delay_seconds >= 0,
+// failure_limit >= 0 (an explicit 0 disables an inherited limit),
+// worker_failure_limit >= 0 (0 turns exclusion off),
+// worker_failure_cooldown_seconds within the scheduler's cooldown bounds, and
+// stall_timeout_seconds 0 (off) or within the scheduler's stall-timeout
+// bounds. Only a farm or queue has a stall timeout; the other callers pass nil.
+// Nil means "inherit" and is always valid. Returns "" when valid, else the
+// problem detail for a 400 response.
+func validateRetryOverrides(maxAttempts, retryDelaySeconds, failureLimit, workerFailureLimit, workerFailureCooldownSeconds, stallTimeoutSeconds *int) string {
 	switch {
 	case maxAttempts != nil && *maxAttempts < 1:
 		return "max_attempts must be >= 1"
@@ -35,12 +41,19 @@ func validateRetryOverrides(maxAttempts, retryDelaySeconds, failureLimit, worker
 		return "failure_limit must be >= 0 (0 disables an inherited limit)"
 	case workerFailureLimit != nil && *workerFailureLimit < 0:
 		return "worker_failure_limit must be >= 0 (0 turns exclusion off)"
-	case workerFailureCooldownSeconds != nil &&
-		(*workerFailureCooldownSeconds < minWorkerFailureCooldownSeconds || *workerFailureCooldownSeconds > maxWorkerFailureCooldownSeconds):
+	case outOfRange(workerFailureCooldownSeconds, minWorkerFailureCooldownSeconds, maxWorkerFailureCooldownSeconds):
 		return fmt.Sprintf("worker_failure_cooldown_seconds must be between %d and %d",
 			minWorkerFailureCooldownSeconds, maxWorkerFailureCooldownSeconds)
+	case outOfRange(stallTimeoutSeconds, minStallTimeoutSeconds, maxStallTimeoutSeconds) && *stallTimeoutSeconds != 0:
+		return fmt.Sprintf("stall_timeout_seconds must be 0 (off) or between %d and %d",
+			minStallTimeoutSeconds, maxStallTimeoutSeconds)
 	}
 	return ""
+}
+
+// outOfRange reports whether v is set and outside [lo, hi].
+func outOfRange(v *int, lo, hi int) bool {
+	return v != nil && (*v < lo || *v > hi)
 }
 
 // intQueryParam names an optional integer query parameter and where

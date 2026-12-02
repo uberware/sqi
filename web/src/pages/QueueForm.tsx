@@ -5,6 +5,8 @@ import { Link, useNavigate, useParams } from 'react-router'
 import type { Farm } from '@/api/types'
 import PageHeader from '@/components/PageHeader'
 import RetryPolicyFields from '@/components/RetryPolicyFields'
+import StallTimeoutField from '@/components/StallTimeoutField'
+import { stallTimeoutError } from '@/lib/stallTimeout'
 import { useToast } from '@/components/Toast'
 import { useGetQueue, useListFarms } from '@/api/queries'
 import { parseRetryValues, retryFormValues } from '@/lib/retryPolicy'
@@ -25,6 +27,7 @@ interface Defaults {
   maxConcurrent: string
   paused: boolean
   retry: RetryFormValues
+  stallTimeoutSeconds: number | null
 }
 
 interface InnerProps {
@@ -49,9 +52,14 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
   const [retry, setRetry] = useState(defaults.retry)
   const setRetryField = (field: RetryField, value: string) =>
     setRetry((r) => ({ ...r, [field]: value }))
+  const [stallTimeout, setStallTimeout] = useState(defaults.stallTimeoutSeconds)
 
   const isPending = createQueue.isPending || updateQueue.isPending
-  const canSubmit = name.trim().length > 0 && farmId !== '' && !isPending
+  const canSubmit =
+    name.trim().length > 0 &&
+    farmId !== '' &&
+    stallTimeoutError(stallTimeout) === null &&
+    !isPending
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -64,6 +72,7 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
       max_concurrent_tasks: Math.trunc(Number(maxConcurrent) || 0),
       paused,
       ...retryOverrides(parseRetryValues(retry)),
+      stall_timeout_seconds: stallTimeout,
     }
     try {
       if (mode === 'create') {
@@ -184,6 +193,16 @@ function QueueFormInner({ mode, id, farms, defaults }: InnerProps) {
           inputClassName={styles.input}
         />
 
+        <StallTimeoutField
+          value={stallTimeout}
+          onChange={setStallTimeout}
+          inheritLabel="Inherit farm default"
+          fieldClassName={styles.field}
+          labelClassName={styles.label}
+          inputClassName={styles.input}
+          hintClassName={styles.hint}
+        />
+
         <div className={styles.footer}>
           <button type="submit" className={styles.submitBtn} disabled={!canSubmit}>
             {mode === 'create' ? 'Create Queue' : 'Save'}
@@ -231,6 +250,7 @@ export default function QueueForm({ mode }: Props) {
         maxConcurrent: String(queueQuery.data?.max_concurrent_tasks ?? 0),
         paused: queueQuery.data?.paused ?? false,
         retry: retryFormValues(queueQuery.data ?? {}),
+        stallTimeoutSeconds: queueQuery.data?.stall_timeout_seconds ?? null,
       }}
     />
   )

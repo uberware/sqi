@@ -85,6 +85,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
 	"github.com/uberware/sqi/internal/worker/staging"
+	"github.com/uberware/sqi/internal/worker/stall"
 )
 
 // ── Fixture accounts ──────────────────────────────────────────────────────────
@@ -769,6 +770,90 @@ func TestIsolation_EnvironmentActionTimeoutReapsPrivilegeDroppedChild(t *testing
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Errorf("process %d, started by the timed-out onEnter action, survived: the action's process tree was not stopped", pid)
+}
+
+// TestIsolation_StallDetectedForOtherAccount proves the stall watch reads the
+// CPU time of a process tree that belongs to the target account, not to the
+// worker. The onEnter action runs as render-a, backgrounds a sleep and waits on
+// it, idle and silent, with a one-second stall timeout and no OpenJD timeout.
+// Create must fail with the stall reason, and the sleep must be gone. A watch
+// that could not read the tree's CPU time would fail open and never fire.
+func TestIsolation_StallDetectedForOtherAccount(t *testing.T) {
+	requireRoot(t)
+	target, err := user.Lookup(renderAUser)
+	if err != nil {
+		t.Fatalf("look up %s: %v", renderAUser, err)
+	}
+	dataDir := isolatedDataDir(t)
+	provider := newRealProvider(t)
+	mgr := session.NewManager(filepath.Join(dataDir, "sessions"), false, provider,
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, testLogger(),
+		session.WithStallSampleInterval(100*time.Millisecond))
+
+	// The action runs as render-a and writes the pid where the test can read it.
+	pidDir := t.TempDir()
+	if err := os.Chmod(pidDir, 0o777); err != nil {
+		t.Fatalf("make the pid directory writable by the target account: %v", err)
+	}
+	if err := os.Chmod(filepath.Dir(pidDir), 0o711); err != nil {
+		t.Fatalf("make the pid directory traversable: %v", err)
+	}
+	pidFile := filepath.Join(pidDir, "child.pid")
+
+	msg := &protocol.AssignMsg{
+		JobID:     "job-" + t.Name(),
+		TaskID:    "task-1",
+		AttemptID: "attempt-1",
+		Isolation: &protocol.IsolationSpec{User: renderAUser},
+		Environments: []protocol.AssignEnvironment{{
+			Name: "hung-env",
+			OnEnter: &protocol.Action{
+				Command:             "sh",
+				Args:                []string{"-c", "sleep 300 & echo $! > " + pidFile + "; wait"},
+				StallTimeoutSeconds: 1,
+			},
+		}},
+	}
+
+	type created struct {
+		sess *session.Session
+		err  error
+	}
+	result := make(chan created, 1)
+	go func() {
+		sess, err := mgr.Create(context.Background(), msg)
+		result <- created{sess, err}
+	}()
+
+	pid := waitForPID(t, pidFile, 10*time.Second)
+	if got, want := realUID(t, pid), target.Uid; got != want {
+		t.Errorf("environment action's real uid = %s, want %s (%s)", got, want, renderAUser)
+	}
+
+	select {
+	case r := <-result:
+		if r.sess != nil {
+			mgr.Cleanup(context.Background(), r.sess, true)
+			t.Fatal("Create returned a session although the onEnter action stalled")
+		}
+		if !errors.Is(r.err, stall.ErrStalled) {
+			t.Fatalf("Create error = %v, want one wrapping stall.ErrStalled", r.err)
+		}
+		if want := protocol.StallReason(time.Second); !strings.Contains(r.err.Error(), want) {
+			t.Errorf("Create error = %q, want it to contain %q", r.err, want)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Create did not return within 30s: the stall watch never fired for the target account's process tree")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Errorf("process %d, started by the stalled onEnter action, survived: the action's process tree was not stopped", pid)
 }
 
 // waitForPID polls file until it holds a pid and returns it.

@@ -450,9 +450,10 @@ handleLeaseRequest(workerID, queueID)
   │
   └─ bus.Reply(batch []AssignMsg)
          Each AssignMsg includes: task/job/step/attempt IDs, resolved OnRun action
-         (command, args, timeout), embedded files, ordered environments, job and
-         task parameters, path map + path deliveries, compute location, and the
-         isolation identity (username only — see docs/auth.md#task-isolation).
+         (command, args, timeout, stall timeout), embedded files, ordered
+         environments, job and task parameters, path map + path deliveries,
+         compute location, and the isolation identity (username only — see
+         docs/auth.md#task-isolation).
          It does NOT carry a session_id: the session is created worker-side and
          travels back on the task-status message.
 ```
@@ -606,6 +607,38 @@ wait lands after the terminal status, which ingest accepts.
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation
 does not reclaim an attempt whose terminal status is waiting for the stream.
+
+**Stall detection.** The lease walk resolves each task's stall timeout (the
+queue's `stall_timeout_seconds`, else the farm's, else
+`scheduler.default_stall_timeout`; `ResolveStallTimeout` in
+`internal/scheduler/stalltimeout.go`) and writes it into
+`Action.StallTimeoutSeconds` of the task's `onRun` and of every environment's
+`onEnter` and `onExit`, `0` meaning off. Each of those actions, once its
+process has started, gets one watcher from `internal/worker/stall`, started
+beside the action's OpenJD timeout by the executor (`onRun`,
+`internal/worker/executor/run.go`) and by the session (environment actions,
+`runAction` in `internal/worker/session/session.go`). The watcher samples
+every 30 s (`stall.DefaultInterval`): the tree's total CPU time from
+`proctree.Tree.CPUTime` (the job object's accounting on Windows; `utime +
+stime + cutime + cstime` of every process in the process group from `/proc` on
+Linux; not available on macOS, where no watch is started) and the bytes read from
+the action's stdout and stderr pipes (`stall.Activity`). A sample is quiet when
+the CPU time grew by less than a hundredth of the interval and no byte arrived;
+`ceil(timeout / interval)` quiet samples in a row, after a first baseline
+sample, make the watcher send one `stall.Stall` on its channel and close it.
+Counting samples rather than wall time keeps a worker that wakes from sleep
+from killing every task at once, since a ticker fires once on wake. A failed
+read counts as activity. The wait selects on that channel beside the timeout,
+cancel and process exit (whichever comes first wins, a cancel taking
+precedence). Where it commits to the stop it logs the WARN line
+(`stall.LogStopped`), kills the tree by the action's cancelation method and,
+for `onRun` or `onEnter`, reports `failed` with
+`protocol.StallReason` (`stalled: no CPU time or output for <timeout>`),
+`TaskStatusMsg.Stalled` set and no `fault`, so the server treats it as the
+job's failure. The server's failure handler counts a report with `Stalled` in
+`sqi_scheduler_task_stalls_total{queue}`, once per attempt, and otherwise
+handles it as any failure. `StallTimeoutSeconds` and `Stalled` are part of
+`ProtocolVersion` `"11"`: an older worker would ignore the timeout.
 
 **Worker shutdown order.** On SIGTERM the worker runs `DrainAndShutdown`
 (waiting up to the drain grace for tasks to finish, then interrupting the rest
@@ -2269,7 +2302,7 @@ registration, which runs the whole registration path and puts it back
   `sqi_scheduler_worker_reregister_requests_total` by `outcome`: `accepted`,
   `refused`, or `error` (no reply, or one that would not decode).
 
-The command needs a worker at the server's protocol version (`"10"`). The
+The command needs a worker at the server's protocol version (`"11"`). The
 server discards every message
 from a worker of another version, so a mixed farm is not supported; upgrade
 servers before workers.

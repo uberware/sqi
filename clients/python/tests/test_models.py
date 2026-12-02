@@ -589,6 +589,25 @@ def test_queue_retry_policy_fields_parsed_when_present() -> None:
     assert queue.failure_limit == 25
 
 
+def test_farm_stall_timeout_defaults_to_none_and_parses() -> None:
+    assert Farm.from_dict(load("farm")).stall_timeout_seconds is None
+    assert (
+        Farm.from_dict(dict(load("farm"), stall_timeout_seconds=None)).stall_timeout_seconds is None
+    )
+    assert (
+        Farm.from_dict(dict(load("farm"), stall_timeout_seconds=900)).stall_timeout_seconds == 900
+    )
+    assert Farm.from_dict(dict(load("farm"), stall_timeout_seconds=0)).stall_timeout_seconds == 0
+
+
+def test_queue_stall_timeout_defaults_to_none_and_parses() -> None:
+    assert Queue.from_dict(load("queue")).stall_timeout_seconds is None
+    assert (
+        Queue.from_dict(dict(load("queue"), stall_timeout_seconds=900)).stall_timeout_seconds == 900
+    )
+    assert Queue.from_dict(dict(load("queue"), stall_timeout_seconds=0)).stall_timeout_seconds == 0
+
+
 def test_storage_location_fields() -> None:
     loc = StorageLocation.from_dict(load("storage_location"))
     assert loc.id == "018f1a2b-3c4d-7e5f-a6b7-c8d9e0f10003"

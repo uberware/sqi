@@ -154,6 +154,7 @@ func serve(ctx context.Context, overrides config.FlagOverrides) error {
 	schedCfg.ReconcileGrace = cfg.Scheduler.ReconcileGrace
 	schedCfg.DefaultMaxAttempts = cfg.Scheduler.DefaultMaxAttempts
 	schedCfg.RetryDelay = cfg.Scheduler.RetryDelay
+	schedCfg.DefaultStallTimeout = cfg.Scheduler.DefaultStallTimeout
 	schedCfg.DefaultFailureLimit = cfg.Scheduler.DefaultFailureLimit
 	schedCfg.DefaultWorkerFailureLimit = cfg.Scheduler.DefaultWorkerFailureLimit
 	schedCfg.DefaultWorkerFailureCooldown = cfg.Scheduler.DefaultWorkerFailureCooldown

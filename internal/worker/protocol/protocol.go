@@ -99,7 +99,12 @@ import (
 //     [HeartbeatMsg.Unhealthy] while the worker judges itself unfit for work.
 //     An older server would charge a worker fault to the task as a normal
 //     failure and never see the worker's health.
-const ProtocolVersion = "10"
+//   - An [Action] carries [Action.StallTimeoutSeconds] and a terminal
+//     [TaskStatusMsg] carries [TaskStatusMsg.Stalled] when the worker killed the
+//     run for using almost no CPU time and writing no output. An older worker
+//     would ignore the timeout and never kill a stalled run, and an older server
+//     would treat a stall kill as an ordinary failure.
+const ProtocolVersion = "11"
 
 // ── Message type constants ────────────────────────────────────────────────────
 
@@ -134,6 +139,12 @@ const FaultWorker = "worker"
 // TimeoutReason is the failure reason of a task killed at its onRun timeout.
 func TimeoutReason(timeout time.Duration) string {
 	return fmt.Sprintf("execution timeout after %s", timeout)
+}
+
+// StallReason is the failure reason of a task killed for using almost no CPU
+// time and writing no output for its stall timeout.
+func StallReason(timeout time.Duration) string {
+	return "stalled: no CPU time or output for " + timeout.String()
 }
 
 // ── RegisterMsg ───────────────────────────────────────────────────────────────
@@ -719,6 +730,10 @@ type Action struct {
 	// TimeoutSeconds, when > 0, is the maximum wall-clock time this action may
 	// run before the worker kills it.  0 means no timeout.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// StallTimeoutSeconds, when > 0, is how long this action may run using
+	// almost no CPU time and writing no output before the worker kills it. 0
+	// means off.
+	StallTimeoutSeconds int `json:"stall_timeout_seconds,omitempty"`
 	// Cancelation describes how to stop a running action on cancel signal.
 	Cancelation *CancelationMethod `json:"cancelation,omitempty"`
 }
@@ -884,6 +899,11 @@ type TaskStatusMsg struct {
 	// environment caused it, not the task. Empty means the task's. Set only
 	// with Status "failed".
 	Fault string `json:"fault,omitempty"`
+
+	// Stalled is true when the worker killed the run because it used almost no
+	// CPU time and wrote no output for its stall timeout. Set only with Status
+	// "failed".
+	Stalled bool `json:"stalled,omitempty"`
 }
 
 // ── LogChunkMsg ───────────────────────────────────────────────────────────────

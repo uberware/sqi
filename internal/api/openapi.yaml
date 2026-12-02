@@ -1494,6 +1494,15 @@ components:
           description: >-
             Farm-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (server default).
+        stall_timeout_seconds:
+          type: integer
+          maximum: 86400
+          nullable: true
+          description: >-
+            Farm-level override for how long, in seconds, a running task may
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (server default).
         failure_alert_reason:
           type: string
           description: >-
@@ -1548,6 +1557,15 @@ components:
           description: >-
             Farm-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (server default).
+        stall_timeout_seconds:
+          type: integer
+          maximum: 86400
+          nullable: true
+          description: >-
+            Farm-level override for how long, in seconds, a running task may
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (server default).
 
     UpdateFarmRequest:
       type: object
@@ -1592,6 +1610,15 @@ components:
           description: >-
             Farm-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (server default).
+        stall_timeout_seconds:
+          type: integer
+          maximum: 86400
+          nullable: true
+          description: >-
+            Farm-level override for how long, in seconds, a running task may
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (server default).
 
     # ── Queues ────────────────────────────────────────────────────────────────
     Queue:
@@ -1666,6 +1693,15 @@ components:
           description: >-
             Queue-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (farm -> server default).
+        stall_timeout_seconds:
+          type: integer
+          maximum: 86400
+          nullable: true
+          description: >-
+            Queue-level override for how long, in seconds, a running task may
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1735,6 +1771,15 @@ components:
           description: >-
             Queue-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (farm -> server default).
+        stall_timeout_seconds:
+          type: integer
+          maximum: 86400
+          nullable: true
+          description: >-
+            Queue-level override for how long, in seconds, a running task may
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true
@@ -1806,6 +1851,15 @@ components:
           description: >-
             Queue-level override for how long an excluded worker stays excluded
             from a job, in seconds. Omitted or null means inherit (farm -> server default).
+        stall_timeout_seconds:
+          type: integer
+          maximum: 86400
+          nullable: true
+          description: >-
+            Queue-level override for how long, in seconds, a running task may
+            use under 1% of a core and write no output before its worker kills
+            it as stalled. Between 60 and 86400, or 0 = off (no stall
+            detection); 1 to 59 is refused. Absent or null = inherit (farm -> server default).
         run_as_user:
           type: string
           nullable: true

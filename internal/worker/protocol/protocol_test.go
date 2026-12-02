@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -262,8 +263,8 @@ func TestHeartbeatMsg_AttemptFieldsWireKeys(t *testing.T) {
 }
 
 func TestAssignMsg_LogProgressRoundTrip(t *testing.T) {
-	if protocol.ProtocolVersion != "10" {
-		t.Errorf("ProtocolVersion = %q, want 10", protocol.ProtocolVersion)
+	if protocol.ProtocolVersion != "11" {
+		t.Errorf("ProtocolVersion = %q, want 11", protocol.ProtocolVersion)
 	}
 	in := protocol.AssignMsg{LogProgress: &protocol.LogProgress{
 		FrameParameter: "Frames",
@@ -305,12 +306,12 @@ func TestControlMsg_RoundTrip(t *testing.T) {
 		{
 			"sleep",
 			protocol.ControlMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlSleep},
-			`{"version":"10","type":"control","command":"sleep"}`,
+			`{"version":"11","type":"control","command":"sleep"}`,
 		},
 		{
 			"reregister",
 			protocol.ControlMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlReregister},
-			`{"version":"10","type":"control","command":"reregister"}`,
+			`{"version":"11","type":"control","command":"reregister"}`,
 		},
 		{
 			"wake",
@@ -318,7 +319,7 @@ func TestControlMsg_RoundTrip(t *testing.T) {
 				Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlWake,
 				MACs: []string{"aa:bb:cc:dd:ee:ff"}, Targets: []string{"192.168.1.255:9"},
 			},
-			`{"version":"10","type":"control","command":"wake","macs":["aa:bb:cc:dd:ee:ff"],"targets":["192.168.1.255:9"]}`,
+			`{"version":"11","type":"control","command":"wake","macs":["aa:bb:cc:dd:ee:ff"],"targets":["192.168.1.255:9"]}`,
 		},
 	}
 	for _, tt := range tests {
@@ -426,6 +427,62 @@ func TestTaskStatusMsg_FaultWireKey(t *testing.T) {
 	}
 	if !strings.Contains(string(set), `"fault":"worker"`) {
 		t.Errorf("status %s lacks \"fault\":\"worker\"", set)
+	}
+}
+
+func TestStallReason(t *testing.T) {
+	got := protocol.StallReason(15 * time.Minute)
+	want := "stalled: no CPU time or output for 15m0s"
+	if got != want {
+		t.Errorf("StallReason = %q, want %q", got, want)
+	}
+}
+
+func TestTaskStatusMsg_StalledWireKey(t *testing.T) {
+	empty, err := json.Marshal(protocol.TaskStatusMsg{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(empty), `"stalled"`) {
+		t.Errorf("zero status %s contains stalled, want it omitted", empty)
+	}
+	set, err := json.Marshal(protocol.TaskStatusMsg{Stalled: true})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(set), `"stalled":true`) {
+		t.Errorf("status %s lacks \"stalled\":true", set)
+	}
+	var back protocol.TaskStatusMsg
+	if err := json.Unmarshal(set, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !back.Stalled {
+		t.Errorf("round trip lost Stalled")
+	}
+}
+
+func TestAction_StallTimeoutSecondsWireKey(t *testing.T) {
+	empty, err := json.Marshal(protocol.Action{Command: "x"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(empty), `"stall_timeout_seconds"`) {
+		t.Errorf("zero action %s contains stall_timeout_seconds, want it omitted", empty)
+	}
+	set, err := json.Marshal(protocol.Action{Command: "x", StallTimeoutSeconds: 900})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(set), `"stall_timeout_seconds":900`) {
+		t.Errorf("action %s lacks \"stall_timeout_seconds\":900", set)
+	}
+	var back protocol.Action
+	if err := json.Unmarshal(set, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.StallTimeoutSeconds != 900 {
+		t.Errorf("round trip StallTimeoutSeconds = %d, want 900", back.StallTimeoutSeconds)
 	}
 }
 

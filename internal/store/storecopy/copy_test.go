@@ -604,6 +604,9 @@ func seedEveryTable(t *testing.T, path string) {
 	seedServerHA(t, path, now)
 	seedCapacityGroupState(t, path, now)
 	seedBadWorkerColumns(t, path, now)
+	// The stall timeout columns: a copy that skipped them would leave NULL.
+	execSQLite(t, path, `UPDATE farms SET stall_timeout_seconds = 900`)
+	execSQLite(t, path, `UPDATE queues SET stall_timeout_seconds = 0`)
 
 	for tbl, n := range sqliteCounts(t, path) {
 		if n == 0 {

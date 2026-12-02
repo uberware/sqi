@@ -468,6 +468,8 @@ export interface Farm {
   worker_failure_limit?: number
   /** Farm-level default for how long, in seconds, an excluded worker stays excluded; absent means inherit the server default. */
   worker_failure_cooldown_seconds?: number
+  /** Farm-level default for how long, in seconds, a running task may use no CPU and write no output before it is killed; 0 turns it off, null or absent means inherit the server default. */
+  stall_timeout_seconds?: number | null
   /** Set while more of the farm's workers meet the auto-disable threshold than the cap allows; absent otherwise. */
   failure_alert_reason?: string
   /** When the alert was raised; absent with `failure_alert_reason`. */
@@ -497,6 +499,8 @@ export interface Queue {
   worker_failure_limit?: number
   /** Queue-level override for how long, in seconds, an excluded worker stays excluded; absent means inherit. */
   worker_failure_cooldown_seconds?: number
+  /** Queue-level override for the stall timeout in seconds; 0 turns it off, null or absent means inherit (farm -> server default). */
+  stall_timeout_seconds?: number | null
   /** Number of jobs in the queue that are not yet finished. */
   unfinished_jobs?: number
   /** Total seconds of work left across the queue's unfinished jobs with a known figure. */

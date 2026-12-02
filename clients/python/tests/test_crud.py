@@ -413,6 +413,93 @@ def test_update_queue_sends_retry_policy_fields(make_client: ClientFactory) -> N
     assert "max_attempts" not in body
 
 
+# ── Stall timeout (farm/queue) ──────────────────────────────────────
+
+
+@respx.mock
+def test_create_farm_sends_stall_timeout(make_client: ClientFactory) -> None:
+    response = dict(_load("farm"), stall_timeout_seconds=900)
+    route = respx.post(f"{_API}/farms").mock(return_value=httpx.Response(201, json=response))
+    client = make_client()
+
+    farm = client.create_farm(name="studio-a", stall_timeout_seconds=900)
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["stall_timeout_seconds"] == 900
+    assert farm.stall_timeout_seconds == 900
+
+
+@respx.mock
+def test_create_farm_sends_stall_timeout_zero_to_turn_detection_off(
+    make_client: ClientFactory,
+) -> None:
+    route = respx.post(f"{_API}/farms").mock(return_value=httpx.Response(201, json=_load("farm")))
+    client = make_client()
+
+    client.create_farm(name="studio-a", stall_timeout_seconds=0)
+
+    assert json.loads(route.calls.last.request.content)["stall_timeout_seconds"] == 0
+
+
+@respx.mock
+def test_update_farm_sends_and_omits_stall_timeout(make_client: ClientFactory) -> None:
+    route = respx.put(f"{_API}/farms/f1").mock(return_value=httpx.Response(200, json=_load("farm")))
+    client = make_client()
+
+    client.update_farm("f1", name="renamed", stall_timeout_seconds=900)
+    assert json.loads(route.calls.last.request.content)["stall_timeout_seconds"] == 900
+
+    client.update_farm("f1", name="renamed")
+    assert "stall_timeout_seconds" not in json.loads(route.calls.last.request.content)
+
+
+@respx.mock
+def test_create_farm_omits_stall_timeout_by_default(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_API}/farms").mock(return_value=httpx.Response(201, json=_load("farm")))
+    client = make_client()
+
+    client.create_farm(name="studio-a")
+
+    assert "stall_timeout_seconds" not in json.loads(route.calls.last.request.content)
+
+
+@respx.mock
+def test_create_queue_sends_stall_timeout(make_client: ClientFactory) -> None:
+    response = dict(_load("queue"), stall_timeout_seconds=900)
+    route = respx.post(f"{_API}/queues").mock(return_value=httpx.Response(201, json=response))
+    client = make_client()
+
+    queue = client.create_queue(farm_id="farm-1", name="renders", stall_timeout_seconds=900)
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["stall_timeout_seconds"] == 900
+    assert queue.stall_timeout_seconds == 900
+
+
+@respx.mock
+def test_create_queue_omits_stall_timeout_by_default(make_client: ClientFactory) -> None:
+    route = respx.post(f"{_API}/queues").mock(return_value=httpx.Response(201, json=_load("queue")))
+    client = make_client()
+
+    client.create_queue(farm_id="farm-1", name="renders")
+
+    assert "stall_timeout_seconds" not in json.loads(route.calls.last.request.content)
+
+
+@respx.mock
+def test_update_queue_sends_and_omits_stall_timeout(make_client: ClientFactory) -> None:
+    route = respx.put(f"{_API}/queues/q1").mock(
+        return_value=httpx.Response(200, json=_load("queue"))
+    )
+    client = make_client()
+
+    client.update_queue("q1", farm_id="farm-1", name="renamed", stall_timeout_seconds=0)
+    assert json.loads(route.calls.last.request.content)["stall_timeout_seconds"] == 0
+
+    client.update_queue("q1", farm_id="farm-1", name="renamed")
+    assert "stall_timeout_seconds" not in json.loads(route.calls.last.request.content)
+
+
 # ── Parametrized smoke across all four families ─────────────────────
 
 

@@ -425,6 +425,8 @@ export interface FarmInput {
   worker_failure_limit?: number
   /** Farm-level default for how long, in seconds, an excluded worker stays excluded; omitted means inherit. */
   worker_failure_cooldown_seconds?: number
+  /** Farm-level default stall timeout in seconds; 0 turns it off, null inherits the server default. A PUT replaces it, so send what was loaded. */
+  stall_timeout_seconds?: number | null
 }
 
 export function fetchCreateFarm(input: FarmInput): Promise<Farm> {
@@ -496,6 +498,8 @@ export interface QueueInput {
   worker_failure_limit?: number
   /** Queue-level override for how long, in seconds, an excluded worker stays excluded; omitted means inherit. */
   worker_failure_cooldown_seconds?: number
+  /** Queue-level stall timeout in seconds; 0 turns it off, null inherits the farm default. A PUT replaces it, so send what was loaded. */
+  stall_timeout_seconds?: number | null
 }
 
 export function fetchCreateQueue(input: QueueInput): Promise<Queue> {

@@ -526,6 +526,31 @@ worker's own log), from [`health`](worker-configuration.md#health--worker-health
   count.
 - `INFO` `workerhealth: worker-fault cooldown over; taking work again`.
 
+## Stall metrics
+
+One counter in subsystem `scheduler`, for [stall
+detection](operations.md#when-a-task-hangs): a worker killing a task whose
+process tree used no CPU time and wrote no output for its stall timeout.
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `sqi_scheduler_task_stalls_total` | counter | `queue` | Total task attempts a worker killed and failed as stalled. `queue` is the job's queue ID. Counted once per attempt, by the report that closes it, so a redelivered report is not counted twice. A stalled environment `onEnter` counts, since it fails the task; a stalled `onExit` does not. |
+
+A stalled task is also an ordinary failure, so it is counted by
+`sqi_scheduler_task_retries_total` when it is retried, and by
+`sqi_scheduler_worker_exclusions_total` when it excludes its worker from the
+job. A steady rise in one queue usually means a shared cause on the workers
+(a mount that stops answering, a dialog an application shows after an update)
+rather than bad jobs; the reason on each attempt gives the timeout, and the
+worker's diagnostic log the WARN line `stall: no CPU time or output` with the
+task, attempt, command, `timeout`, `max_cpu_delta` and `last_active`.
+
+The worker also logs, at WARN, `stall: cannot read the task's CPU time; no
+stall is detected until a read succeeds` after three failed reads in a row,
+once for each task or environment action. On macOS, where the CPU time cannot be
+read, stall detection is off: the worker logs `stall detection unavailable
+on this platform` at INFO, with the `os`, once per worker process.
+
 ---
 
 ## Capacity group metrics

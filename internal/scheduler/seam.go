@@ -35,7 +35,9 @@ func BuildAssignPayload(
 	attemptID string,
 	locStore store.StorageLocationStore,
 ) ([]byte, error) {
-	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, newStorageLocations(locStore))
+	// A stall timeout of 0 leaves stall detection off: it comes from queue,
+	// farm and server configuration, not from the preset.
+	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, 0, newStorageLocations(locStore))
 	if err != nil {
 		return nil, err
 	}

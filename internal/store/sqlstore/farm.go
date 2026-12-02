@@ -15,25 +15,25 @@ const (
 INSERT INTO farms (
 	id, name, description, max_concurrent_tasks,
 	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds,
+	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds,
 	created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING id, name, description, max_concurrent_tasks,
 	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, failure_alert_reason, failure_alert_at,
+	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
 	created_at, updated_at`
 
 	sqlGetFarm = `
 SELECT id, name, description, max_concurrent_tasks,
 	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, failure_alert_reason, failure_alert_at,
+	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
 	created_at, updated_at
 FROM farms WHERE id = ?`
 
 	sqlListFarms = `
 SELECT id, name, description, max_concurrent_tasks,
 	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, failure_alert_reason, failure_alert_at,
+	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
 	created_at, updated_at
 FROM farms ORDER BY name`
 
@@ -41,11 +41,11 @@ FROM farms ORDER BY name`
 UPDATE farms
 SET name = ?, description = ?, max_concurrent_tasks = ?,
 	max_attempts = ?, retry_delay_seconds = ?, failure_limit = ?,
-	worker_failure_limit = ?, worker_failure_cooldown_seconds = ?, updated_at = ?
+	worker_failure_limit = ?, worker_failure_cooldown_seconds = ?, stall_timeout_seconds = ?, updated_at = ?
 WHERE id = ?
 RETURNING id, name, description, max_concurrent_tasks,
 	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, failure_alert_reason, failure_alert_at,
+	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
 	created_at, updated_at`
 
 	sqlDeleteFarm = `DELETE FROM farms WHERE id = ?`
@@ -54,15 +54,16 @@ RETURNING id, name, description, max_concurrent_tasks,
 func scanFarm(row scanner) (store.Farm, error) {
 	var f store.Farm
 	var createdAt, updatedAt string
-	var maxAtt, delay, failLim, workerLim, workerCool sql.NullInt64
+	var maxAtt, delay, failLim, workerLim, workerCool, stall sql.NullInt64
 	var alertAt sql.NullString
 	if err := row.Scan(&f.ID, &f.Name, &f.Description, &f.MaxConcurrentTasks,
-		&maxAtt, &delay, &failLim, &workerLim, &workerCool, &f.FailureAlertReason, &alertAt,
+		&maxAtt, &delay, &failLim, &workerLim, &workerCool, &stall, &f.FailureAlertReason, &alertAt,
 		&createdAt, &updatedAt); err != nil {
 		return store.Farm{}, err
 	}
 	f.MaxAttempts, f.RetryDelaySeconds, f.FailureLimit = intPtr(maxAtt), intPtr(delay), intPtr(failLim)
 	f.WorkerFailureLimit, f.WorkerFailureCooldownSeconds = intPtr(workerLim), intPtr(workerCool)
+	f.StallTimeoutSeconds = intPtr(stall)
 	f.FailureAlertAt = nullTextToTime(alertAt)
 	f.CreatedAt = mustTime(createdAt)
 	f.UpdatedAt = mustTime(updatedAt)
@@ -75,7 +76,8 @@ func (s *Store) CreateFarm(ctx context.Context, farm store.Farm) (store.Farm, er
 	out, err := writeRow(ctx, s, "create farm", scanFarm, s.stmtInsertFarm,
 		farm.ID, farm.Name, farm.Description, farm.MaxConcurrentTasks,
 		nullInt(farm.MaxAttempts), nullInt(farm.RetryDelaySeconds), nullInt(farm.FailureLimit),
-		nullInt(farm.WorkerFailureLimit), nullInt(farm.WorkerFailureCooldownSeconds), now, now)
+		nullInt(farm.WorkerFailureLimit), nullInt(farm.WorkerFailureCooldownSeconds),
+		nullInt(farm.StallTimeoutSeconds), now, now)
 	return out, mapErr(err)
 }
 
@@ -111,7 +113,8 @@ func (s *Store) UpdateFarm(ctx context.Context, farm store.Farm) (store.Farm, er
 	out, err := writeRow(ctx, s, "update farm", scanFarm, s.stmtUpdateFarm,
 		farm.Name, farm.Description, farm.MaxConcurrentTasks,
 		nullInt(farm.MaxAttempts), nullInt(farm.RetryDelaySeconds), nullInt(farm.FailureLimit),
-		nullInt(farm.WorkerFailureLimit), nullInt(farm.WorkerFailureCooldownSeconds), now, farm.ID)
+		nullInt(farm.WorkerFailureLimit), nullInt(farm.WorkerFailureCooldownSeconds),
+		nullInt(farm.StallTimeoutSeconds), now, farm.ID)
 	return out, mapErr(err)
 }
 

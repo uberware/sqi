@@ -209,6 +209,11 @@ type Config struct {
 	// assignment dispatched while its Reason is not empty is handed back like
 	// one that arrives while the worker is stopping, and never started.
 	HealthGate HealthGate
+
+	// StallSampleInterval is how often a task with a stall timeout
+	// ([protocol.Action.StallTimeoutSeconds]) has its process tree's CPU time
+	// and output sampled. Zero means [stall.DefaultInterval].
+	StallSampleInterval time.Duration
 }
 
 // HealthGate reports why the worker should take no work, "" when it may (the
@@ -295,7 +300,7 @@ type Executor struct {
 	execCancel context.CancelFunc
 
 	// shuttingDown is set to true immediately before execCancel() is called in
-	// DrainAndShutdown. runTask (in the result.Canceled branch) and
+	// DrainAndShutdown. runTask (in the stopCancel branch) and
 	// publishSetupFailure check it to distinguish a force-shutdown stop
 	// (publish "failed"/"worker_shutdown") from a normal per-task server cancel
 	// (publish "canceled").
@@ -306,6 +311,19 @@ type Executor struct {
 	// DrainAndShutdown can block until all have published their terminal
 	// statuses.
 	wg sync.WaitGroup
+
+	// stallHooks lets a test drive the stall watcher. Nil outside tests.
+	stallHooks *stallHooks
+}
+
+// stallHooks drives a task's stall watch from a test.
+type stallHooks struct {
+	// ticks, when not nil, replaces the watcher's sampling ticker.
+	ticks <-chan time.Time
+	// fired, when not nil, runs when the watcher fires, before the executor
+	// acts on it. treeDone is closed once the task's process tree has
+	// finished.
+	fired func(treeDone <-chan struct{})
 }
 
 // New creates a ready-to-use Executor.

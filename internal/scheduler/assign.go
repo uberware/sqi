@@ -79,8 +79,10 @@ func marshalAssignMsg(msg protocol.AssignMsg, attemptID string, assignedAt time.
 // attempt ID. [leaseWalk.leaseTask] calls it before the lease, so a task
 // whose assignment cannot be built for this worker is never leased to it.
 //
-// It receives the store-level task, worker, job, step, and queue records, and
-// the storage locations used to build the path map and resolve loc:// URIs.
+// It receives the store-level task, worker, job, step, and queue records, the
+// stall timeout resolved for the task ([ResolveStallTimeout]; 0 = off, which
+// leaves every action's field unset), and the storage locations used to build
+// the path map and resolve loc:// URIs.
 // The task's parameters are copied, not rewritten, so the same task can be
 // built again.
 //
@@ -97,6 +99,7 @@ func buildAssignMsg(
 	job store.Job,
 	step store.Step,
 	queue store.Queue,
+	stallTimeout time.Duration,
 	locs *storageLocations,
 ) (protocol.AssignMsg, error) {
 	// ── Parse the raw OpenJD template ─────────────────────────────────────
@@ -161,9 +164,10 @@ func buildAssignMsg(
 	hasEXPR := populateEXPRFields(&msg, tmpl, stepTmpl, job.Name, step.Name)
 
 	// ── OnRun action and step-level embedded files ─────────────────────────
+	stallSeconds := int(stallTimeout / time.Second)
 	if stepTmpl.Script != nil {
 		onRun := stepTmpl.Script.Actions.OnRun
-		msg.OnRun = convertAction(&onRun)
+		msg.OnRun = convertAction(&onRun, stallSeconds)
 		msg.EmbeddedFiles = convertEmbeddedFiles(stepTmpl.Script.EmbeddedFiles)
 	}
 
@@ -181,10 +185,10 @@ func buildAssignMsg(
 	envs := make([]protocol.AssignEnvironment, 0,
 		len(tmpl.JobEnvironments)+len(stepTmpl.StepEnvironments))
 	for _, e := range tmpl.JobEnvironments {
-		envs = append(envs, convertEnvironment(e, hasEXPR, false))
+		envs = append(envs, convertEnvironment(e, hasEXPR, false, stallSeconds))
 	}
 	for _, e := range stepTmpl.StepEnvironments {
-		envs = append(envs, convertEnvironment(e, hasEXPR, true))
+		envs = append(envs, convertEnvironment(e, hasEXPR, true, stallSeconds))
 	}
 	msg.Environments = envs
 
@@ -257,16 +261,18 @@ func buildJobParameters(tmpl *openjd.JobTemplate, job store.Job) map[string]stri
 	return params
 }
 
-// convertAction converts an [openjd.Action] to its protocol counterpart.
-// A nil pointer is returned as nil.
-func convertAction(a *openjd.Action) *protocol.Action {
+// convertAction converts an [openjd.Action] to its protocol counterpart,
+// stamping the stall timeout the task resolved to (0 = off). A nil pointer is
+// returned as nil.
+func convertAction(a *openjd.Action, stallSeconds int) *protocol.Action {
 	if a == nil {
 		return nil
 	}
 	pa := &protocol.Action{
-		Command:        a.Command,
-		Args:           a.Args,
-		TimeoutSeconds: a.TimeoutSeconds,
+		Command:             a.Command,
+		Args:                a.Args,
+		TimeoutSeconds:      a.TimeoutSeconds,
+		StallTimeoutSeconds: stallSeconds,
 	}
 	if a.Cancelation != nil {
 		pa.Cancelation = &protocol.CancelationMethod{
@@ -326,15 +332,16 @@ func convertEmbeddedFiles(files []openjd.EmbeddedFile) []protocol.EmbeddedFile {
 // convertEnvironment converts an [openjd.Environment] to the protocol
 // representation, merging its script embedded files and actions. hasEXPR
 // gates copying the environment's let: block onto the wire — see
-// [protocol.AssignEnvironment.Let].
-func convertEnvironment(e openjd.Environment, hasEXPR, isStepEnvironment bool) protocol.AssignEnvironment {
+// [protocol.AssignEnvironment.Let]. stallSeconds is the stall timeout carried
+// on each of its actions.
+func convertEnvironment(e openjd.Environment, hasEXPR, isStepEnvironment bool, stallSeconds int) protocol.AssignEnvironment {
 	ae := protocol.AssignEnvironment{
 		Name:      e.Name,
 		Variables: e.Variables,
 	}
 	if e.Script != nil {
-		ae.OnEnter = convertAction(e.Script.Actions.OnEnter)
-		ae.OnExit = convertAction(e.Script.Actions.OnExit)
+		ae.OnEnter = convertAction(e.Script.Actions.OnEnter, stallSeconds)
+		ae.OnExit = convertAction(e.Script.Actions.OnExit, stallSeconds)
 		ae.EmbeddedFiles = convertEmbeddedFiles(e.Script.EmbeddedFiles)
 		if hasEXPR {
 			ae.Let = e.Script.Let

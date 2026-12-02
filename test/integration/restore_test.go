@@ -706,6 +706,7 @@ func jobTasks(t *testing.T, ts *testServer, jobID string) []taskSummary {
 type attemptSummary struct {
 	AttemptNumber int        `json:"attempt_number"`
 	Status        string     `json:"status"`
+	WorkerID      string     `json:"worker_id"`
 	Message       string     `json:"message"`
 	EndedAt       *time.Time `json:"ended_at"`
 }
@@ -882,8 +883,19 @@ func dropConsumerState(t *testing.T, natsDir, stream, name string) {
 }
 
 // metricValue returns the value of the unlabeled metric name from ts's
-// /metrics.
+// /metrics, failing the test when it is absent.
 func metricValue(t *testing.T, ts *testServer, name string) float64 {
+	t.Helper()
+	v, ok := scrapeMetric(t, ts, name)
+	if !ok {
+		t.Fatalf("metric %s not in /metrics", name)
+	}
+	return v
+}
+
+// scrapeMetric returns the value of series, a metric name with its labels as
+// /metrics prints them, from ts's /metrics, and false when it is absent.
+func scrapeMetric(t *testing.T, ts *testServer, series string) (float64, bool) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, apiURL(ts, "/metrics"), nil)
 	if err != nil {
@@ -899,16 +911,15 @@ func metricValue(t *testing.T, ts *testServer, name string) float64 {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(string(body), "\n") {
-		if v, ok := strings.CutPrefix(line, name+" "); ok {
+		if v, ok := strings.CutPrefix(line, series+" "); ok {
 			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 			if err != nil {
-				t.Fatalf("metric %s: %v", name, err)
+				t.Fatalf("metric %s: %v", series, err)
 			}
-			return f
+			return f, true
 		}
 	}
-	t.Fatalf("metric %s not in /metrics", name)
-	return 0
+	return 0, false
 }
 
 // copyDir copies the directory tree src to dst, which must not exist.

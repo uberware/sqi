@@ -189,6 +189,14 @@ the server is `"name"`. `submit_product_job` also accepts optional `owner`,
 `failure_limit`. Each is sent only when set; an unset retry override inherits
 the queue → farm → server default.
 
+Farms and queues also take `stall_timeout_seconds` (on `create_farm`,
+`update_farm`, `create_queue` and `update_queue`, and returned on `Farm` and
+`Queue`): how long, in seconds, a running task may use under 1% of a core and
+write no output before its worker kills it and fails it as stalled. `0` turns
+stall detection off, `60`-`86400` sets the timeout, and `None` inherits the
+queue → farm → server default (15 minutes unless configured). Jobs have no
+stall setting.
+
 ## Documentation
 
 Full reference — construction and configuration, every public method with

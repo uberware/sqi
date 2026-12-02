@@ -30,35 +30,53 @@ func listProcs() ([]int, error) {
 	return pids, nil
 }
 
-// inspectProc reads a process's state and group from /proc/<pid>/stat (the
-// fields after the command, which is in parentheses and may itself hold spaces
-// and parentheses) and its initial environment from /proc/<pid>/environ.
-// Another account's environment needs CAP_SYS_PTRACE even for root; without it
-// the process is reported unreadable rather than as an error.
-func inspectProc(pid int) (procInfo, error) {
-	dir := "/proc/" + strconv.Itoa(pid)
-	stat, err := os.ReadFile(dir + "/stat")
+// Indexes into readStat's fields, which start at the state (field 3 of
+// proc(5)'s stat).
+const (
+	statState  = 0
+	statPGRP   = 2
+	statUTime  = 11
+	statSTime  = 12
+	statCUTime = 13
+	statCSTime = 14
+)
+
+// readStat returns the fields of /proc/<pid>/stat after the command, which is
+// in parentheses and may itself hold spaces and parentheses: state, ppid,
+// pgrp, and so on. Index them with the stat constants.
+func readStat(pid int) ([]string, error) {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return procInfo{}, err
+		return nil, err
 	}
 	i := bytes.LastIndexByte(stat, ')')
 	if i < 0 {
+		return nil, errors.New("malformed stat")
+	}
+	return strings.Fields(string(stat[i+1:])), nil
+}
+
+// inspectProc reads a process's state and group from /proc/<pid>/stat and its
+// initial environment from /proc/<pid>/environ. Another account's environment
+// needs CAP_SYS_PTRACE even for root; without it the process is reported
+// unreadable rather than as an error.
+func inspectProc(pid int) (procInfo, error) {
+	fields, err := readStat(pid)
+	if err != nil {
+		return procInfo{}, err
+	}
+	if len(fields) <= statPGRP {
 		return procInfo{}, errors.New("malformed stat")
 	}
-	// state ppid pgrp ...
-	fields := strings.Fields(string(stat[i+1:]))
-	if len(fields) < 3 {
-		return procInfo{}, errors.New("malformed stat")
-	}
-	pgid, err := strconv.Atoi(fields[2])
+	pgid, err := strconv.Atoi(fields[statPGRP])
 	if err != nil {
 		return procInfo{}, fmt.Errorf("malformed stat: %w", err)
 	}
-	info := procInfo{pgid: pgid, zombie: fields[0] == "Z"}
+	info := procInfo{pgid: pgid, zombie: fields[statState] == "Z"}
 	if info.zombie {
 		return info, nil
 	}
-	env, err := os.ReadFile(dir + "/environ")
+	env, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
 	switch {
 	case errors.Is(err, os.ErrPermission):
 		info.envUnreadable = true

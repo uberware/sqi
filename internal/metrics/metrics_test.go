@@ -177,3 +177,14 @@ func TestNew_ServesReregisterRequests(t *testing.T) {
 		}
 	}
 }
+
+// TestNew_ServesTaskStalls pins the stall counter's name and its queue label.
+func TestNew_ServesTaskStalls(t *testing.T) {
+	m := metrics.New()
+	m.SchedulerTasksStalledTotal.WithLabelValues("q1").Inc()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	if want := `sqi_scheduler_task_stalls_total{queue="q1"} 1`; !strings.Contains(rec.Body.String(), want+"\n") {
+		t.Errorf("exposition missing %q", want)
+	}
+}

@@ -1165,6 +1165,10 @@ class Farm:
     worker_failure_cooldown_seconds: int | None = None
     """Farm-level override for how long an excluded worker stays excluded from
     a job, in seconds. ``None`` means inherit."""
+    stall_timeout_seconds: int | None = None
+    """Farm-level override for how long a running task may use under 1% of a core
+    and emit no output before it is failed as stalled, in seconds: ``0`` turns
+    detection off, otherwise 60-86400. ``None`` means inherit (server default)."""
     failure_alert_reason: str | None = None
     """Set while more of the farm's workers meet the auto-disable threshold than
     the cap lets the server disable, which points at the jobs or the farm
@@ -1192,6 +1196,7 @@ class Farm:
             failure_limit=_opt_int(data.get("failure_limit")),
             worker_failure_limit=_opt_int(data.get("worker_failure_limit")),
             worker_failure_cooldown_seconds=_opt_int(data.get("worker_failure_cooldown_seconds")),
+            stall_timeout_seconds=_opt_int(data.get("stall_timeout_seconds")),
             failure_alert_reason=_opt_str(data.get("failure_alert_reason")),
             failure_alert_at=_opt_datetime(data.get("failure_alert_at")),
         )
@@ -1226,6 +1231,10 @@ class Queue:
     worker_failure_cooldown_seconds: int | None = None
     """Queue-level override for how long an excluded worker stays excluded from
     a job, in seconds. ``None`` means inherit."""
+    stall_timeout_seconds: int | None = None
+    """Queue-level override for how long a running task may use under 1% of a core
+    and emit no output before it is failed as stalled, in seconds: ``0`` turns
+    detection off, otherwise 60-86400. ``None`` means inherit (farm -> server default)."""
     unfinished_jobs: int | None = None
     """Number of unfinished jobs in the queue. ``None`` when the server omits
     the queue totals."""
@@ -1264,6 +1273,7 @@ class Queue:
             failure_limit=_opt_int(data.get("failure_limit")),
             worker_failure_limit=_opt_int(data.get("worker_failure_limit")),
             worker_failure_cooldown_seconds=_opt_int(data.get("worker_failure_cooldown_seconds")),
+            stall_timeout_seconds=_opt_int(data.get("stall_timeout_seconds")),
             unfinished_jobs=_opt_int(data.get("unfinished_jobs")),
             work_remaining_seconds=_opt_int(data.get("work_remaining_seconds")),
             jobs_without_estimate=_opt_int(data.get("jobs_without_estimate")),

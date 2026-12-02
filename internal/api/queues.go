@@ -75,6 +75,10 @@ type queueResponse struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup are the OS identity tasks in this queue execute
 	// as. Nil RunAsUser means no isolation: tasks run as the worker's own
 	// user. Setting either requires the isolation.manage permission.
@@ -165,6 +169,10 @@ type createQueueRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup set the queue's OS identity. Setting either
 	// requires the isolation.manage permission (admin only) — see
 	// requireIsolationManage.
@@ -187,6 +195,10 @@ type updateQueueRequest struct {
 	FailureLimit                 *int `json:"failure_limit,omitempty"`
 	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
 	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+	// StallTimeoutSeconds is how long, in seconds, a running task may use
+	// under 1% of a core and write no output before it counts as stalled. Nil
+	// means inherit; 0 means off.
+	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 	// RunAsUser and RunAsGroup set the queue's OS identity. Setting either
 	// requires the isolation.manage permission (admin only); see
 	// requireIsolationManage. A key omitted from the body preserves the stored
@@ -290,7 +302,7 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -327,6 +339,7 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 
 		WorkerFailureLimit:           req.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          req.StallTimeoutSeconds,
 		RunAsUser:                    req.RunAsUser,
 		RunAsGroup:                   req.RunAsGroup,
 	}
@@ -479,7 +492,7 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds); problem != "" {
+		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -527,6 +540,7 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 
 		WorkerFailureLimit:           req.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          req.StallTimeoutSeconds,
 		RunAsUser:                    req.RunAsUser,
 		RunAsGroup:                   req.RunAsGroup,
 		PreserveRunAsUser:            !userSet,
@@ -631,6 +645,7 @@ func toQueueResponse(qu store.Queue) queueResponse {
 
 		WorkerFailureLimit:           qu.WorkerFailureLimit,
 		WorkerFailureCooldownSeconds: qu.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          qu.StallTimeoutSeconds,
 		RunAsUser:                    qu.RunAsUser,
 		RunAsGroup:                   qu.RunAsGroup,
 	}

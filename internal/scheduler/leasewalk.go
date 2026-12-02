@@ -100,6 +100,7 @@ type leaseWalk struct {
 	// Per-walk memos: each record and count is read at most once per walk.
 	jobs        map[string]store.Job
 	queues      map[string]store.Queue
+	farms       map[string]store.Farm
 	pools       map[string]store.UsagePool // by lowercased name; nil until read
 	claimCounts map[string]int             // by lowercased pool name
 
@@ -111,7 +112,9 @@ type leaseWalk struct {
 type rowRecords struct {
 	job   store.Job
 	queue store.Queue
-	pools map[string]store.UsagePool // nil when the step requests none
+	// stallTimeout is the task's resolved stall timeout ([ResolveStallTimeout]).
+	stallTimeout time.Duration
+	pools        map[string]store.UsagePool // nil when the step requests none
 }
 
 // newLeaseWalk starts a walk for worker with free cores free.
@@ -132,6 +135,7 @@ func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
 		probing:       map[string]bool{},
 		jobs:          map[string]store.Job{},
 		queues:        map[string]store.Queue{},
+		farms:         map[string]store.Farm{},
 		claimCounts:   map[string]int{},
 	}
 }
@@ -368,9 +372,9 @@ func (w *leaseWalk) capsAllow(ctx context.Context, row store.ReadyStep) (bool, e
 		return false, err
 	}
 	return w.capAllows(refusalKey{refuseFarm, row.FarmID}, func() (bool, error) {
-		farm, err := w.s.store.GetFarm(ctx, row.FarmID)
+		farm, err := w.farm(ctx, row.FarmID)
 		if err != nil {
-			return false, fmt.Errorf("lease: get farm %s: %w", row.FarmID, err)
+			return false, err
 		}
 		return farmAtCapacity(ctx, w.s.store, farm)
 	})
@@ -509,7 +513,17 @@ func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowR
 	if !w.leasable(row, job, queue) {
 		return rowRecords{}, false, nil
 	}
-	rec := rowRecords{job: job, queue: queue}
+	farm, err := w.farm(ctx, row.FarmID)
+	if w.refuseIfGone(err, refuseFarm, row.FarmID) {
+		return rowRecords{}, false, nil
+	}
+	if err != nil {
+		return rowRecords{}, false, err
+	}
+	rec := rowRecords{
+		job: job, queue: queue,
+		stallTimeout: ResolveStallTimeout(queue, farm, w.s.cfg.DefaultStallTimeout),
+	}
 	if len(stepPools(row.Step)) > 0 {
 		if rec.pools, err = w.usagePools(ctx); err != nil {
 			return rowRecords{}, false, err
@@ -531,7 +545,7 @@ func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowR
 	// classifyAssignFailure), which is leased below and then failed through
 	// handleUndeliverableLease.
 	w.built++
-	msg, buildErr := buildAssignMsg(ctx, task, w.worker, rec.job, row.Step, rec.queue, w.locs)
+	msg, buildErr := buildAssignMsg(ctx, task, w.worker, rec.job, row.Step, rec.queue, rec.stallTimeout, w.locs)
 	if buildErr != nil && classifyAssignFailure(buildErr) != assignFailsTask {
 		return w.unbuildable(ctx, row, task, buildErr)
 	}
@@ -783,6 +797,11 @@ func (w *leaseWalk) job(ctx context.Context, id string) (store.Job, error) {
 // queue returns the queue id, read once per walk.
 func (w *leaseWalk) queue(ctx context.Context, id string) (store.Queue, error) {
 	return readMemo(ctx, w.queues, "queue", id, w.s.store.GetQueue)
+}
+
+// farm returns the farm id, read once per walk.
+func (w *leaseWalk) farm(ctx context.Context, id string) (store.Farm, error) {
+	return readMemo(ctx, w.farms, "farm", id, w.s.store.GetFarm)
 }
 
 // readMemo returns the record id from memo, reading it with get the first

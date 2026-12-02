@@ -54,7 +54,7 @@ func (failingOutput) RegisterTask(string, string, string, string, context.Cancel
 func (failingOutput) Deregister(string)                                               {}
 func (failingOutput) TakeFailReason(string) (string, bool)                            { return "nope", true }
 
-func faultTestExecutor(t *testing.T, cfg Config, handler OutputHandler) (*Executor, *ackRecorder) {
+func faultTestExecutor(t *testing.T, cfg Config, handler OutputHandler, mgrOpts ...session.ManagerOption) (*Executor, *ackRecorder) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	// An isolated row needs a session root every account can traverse, which
@@ -65,7 +65,7 @@ func faultTestExecutor(t *testing.T, cfg Config, handler OutputHandler) (*Execut
 		dataDir = newTraversableSessionDataDir(t)
 	}
 	mgr := session.NewManager(filepath.Join(dataDir, "sessions"), false, isolation.NewFake(nil),
-		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger, mgrOpts...)
 	rec := &ackRecorder{}
 	e := New(status.New(rec, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), handler, cfg, logger)
 	t.Cleanup(func() { e.DrainAndShutdown(0) })

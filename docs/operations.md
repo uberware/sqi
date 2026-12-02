@@ -2327,6 +2327,141 @@ only when its own failures point at the machine.
 - Removing a worker in any way (a manual delete, offline-worker retention, an
   ephemeral worker's retirement) deletes the exclusion rows that name it.
 
+## When a task hangs
+
+A task can hang without dying: blocked on a hung SMB or NFS read, or waiting
+behind a dialog no one will answer. Its process is alive, so its worker keeps
+heartbeating and the task would read `running` forever. Stall detection kills
+such a task so that it fails and goes through the retry policy. It is on by
+default, with a 15-minute timeout; see [Stall
+detection](configuration.md#stall-detection) for the settings and how to turn
+it off.
+
+### What counts as a stall
+
+The worker samples each running task's whole process tree every 30 seconds:
+the CPU time (user and system) of every process in it, and whether the task
+wrote anything. A sample is quiet when, since the one before, the tree used
+less than 1% of one core (300 ms of CPU time in 30 seconds) and the task
+wrote no byte to stdout or stderr. A task stalls once every sample in its
+stall timeout has been quiet; any sample that is not quiet starts the count
+again. The first sample of a task is only a baseline, so a task that hangs from
+the start is killed about one sampling interval after the timeout (about 90
+seconds at a one-minute timeout).
+
+- **CPU time is the main signal.** A render loading a large scene in silence
+  still uses CPU, so it is left alone however long it takes. A process blocked
+  on a dialog or on an unresponsive network mount uses next to none.
+- **Why 1% and not "any".** A blocked application's idle background threads
+  still tick: a hung `hython` can use tens of milliseconds of CPU time per 30
+  seconds, which "any change" would read as alive forever. Real work,
+  including the host process of a GPU render, uses whole seconds in the same
+  window. The threshold is fixed. A task that really works at under 1% of a
+  core and prints nothing for the whole timeout cannot be told from a hung
+  one: run it in a queue with a longer `stall_timeout_seconds`, or `0`.
+- **Output is the second signal.** It covers work done outside the task's
+  process tree, which the CPU count cannot see: the `container` built-in (the
+  `docker` client is idle while the container works), a render that hands its
+  work to a separate daemon, a GPU render whose host process barely uses the
+  CPU. Any such task that prints something now and then stays safe. Every byte
+  counts, so a progress meter that redraws one line with `\r` and never ends
+  it keeps a task alive, and so do `openjd_` directives.
+- **Output counts when it reaches the worker.** Python, and C programs using
+  stdio, buffer what they write to a pipe (about 8 KB) and send it only when
+  the buffer fills, so a script printing a status line every minute can be
+  silent to the worker for much longer. Flush what you print: in Python
+  `print(..., flush=True)`, or `PYTHONUNBUFFERED=1` in the environment; in C
+  `fflush(stdout)` after each line, or `setvbuf(stdout, NULL, _IOLBF, 0)` once.
+- **The whole tree counts.** Most presets run a launcher (`/bin/sh -c`, the
+  PowerShell wrapper, `hython`) whose own CPU time is flat while its child
+  works; the child's time keeps the task alive. On Windows the CPU time of a
+  process that has already exited still counts. A task is watched until its
+  whole tree has finished, so a launcher that starts its work in the
+  background and exits is still watched while that work runs.
+
+### What happens
+
+The worker kills the task as it kills one that reaches its OpenJD `timeout`,
+by the action's `cancelation` method (`NOTIFY_THEN_TERMINATE` included), and
+reports it `failed` with the reason:
+
+```text
+stalled: no CPU time or output for 15m0s
+```
+
+The reason is on the attempt (`GET /tasks/{id}/attempts`), on the task as its
+`failure_reason` once it fails for good, and in the task-failed WebSocket
+event. No outputs are staged out, and `SQI_LOG_CHECKS` patterns are not
+consulted. The worker logs `stall: no CPU time or output` at WARN with the
+task, attempt and command, the `timeout`, the largest CPU time a quiet sample
+used (`max_cpu_delta`) and when the task was last active (`last_active`); it
+shows in the worker's diagnostic log on the worker page. The server counts the
+stall in `sqi_scheduler_task_stalls_total{queue}` (see
+[Stall metrics](observability.md#stall-metrics)).
+
+A task's OpenJD `timeout` and its stall timeout run side by side, and whichever
+is reached first ends the task. A cancel, or the worker shutting down, takes
+precedence over both.
+
+**A stall is the job's fault, not the worker's.** It uses an attempt, counts
+toward the job's `failure_limit`, and counts toward the job's exclusion of the
+worker (see [What the server does by itself](#what-the-server-does-by-itself)).
+So, with exclusion on (the default), the retry avoids the worker the task just
+stalled on when another worker can take it, and a second stall of the same job
+on that worker (with the default `worker_failure_limit` of 2) excludes the
+worker from the job for the cooldown. A stall adds no retry rules of its own.
+
+**Environment actions are watched too.** An environment's `onEnter` and
+`onExit` actions have the same stall timeout as the task. A stalled `onEnter`
+(a mount that hangs while it is set up, say) fails the task as stalled, the
+way its timeout would, before the task runs. A stalled `onExit` is stopped
+and logged (`session: environment exit action failed — continuing teardown`),
+and the task's own result stands. An action is watched only while its own
+process runs: a service an `onEnter` starts in the background and leaves
+running is not.
+
+### What it cannot see
+
+- **A process that leaves the task's process tree.** A process that detaches
+  into a session or process group of its own (`setsid`, a daemon that forks
+  away) escapes the tree, as it escapes the task's kill and the
+  worker's orphan sweep. Its CPU time is not counted, so if the rest of the
+  tree is idle and silent while it works, the task stalls. The same is true of
+  a service the task hands its work to. Such a task stays safe if it prints
+  something while it waits.
+- **macOS.** The worker cannot read a process tree's CPU time on macOS, so
+  stall detection is off there: no watch is started for a task or environment
+  action, and the worker logs `stall detection unavailable on this platform`
+  (with the `os`) at INFO once, when the first watched action starts.
+- **A read that fails.** On Linux and Windows a sample whose CPU time cannot
+  be read counts as active, so a sampling error is never a stall. After three
+  failed reads in a row the worker logs `stall: cannot read the task's CPU
+  time; no stall is detected until a read succeeds` at WARN, once for each
+  task or environment action.
+- **Another account's process on a hardened Linux host.** With `/proc`
+  mounted `hidepid=1` or `hidepid=2`, or the worker's service under systemd's
+  `ProtectProc=noaccess`, the worker cannot read other accounts' processes and
+  skips them. A task's processes run as the worker's account, or, under
+  [task isolation](auth.md#task-isolation), as another account with the worker
+  running as root. Root with `CAP_SYS_PTRACE` sees every process, so all of
+  them are counted. Root without that capability (a unit whose
+  `CapabilityBoundingSet` drops it) is denied another account's processes
+  too, so an isolated task's CPU time cannot be read: the sample counts as a
+  failed read, the watch fails open for that task, and the worker logs the
+  `cannot read the task's CPU time` WARN above. A process in the task that
+  switches itself to another account is not counted on such a host either.
+- **A hung mount before the task starts.** That is the worker's
+  `health.required_paths` check (see
+  [`health`](worker-configuration.md#health--worker-health-checks)), which
+  stops a worker taking work while a path it needs does not answer. Stall
+  detection catches a hang once a task is running, including a dialog, which
+  no path check would notice. The two complement each other.
+
+When a task stalls, look at what it was waiting for: the worker's mounts, a
+license, a dialog on the worker's desktop. If a whole class of work is
+legitimately quiet for longer than the timeout, raise `stall_timeout_seconds`
+on its queue, or set it to `0` there.
+
 ## Worker broker credentials
 
 `sqi-server worker` groups the offline CLI commands for NATS broker
@@ -2538,6 +2673,7 @@ described in [Writing to a file](#writing-to-a-file).
 | `sqi_usage_active_claims` | gauge | `pool` | Active usage-pool claims by pool |
 | `sqi_scheduler_task_retries_total` | counter | `queue` | Tasks re-queued by automatic retry, by queue |
 | `sqi_scheduler_jobs_autoparked_total` | counter | `queue` | Jobs auto-parked at their failure limit, by queue |
+| `sqi_scheduler_task_stalls_total` | counter | `queue` | Task attempts a worker killed for using no CPU time and writing no output for the stall timeout, by queue (see [When a task hangs](#when-a-task-hangs)) |
 | `sqi_scheduler_tasks_reconciled_total` | counter | — | Attempts reclaimed because their live worker stopped reporting them (see [Reconciliation](#reconciliation)) |
 | `sqi_scheduler_cancels_resent_total` | counter | `cause` | Cancels sent to a live worker still reporting an attempt the store has closed (`closed`) or has no record of (`unknown`) (see [Reconciliation](#reconciliation)) |
 | `sqi_scheduler_ingest_lag_seconds` | gauge | `consumer` | How far the newest ingest marker the `worker` or `task` consumer has applied trails now; before the first marker, the time since the scheduler started (see [Ingest lag and liveness](observability.md#ingest-lag-and-liveness)) |

@@ -25,6 +25,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/proctree"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
+	"github.com/uberware/sqi/internal/worker/stall"
 )
 
 // applyCredential attaches an isolation.Credential to a process before it
@@ -52,15 +53,22 @@ type processResult struct {
 	// Err is a non-nil error only for unexpected failures (failed to start,
 	// unexpected wait error). A non-zero exit code is not reflected in Err;
 	// it is captured in ExitCode. Process termination due to a signal (when
-	// TimedOut or Canceled is true) also does not set Err.
+	// Cause is not stopNone) also does not set Err.
 	Err error
-	// TimedOut is true when the process was killed because the per-task
-	// OnRun.TimeoutSeconds was exceeded.
-	TimedOut bool
-	// Canceled is true when the process was killed because its context was
-	// canceled, by a per-task cancel or by the shutdown drain.
-	Canceled bool
+	// Cause is why the executor stopped the process, or stopNone when it
+	// exited by itself.
+	Cause stopCause
 }
+
+// stopCause is why the executor stopped a task's process, if it did.
+type stopCause int
+
+const (
+	stopNone    stopCause = iota // the process exited by itself
+	stopTimeout                  // the action's OnRun.TimeoutSeconds elapsed
+	stopCancel                   // a per-task cancel or the shutdown drain
+	stopStall                    // the tree used almost no CPU time and wrote no output for the stall timeout
+)
 
 // duration returns the wall-clock execution time of the process.
 func (r processResult) duration() time.Duration {
@@ -220,8 +228,8 @@ func (e *Executor) runTask(
 	// ── Publish terminal status and update metrics ────────────────────────────
 	// Cases are ordered so that openjdFailed and the worker-shutdown paths take
 	// priority. result.Err (unexpected start/wait failure) is checked after
-	// Canceled and TimedOut because makeResult only sets Err for non-ExitError
-	// failures, which cannot co-occur with timeout or cancellation.
+	// the stop causes because makeResult only sets Err for non-ExitError
+	// failures, which cannot co-occur with a stop.
 	switch {
 	case openjdFailed:
 		// The task self-reported failure via openjd_fail. The process was
@@ -244,7 +252,7 @@ func (e *Executor) runTask(
 		)
 		e.publishTerminal(msg, sess.ID, "failed", &exitCode, openjdFailReason, nil, lp, result)
 
-	case result.Canceled:
+	case result.Cause == stopCancel:
 		// Task was killed due to context cancellation: by the shutdown drain
 		// ("failed"/"worker_shutdown") or by a per-task cancel ("canceled").
 		failed = true
@@ -261,7 +269,7 @@ func (e *Executor) runTask(
 		)
 		e.publishTerminal(msg, sess.ID, status, nil, reason, nil, lp, result)
 
-	case result.TimedOut:
+	case result.Cause == stopTimeout:
 		// Per-task timeout exceeded.
 		failed = true
 		exitCode := result.ExitCode
@@ -277,9 +285,14 @@ func (e *Executor) runTask(
 		)
 		e.publishTerminal(msg, sess.ID, "failed", &exitCode, reason, nil, lp, result)
 
+	case result.Cause == stopStall:
+		// The tree used almost no CPU time and wrote no output for the stall timeout.
+		failed = true
+		e.failStalled(ctx, msg, sess.ID, result, lp)
+
 	case result.Err != nil:
 		// Process failed to start or produced an unexpected wait error.
-		// Checked after Canceled/TimedOut because makeResult only sets Err
+		// Checked after the stop causes because makeResult only sets Err
 		// for non-ExitError failures — SIGTERM/SIGKILL termination returns an
 		// ExitError, so Err is nil in those paths.
 		failed = true
@@ -438,11 +451,28 @@ func (e *Executor) failLogChecks(ctx context.Context, msg *protocol.AssignMsg, s
 	e.publishTerminal(msg, sessID, "failed", &exitCode, reason, nil, lp, result)
 }
 
+// failStalled publishes the terminal "failed" status for a task killed by its
+// stall watch. A stall is the job's fault, and its outputs are not staged out.
+func (e *Executor) failStalled(ctx context.Context, msg *protocol.AssignMsg, sessID string, result processResult, lp *int) {
+	exitCode := result.ExitCode
+	reason := protocol.StallReason(time.Duration(msg.OnRun.StallTimeoutSeconds) * time.Second)
+	e.logger.WarnContext(
+		ctx, "executor: task stalled",
+		slog.String("task_id", msg.TaskID),
+		slog.String("attempt_id", msg.AttemptID),
+		slog.String("session_id", sessID),
+		slog.Int("pid", result.PID),
+		slog.Int("stall_timeout_seconds", msg.OnRun.StallTimeoutSeconds),
+		slog.Duration("duration", result.duration()),
+	)
+	e.publishTerminal(msg, sessID, "failed", &exitCode, reason, stall.Error(reason), lp, result)
+}
+
 // publishTerminal publishes a task's terminal status and records it in the
 // task metrics under the same status label. cause is the failure's error, nil
-// for none; it carries the fault ([faultOf]).
+// for none; it carries the fault ([faultOf]) and the stall flag ([stalledOf]).
 func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, result processResult) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), lp, result.EndedAt)
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), stalledOf(cause), lp, result.EndedAt)
 	e.observeOutcome(status, reason, cause)
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.m.ExecDuration.WithLabelValues(status).Observe(result.duration().Seconds())
@@ -607,7 +637,7 @@ func (e *Executor) stopOutcome() (status, reason string) {
 // publishEnded publishes status for a task that ended without a process
 // result, and records it in the task metrics under status. A nil exitCode
 // reports none. cause is the failure's error, nil for none; it carries the
-// fault ([faultOf]).
+// fault ([faultOf]) and the stall flag ([stalledOf]).
 //
 // No "running" is sent first: the server moves an assigned task straight to
 // its terminal status (store.ValidateTaskTransition), and the publisher drops
@@ -617,7 +647,7 @@ func (e *Executor) stopOutcome() (status, reason string) {
 // most one and leaves a report the stream has not acknowledged to retry in the
 // background.
 func (e *Executor) publishEnded(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), nil, time.Now())
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), stalledOf(cause), nil, time.Now())
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.observeOutcome(status, reason, cause)
 }
@@ -629,6 +659,11 @@ func faultOf(err error) string {
 		return protocol.FaultWorker
 	}
 	return ""
+}
+
+// stalledOf reports whether a failure's error is a stall ([stall.ErrStalled]).
+func stalledOf(err error) bool {
+	return errors.Is(err, stall.ErrStalled)
 }
 
 // observeOutcome reports a terminal "failed" or "succeeded" to the configured
@@ -674,7 +709,7 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 // applied to the OnRun command and args before the process is started.
 //
 // Callers must check [processResult.Err] for start/wait failures and
-// [processResult.TimedOut] / [processResult.Canceled] for forced termination.
+// [processResult.Cause] for forced termination.
 // resolvedRun is the OnRun action with its format strings already resolved by
 // the caller; envVars is the merged, format-string-resolved environment-variable
 // map to apply on top of the inherited process environment; handler receives
@@ -799,23 +834,29 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	//
 	// With SQI_LOG_CHECKS the caller wraps handler so the checker sees each line
 	// after redaction (scanOutput scrubs before it calls the handler), the same
-	// text the task log shows.
+	// text the task log shows. act counts the bytes read, for the stall watch.
+	act := &stall.Activity{}
 	var readWg sync.WaitGroup
 	readWg.Add(2)
 	go func() {
 		defer readWg.Done()
-		scanOutput(ctx, out.Stdout, "stdout", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
+		scanOutput(ctx, act.Reader(out.Stdout), "stdout", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
 	}()
 	go func() {
 		defer readWg.Done()
-		scanOutput(ctx, out.Stderr, "stderr", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
+		scanOutput(ctx, act.Reader(out.Stderr), "stderr", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
 	}()
 
 	// Wait for the process, then end the scanners and wait for them, so every
-	// line read reaches the handler before the result is reported.
+	// line read reaches the handler before the result is reported. treeDone
+	// closes once out.Wait returns: the process has exited and so has every
+	// member of its tree, or the output has closed. Until then the task is
+	// still running, so the stall watch keeps watching it.
 	waitDone := make(chan error, 1)
+	treeDone := make(chan struct{})
 	go func() {
 		stillOpen, waitErr := out.Wait(tree.Alive)
+		close(treeDone)
 		readWg.Wait()
 		if stillOpen {
 			e.logger.WarnContext(ctx,
@@ -825,66 +866,115 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		waitDone <- waitErr
 	}()
 
-	var taskTimeout time.Duration
-	if action.TimeoutSeconds > 0 {
-		taskTimeout = time.Duration(action.TimeoutSeconds) * time.Second
-	}
+	stalled, stopWatch := e.startStallWatch(ctx, msg, action, tree, act, treeDone)
+	defer stopWatch()
 
 	// The OpenJD Action.cancelation method governs how the process is terminated
-	// on timeout or cancellation (TERMINATE = immediate SIGKILL, the spec default;
-	// NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify period).
-	if taskTimeout > 0 {
-		return e.waitWithTimeout(ctx, tree, run, waitDone, startedAt, pid, taskTimeout, action.Cancelation)
+	// on timeout, cancellation or stall (TERMINATE = immediate SIGKILL, the spec
+	// default; NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify
+	// period).
+	timeout := time.Duration(action.TimeoutSeconds) * time.Second
+	return e.waitForExit(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, timeout, action)
+}
+
+// ── Stall watch ───────────────────────────────────────────────────────────────
+
+// startStallWatch starts watching the task's tree for a stall when the action
+// has a stall timeout, and returns the channel on which the watch delivers a
+// stall (nil, which never fires, without a timeout) and the function that stops
+// it.
+// The watch also stops once the task's tree has finished (treeDone closes) or
+// ctx ends.
+func (e *Executor) startStallWatch(
+	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
+	tree *proctree.Tree, act *stall.Activity, treeDone <-chan struct{},
+) (stalled <-chan stall.Stall, stop func()) {
+	cfg := stall.Config{
+		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
+		Interval: e.cfg.StallSampleInterval,
+		Logger:   e.logger,
+		Attrs: []slog.Attr{
+			slog.String("task_id", msg.TaskID),
+			slog.String("attempt_id", msg.AttemptID),
+			slog.String("command", action.Command),
+		},
 	}
-	return e.waitForCompletion(ctx, tree, run, waitDone, startedAt, pid, action.Cancelation)
+	if e.stallHooks != nil {
+		cfg.Ticks = e.stallHooks.ticks
+	}
+	return stall.Start(ctx, cfg, tree, act, treeDone)
+}
+
+// stallStop decides what a fired stall watch does. A task whose tree has
+// already finished (treeDone is closed) is not stopped (ok is false), so its
+// exit is reported. A task whose context has ended is stopped as canceled: a
+// cancel and the shutdown drain take precedence over a stall. Any other is
+// stopped as stalled, and the stall's facts are logged at WARN here, where the
+// stop is committed.
+func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, s stall.Stall, treeDone <-chan struct{}) (cause stopCause, ok bool) {
+	if e.stallHooks != nil && e.stallHooks.fired != nil {
+		e.stallHooks.fired(treeDone)
+	}
+	// select chooses at random among ready cases, so the exit may have come
+	// first even though the stall was chosen.
+	select {
+	case <-treeDone:
+		return stopNone, false
+	default:
+	}
+	if ctx.Err() != nil {
+		return stopCancel, true
+	}
+	stall.LogStopped(
+		e.logger, s,
+		slog.String("task_id", run.taskID),
+		slog.String("attempt_id", run.attemptID),
+		slog.String("command", command),
+	)
+	return stopStall, true
 }
 
 // ── Wait helpers ──────────────────────────────────────────────────────────────
 
-// waitForCompletion blocks until the process exits normally or ctx is canceled.
-// cancelation is the OpenJD Action.cancelation method honored when the process
-// must be forcibly terminated.
-func (e *Executor) waitForCompletion(
+// waitForExit blocks until the process exits, the per-task timeout elapses
+// (only when timeout is positive), ctx is canceled or the stall watch fires (a
+// stall arrives on stalled), whichever comes first. cancelation is the OpenJD
+// Action.cancelation method honored when the process must be forcibly
+// terminated. treeDone closes once the process and its tree have finished,
+// before waitDone reports it after the output drain.
+func (e *Executor) waitForExit(
 	ctx context.Context,
 	tree *proctree.Tree,
 	run *taskRun,
 	waitDone <-chan error,
-	startedAt time.Time,
-	pid int,
-	cancelation *protocol.CancelationMethod,
-) processResult {
-	select {
-	case waitErr := <-waitDone:
-		return makeResult(waitErr, pid, startedAt, false, false)
-	case <-ctx.Done():
-		return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, false, true, cancelation)
-	}
-}
-
-// waitWithTimeout blocks until the process exits, the per-task timeout
-// elapses, or ctx is canceled — whichever comes first. cancelation is the
-// OpenJD Action.cancelation method honored when the process must be forcibly
-// terminated (on timeout or cancellation).
-func (e *Executor) waitWithTimeout(
-	ctx context.Context,
-	tree *proctree.Tree,
-	run *taskRun,
-	waitDone <-chan error,
+	treeDone <-chan struct{},
+	stalled <-chan stall.Stall,
 	startedAt time.Time,
 	pid int,
 	timeout time.Duration,
-	cancelation *protocol.CancelationMethod,
+	action *protocol.Action,
 ) processResult {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
-	select {
-	case waitErr := <-waitDone:
-		return makeResult(waitErr, pid, startedAt, false, false)
-	case <-timer.C:
-		return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, true, false, cancelation)
-	case <-ctx.Done():
-		return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, false, true, cancelation)
+	cancelation := action.Cancelation
+	var timedOut <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timedOut = timer.C
+	}
+	for {
+		select {
+		case waitErr := <-waitDone:
+			return makeResult(waitErr, pid, startedAt, stopNone)
+		case <-timedOut:
+			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopTimeout, cancelation)
+		case <-ctx.Done():
+			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
+		case s := <-stalled:
+			stalled = nil // it fires once
+			if cause, ok := e.stallStop(ctx, run, action.Command, s, treeDone); ok {
+				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
+			}
+		}
 	}
 }
 
@@ -920,8 +1010,7 @@ func (e *Executor) killAndWait(
 	waitDone <-chan error,
 	startedAt time.Time,
 	pid int,
-	timedOut bool,
-	canceled bool,
+	cause stopCause,
 	cancelation *protocol.CancelationMethod,
 ) processResult {
 	// Decide whether to notify (SIGTERM first) and, if so, the grace period
@@ -929,14 +1018,14 @@ func (e *Executor) killAndWait(
 	var notify bool
 	var gracePeriod time.Duration
 	switch {
-	case canceled && e.shuttingDown.Load():
+	case cause == stopCancel && e.shuttingDown.Load():
 		// Worker force-shutdown: preserve the configured shutdown grace window
 		// independent of the per-action cancelation method.
 		notify = true
 		gracePeriod = e.cfg.KillGracePeriod
 	default:
-		// Per-task action cancelation (per-task timeout, per-task server cancel,
-		// or openjd_fail): honor the OpenJD Action.cancelation method. TERMINATE
+		// Per-task action cancelation (per-task timeout, stall, per-task server
+		// cancel, or openjd_fail): honor the OpenJD Action.cancelation method. TERMINATE
 		// (the spec default) kills immediately; NOTIFY_THEN_TERMINATE notifies
 		// first and waits the effective notify period.
 		notify, gracePeriod = proctree.Resolve(cancelation, defaultNotifyPeriod)
@@ -947,8 +1036,9 @@ func (e *Executor) killAndWait(
 		slog.String("task_id", run.taskID),
 		slog.String("attempt_id", run.attemptID),
 		slog.Int("pid", pid),
-		slog.Bool("timed_out", timedOut),
-		slog.Bool("canceled", canceled),
+		slog.Bool("timed_out", cause == stopTimeout),
+		slog.Bool("canceled", cause == stopCancel),
+		slog.Bool("stalled", cause == stopStall),
 		slog.Bool("notify", notify),
 		slog.Duration("grace_period", gracePeriod),
 	)
@@ -965,7 +1055,7 @@ func (e *Executor) killAndWait(
 			)
 		}
 		waitErr := <-waitDone
-		return makeResult(waitErr, pid, startedAt, timedOut, canceled)
+		return makeResult(waitErr, pid, startedAt, cause)
 	}
 
 	// NOTIFY_THEN_TERMINATE (or worker shutdown): SIGTERM first.
@@ -987,7 +1077,7 @@ func (e *Executor) killAndWait(
 			)
 		}
 		waitErr := <-waitDone
-		return makeResult(waitErr, pid, startedAt, timedOut, canceled)
+		return makeResult(waitErr, pid, startedAt, cause)
 	}
 
 	// Wait for the process to exit gracefully or escalate to SIGKILL.
@@ -997,7 +1087,7 @@ func (e *Executor) killAndWait(
 	defer graceTimer.Stop()
 	select {
 	case waitErr := <-waitDone:
-		return makeResult(waitErr, pid, startedAt, timedOut, canceled)
+		return makeResult(waitErr, pid, startedAt, cause)
 	case <-graceTimer.C:
 		e.logger.WarnContext(
 			ctx, "executor: process did not exit after SIGTERM — sending SIGKILL",
@@ -1016,7 +1106,7 @@ func (e *Executor) killAndWait(
 			)
 		}
 		waitErr := <-waitDone
-		return makeResult(waitErr, pid, startedAt, timedOut, canceled)
+		return makeResult(waitErr, pid, startedAt, cause)
 	}
 }
 
@@ -1031,8 +1121,10 @@ func earlyResult(err error, startedAt time.Time) processResult {
 	return processResult{Err: err, StartedAt: startedAt, EndedAt: endedAt}
 }
 
-// makeResult converts a raw cmd.Wait() error into a structured [processResult].
-func makeResult(waitErr error, pid int, startedAt time.Time, timedOut, canceled bool) processResult {
+// makeResult converts a raw cmd.Wait() error into a structured [processResult]
+// for a process the executor stopped for cause, or that exited by itself
+// (stopNone).
+func makeResult(waitErr error, pid int, startedAt time.Time, cause stopCause) processResult {
 	endedAt := time.Now()
 	exitCode := 0
 	var unexpectedErr error
@@ -1045,7 +1137,7 @@ func makeResult(waitErr error, pid int, startedAt time.Time, timedOut, canceled 
 		// Non-zero exit code or signal termination.
 		exitCode = exitErr.ExitCode()
 		// exitErr.ExitCode() returns -1 when the process was killed by a
-		// signal. That is expected when timedOut or canceled.
+		// signal. That is expected when the executor stopped it.
 	default:
 		// Unexpected wait failure (e.g., process not found, OS error).
 		unexpectedErr = waitErr
@@ -1058,8 +1150,7 @@ func makeResult(waitErr error, pid int, startedAt time.Time, timedOut, canceled 
 		StartedAt: startedAt,
 		EndedAt:   endedAt,
 		Err:       unexpectedErr,
-		TimedOut:  timedOut,
-		Canceled:  canceled,
+		Cause:     cause,
 	}
 }
 
