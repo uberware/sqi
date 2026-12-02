@@ -75,8 +75,9 @@ type Loop struct {
 	// while it is closed.
 	gateWait time.Duration
 
-	// gateMu protects gateReason, the gate verdict last logged, so a change
-	// is logged once however many queues see it.
+	// gateMu protects gateReason, the gate verdict last logged, and is held
+	// while the gate is read, so a change is logged once however many queues
+	// see it.
 	gateMu     sync.Mutex
 	gateReason string
 }
@@ -177,11 +178,15 @@ func (l *Loop) gateClosed(ctx context.Context) bool {
 	if l.cfg.Gate == nil {
 		return false
 	}
-	reason := l.cfg.Gate.Reason()
+	// The read, the comparison and the log happen under one hold of gateMu.
+	// Otherwise a queue holding an older verdict could record it after a newer
+	// one and log the change twice, or a queue could act on a new verdict
+	// before the queue that saw it first has logged it.
 	l.gateMu.Lock()
+	defer l.gateMu.Unlock()
+	reason := l.cfg.Gate.Reason()
 	changed := reason != l.gateReason
 	l.gateReason = reason
-	l.gateMu.Unlock()
 	if changed {
 		if reason != "" {
 			l.logger.WarnContext(ctx, "lease: worker is unhealthy, not requesting work", slog.String("reason", reason))

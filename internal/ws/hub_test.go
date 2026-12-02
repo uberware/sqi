@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,66 @@ func drainAll(ch chan Envelope) {
 			return
 		}
 	}
+}
+
+// fakeClock is a settable clock for hubs built with newHub.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func newClockedHub(clk *fakeClock) *Hub {
+	return newHub(slog.New(slog.DiscardHandler), HubOptions{}, clk.now)
+}
+
+// replaySeqs subscribes a fresh client to subject with since_seq 0 and returns
+// the Seq of every envelope replayed to it, oldest first.
+func replaySeqs(t *testing.T, h *Hub, clientID, subject string) []uint64 {
+	t.Helper()
+	ch := h.Register(clientID, Scope{All: true})
+	if err := h.Subscribe(clientID, subject, 0); err != nil {
+		t.Fatalf("subscribe %s: %v", subject, err)
+	}
+	var seqs []uint64
+	for {
+		select {
+		case env := <-ch:
+			seqs = append(seqs, env.Seq)
+			continue
+		default:
+		}
+		return seqs
+	}
+}
+
+// ringSeqs returns the Seq of every envelope buffered for subject, oldest
+// first, or nil when the subject has no ring. It reads the ring directly
+// because a client's send buffer (clientSendBuf) holds fewer envelopes than a
+// ring.
+func ringSeqs(h *Hub, subject string) []uint64 {
+	h.mu.RLock()
+	r := h.rings[subject]
+	h.mu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	var seqs []uint64
+	for _, env := range r.since(0) {
+		seqs = append(seqs, env.Seq)
+	}
+	return seqs
 }
 
 // ── registration ──────────────────────────────────────────────────────────────
@@ -350,7 +411,7 @@ func TestHub_NotifyTask_TaskPushCarriesUnschedulableReason(t *testing.T) {
 //
 // The guarantee holds with auth on, so a scoped client that subscribes
 // moments after the event can still replay it. With auth off (no owner
-// resolver) the hub falls back to the hasSubscribers guard to keep the
+// resolver) the hub falls back to the watched guard to keep the
 // zero-subscriber hot path cheap (see
 // TestHub_NotifyJob_AuthOff_NoSubscribers_RingsNothing), so this test needs a
 // hub with an owner resolver, unlike the plain newTestHub() used elsewhere.
@@ -381,7 +442,7 @@ func TestHub_NotifyTask_JobsPushBuffersInRingWithoutSubscribers(t *testing.T) {
 // TestHub_NotifyJob_AuthOff_NoSubscribers_RingsNothing pins that with auth
 // disabled (HubOptions{} — no owner scoping, same as newTestHub()) and zero
 // connected clients, NotifyJob and NotifyTask do not populate the SubjectJobs
-// ring at all — the hasSubscribers guard. A late subscriber with since_seq: 0
+// ring at all — the watched guard. A late subscriber with since_seq: 0
 // (what web/src/ws/client.ts always sends) must therefore replay nothing, not
 // the events that fired before it connected: 5 NotifyJob + 5 NotifyTask calls
 // with nobody connected produce 0 replayed envelopes for the first-ever
@@ -627,15 +688,20 @@ func TestHub_RingBuffer_ReplaySinceSeq(t *testing.T) {
 		t.Fatalf("trash subscribe: %v", err)
 	}
 
-	// Push 3 events so the ring contains Seq 1, 2, 3.
+	// Push 3 events; the first one's Seq is the resume cursor.
 	for i := range 3 {
 		h.NotifyJob(JobEvent{JobID: fmt.Sprintf("j%d", i), Status: "pending"})
 	}
+	first, ok := drainOrTimeout(trashCh, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("trash subscriber received nothing")
+	}
 	drainAll(trashCh)
 
-	// New client connects and requests replay since Seq 1 (should receive 2 and 3).
+	// New client connects and requests replay since the first push (should
+	// receive the second and third).
 	ch := h.Register("c1", Scope{All: true})
-	if err := h.Subscribe("c1", SubjectJobs, 1); err != nil {
+	if err := h.Subscribe("c1", SubjectJobs, first.Seq); err != nil {
 		t.Fatalf("subscribe c1: %v", err)
 	}
 
@@ -650,11 +716,11 @@ func TestHub_RingBuffer_ReplaySinceSeq(t *testing.T) {
 	}
 done:
 	if len(replayed) != 2 {
-		t.Fatalf("expected 2 replayed envelopes (Seq 2,3), got %d", len(replayed))
+		t.Fatalf("expected 2 replayed envelopes (the second and third), got %d", len(replayed))
 	}
 	for _, env := range replayed {
-		if env.Seq <= 1 {
-			t.Errorf("replay returned envelope with Seq=%d, want > 1", env.Seq)
+		if env.Seq <= first.Seq {
+			t.Errorf("replay returned envelope with Seq=%d, want > %d", env.Seq, first.Seq)
 		}
 	}
 }
@@ -755,7 +821,7 @@ func TestHub_ConcurrentFanout_NoRace(t *testing.T) {
 // ── subjectRing unit tests ────────────────────────────────────────────────────
 
 func TestSubjectRing_Since_EmptyRing(t *testing.T) {
-	r := &subjectRing{}
+	r := newSubjectRing(0)
 	if got := r.since(0); got != nil {
 		t.Fatalf("empty ring since(0): expected nil, got %v", got)
 	}
@@ -765,9 +831,9 @@ func TestSubjectRing_Since_EmptyRing(t *testing.T) {
 }
 
 func TestSubjectRing_Since_SinceSeqZeroReturnsAll(t *testing.T) {
-	r := &subjectRing{}
+	r := newSubjectRing(0)
 	for range 5 {
-		r.add(Envelope{Type: TypePush, Subject: SubjectJobs})
+		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, time.Time{})
 	}
 	// since(0) should return all 5 entries: hub assigns seq 1-5, all > 0.
 	got := r.since(0)
@@ -782,9 +848,9 @@ func TestSubjectRing_Since_SinceSeqZeroReturnsAll(t *testing.T) {
 }
 
 func TestSubjectRing_Since_ReturnsCorrectSlice(t *testing.T) {
-	r := &subjectRing{}
+	r := newSubjectRing(0)
 	for range 5 {
-		r.add(Envelope{Type: TypePush, Subject: SubjectJobs})
+		r.add(Envelope{Type: TypePush, Subject: SubjectJobs}, time.Time{})
 	}
 	// Seq values are 1–5 (assigned by add).
 	got := r.since(3)
@@ -799,10 +865,10 @@ func TestSubjectRing_Since_ReturnsCorrectSlice(t *testing.T) {
 }
 
 func TestSubjectRing_Add_AssignsIncreasingSeq(t *testing.T) {
-	r := &subjectRing{}
+	r := newSubjectRing(0)
 	prev := uint64(0)
 	for i := range 5 {
-		seq := r.add(Envelope{Type: TypePush})
+		seq := r.add(Envelope{Type: TypePush}, time.Time{})
 		if seq == 0 {
 			t.Fatalf("add[%d]: assigned seq 0, which is reserved for ping/pong", i)
 		}
@@ -973,5 +1039,494 @@ func TestNotifyTask_CarriesProgress(t *testing.T) {
 		if strings.Contains(string(env.Payload), "progress") || strings.Contains(string(env.Payload), "status_text") {
 			t.Errorf("%s payload = %s, want neither key", name, env.Payload)
 		}
+	}
+}
+
+// ── per-subject sequence numbers ──────────────────────────────────────────────
+
+// seedTime is a fixed wall-clock time for hubs built with a fake clock:
+// 1.8e15 microseconds since the epoch.
+var seedTime = time.UnixMicro(1_800_000_000_000_000)
+
+func TestHub_SeqSeededFromClock(t *testing.T) {
+	h := newClockedHub(&fakeClock{t: seedTime})
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("no push received")
+	}
+	if want := uint64(1_800_000_000_000_001); env.Seq != want {
+		t.Fatalf("first push Seq = %d, want %d (clock seed in microseconds + 1)", env.Seq, want)
+	}
+}
+
+func TestHub_SeqExceedsPreviousHubAfterRestart(t *testing.T) {
+	const subject = "tasks/t1/logs"
+	before := newClockedHub(&fakeClock{t: seedTime})
+	for i := range 100 {
+		before.NotifyLog(LogEvent{TaskID: "t1", SeqNum: int64(i + 1), Stream: "stdout", Data: "x"})
+	}
+	old := ringSeqs(before, subject)
+	if len(old) != 100 {
+		t.Fatalf("first hub buffered %d pushes, want 100", len(old))
+	}
+
+	after := newClockedHub(&fakeClock{t: seedTime.Add(time.Millisecond)})
+	after.NotifyLog(LogEvent{TaskID: "t1", SeqNum: 1, Stream: "stdout", Data: "y"})
+	got := ringSeqs(after, subject)
+	if len(got) != 1 {
+		t.Fatalf("restarted hub buffered %d pushes, want 1", len(got))
+	}
+	if got[0] <= old[len(old)-1] {
+		t.Fatalf("restarted hub's first Seq %d does not exceed the previous hub's last %d: "+
+			"a client resuming with its old cursor would skip it", got[0], old[len(old)-1])
+	}
+}
+
+func TestHub_SeqsConsecutivePerSubject(t *testing.T) {
+	h := newClockedHub(&fakeClock{t: seedTime})
+	h.NotifyLog(logEvent("a", 1))
+	h.NotifyLog(logEvent("b", 1))
+	h.NotifyLog(logEvent("a", 2))
+	h.NotifyLog(logEvent("b", 2))
+	h.NotifyLog(logEvent("a", 3))
+
+	a := replaySeqs(t, h, "c1", "tasks/a/logs")
+	if len(a) != 3 {
+		t.Fatalf("got %d buffered pushes on a, want 3", len(a))
+	}
+	for i := 1; i < len(a); i++ {
+		if a[i] != a[i-1]+1 {
+			t.Fatalf("subject a got Seqs %v, want consecutive values: pushes on b must not consume them", a)
+		}
+	}
+}
+
+// TestHub_RingSeqSeededWhenRingCreated pins the HA case: a standby builds its
+// hub when it warms up, long before it is promoted, and its subjects' seqs
+// must still start above whatever the old leader sent up to the promotion.
+func TestHub_RingSeqSeededWhenRingCreated(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	clk.advance(time.Hour)
+	h.NotifyLog(logEvent("a", 1))
+
+	got := ringSeqs(h, "tasks/a/logs")
+	want := uint64(seedTime.Add(time.Hour).UnixMicro()) + 1
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("first push on a ring created an hour after the hub got Seqs %v, want [%d]", got, want)
+	}
+}
+
+func TestHub_RecreatedRingSeqsExceedEvictedRing_ClockBehind(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	for i := range 10 {
+		h.NotifyLog(logEvent("a", int64(i+1)))
+	}
+	old := ringSeqs(h, "tasks/a/logs")
+	clk.advance(ringIdleTTL + time.Second)
+	if n := h.sweepRings(clk.now()); n != 1 {
+		t.Fatalf("sweep evicted %d rings, want 1", n)
+	}
+
+	clk.mu.Lock()
+	clk.t = seedTime.Add(-time.Hour) // the clock stepped back
+	clk.mu.Unlock()
+	h.NotifyLog(logEvent("a", 11))
+
+	got := ringSeqs(h, "tasks/a/logs")
+	if len(got) != 1 || got[0] <= old[len(old)-1] {
+		t.Fatalf("recreated ring got Seqs %v, want one above the evicted ring's last %d", got, old[len(old)-1])
+	}
+}
+
+func TestHub_JoinReportsReplayGap(t *testing.T) {
+	const subject = "tasks/t/logs"
+	push := func(h *Hub, n int) []uint64 {
+		for i := range n {
+			h.NotifyLog(logEvent("t", int64(i+1)))
+		}
+		return ringSeqs(h, subject)
+	}
+	earlier := newClockedHub(&fakeClock{t: seedTime.Add(-time.Hour)})
+	beforeRestart := push(earlier, 3)
+
+	tests := []struct {
+		name   string
+		pushes int
+		cursor func(seqs []uint64) uint64
+		want   bool
+	}{
+		{"zero replays the whole buffer", 3, func([]uint64) uint64 { return 0 }, false},
+		{"no-replay cursor", 3, func([]uint64) uint64 { return ^uint64(0) }, false},
+		{"cursor at the head", 3, func(s []uint64) uint64 { return s[len(s)-1] }, false},
+		{"cursor inside the buffer", 3, func(s []uint64) uint64 { return s[0] }, false},
+		{"cursor just before the oldest buffered", 3, func(s []uint64) uint64 { return s[0] - 1 }, false},
+		{"cursor fell out of the buffer", ringBufSize + 10, func(s []uint64) uint64 { return s[0] - 2 }, true},
+		{"cursor ahead of the head", 3, func(s []uint64) uint64 { return s[len(s)-1] + 1 }, true},
+		{"cursor from before a restart", 3, func([]uint64) uint64 { return beforeRestart[2] }, true},
+		{"cursor on a subject with no pushes", 0, func([]uint64) uint64 { return 5 }, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newClockedHub(&fakeClock{t: seedTime})
+			seqs := push(h, tc.pushes)
+			ch := h.Register("c1", Scope{All: true})
+
+			j, err := h.Join("c1", subject, tc.cursor(seqs))
+			if err != nil {
+				t.Fatalf("join: %v", err)
+			}
+			if j.ReplayGap != tc.want {
+				t.Errorf("replay gap = %v, want %v", j.ReplayGap, tc.want)
+			}
+			if len(ch) != 0 {
+				t.Errorf("join queued %d envelopes, want none: it must not replay", len(ch))
+			}
+		})
+	}
+}
+
+func TestHub_Join_ErrorsLikeSubscribe(t *testing.T) {
+	h := newTestHub()
+	if _, err := h.Join("nobody", SubjectJobs, 0); err == nil {
+		t.Error("join by an unregistered client succeeded")
+	}
+	h.Register("c1", Scope{All: true})
+	if _, err := h.Join("c1", "not/a/subject", 0); err == nil {
+		t.Error("join to an invalid subject succeeded")
+	}
+}
+
+// TestHub_JoinReportsGapForPushesSkippedWithoutSubscribers covers the subjects
+// whose pushes are dropped, not buffered, while nobody is subscribed: a client
+// resuming from a cursor taken before such a push must be told of the gap.
+func TestHub_JoinReportsGapForPushesSkippedWithoutSubscribers(t *testing.T) {
+	subjects := []struct {
+		subject string
+		notify  func(h *Hub)
+	}{
+		{SubjectWorkers, func(h *Hub) { h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"}) }},
+		{SubjectDiagnostics, func(h *Hub) { h.NotifyDiag(DiagEvent{Component: "server", Level: "INFO", Msg: "m"}) }},
+		{"jobs/j1/tasks", func(h *Hub) { h.NotifyTask(TaskEvent{JobID: "j1", TaskID: "t1", Status: "running"}) }},
+		{SubjectJobs, func(h *Hub) { h.NotifyJob(JobEvent{JobID: "j1", Status: "running"}) }},
+	}
+	for _, s := range subjects {
+		for _, skipped := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/skipped=%v", s.subject, skipped), func(t *testing.T) {
+				h := newClockedHub(&fakeClock{t: seedTime})
+				ch := h.Register("c1", Scope{All: true})
+				if err := h.Subscribe("c1", s.subject, 0); err != nil {
+					t.Fatalf("subscribe: %v", err)
+				}
+				s.notify(h)
+				seen, ok := drainOrTimeout(ch, 200*time.Millisecond)
+				if !ok {
+					t.Fatal("no live push")
+				}
+				h.Deregister("c1")
+				if skipped {
+					s.notify(h)
+				}
+
+				h.Register("c2", Scope{All: true})
+				j, err := h.Join("c2", s.subject, seen.Seq)
+				if err != nil {
+					t.Fatalf("join: %v", err)
+				}
+				if j.ReplayGap != skipped {
+					t.Errorf("replay gap = %v, want %v", j.ReplayGap, skipped)
+				}
+			})
+		}
+	}
+}
+
+// TestHub_JoinNoGapForCursorAfterSkippedPushes pins that the gap reported for
+// skipped pushes covers only cursors from before them: a client that saw a
+// push made after subscribers returned has missed nothing.
+func TestHub_JoinNoGapForCursorAfterSkippedPushes(t *testing.T) {
+	h := newClockedHub(&fakeClock{t: seedTime})
+	h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+	h.Unsubscribe("c1", SubjectWorkers)
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "offline"}) // skipped
+
+	ch := h.Register("c2", Scope{All: true})
+	if err := h.Subscribe("c2", SubjectWorkers, noReplaySeq); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+	seen, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("no live push")
+	}
+
+	h.Register("c3", Scope{All: true})
+	j, err := h.Join("c3", SubjectWorkers, seen.Seq)
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if j.ReplayGap {
+		t.Error("replay gap reported for a cursor taken after the skipped push")
+	}
+}
+
+// TestHub_ReplayHoldsWhatJoinReported pins that the replay is the one Join
+// judged complete: pushes that arrive between Join and Replay (while the ack
+// is being written) must not overwrite it.
+func TestHub_ReplayHoldsWhatJoinReported(t *testing.T) {
+	const subject = "tasks/t/logs"
+	h := newClockedHub(&fakeClock{t: seedTime})
+	for i := range 10 {
+		h.NotifyLog(logEvent("t", int64(i+1)))
+	}
+	seqs := ringSeqs(h, subject)
+	ch := h.Register("c1", Scope{All: true})
+
+	j, err := h.Join("c1", subject, seqs[2])
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if j.ReplayGap {
+		t.Fatal("precondition: a cursor inside the buffer reported a gap")
+	}
+	for i := range ringBufSize {
+		h.NotifyLog(logEvent("t", int64(11+i)))
+	}
+	drainAll(ch) // the live pushes
+
+	h.Replay(j)
+	var got []uint64
+	for len(ch) > 0 {
+		got = append(got, (<-ch).Seq)
+	}
+	if want := seqs[3:]; !slices.Equal(got, want) {
+		t.Fatalf("replayed Seqs %v, want %v: Join reported no gap, so the replay must hold every push after the cursor", got, want)
+	}
+}
+
+func TestHub_ConcurrentPushesOneSubject_ReplayInSeqOrder(t *testing.T) {
+	const (
+		goroutines = 8
+		perG       = 30 // 240 in all, under ringBufSize so nothing is overwritten
+	)
+	h := newClockedHub(&fakeClock{t: seedTime})
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Go(func() {
+			for i := range perG {
+				h.NotifyLog(LogEvent{TaskID: "t1", SeqNum: int64(g*perG + i + 1), Stream: "stdout", Data: "x"})
+			}
+		})
+	}
+	wg.Wait()
+
+	seqs := ringSeqs(h, "tasks/t1/logs")
+	if len(seqs) != goroutines*perG {
+		t.Fatalf("replayed %d pushes, want %d", len(seqs), goroutines*perG)
+	}
+	for i := 1; i < len(seqs); i++ {
+		if seqs[i] <= seqs[i-1] {
+			t.Fatalf("replay out of seq order at %d: %d after %d", i, seqs[i], seqs[i-1])
+		}
+	}
+}
+
+// ── idle ring eviction ────────────────────────────────────────────────────────
+
+// hasRing reports whether subject currently has a ring.
+func hasRing(h *Hub, subject string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.rings[subject]
+	return ok
+}
+
+func logEvent(taskID string, n int64) LogEvent {
+	return LogEvent{TaskID: taskID, SeqNum: n, Stream: "stdout", Data: "x"}
+}
+
+func TestHub_SweepEvictsIdleUnsubscribedRing(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(ringIdleTTL + time.Second)
+	h.NotifyLog(logEvent("b", 1)) // the push that runs the sweep
+
+	if hasRing(h, "tasks/a/logs") {
+		t.Fatal("ring idle past ringIdleTTL with no subscribers was not evicted")
+	}
+	if !hasRing(h, "tasks/b/logs") {
+		t.Fatal("ring just written was evicted")
+	}
+}
+
+func TestHub_SweepKeepsSubscribedRing(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", "tasks/a/logs", 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(time.Hour)
+	h.NotifyLog(logEvent("b", 1))
+
+	if !hasRing(h, "tasks/a/logs") {
+		t.Fatal("ring with a subscriber was evicted")
+	}
+}
+
+func TestHub_SweepKeepsRecentRing(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	clk.advance(ringSweepEvery) // the first sweep is due
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(ringIdleTTL - time.Second)
+	h.NotifyLog(logEvent("b", 1))
+
+	if !hasRing(h, "tasks/a/logs") {
+		t.Fatal("ring written less than ringIdleTTL ago was evicted")
+	}
+	if got := replaySeqs(t, h, "c1", "tasks/a/logs"); len(got) != 1 {
+		t.Fatalf("late subscriber replayed %d chunks, want the 1 buffered", len(got))
+	}
+}
+
+func TestHub_SweepThrottled(t *testing.T) {
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.NotifyLog(logEvent("a", 1))
+
+	clk.advance(ringIdleTTL + time.Second)
+	h.lastSweep.Store(clk.now().Add(-30 * time.Second).UnixNano())
+	h.NotifyLog(logEvent("b", 1))
+	if !hasRing(h, "tasks/a/logs") {
+		t.Fatal("sweep ran less than ringSweepEvery after the previous one")
+	}
+
+	clk.advance(31 * time.Second)
+	h.NotifyLog(logEvent("b", 2))
+	if hasRing(h, "tasks/a/logs") {
+		t.Fatal("sweep due after ringSweepEvery did not evict the idle ring")
+	}
+}
+
+func TestHub_ResumeAfterEviction_ReplaysNewEvents(t *testing.T) {
+	const subject = "tasks/a/logs"
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", subject, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	h.NotifyLog(logEvent("a", 1))
+	seen, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("no live push")
+	}
+	h.Unsubscribe("c1", subject)
+
+	clk.advance(ringIdleTTL + time.Second)
+	h.NotifyLog(logEvent("b", 1)) // evicts a's ring
+	if hasRing(h, subject) {
+		t.Fatal("precondition: a's ring should have been evicted")
+	}
+	h.NotifyLog(logEvent("a", 2)) // a new ring for a
+
+	if err := h.Subscribe("c1", subject, seen.Seq); err != nil {
+		t.Fatalf("resubscribe: %v", err)
+	}
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatalf("resuming with since_seq %d after an eviction replayed nothing", seen.Seq)
+	}
+	if env.Seq <= seen.Seq {
+		t.Fatalf("replayed Seq %d does not exceed the cursor %d", env.Seq, seen.Seq)
+	}
+}
+
+func TestHub_SweepRacingFanout_NoOrphanedEvent(t *testing.T) {
+	const subject = "tasks/a/logs"
+	clk := &fakeClock{t: seedTime}
+	h := newClockedHub(clk)
+	h.NotifyLog(logEvent("a", 1))
+	clk.advance(ringIdleTTL + time.Second) // a's ring is now evictable
+
+	done := make(chan int, 1)
+	h.testAfterRingLookup = func() {
+		h.testAfterRingLookup = nil
+		go func() { done <- h.sweepRings(clk.now()) }()
+		select {
+		case <-done:
+			done <- 0 // put it back for the read below
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	h.NotifyLog(logEvent("a", 2))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fanout never ran testAfterRingLookup, or the sweep never finished")
+	}
+
+	if !hasRing(h, subject) {
+		t.Fatal("a sweep racing a push deleted the ring the push wrote to: the event is lost to replay")
+	}
+	if got := replaySeqs(t, h, "c1", subject); len(got) != 2 {
+		t.Fatalf("replayed %d chunks, want 2", len(got))
+	}
+}
+
+func TestHub_ConcurrentSubscribeAndPush_ExactlyOnce(t *testing.T) {
+	h := newTestHub()
+	for round := range 500 {
+		taskID := fmt.Sprintf("t%d", round)
+		subject := fmt.Sprintf(SubjectTaskLogsFmt, taskID)
+		id := fmt.Sprintf("c%d", round)
+		ch := h.Register(id, Scope{All: true})
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			h.NotifyLog(logEvent(taskID, 1))
+		})
+		wg.Go(func() {
+			// The handleSubscribe pattern: join, then replay after the ack.
+			j, err := h.Join(id, subject, 0)
+			if err != nil {
+				t.Errorf("join: %v", err)
+				return
+			}
+			h.Replay(j)
+		})
+		wg.Wait()
+
+		n := 0
+		for {
+			select {
+			case <-ch:
+				n++
+				continue
+			default:
+			}
+			break
+		}
+		if n != 1 {
+			t.Fatalf("round %d: one push reached a subscribing client %d times, want exactly 1", round, n)
+		}
+		h.Deregister(id)
 	}
 }

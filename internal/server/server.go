@@ -968,8 +968,8 @@ func wsJobOwnerResolver(st store.Store) func(jobID string) (string, error) {
 // authEnabled drives both hub options together. With auth off, every client
 // registers Scope{All: true} (readLoop's scopeFilter returns scoped=false for
 // the anonymous superuser), so there is nothing to scope and no reason to
-// resolve owners, and the job-summary paths fall back to their hasSubscribers
-// guard, which keeps marshaling and ring-mutex traffic off the auth-off hot
+// resolve owners, and the job-summary paths fall back to their watched
+// guard, which keeps marshaling and ring writes off the auth-off hot
 // path when nobody is connected.
 func newWSHub(logger *slog.Logger, st store.Store, authEnabled bool) *ws.Hub {
 	if !authEnabled {
