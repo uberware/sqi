@@ -535,7 +535,7 @@ PostgreSQL. Sizes are starting points.
 | `tasks-wide` | tasks | 1,000 workers (32 cores); one job of 1,000,000 tasks (sqi's per-job ceiling), 1 s each. Submission write time and drain rate. | 1h |
 | `steps-deep` | dependencies | 500 workers; 1,000 jobs of 20-step chains of 5 tasks, 30% of them depending on an earlier job (`job_deps: 0.3`). | 45m |
 | `queues-many` | queues and pools | 200 queues with caps of 0, 10, 25, 50 and 100, 50 usage pools of 20 to 400, 500 workers, ten classes at 0.5 job/s each. Policy-gate cost. | 30m |
-| `logs-heavy` | logs | 500 single-core workers; 1 job/s of 10 tasks, each 60 s long writing 8,000 lines of 128 bytes (about 1 MB per task); 10 WebSocket clients on `own-task-logs`. whether log ingest keeps `SQI_LOGS` near empty. | 1h |
+| `logs-heavy` | logs | 500 single-core workers; 1 job/s of 10 tasks, each 60 s long writing 8,000 lines of 128 bytes (about 1 MB per task); 10 WebSocket clients on `own-task-logs`. Whether log ingest keeps `SQI_LOGS` near empty. | 1h |
 | `progress-heavy` | task progress | 200 single-core workers; 0.15 jobs/s of 10 tasks (1.5 tasks/s against the 1.67 tasks/s the workers run, so about 180 are running), each 120 s long writing `openjd_progress` every second, which the worker throttles to about one snapshot per 2 s. Progress snapshot write rate and its cost to the server. Measurements: [Task progress snapshots](#task-progress-snapshots). | 30m |
 | `ui-heavy` | UI | 500 workers; 3 jobs/s of 2 x 20 tasks; 1,000 WebSocket clients and 100 REST pollers on all four endpoints. Fan-out, drops and read latency. | 30m |
 | `expr-mix` | submission CPU | 300 workers; `EXPR` templates (2 steps x 100 tasks at 2/s, 4 steps x 500 tasks at 0.2/s) beside plain ones (1/s). | 30m |
@@ -680,7 +680,7 @@ Neither changes the exit status.
 | `goroutine-growth` | warn | Server goroutines rose steadily after warmup (slope above 0, r² above 0.8). |
 | `rss-growth` | warn | Server RSS rose with r² of at least 0.5 and projects to more than 1 GiB of growth over 7 days. |
 | `wal-never-shrank` | warn | On SQLite, the WAL grew over at least 5 minutes without once shrinking. |
-| `stream-at-cap` | warn | The `SQI_LOGS` stream reached 95% of its cap, three quarters of `nats.embedded.max_store_mb`. The stream holds only chunks the server has not stored yet, so the server is falling behind, and the broker drops the oldest unstored chunks from here on. |
+| `stream-at-cap` | warn | The `SQI_LOGS` stream reached 95% of its byte cap, as the broker reported it during the run (`js.max_bytes{SQI_LOGS}`). The stream holds only chunks the server has not stored yet, so the server is falling behind, and the broker drops the oldest unstored chunks from here on. |
 | `generator-saturated` | warn | The generator saturated but the run was accepted with `--allow-saturated`. |
 | `server-fell-behind` | warn | The server did not keep up with the load offered: the drain took more than 25% of the scenario's `duration`, or more tasks were open when submissions stopped than the server finished in the last 10% of the measured window. The run's latencies and slopes then describe a backlog; size the scenario down or the server up. |
 

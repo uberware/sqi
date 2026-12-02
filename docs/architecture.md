@@ -2693,7 +2693,8 @@ external broker are ordinary client connections, with their own TLS settings
 JetStream streams use file-backed storage and age messages out by `MaxAge`.
 `SQI_LOGS` also removes each chunk once the server's consumer acks it
 (interest retention), and is capped at three quarters of the account's
-storage, past which it drops its oldest chunks: an account at its storage
+storage (768 MiB on an account with no storage limit), past which it drops its
+oldest chunks: an account at its storage
 limit refuses writes to every stream, so the log stream must not be able to
 fill it. On the embedded broker the account's storage is capped by
 `nats.embedded.max_store_mb`; on an external broker storage limits are the
