@@ -38,16 +38,19 @@ func TestLogsMaxBytes(t *testing.T) {
 		replicas int
 		want     int64
 	}{
-		{"unlimited account", flat(-1), 1, -1},
-		{"no storage limit reported", flat(0), 1, -1},
+		{"unlimited account", flat(-1), 1, LogsUnlimitedAccountCapBytes},
+		{"no storage limit reported", flat(0), 1, LogsUnlimitedAccountCapBytes},
+		{"unlimited account at R3", flat(-1), 3, LogsUnlimitedAccountCapBytes},
 		{"flat limit, one replica", flat(gib), 1, gib / 4 * 3},
 		{"flat limit counts every replica", flat(gib), 3, gib / 4 * 3 / 3},
 		{"tier limit already scales by replicas", tiered("R3", gib), 3, gib / 4 * 3},
-		{"other tier falls back to the flat limit", tiered("R1", gib), 3, -1},
-		{"unlimited tier", tiered("R3", -1), 3, -1},
+		{"other tier falls back to the flat limit", tiered("R1", gib), 3, LogsUnlimitedAccountCapBytes},
+		{"unlimited tier", tiered("R3", -1), 3, LogsUnlimitedAccountCapBytes},
+		{"tiny flat limit never rounds to unlimited", flat(4), 3, 1},
 		{"per-stream limit below the share", perStream(flat(gib), "", 100<<20), 1, 100 << 20},
 		{"per-stream limit above the share", perStream(flat(gib), "", gib), 1, gib / 4 * 3},
 		{"per-stream limit on an unlimited account", perStream(flat(-1), "", 100<<20), 1, 100 << 20},
+		{"per-stream limit above the unlimited-account cap", perStream(flat(-1), "", 2*gib), 1, LogsUnlimitedAccountCapBytes},
 		{"tier per-stream limit", perStream(tiered("R3", gib), "R3", 100<<20), 3, 100 << 20},
 	}
 	for _, tt := range tests {
@@ -59,15 +62,15 @@ func TestLogsMaxBytes(t *testing.T) {
 	}
 }
 
-func TestLogsCapBytes(t *testing.T) {
+func TestLogsCapBytes_ThreeQuarters(t *testing.T) {
 	for _, tc := range []struct{ store, want int64 }{
 		{1 << 30, 3 << 28},
 		{100 << 20, 75 << 20},
 		{0, -1},
 		{-1, -1},
 	} {
-		if got := LogsCapBytes(tc.store); got != tc.want {
-			t.Errorf("LogsCapBytes(%d) = %d, want %d", tc.store, got, tc.want)
+		if got := logsCapBytes(tc.store); got != tc.want {
+			t.Errorf("logsCapBytes(%d) = %d, want %d", tc.store, got, tc.want)
 		}
 	}
 }
@@ -239,5 +242,94 @@ func TestEmbedded_LogsStreamKeepsChunksBeforeTheServerConsumes(t *testing.T) {
 	}
 	if info.State.Msgs != 1 {
 		t.Errorf("SQI_LOGS holds %d messages, want the 1 chunk published before the server consumed", info.State.Msgs)
+	}
+}
+
+// A SQI_LOGS stream whose durable is gone (lost with a broker's consumer
+// state, or deleted by hand) still holds chunks the server has not stored.
+// Converting it to interest retention with no consumer would drop them all,
+// so the durable is created first and the chunks are kept for it.
+func TestEnsureStreams_ConvertsLogsStreamWithoutDurableKeepingChunks(t *testing.T) {
+	b := startEmbedded(t, EmbeddedConfig{MaxStoreMB: 64})
+	c := newClient(t, b)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	s, err := c.js.Stream(ctx, StreamLogs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := s.CachedInfo().Config
+	old.Retention = jetstream.LimitsPolicy
+	old.MaxBytes = -1
+	if _, err := c.js.UpdateStream(ctx, old); err != nil {
+		t.Fatalf("restore the earlier configuration: %v", err)
+	}
+	if err := c.js.DeleteConsumer(ctx, StreamLogs, taskLogsConsumerName); err != nil {
+		t.Fatalf("delete the durable: %v", err)
+	}
+	const n = 5
+	for i := range n {
+		if _, err := c.js.Publish(ctx, TaskLogsSubject("w1", "task-1"), []byte(fmt.Sprintf("line %d", i))); err != nil {
+			t.Fatalf("publish %d: %v", i, err)
+		}
+	}
+
+	if err := ensureStreams(ctx, c.js, 1); err != nil {
+		t.Fatalf("ensureStreams: %v", err)
+	}
+
+	info, err := s.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Config.Retention != jetstream.InterestPolicy {
+		t.Errorf("retention = %v, want interest", info.Config.Retention)
+	}
+	if info.State.Msgs != n {
+		t.Errorf("SQI_LOGS holds %d messages after conversion, want the %d unread chunks", info.State.Msgs, n)
+	}
+	cons, err := c.js.Consumer(ctx, StreamLogs, taskLogsConsumerName)
+	if err != nil {
+		t.Fatalf("durable after ensureStreams: %v", err)
+	}
+	if got := cons.CachedInfo().NumPending; got != n {
+		t.Errorf("durable has %d chunks pending, want %d", got, n)
+	}
+}
+
+// A missing SQI_LOGS is created with the server's durable already on it, so
+// a chunk published the moment the stream exists is kept.
+func TestEnsureStreams_RecreatesLogsStreamWithItsDurable(t *testing.T) {
+	b := startEmbedded(t, EmbeddedConfig{MaxStoreMB: 64})
+	c := newClient(t, b)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := c.js.DeleteStream(ctx, StreamLogs); err != nil {
+		t.Fatalf("delete SQI_LOGS: %v", err)
+	}
+	if err := ensureStreams(ctx, c.js, 1); err != nil {
+		t.Fatalf("ensureStreams: %v", err)
+	}
+	s, err := c.js.Stream(ctx, StreamLogs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.CachedInfo().Config.Retention; got != jetstream.InterestPolicy {
+		t.Errorf("retention = %v, want interest", got)
+	}
+	if _, err := c.js.Consumer(ctx, StreamLogs, taskLogsConsumerName); err != nil {
+		t.Fatalf("durable after recreating SQI_LOGS: %v", err)
+	}
+	if _, err := c.js.Publish(ctx, TaskLogsSubject("w1", "task-1"), []byte("kept")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 1 {
+		t.Errorf("SQI_LOGS holds %d messages, want 1", info.State.Msgs)
 	}
 }

@@ -14,6 +14,7 @@
 //	usage.claims{pool}   http.p95_s{route}
 //	disk.sqlite_db_bytes   disk.sqlite_wal_bytes   disk.nats_bytes   pg.db_bytes
 //	js.bytes{stream}   js.msgs{stream}   js.pending{stream/consumer}
+//	js.max_bytes{stream} (only for a stream with a byte cap)
 //	gen.cpu_cores   gen.goroutines   gen.sched_lag_p99_s
 //
 // A measurement that cannot be taken is not an error: it is listed, with the

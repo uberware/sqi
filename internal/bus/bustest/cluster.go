@@ -71,6 +71,12 @@ type Options struct {
 	// servers, so the cluster still elects a meta leader.
 	NoJetStream bool
 
+	// MaxStore, when above 0, limits the file storage of sqi's account's
+	// JetStream to that many bytes, as [bus.Layout.JetStreamMaxStore] does.
+	// Zero leaves the account's storage unlimited. It cannot be combined
+	// with NoJetStream.
+	MaxStore int64
+
 	// AuthTimeout, when set, is every node's auth timeout: how long a node
 	// waits for a client to authenticate, an auth-callout answer included.
 	// Zero leaves nats-server's default (2s without TLS).
@@ -246,7 +252,7 @@ func (c *Cluster) fragment(o Options) string {
 		account = bus.DefaultAccount
 	}
 	dir := t.TempDir()
-	layout := bus.Layout{Account: account, AuthEnabled: o.AuthEnabled}
+	layout := bus.Layout{Account: account, AuthEnabled: o.AuthEnabled, JetStreamMaxStore: o.MaxStore}
 	var dataSeed, calloutSeed, issuerSeed []byte
 	dataSeed, layout.DataUserPub = generate(t, brokerauth.GenerateSeed)
 	if o.AuthEnabled {

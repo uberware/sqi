@@ -11,8 +11,9 @@ import (
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 )
 
-func withCap(r *Record, mb any) *Record {
-	r.Scenario.Server.Config = map[string]any{"nats": map[string]any{"embedded": map[string]any{"max_store_mb": mb}}}
+// withLogsCap records SQI_LOGS's byte cap as the observer samples it.
+func withLogsCap(r *Record, capBytes float64) *Record {
+	r.Series = append(r.Series, values("js.max_bytes{"+streamLogs+"}", "bytes", time.Minute, capBytes, capBytes))
 	return r
 }
 
@@ -178,34 +179,26 @@ func TestFindings(t *testing.T) {
 			},
 		},
 		{
-			name: "logs stream within 5% of its share of the configured store", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
+			name: "logs stream within 5% of its cap", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
 			build: func() *Record {
-				r := withCap(baseRecord(), 100) // the stream may hold 75 MiB
+				r := baseRecord()
 				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 72<<20, 72<<20)}
-				return r
-			},
-		},
-		{
-			name: "logs stream at its share of the server default store", rule: RuleStreamAtCap, severity: SeverityWarn, fire: true,
-			build: func() *Record {
-				r := baseRecord() // no override: nats.embedded.max_store_mb defaults to 1024, the stream may hold 768 MiB
-				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 750<<20)}
-				return r
+				return withLogsCap(r, 75<<20)
 			},
 		},
 		{
 			name: "logs stream well under its cap", rule: RuleStreamAtCap,
 			build: func() *Record {
-				r := withCap(baseRecord(), 100)
+				r := baseRecord()
 				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 70<<20)}
-				return r
+				return withLogsCap(r, 75<<20)
 			},
 		},
 		{
-			name: "logs stream under its default cap", rule: RuleStreamAtCap,
+			name: "logs stream with no recorded cap", rule: RuleStreamAtCap,
 			build: func() *Record {
 				r := baseRecord()
-				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 700<<20)}
+				r.Series = []measure.Series{values(logs, "bytes", time.Minute, 10<<20, 750<<20)}
 				return r
 			},
 		},
@@ -339,27 +332,6 @@ func TestFindings_NilAndEmpty(t *testing.T) {
 	r.Scenario = nil
 	if got := Findings(r, t0); len(got) != 0 {
 		t.Fatalf("empty record: %+v", got)
-	}
-}
-
-func TestStoreCapMB(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		sc   *scenario.Scenario
-		want float64
-	}{
-		{"nil scenario", nil, float64(defaultMaxStoreMB)},
-		{"no config", &scenario.Scenario{}, float64(defaultMaxStoreMB)},
-		{"int", &scenario.Scenario{Server: scenario.ServerSpec{Config: map[string]any{"nats": map[string]any{"embedded": map[string]any{"max_store_mb": 64}}}}}, 64},
-		{"float", &scenario.Scenario{Server: scenario.ServerSpec{Config: map[string]any{"nats": map[string]any{"embedded": map[string]any{"max_store_mb": 64.0}}}}}, 64},
-		{"wrong type", &scenario.Scenario{Server: scenario.ServerSpec{Config: map[string]any{"nats": map[string]any{"embedded": map[string]any{"max_store_mb": "big"}}}}}, float64(defaultMaxStoreMB)},
-		{"wrong nesting", &scenario.Scenario{Server: scenario.ServerSpec{Config: map[string]any{"nats": "x"}}}, float64(defaultMaxStoreMB)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := storeCapMB(tc.sc); got != tc.want {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-		})
 	}
 }
 
