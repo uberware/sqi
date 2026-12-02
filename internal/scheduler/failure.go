@@ -85,7 +85,7 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 	parked := policy.FailureLimit > 0 && jobFailed >= policy.FailureLimit
 
 	if !parked && taskFailed < policy.MaxAttempts {
-		return s.retryTaskAfterFailure(ctx, task, job, m, policy, taskFailed)
+		return s.retryTaskAfterFailure(ctx, task, job, attempt.WorkerID, m, policy, taskFailed)
 	}
 
 	if parked {
@@ -182,7 +182,9 @@ func (s *Scheduler) tryWorkerFault(
 	s.logger.InfoContext(ctx, "scheduler: worker fault — task returned to ready, no attempt used",
 		slog.String("task_id", m.TaskID), slog.String("worker_id", attempt.WorkerID))
 	s.notifyTaskReady(task, time.Now().UTC())
-	s.WakeQueueForTasks(job.QueueID, 1)
+	// The requeue freed the worker's cores, and its lease request may be
+	// parked busy, which the wake would otherwise pass over.
+	s.wakeQueueForTasks(job.QueueID, attempt.WorkerID, 1)
 	return m, false, true, nil
 }
 
@@ -326,10 +328,12 @@ func (s *Scheduler) reclaimAttempt(
 }
 
 // retryTaskAfterFailure re-queues the task with backoff for handleTaskFailed.
+// workerID is the worker whose attempt failed.
 func (s *Scheduler) retryTaskAfterFailure(
 	ctx context.Context,
 	task store.Task,
 	job store.Job,
+	workerID string,
 	m protocol.TaskStatusMsg,
 	policy RetryPolicy,
 	taskFailed int,
@@ -369,8 +373,26 @@ func (s *Scheduler) retryTaskAfterFailure(
 		slog.Int("max_attempts", policy.MaxAttempts),
 		slog.Duration("retry_delay", policy.RetryDelay))
 	s.notifyTaskReady(task, now)
-	s.scheduleRetryWake(job.QueueID, policy.RetryDelay)
+	s.wakeAfterRetry(job.QueueID, workerID, policy.RetryDelay)
 	return nil
+}
+
+// wakeAfterRetry sends the wakes a retried task's requeue calls for. The
+// failed attempt freed workerID's cores, and that worker's lease request may
+// be parked busy, which a new-work wake passes over; a failure report that is
+// retried does not go through the terminal report's hand-off
+// ([Scheduler.handleTaskTerminal]), so the wake must name it here. With no
+// backoff, one new-work wake for the task does both, workerID's request first.
+// With a backoff, a hand-off for the freed cores goes now, workerID's request
+// first, and the task's own wake when the backoff elapses
+// ([Scheduler.scheduleRetryWake]).
+func (s *Scheduler) wakeAfterRetry(queueID, workerID string, delay time.Duration) {
+	if delay <= 0 {
+		s.wakeQueueForTasks(queueID, workerID, 1)
+		return
+	}
+	s.handOffQueue(queueID, workerID, handoffTerminal)
+	s.scheduleRetryWake(queueID, delay)
 }
 
 // parkJobAtFailureLimit transitions job to paused because its cumulative

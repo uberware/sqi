@@ -561,3 +561,64 @@ func awaitLeased(t *testing.T, replies map[string]<-chan leaseOutcome, want int,
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// reportFailed hands s the failed report attempt a's worker publishes, as the
+// worker's own fault when fault is set, and fails unless it is acked.
+func reportFailed(t *testing.T, s *Scheduler, a store.TaskAttempt, fault bool) {
+	t.Helper()
+	exit := 1
+	m := protocol.TaskStatusMsg{
+		Version: protocol.ProtocolVersion, TaskID: a.TaskID, AttemptID: a.ID,
+		Status: "failed", ExitCode: &exit, Message: "boom", At: time.Now().UTC(),
+	}
+	if fault {
+		m.Fault = protocol.FaultWorker
+	}
+	msg := &fakeJSMsg{subject: bus.TaskStatusSubject(a.WorkerID, "job"), data: taskStatusMsgJSON(t, m)}
+	s.handleTaskStatusMessage(msg)
+	if !msg.acked || msg.nacked {
+		t.Fatalf("report of %s: acked=%v nacked=%v, want acked", a.TaskID, msg.acked, msg.nacked)
+	}
+}
+
+// TestHandoffScenario_RequeuedTaskReachesItsBusyWorker: a one-core worker's
+// lease request parked busy while its task ran. The task fails and is
+// requeued, by a retry (now or after a backoff) or as the worker's own fault,
+// which frees the worker's core without going through a terminal report's
+// hand-off. The requeue's wake must reach that worker, the only one on the
+// farm, which leases the task again within a second rather than after the
+// sweep or its hold.
+func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
+	cases := []struct {
+		name  string
+		delay time.Duration
+		fault bool
+	}{
+		{"retry now", 0, false},
+		{"retry after a backoff", 200 * time.Millisecond, false},
+		{"worker fault", 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+				s.cfg.DefaultMaxAttempts = 3
+				s.cfg.RetryDelay = tc.delay
+				s.cfg.DefaultWorkerFailureLimit = 0
+				seedWalkFarm(t, wc, func(w *store.Worker) { w.CPUCount = 1 })
+				a := runOn(t, wc, "w1", nil)
+				reply := requestLease(s, "w1", "q1")
+				waitParked(t, s.waiters, 1)
+
+				start := time.Now()
+				reportFailed(t, s, a, tc.fault)
+				res := awaitLease(t, reply, 5*time.Second)
+				if len(res.ids) != 1 || res.ids[0] != a.TaskID {
+					t.Fatalf("w1 leased %v, want [%s]", res.ids, a.TaskID)
+				}
+				if took := time.Since(start); took >= time.Second {
+					t.Errorf("w1 leased the requeued task %v after the report, want within a second", took)
+				}
+			})
+		})
+	}
+}
