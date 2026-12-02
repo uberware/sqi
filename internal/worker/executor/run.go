@@ -924,7 +924,8 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 	if ctx.Err() != nil {
 		return stopCancel, true
 	}
-	stall.LogStopped(e.logger, s,
+	stall.LogStopped(
+		e.logger, s,
 		slog.String("task_id", run.taskID),
 		slog.String("attempt_id", run.attemptID),
 		slog.String("command", command),

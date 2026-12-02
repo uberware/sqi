@@ -59,7 +59,8 @@ func LogStopped(logger *slog.Logger, s Stall, attrs ...slog.Attr) {
 	}
 	all := make([]slog.Attr, 0, len(attrs)+3)
 	all = append(all, attrs...)
-	all = append(all,
+	all = append(
+		all,
 		slog.Duration("timeout", s.Timeout),
 		slog.Duration("max_cpu_delta", s.MaxCPUDelta),
 		slog.Time("last_active", s.LastActive),
