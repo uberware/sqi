@@ -288,18 +288,43 @@ func TestSummaryLeaseWalks(t *testing.T) {
 		absent   bool
 	}{
 		{
-			name: "walks per finished task",
+			name: "walks per finished task, from the first point",
 			series: []measure.Series{
-				values("sched.lease_walks", "walks", time.Minute, 100, 1200),
-				values("sched.lease_walks{fresh}", "walks", time.Minute, 50, 800),
+				values("sched.lease_walks", "walks", time.Minute, 100, 1300),
+				values("sched.lease_walks{fresh}", "walks", time.Minute, 100, 900),
 				values("sched.lease_walks{sweep}", "walks", time.Minute, 0, 400),
 			},
 			terminal: 400,
 			want: []string{
 				"## Lease walks",
-				"1200 walks over the run, 3.00 walks per finished task",
+				"1200 walks over the run, 3.00 walks per finished task (400 tasks finished).\n",
 				"| fresh | 800 | 2.00 |",
 				"| sweep | 400 | 1.00 |",
+			},
+		},
+		{
+			name: "an attached server's walks from before the run are left out",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 5000, 5100, 5400),
+				values("sched.lease_walks{fresh}", "walks", time.Minute, 5000, 5100, 5400),
+			},
+			terminal: 200,
+			want: []string{
+				"400 walks over the run, 2.00 walks per finished task",
+				"| fresh | 400 | 2.00 |",
+			},
+		},
+		{
+			name: "a server restart mid-run",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 100, 600, 50, 250),
+				values("sched.lease_walks{handoff}", "walks", time.Minute, 100, 600, 50, 250),
+			},
+			terminal: 300,
+			want: []string{
+				"750 walks over the run, 2.50 walks per finished task (300 tasks finished). " +
+					"Counter resets (server restarts): 1; the walks after each reset are added on.",
+				"| handoff | 750 | 2.50 |",
 			},
 		},
 		{
@@ -308,10 +333,13 @@ func TestSummaryLeaseWalks(t *testing.T) {
 			absent:   true,
 		},
 		{
-			name:     "no terminal tasks",
-			series:   []measure.Series{values("sched.lease_walks", "walks", time.Minute, 5, 30)},
+			name: "no terminal tasks",
+			series: []measure.Series{
+				values("sched.lease_walks", "walks", time.Minute, 0, 30),
+				values("sched.lease_walks{fresh}", "walks", time.Minute, 0, 30),
+			},
 			terminal: 0,
-			want:     []string{"## Lease walks", "30 walks over the run, - walks per finished task"},
+			want:     []string{"## Lease walks", "30 walks over the run, - walks per finished task", "| fresh | 30 | - |"},
 		},
 	}
 	for _, tc := range tests {

@@ -157,19 +157,34 @@ func summaryThroughput(b *strings.Builder, r *Record) {
 // leaseWalkPrefix names the per-trigger lease-walk series.
 const leaseWalkPrefix = "sched.lease_walks{"
 
-// seriesLast returns the value of a series' last point.
-func seriesLast(s *measure.Series) (float64, bool) {
+// counterGrowth returns how much a cumulative counter series grew over its
+// points, and how many times it went backwards. The first point is the
+// baseline, so counts from before the run (an attached server's history) are
+// left out. A counter that went backwards was reset by a server restart, and
+// its value after the reset is all growth, as the scraper reads a restart
+// elsewhere. It reports false for a series with no points.
+func counterGrowth(s *measure.Series) (growth float64, resets int, ok bool) {
 	if s == nil || len(s.Points) == 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	return s.Points[len(s.Points)-1].V, true
+	prev := s.Points[0].V
+	for _, p := range s.Points[1:] {
+		if p.V < prev {
+			resets++
+			growth += p.V
+		} else {
+			growth += p.V - prev
+		}
+		prev = p.V
+	}
+	return growth, resets, true
 }
 
-// summaryLeaseWalks reports the lease walks the scheduler made, in total and
-// per finished task. It writes nothing when the server exposed no lease-walk
-// counter.
+// summaryLeaseWalks reports the lease walks the scheduler made over the run,
+// in total and per finished task. It writes nothing when the server exposed no
+// lease-walk counter.
 func summaryLeaseWalks(b *strings.Builder, r *Record) {
-	total, ok := seriesLast(findSeries(r, "sched.lease_walks"))
+	total, resets, ok := counterGrowth(findSeries(r, "sched.lease_walks"))
 	if !ok {
 		return
 	}
@@ -181,14 +196,18 @@ func summaryLeaseWalks(b *strings.Builder, r *Record) {
 		return strconv.FormatFloat(v/float64(terminal), 'f', 2, 64)
 	}
 	b.WriteString("## Lease walks\n\n")
-	fmt.Fprintf(b, "%.0f walks over the run, %s walks per finished task (%d tasks finished).\n\n", total, perTask(total), terminal)
+	fmt.Fprintf(b, "%.0f walks over the run, %s walks per finished task (%d tasks finished).", total, perTask(total), terminal)
+	if resets > 0 {
+		fmt.Fprintf(b, " Counter resets (server restarts): %d; the walks after each reset are added on.", resets)
+	}
+	b.WriteString("\n\n")
 	var rows []string
 	for i := range r.Series {
 		name := r.Series[i].Name
 		if !strings.HasPrefix(name, leaseWalkPrefix) || !strings.HasSuffix(name, "}") {
 			continue
 		}
-		if v, ok := seriesLast(findSeries(r, name)); ok {
+		if v, _, ok := counterGrowth(&r.Series[i]); ok {
 			trigger := strings.TrimSuffix(strings.TrimPrefix(name, leaseWalkPrefix), "}")
 			rows = append(rows, fmt.Sprintf("| %s | %.0f | %s |\n", cellReplacer.Replace(trigger), v, perTask(v)))
 		}

@@ -724,12 +724,16 @@ show whether the queue is stuck or drained; read the series in `series.csv`.
 (cumulative, unit `walks`), `sched.lease_walks{trigger}` is the same counter for
 one trigger (`fresh`, `broadcast`, `handoff`, `sweep`, `new_work`), and
 `sched.lease_handoffs{event}` is `sqi_scheduler_lease_handoffs_total` for one
-event (`started`, `passed`, `stopped`, `pending_recorded`, `pending_consumed`,
-`pending_dropped`). `summary.md` has a "Lease walks" section after Throughput
-with the walks at the end of the run, the walks per finished task (the last
-`sched.lease_walks` point divided by the `tasks.terminal` total) and the same
-per trigger. The section is left out when the server exposes no lease-walk
-counter, and the per-task figure is `-` when no task finished.
+event (`started`, `passed`, `stopped`, `exhausted`, `pending_recorded`,
+`pending_consumed`, `pending_dropped`). `summary.md` has a "Lease walks" section
+after Throughput with the walks over the run, the walks per finished task (the
+growth of `sched.lease_walks` divided by the `tasks.terminal` total) and the
+same per trigger. The growth runs from the first scraped point, so an attached
+server's walks from before the run are left out, and a counter that goes
+backwards is read as a server restart, whose walks after it are added on (the
+section then says how many resets it saw). The section is left out when the
+server exposes no lease-walk counter, and the per-task figures are `-` when no
+task finished.
 
 ### Comparing runs
 
