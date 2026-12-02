@@ -595,7 +595,7 @@ func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
 		fault bool
 	}{
 		{"retry now", 0, false},
-		{"retry after a backoff", 200 * time.Millisecond, false},
+		{"retry after a backoff", time.Second, false}, // the policy keeps whole seconds
 		{"worker fault", 0, true},
 	}
 	for _, tc := range cases {
@@ -615,10 +615,105 @@ func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
 				if len(res.ids) != 1 || res.ids[0] != a.TaskID {
 					t.Fatalf("w1 leased %v, want [%s]", res.ids, a.TaskID)
 				}
-				if took := time.Since(start); took >= time.Second {
-					t.Errorf("w1 leased the requeued task %v after the report, want within a second", took)
+				if took := time.Since(start); took >= tc.delay+time.Second {
+					t.Errorf("w1 leased the requeued task %v after the report, want within a second of the %v backoff", took, tc.delay)
 				}
 			})
 		})
 	}
+}
+
+// TestHandoffScenario_RetryNeverSpendsItsWakeOnTheAvoidedWorker: with worker
+// avoidance on (the default worker-failure limit), an immediate retry avoids
+// the one-core worker that failed it. That worker is woken for its freed core
+// but cannot see the task; the task's own wake goes to the idle worker, which
+// leases it within a second.
+func TestHandoffScenario_RetryNeverSpendsItsWakeOnTheAvoidedWorker(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		s.cfg.DefaultMaxAttempts = 3
+		s.cfg.RetryDelay = 0
+		s.cfg.DefaultWorkerFailureLimit = 2
+		seedWalkFarm(t, wc, func(w *store.Worker) { w.CPUCount = 1 })
+		registerWalkWorker(t, wc, "w2", nil)
+		a := runOn(t, wc, "w1", nil)
+		replies := parkAll(t, s, "w1", "w2")
+
+		start := time.Now()
+		reportFailed(t, s, a, false)
+		res := awaitLease(t, replies["w2"], 5*time.Second)
+		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
+			t.Fatalf("w2 leased %v, want [%s]", res.ids, a.TaskID)
+		}
+		if took := time.Since(start); took >= time.Second {
+			t.Errorf("w2 leased the retried task %v after the report, want within a second", took)
+		}
+		assertNoReply(t, replies["w1"], "w1's request")
+	})
+}
+
+// TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker: the worker that
+// failed a task still had free cores, so its request is parked idle, and it
+// is the longest-parked one when the backoff elapses. The task avoids it, so
+// the backoff's wake goes to the other idle worker, which leases the task
+// within a second of the backoff.
+func TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		const backoff = time.Second // the policy keeps whole seconds
+		s.cfg.DefaultMaxAttempts = 3
+		s.cfg.RetryDelay = backoff
+		s.cfg.DefaultWorkerFailureLimit = 2
+		seedWalkFarm(t, wc, nil)
+		registerWalkWorker(t, wc, "w2", nil)
+		a := runOn(t, wc, "w1", nil)
+		replies := parkAll(t, s, "w1", "w2")
+		base := wc.walks()
+
+		start := time.Now()
+		reportFailed(t, s, a, false)
+		waitWalks(t, wc, base+1) // w1, woken for its freed core: the task is still in its backoff
+		waitParked(t, s.waiters, 2)
+		// Another worker's finished task wakes w2, which also finds nothing,
+		// leaving w1 the longest-parked request when the backoff elapses.
+		s.handOffQueue("q1", "w2", handoffTerminal)
+		waitWalks(t, wc, base+2)
+		waitParked(t, s.waiters, 2)
+
+		res := awaitLease(t, replies["w2"], 5*time.Second)
+		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
+			t.Fatalf("w2 leased %v, want [%s]", res.ids, a.TaskID)
+		}
+		if took := time.Since(start); took >= backoff+time.Second {
+			t.Errorf("w2 leased the retried task %v after the report, want within a second of the %v backoff", took, backoff)
+		}
+		assertNoReply(t, replies["w1"], "w1's request")
+	})
+}
+
+// TestHandoffScenario_WorkerFaultWakesTheFaultingWorkerForItsCoresOnly: a
+// worker fault requeues the task with the faulting worker excluded from the
+// job at once (a worker-failure limit of 1). The faulting worker is woken by a
+// hand-off for its freed cores, and the task's own wake goes to the other idle
+// worker, which leases it.
+func TestHandoffScenario_WorkerFaultWakesTheFaultingWorkerForItsCoresOnly(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		s.cfg.DefaultWorkerFailureLimit = 1
+		seedWalkFarm(t, wc, nil)
+		registerWalkWorker(t, wc, "w2", nil)
+		a := runOn(t, wc, "w1", nil)
+		replies := parkAll(t, s, "w1", "w2")
+
+		reportFailed(t, s, a, true)
+		res := awaitLease(t, replies["w2"], time.Second)
+		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
+			t.Fatalf("w2 leased %v, want [%s]", res.ids, a.TaskID)
+		}
+		waitParked(t, s.waiters, 1)
+		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != 1 {
+			t.Errorf("new-work walks that leased = %d, want 1 (w2's)", got)
+		}
+		if got := walksBy(s, leaseTriggerHandoff); got != 1 {
+			t.Errorf("hand-off walks = %d, want 1 (w1's, for its freed cores)", got)
+		}
+		assertNoReply(t, replies["w1"], "w1's request")
+	})
 }

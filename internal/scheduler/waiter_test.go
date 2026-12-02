@@ -540,3 +540,39 @@ func TestHandoff_NewWorkKeptPendingPastBusyRequests(t *testing.T) {
 	}
 	expectStillParked(t, "A", busy)
 }
+
+// TestHandoff_SkippedWorkerIsNeverWokenOrHandedTheChain pins a chain's skipped
+// worker: it is never woken, preferred or not, does not count toward the
+// wakes, and never takes the chain's pending hand-off.
+func TestHandoff_SkippedWorkerIsNeverWokenOrHandedTheChain(t *testing.T) {
+	ctx := t.Context()
+	r := newWaiterRegistry()
+	a := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, 1)
+	b := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: bus.WildcardQueueToken, workerID: "B"}, 2)
+	c := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "C"}, 3)
+
+	h := newHandoff("q", handoffNewWork)
+	h.skipWorker("A")
+	if got := r.handOff(h, "A", 2); got != 2 {
+		t.Fatalf("handOff = %d, want 2 (B and C, not the skipped A)", got)
+	}
+	expectWoken(t, "B", b, h)
+	expectWoken(t, "C", c, h)
+	expectStillParked(t, "A", a)
+
+	pending := newHandoff("q", handoffNewWork)
+	pending.skipWorker("A")
+	h2 := startPark(ctx, t, r, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, 2)
+	if got := r.handOff(pending, "", 1); got != 0 {
+		t.Fatalf("handOff with only A parked = %d, want 0", got)
+	}
+	expectStillParked(t, "A's second request", h2)
+	woken, by := r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "A"}, r.ticket("q"), 50*time.Millisecond)
+	if woken || by != nil {
+		t.Fatalf("A's park = (%v, %p), want (false, nil): A never takes the chain", woken, by)
+	}
+	woken, by = r.park(ctx, parkSpec{reqID: r.newRequestID(), key: "q", workerID: "D"}, r.ticket("q"), 5*time.Second)
+	if !woken || by != pending {
+		t.Fatalf("D's park = (%v, %p), want (true, %p)", woken, by, pending)
+	}
+}

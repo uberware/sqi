@@ -2365,17 +2365,20 @@ func (s *Scheduler) WakeQueue(queueID string) {
 // the API after a submission, and by the scheduler's own promotion, retry,
 // requeue and reclaim paths.
 func (s *Scheduler) WakeQueueForTasks(queueID string, tasks int) {
-	s.wakeQueueForTasks(queueID, "", tasks)
+	s.wakeQueueForTasks(queueID, "", "", tasks)
 }
 
 // wakeQueueForTasks is [Scheduler.WakeQueueForTasks] that wakes preferWorker's
-// parked request first, busy or not, when it has one ("" for none).
-func (s *Scheduler) wakeQueueForTasks(queueID, preferWorker string, tasks int) {
+// parked request first, busy or not, when it has one, and never wakes
+// skipWorker's requests ([handoff.skipWorker]). "" names no worker for either.
+func (s *Scheduler) wakeQueueForTasks(queueID, preferWorker, skipWorker string, tasks int) {
 	if tasks <= 0 {
 		return
 	}
 	s.countHandoffs("started", 1)
-	s.waiters.handOff(newHandoff(queueID, handoffNewWork), preferWorker, tasks)
+	h := newHandoff(queueID, handoffNewWork)
+	h.skipWorker(skipWorker)
+	s.waiters.handOff(h, preferWorker, tasks)
 }
 
 // WakeWorker wakes the lease requests a worker that may not take new work
@@ -2401,7 +2404,7 @@ func (s *Scheduler) wakeJobQueueForTasks(ctx context.Context, jobID, preferWorke
 	if err != nil {
 		return
 	}
-	s.wakeQueueForTasks(job.QueueID, preferWorker, tasks)
+	s.wakeQueueForTasks(job.QueueID, preferWorker, "", tasks)
 }
 
 // handOffQueue starts a hand-off chain on queueID for capacity that was freed:

@@ -810,8 +810,8 @@ func TestScheduleRetryWake_TimerLifecycle(t *testing.T) {
 	}
 
 	// Pending timers are tracked…
-	h.s.scheduleRetryWake("queue-1", time.Hour)
-	h.s.scheduleRetryWake("queue-1", time.Hour)
+	h.s.scheduleRetryWake("queue-1", retryAvoidance{}, time.Hour)
+	h.s.scheduleRetryWake("queue-1", retryAvoidance{}, time.Hour)
 	if got := pending(); got != 2 {
 		t.Fatalf("pending timers = %d, want 2", got)
 	}
@@ -823,7 +823,7 @@ func TestScheduleRetryWake_TimerLifecycle(t *testing.T) {
 	}
 
 	// A fired timer removes itself from the tracking set.
-	h.s.scheduleRetryWake("queue-1", time.Millisecond)
+	h.s.scheduleRetryWake("queue-1", retryAvoidance{}, time.Millisecond)
 	deadline := time.Now().Add(2 * time.Second)
 	for pending() != 0 {
 		if time.Now().After(deadline) {
@@ -836,7 +836,7 @@ func TestScheduleRetryWake_TimerLifecycle(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	h.s.ctx = ctx
-	h.s.scheduleRetryWake("queue-1", time.Hour)
+	h.s.scheduleRetryWake("queue-1", retryAvoidance{}, time.Hour)
 	if got := pending(); got != 0 {
 		t.Fatalf("timer scheduled after shutdown: pending = %d, want 0", got)
 	}

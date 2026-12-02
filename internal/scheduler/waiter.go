@@ -30,15 +30,18 @@ const (
 
 // handoff is one chain of hand-off wakes for a queue. It wakes parked requests
 // on the queue's key and the wildcard key, and remembers every request it has
-// woken (by request ID) so it never wakes one twice. Its mutable state is
-// guarded by the mutex of the registry it is used with.
+// woken (by request ID) so it never wakes one twice. It never wakes, or hands
+// its pending hand-off to, a request of a worker it skips
+// ([handoff.skipWorker]). Its mutable state is guarded by the mutex of the
+// registry it is used with.
 type handoff struct {
 	queueID string
 	from    handoffOrigin
 	keys    []string
 	visited map[uint64]struct{}
-	pending bool // recorded as pending on at least one key
-	started bool // handOff has run for it at least once
+	skipped map[string]struct{} // worker IDs whose requests it never wakes
+	pending bool                // recorded as pending on at least one key
+	started bool                // handOff has run for it at least once
 }
 
 // newHandoff starts a chain for queueID. Its keys are queueID and the wildcard
@@ -56,6 +59,30 @@ func (h *handoff) queue() string { return h.queueID }
 
 // origin returns the event that started the chain.
 func (h *handoff) origin() handoffOrigin { return h.from }
+
+// skipWorker has the chain never wake workerID's requests, nor hand them its
+// pending hand-off: a requeued task's wake skips the worker the task avoids,
+// which could not see it. Call it before the chain's first wake; "" skips no
+// one.
+func (h *handoff) skipWorker(workerID string) {
+	if workerID == "" {
+		return
+	}
+	if h.skipped == nil {
+		h.skipped = make(map[string]struct{})
+	}
+	h.skipped[workerID] = struct{}{}
+}
+
+// mayWake reports whether the chain may wake request w: one it has not woken,
+// of a worker it does not skip.
+func (h *handoff) mayWake(w parkSpec) bool {
+	if _, seen := h.visited[w.reqID]; seen {
+		return false
+	}
+	_, skip := h.skipped[w.workerID]
+	return !skip
+}
 
 // parkSpec describes a request to park. reqID comes from
 // [waiterRegistry.newRequestID] and stays the same across a request's re-parks;
@@ -219,7 +246,7 @@ func (r *waiterRegistry) park(ctx context.Context, p parkSpec, t waitTicket, tim
 		r.mu.Unlock()
 		return true, nil
 	}
-	if h := r.takePendingLocked(p.key, p.reqID, p.busy); h != nil {
+	if h := r.takePendingLocked(p); h != nil {
 		consumed := r.onConsumed
 		r.mu.Unlock()
 		runHook(consumed)
@@ -380,14 +407,14 @@ func (r *waiterRegistry) keepPendingLocked(h *handoff) bool {
 }
 
 // preferredLocked returns workerID's longest-parked request, on any key, that
-// h has not visited, or nil.
+// h may wake ([handoff.mayWake]), or nil.
 func (r *waiterRegistry) preferredLocked(h *handoff, workerID string) *parkedReq {
 	if workerID == "" {
 		return nil
 	}
 	var best *parkedReq
 	for w := range r.byWorker[workerID] {
-		if _, seen := h.visited[w.reqID]; !seen && (best == nil || w.seq < best.seq) {
+		if h.mayWake(w.parkSpec) && (best == nil || w.seq < best.seq) {
 			best = w
 		}
 	}
@@ -395,7 +422,7 @@ func (r *waiterRegistry) preferredLocked(h *handoff, workerID string) *parkedReq
 }
 
 // longestIdleLocked returns the longest-parked request on h's keys that is not
-// busy and not visited by h, or nil.
+// busy and that h may wake ([handoff.mayWake]), or nil.
 func (r *waiterRegistry) longestIdleLocked(h *handoff) *parkedReq {
 	var best *parkedReq
 	for _, key := range h.keys {
@@ -403,17 +430,18 @@ func (r *waiterRegistry) longestIdleLocked(h *handoff) *parkedReq {
 		if kw == nil {
 			continue
 		}
-		if w := firstUnvisited(&kw.idle, h); w != nil && (best == nil || w.seq < best.seq) {
+		if w := firstWakeable(&kw.idle, h); w != nil && (best == nil || w.seq < best.seq) {
 			best = w
 		}
 	}
 	return best
 }
 
-// firstUnvisited returns the first request in l that h has not visited, or nil.
-func firstUnvisited(l *reqList, h *handoff) *parkedReq {
+// firstWakeable returns the first request in l that h may wake
+// ([handoff.mayWake]), or nil.
+func firstWakeable(l *reqList, h *handoff) *parkedReq {
 	for w := l.head; w != nil; w = w.next {
-		if _, seen := h.visited[w.reqID]; !seen {
+		if h.mayWake(w.parkSpec) {
 			return w
 		}
 	}
@@ -429,8 +457,8 @@ func (r *waiterRegistry) anyParkedLocked(keys []string) bool {
 	return false
 }
 
-// hasUnvisited reports whether some request parked on key, busy or not, has
-// not been visited by h.
+// hasUnvisited reports whether some request parked on key, busy or not, is one
+// h may still wake ([handoff.mayWake]).
 func (r *waiterRegistry) hasUnvisited(h *handoff, key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -438,7 +466,7 @@ func (r *waiterRegistry) hasUnvisited(h *handoff, key string) bool {
 	if kw == nil {
 		return false
 	}
-	return firstUnvisited(&kw.idle, h) != nil || firstUnvisited(&kw.busy, h) != nil
+	return firstWakeable(&kw.idle, h) != nil || firstWakeable(&kw.busy, h) != nil
 }
 
 // recordPendingLocked records h as pending on each of its keys that holds
@@ -460,20 +488,21 @@ func (r *waiterRegistry) recordPendingLocked(h *handoff) func() {
 	return r.onDropped
 }
 
-// takePendingLocked consumes the oldest hand-off pending on key that has not
-// visited reqID, passing over new-work chains when the request is busy, since
-// a worker with no free cores cannot take new work: it is removed from every
-// key and marked as visiting reqID. Returns nil when there is none.
-func (r *waiterRegistry) takePendingLocked(key string, reqID uint64, busy bool) *handoff {
-	for _, h := range r.pending[key] {
-		if _, seen := h.visited[reqID]; seen {
+// takePendingLocked consumes, for request p parking, the oldest hand-off
+// pending on p's key that may wake p ([handoff.mayWake]), passing over
+// new-work chains when p is busy, since a worker with no free cores cannot
+// take new work: it is removed from every key and marked as visiting p.
+// Returns nil when there is none.
+func (r *waiterRegistry) takePendingLocked(p parkSpec) *handoff {
+	for _, h := range r.pending[p.key] {
+		if !h.mayWake(p) {
 			continue
 		}
-		if busy && h.from == handoffNewWork {
+		if p.busy && h.from == handoffNewWork {
 			continue
 		}
 		for _, k := range h.keys {
-			rest := slices.DeleteFunc(r.pending[k], func(p *handoff) bool { return p == h })
+			rest := slices.DeleteFunc(r.pending[k], func(q *handoff) bool { return q == h })
 			if len(rest) == 0 {
 				delete(r.pending, k)
 			} else {
@@ -481,7 +510,7 @@ func (r *waiterRegistry) takePendingLocked(key string, reqID uint64, busy bool) 
 			}
 		}
 		h.pending = false
-		h.visited[reqID] = struct{}{}
+		h.visited[p.reqID] = struct{}{}
 		return h
 	}
 	return nil

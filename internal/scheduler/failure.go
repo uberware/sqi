@@ -182,9 +182,7 @@ func (s *Scheduler) tryWorkerFault(
 	s.logger.InfoContext(ctx, "scheduler: worker fault — task returned to ready, no attempt used",
 		slog.String("task_id", m.TaskID), slog.String("worker_id", attempt.WorkerID))
 	s.notifyTaskReady(task, time.Now().UTC())
-	// The requeue freed the worker's cores, and its lease request may be
-	// parked busy, which the wake would otherwise pass over.
-	s.wakeQueueForTasks(job.QueueID, attempt.WorkerID, 1)
+	s.wakeRequeued(job.QueueID, attempt.WorkerID, attempt.WorkerID)
 	return m, false, true, nil
 }
 
@@ -373,26 +371,53 @@ func (s *Scheduler) retryTaskAfterFailure(
 		slog.Int("max_attempts", policy.MaxAttempts),
 		slog.Duration("retry_delay", policy.RetryDelay))
 	s.notifyTaskReady(task, now)
-	s.wakeAfterRetry(job.QueueID, workerID, policy.RetryDelay)
+	avoid := retryAvoidance{workerID: workerID, until: avoidUntil}
+	if policy.RetryDelay <= 0 {
+		s.wakeRequeued(job.QueueID, workerID, avoid.at(now))
+		return nil
+	}
+	// The task's own wake waits for its backoff; the failing worker's freed
+	// cores are woken for now.
+	s.handOffQueue(job.QueueID, workerID, handoffTerminal)
+	s.scheduleRetryWake(job.QueueID, avoid, policy.RetryDelay)
 	return nil
 }
 
-// wakeAfterRetry sends the wakes a retried task's requeue calls for. The
-// failed attempt freed workerID's cores, and that worker's lease request may
-// be parked busy, which a new-work wake passes over; a failure report that is
-// retried does not go through the terminal report's hand-off
-// ([Scheduler.handleTaskTerminal]), so the wake must name it here. With no
-// backoff, one new-work wake for the task does both, workerID's request first.
-// With a backoff, a hand-off for the freed cores goes now, workerID's request
-// first, and the task's own wake when the backoff elapses
-// ([Scheduler.scheduleRetryWake]).
-func (s *Scheduler) wakeAfterRetry(queueID, workerID string, delay time.Duration) {
-	if delay <= 0 {
-		s.wakeQueueForTasks(queueID, workerID, 1)
-		return
+// retryAvoidance is the worker a requeued task avoids, as
+// [store.TaskStore.RequeueTaskForRetry] wrote it, and until when. The zero
+// value avoids no one.
+type retryAvoidance struct {
+	workerID string
+	until    time.Time
+}
+
+// at returns the worker the task avoids at t, or "" when it avoids no one then
+// (the lease walk's filter: avoided while t is before until).
+func (a retryAvoidance) at(t time.Time) string {
+	if a.workerID == "" || !t.Before(a.until) {
+		return ""
 	}
-	s.handOffQueue(queueID, workerID, handoffTerminal)
-	s.scheduleRetryWake(queueID, delay)
+	return a.workerID
+}
+
+// wakeRequeued sends the two wakes a task requeued by a failure report calls
+// for, when it is leasable at once. A retried failure or a worker fault does
+// not go through the terminal report's hand-off ([Scheduler.handleTaskTerminal]),
+// so both are sent here:
+//
+//   - a new-work wake for the task, which never wakes skipWorker, the worker
+//     the task avoids or that faulted on it ("" for none): that worker could
+//     not, or should not, take it, and a walk that cannot see the task would
+//     stop the chain;
+//   - a hand-off for the cores the failed attempt freed, failingWorker's
+//     request first, busy or not: its lease request may be parked busy, which
+//     a new-work wake passes over.
+//
+// The task's wake goes first, so it picks its worker before the freed-cores
+// chain, which the failing worker's walk may pass on, can reach that worker.
+func (s *Scheduler) wakeRequeued(queueID, failingWorker, skipWorker string) {
+	s.wakeQueueForTasks(queueID, "", skipWorker, 1)
+	s.handOffQueue(queueID, failingWorker, handoffTerminal)
 }
 
 // parkJobAtFailureLimit transitions job to paused because its cumulative
@@ -436,13 +461,14 @@ func (s *Scheduler) failureReportStillCurrent(ctx context.Context, taskID, attem
 
 // scheduleRetryWake wakes one lease request on the task's queue
 // ([Scheduler.WakeQueueForTasks]) once its backoff delay elapses so a parked
-// worker re-leases promptly. The heartbeat sweep is the authoritative
-// (restart-safe) wake; this AfterFunc is a latency optimization. Timers are
-// tracked in retryWakeTimers (each removes itself on fire) so shutdown can
-// stop the stragglers instead of leaving them alive past [Run].
-func (s *Scheduler) scheduleRetryWake(queueID string, delay time.Duration) {
+// worker re-leases promptly, never a request of the worker the task still
+// avoids then. The heartbeat sweep is the authoritative (restart-safe) wake;
+// this AfterFunc is a latency optimization. Timers are tracked in
+// retryWakeTimers (each removes itself on fire) so shutdown can stop the
+// stragglers instead of leaving them alive past [Run].
+func (s *Scheduler) scheduleRetryWake(queueID string, avoid retryAvoidance, delay time.Duration) {
 	if delay <= 0 {
-		s.WakeQueueForTasks(queueID, 1)
+		s.wakeQueueForTasks(queueID, "", avoid.at(time.Now().UTC()), 1)
 		return
 	}
 	if s.ctx.Err() != nil {
@@ -456,7 +482,7 @@ func (s *Scheduler) scheduleRetryWake(queueID string, delay time.Duration) {
 		s.retryWakeMu.Lock()
 		delete(s.retryWakeTimers, t)
 		s.retryWakeMu.Unlock()
-		s.WakeQueueForTasks(queueID, 1)
+		s.wakeQueueForTasks(queueID, "", avoid.at(time.Now().UTC()), 1)
 	})
 	s.retryWakeTimers[t] = struct{}{}
 }
