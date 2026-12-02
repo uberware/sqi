@@ -554,7 +554,7 @@ chaos-container`.
 | `chaos-churn-instant-restart` | The same with an instant restart: a regression guard for an attempt left running after the restart (see [Known server defects](load-testing.md#known-server-defects)). | rework 5 | 3m |
 | `chaos-all-workers-fail` | No fault: every one of 10 simulated workers (`fail_rate: 1`) fails every attempt at once. The server must disable no more than its cap of 2 (`max(1, floor(0.2 x 10))`) and raise the farm failure alert, and every job must still fail through its retry policy within the drain. | auto-disabled 2, failure alert | 5m |
 | `chaos-bad-worker` | No fault: 19 good simulated workers and 1 (`fail_rate: 1`) that fails every attempt at once. The server must exclude it from each job it fails and then disable it; `max_failed_attempts: 20` fails the run when it does not. | failed attempts 20 | 10m |
-| `chaos-net-blip` | Cut every one of 120 workers from the broker for 5s at 3m15s and for 15s at 3m40s. No reclaim, no rework. **Smoke.** | rework 0 | 4m15s |
+| `chaos-net-blip` | Cut every one of 120 workers from the broker for 5s at 3m15s and for 9s at 3m40s, each short enough for a worker's second redial to get through. No reclaim, no rework. **Smoke.** | rework 0 | 4m15s |
 | `chaos-net-rack-partition` | Cut `rack-b`, 30 of 120 workers, for 60s at 3m15s, twice `heartbeat_timeout`: their work is reclaimed and re-run. | rework 30 | 4m30s |
 | `chaos-net-slow-site` | 200ms plus or minus 50ms of latency and a 256 KiB/s cap on `remote`, 40 of 120 workers, from 30s for 4 minutes: no false offline, no reclaim, no lost log. | rework 0 | 4m45s |
 | `chaos-net-flap` | Cut and restore `rack-b`, 30 of 120 workers, every 3s for a minute from 3m15s: converges with nothing stranded. | rework 3 | 4m30s |

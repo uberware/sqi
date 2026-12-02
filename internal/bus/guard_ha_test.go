@@ -28,7 +28,7 @@ func members(ids ...string) func(string) bool {
 // guardKeyRevision is the guard key's revision, 0 when it is absent.
 func guardKeyRevision(t *testing.T, js jetstream.JetStream) uint64 {
 	t.Helper()
-	kv, err := js.KeyValue(t.Context(), bus.GuardBucket)
+	kv, err := bus.OpenGuardBucket(t.Context(), js)
 	if err != nil {
 		t.Fatalf("open guard bucket: %v", err)
 	}
@@ -45,7 +45,7 @@ func guardKeyRevision(t *testing.T, js jetstream.JetStream) uint64 {
 // requireKeyHeldBy fails the test unless the guard key's value names holder.
 func requireKeyHeldBy(t *testing.T, js jetstream.JetStream, holder bus.GuardHolder) {
 	t.Helper()
-	kv, err := js.KeyValue(t.Context(), bus.GuardBucket)
+	kv, err := bus.OpenGuardBucket(t.Context(), js)
 	if err != nil {
 		t.Fatalf("open guard bucket: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestGuardHA_OnLostFiresOnceForPlainGuard(t *testing.T) {
 	t.Cleanup(func() { release(t, a) })
 
 	// Another server takes the key by compare-and-set, as a promoting leader would.
-	kv, err := js.KeyValue(t.Context(), bus.GuardBucket)
+	kv, err := bus.OpenGuardBucket(t.Context(), js)
 	if err != nil {
 		t.Fatal(err)
 	}

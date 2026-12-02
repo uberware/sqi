@@ -105,6 +105,19 @@ func TestClaimPort_FailsWhenEveryDrawIsTaken(t *testing.T) {
 	}
 }
 
+// listenLoopback's port is recorded as handed out, so freePort never returns
+// it, and the listener is closed when the test that opened it ends.
+func TestListenLoopback_ReservesItsPortAndClosesAtCleanup(t *testing.T) {
+	var ln net.Listener
+	t.Run("open", func(t *testing.T) {
+		ln = listenLoopback(t)
+		if reservePort(portOf(t, ln)) {
+			t.Fatalf("listenLoopback's port %d was not reserved", portOf(t, ln))
+		}
+	})
+	assertClosed(t, ln)
+}
+
 func TestListenClaimed_ClosesEveryRejectedListener(t *testing.T) {
 	var opened []net.Listener
 	listen := func() (net.Listener, error) {

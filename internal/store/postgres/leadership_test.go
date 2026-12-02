@@ -281,6 +281,10 @@ func TestLeaseRenew_NotBlockedByFencedWriters(t *testing.T) {
 	}
 	defer wg.Wait()
 	defer close(stop)
+	// The writers dial their connections as they start, and the slow delete
+	// can reach its slow step before any of them commits; wait until they
+	// are committing, or the renewals are not measured beside them.
+	waitForWrites(t, &writes, 0, 30*time.Second, "the fenced writers never committed")
 
 	slow := make(chan error, 1)
 	go func() { slow <- st.DeleteJob(lead, "slow") }()
@@ -291,6 +295,7 @@ func TestLeaseRenew_NotBlockedByFencedWriters(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the slow delete never reached its slow step")
 	}
+	beside := writes.Load()
 
 	for range 5 {
 		within(t, leaseBudget, "renew beside fenced writers", func(ctx context.Context) error {
@@ -306,9 +311,10 @@ func TestLeaseRenew_NotBlockedByFencedWriters(t *testing.T) {
 		t.Fatalf("the slow write finished (%v) before the renewals did; they were not measured beside it", err)
 	default:
 	}
-	if writes.Load() == 0 {
-		t.Fatal("no fenced write committed while the renewals ran")
-	}
+	// Fenced writes keep committing while the slow fenced write holds its
+	// rows, so the renewals ran beside a fence in use. Bounded well inside
+	// hold, so the slow write is still held when they do.
+	waitForWrites(t, &writes, beside, leaseBudget, "no fenced write committed beside the slow fenced write")
 
 	select {
 	case err := <-slow:
@@ -320,6 +326,19 @@ func TestLeaseRenew_NotBlockedByFencedWriters(t *testing.T) {
 	}
 	if _, err := st.GetJob(ctx, "slow"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("job after the slow fenced delete: err = %v, want it deleted", err)
+	}
+}
+
+// waitForWrites fails the test with msg unless writes passes after within
+// limit.
+func waitForWrites(t *testing.T, writes *atomic.Int64, after int64, limit time.Duration, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for writes.Load() <= after {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s (%d writes, waited %s)", msg, writes.Load(), limit)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

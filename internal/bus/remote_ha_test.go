@@ -56,7 +56,7 @@ func streamCount(t *testing.T, js jetstream.JetStream) int {
 // requireNoGuardKey fails the test when the guard key exists.
 func requireNoGuardKey(t *testing.T, js jetstream.JetStream) {
 	t.Helper()
-	kv, err := js.KeyValue(t.Context(), bus.GuardBucket)
+	kv, err := bus.OpenGuardBucket(t.Context(), js)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
 		return
 	}

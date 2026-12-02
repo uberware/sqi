@@ -240,6 +240,11 @@ func TestNewClient_SlowConsumerRecordsInterruption(t *testing.T) {
 	if err := sub.SetPendingLimits(2, -1); err != nil {
 		t.Fatalf("SetPendingLimits: %v", err)
 	}
+	// The publisher is another connection: until the server has the
+	// subscription it drops the messages, and nothing is ever pending.
+	if err := c.nc.Flush(); err != nil {
+		t.Fatalf("Flush subscription: %v", err)
+	}
 
 	pub, err := nats.Connect(url)
 	if err != nil {
