@@ -878,9 +878,9 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	return e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
 }
 
-// taskEnd tells whether a task's process tree has finished. done closes once
-// the process and its tree have finished, or after the output drain when a
-// process outside the tree still holds the output; exited closes when the
+// taskEnd tells whether a task's process tree has finished. done closes when
+// the process and its tree have finished and the output has closed, or when
+// the drain delay after the tree finished runs out; exited closes when the
 // process exits; alive reports whether any member of the tree is running.
 type taskEnd struct {
 	done   <-chan struct{}
@@ -943,8 +943,8 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 	if e.stallHooks != nil && e.stallHooks.fired != nil {
 		e.stallHooks.fired(end)
 	}
-	// waitForExit's select chooses at random among ready cases, so the exit
-	// may have come first even though the stall was chosen.
+	// The task may have finished first: waitForExit's select chooses at random
+	// among ready cases, and waitDone arrives only after the output drain.
 	if end.finished() {
 		return stopNone, false
 	}

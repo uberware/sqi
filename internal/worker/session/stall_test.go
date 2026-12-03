@@ -235,8 +235,7 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 		}
 	})
 	t.Run("canceled", func(t *testing.T) {
-		// ctx has ended but its Done channel never closes, so the select can
-		// only take the stall, and the stall must then give way to the cancel.
+		// The select can only take the stall, and the cancel must still win.
 		logger, buf := bufferLogger()
 		action := script("sleep 30", "Start-Sleep 30")
 		action.StallTimeoutSeconds = 1
@@ -259,9 +258,9 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 	})
 }
 
-// endedCtx is a context that has been canceled but whose Done channel has not
-// closed: the moment after awaitAction's select took the stall and before it
-// reads the context's error, which a real context cannot be held in.
+// endedCtx reports that it has been canceled but never closes its Done
+// channel, so awaitAction's select cannot take the cancel and finds it only
+// when it reads Err after taking the stall.
 type endedCtx struct{ context.Context }
 
 func (endedCtx) Done() <-chan struct{} { return nil }
@@ -282,8 +281,8 @@ func TestSession_StallWarningNamesTaskAndAttempt(t *testing.T) {
 	cases := []struct {
 		name string
 		env  protocol.AssignEnvironment
-		// run creates the session for msg and runs the stalling action,
-		// returning the session's ID.
+		// run creates the session for msg and runs the stalling action. It
+		// returns the session's ID, or "" when Create fails.
 		run func(t *testing.T, mgr *Manager, msg *protocol.AssignMsg) string
 	}{
 		{
