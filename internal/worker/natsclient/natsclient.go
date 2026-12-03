@@ -631,7 +631,10 @@ func buildOptions(
 // ±protocol.ReconnectJitterFraction randomness so simultaneous worker restarts
 // spread their reconnect times.
 //
-// attempts is zero-indexed: attempt 0 is the first reconnect after disconnect.
+// The delay for attempts is base × 2^attempts. dial counts its attempts from
+// 0, but nats.go's reconnect loop calls it with 1 for the first redial after a
+// lost connection, so that redial waits twice base: with the default 2s, the
+// redials come about 4, 12, 28 and 60 seconds after the connection is lost.
 func exponentialBackoff(base time.Duration) func(int) time.Duration {
 	return func(attempts int) time.Duration {
 		// 2^attempts growth, capped to avoid overflow on large attempt counts.

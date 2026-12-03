@@ -83,6 +83,18 @@ func PauseGuardRefresh(g *Guard) (resume func()) {
 // process would.
 func StopGuardRefresh(g *Guard) { g.stop() }
 
+// OpenGuardBucket opens the guard bucket with Get answered by its stream
+// leader, as the guard reads it: a plain key-value Get is a direct get, which
+// a replica that has not yet expired or stored the key's latest revision may
+// answer.
+func OpenGuardBucket(ctx context.Context, js jetstream.JetStream) (jetstream.KeyValue, error) {
+	kv, err := js.KeyValue(ctx, GuardBucket)
+	if err != nil {
+		return nil, err
+	}
+	return leaderReads(js, kv), nil
+}
+
 // DisableRemoteGuard makes r skip the one-server-per-account guard at Start,
 // for a test that runs two servers on one cluster.
 func DisableRemoteGuard(r *Remote) { r.noGuard = true }

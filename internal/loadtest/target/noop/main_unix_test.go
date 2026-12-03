@@ -34,7 +34,7 @@ func startInGroup(t *testing.T, cmd *exec.Cmd) {
 
 func TestNoop_SilentChildSurvivesParentKill(t *testing.T) {
 	bin := noopBin(t)
-	config, markers := writeConfig(t, marker.NoopClass{DurationMS: 3000, SilentChild: true})
+	config, markers := writeConfig(t, marker.NoopClass{DurationMS: 5000, SilentChild: true})
 	cmd := exec.CommandContext(t.Context(), bin, taskArgs(config)...)
 	startInGroup(t, cmd)
 	waitExec(t, markers, marker.RoleSilent, 2*time.Second)
@@ -43,15 +43,25 @@ func TestNoop_SilentChildSurvivesParentKill(t *testing.T) {
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the task's main process: %v", err)
 	}
+	killed := time.Now()
 	cmd.Wait() //nolint:errcheck // killed on purpose
-	time.Sleep(1500 * time.Millisecond)
 
-	silent, _ := execByRole(t, markers, marker.RoleSilent)
-	if age := time.Since(silent.LastSeen); age > 500*time.Millisecond {
-		t.Errorf("silent child last seen %s ago, 1.5s after its parent was killed; want it still alive", age)
-	}
-	if silent.End != nil {
-		t.Errorf("silent child ended at %s, want it still running", silent.End)
+	// Alive is a LastSeen refreshed a second after the kill. It is polled
+	// rather than read at an instant, so one refresh late on a busy machine
+	// does not read as a dead child; the class's 5s keeps the child running
+	// past the poll.
+	var silent marker.Exec
+	for deadline := killed.Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		silent, _ = execByRole(t, markers, marker.RoleSilent)
+		if silent.End != nil {
+			t.Fatalf("silent child ended at %s, %s after its parent was killed; want it still running", silent.End, silent.End.Sub(killed))
+		}
+		if silent.LastSeen.After(killed.Add(time.Second)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("silent child last seen %s after its parent was killed, polled for 3s; want it alive a second after", silent.LastSeen.Sub(killed))
+		}
 	}
 	main, _ := execByRole(t, markers, marker.RoleMain)
 	if main.End != nil {

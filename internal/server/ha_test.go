@@ -620,7 +620,12 @@ func TestHA_StandbyLeavesCalloutGroupOnFingerprintMismatch(t *testing.T) {
 // as soon as it leads, not at its group observer's next tick. The lease is long
 // here, so that tick is ten seconds after the first observation, well after the
 // promotion.
+//
+// The other leader's lease is released only once the standby has left the
+// group: a lease that lapsed on its own could lapse before a slow start's
+// first observation, which would then see no leader and never leave.
 func TestHA_PromotionResumesPausedCallout(t *testing.T) {
+	var otherEpoch int64
 	h := startHarness(t, haSetup{
 		ha:        true,
 		mutateCfg: func(c *Config) { c.HA.LeaseTTL = 30 * time.Second },
@@ -632,14 +637,19 @@ func TestHA_PromotionResumesPausedCallout(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok, err := st.Store.AcquireLeadership(ctx, "other-instance", 2*time.Second); err != nil || !ok {
+			epoch, ok, err := st.Store.AcquireLeadership(ctx, "other-instance", time.Hour)
+			if err != nil || !ok {
 				t.Fatalf("hold the lease: ok %v, %v", ok, err)
 			}
+			otherEpoch = epoch
 		},
 	})
 	waitFor(t, 10*time.Second, "the standby to leave the callout group", func() bool {
 		return slices.Contains(h.br.calloutStates(), false)
 	})
+	if err := h.st.Store.ReleaseLeadership(context.Background(), "other-instance", otherEpoch); err != nil {
+		t.Fatalf("release the other leader's lease: %v", err)
+	}
 	h.waitLeader()
 	if got := h.br.calloutStates(); got[len(got)-1] != true {
 		t.Fatalf("callout states = %v once leading; the new leader must answer callouts at once", got)

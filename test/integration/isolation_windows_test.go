@@ -983,9 +983,14 @@ func TestIsolationWindowsSystem_EnvironmentActionStartsSuspendedAsTargetUser(t *
 
 // TestIsolationWindowsSystem_StallDetectedForOtherAccount proves the stall
 // watch reads the CPU time of a task running under the target account's logon
-// token. The task prints its PID and sleeps, idle and silent, with a one-second
-// stall timeout; it must be killed and failed as stalled. A watch that could
-// not read the job object's accounting would fail open and never fire.
+// token. The task prints its PID and sleeps, idle and silent; it must be killed
+// and failed as stalled. A watch that could not read the job object's
+// accounting would fail open and never fire.
+//
+// The stall timeout leaves room for PowerShell to start. Started as another
+// account on a CI runner, it has shown over a second with no CPU time in its
+// job object and no output, so a one-second timeout killed it before it
+// printed its PID.
 func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 	requireHarness(t)
 	user := os.Getenv("SQI_TEST_ISOLATION_USER_A")
@@ -1003,6 +1008,7 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 		mgr, metrics.New(), lines,
 		executor.Config{KillGracePeriod: time.Second, StallSampleInterval: 100 * time.Millisecond}, logger)
 
+	const stallTimeout = 10 * time.Second
 	msg := &protocol.AssignMsg{
 		Version:   protocol.ProtocolVersion,
 		Type:      protocol.TypeAssign,
@@ -1012,7 +1018,7 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 		OnRun: &protocol.Action{
 			Command:             "powershell",
 			Args:                []string{"-NoProfile", "-NonInteractive", "-Command", "$PID; Start-Sleep 300"},
-			StallTimeoutSeconds: 1,
+			StallTimeoutSeconds: int(stallTimeout / time.Second),
 		},
 		Isolation: &protocol.IsolationSpec{User: user},
 	}
@@ -1024,7 +1030,7 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 	// temporary directories are removed.
 	t.Cleanup(func() { ex.DrainAndShutdown(30 * time.Second) })
 	got := statuses.waitTerminalStatus(t, time.Minute)
-	if want := protocol.StallReason(time.Second); got.Status != "failed" || got.Message != want || !got.Stalled {
+	if want := protocol.StallReason(stallTimeout); got.Status != "failed" || got.Message != want || !got.Stalled {
 		t.Fatalf("task ended %q %q (stalled %v), want failed %q stalled; output: %q",
 			got.Status, got.Message, got.Stalled, want, lines.all())
 	}
