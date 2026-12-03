@@ -15,11 +15,10 @@ import (
 const CPUTimeSupported = true
 
 // CPUTime returns the user and system time used by every process in the task's
-// process group, plus the time of the children each has waited for, so a
-// short-lived child that has been reaped stays counted until the process that
-// reaped it calls exec, which resets its children's time: the total can fall,
-// which the stall watcher counts as activity. A member that exits while the
-// group is being read is skipped.
+// process group, plus the time of the children each has waited for. A reaped
+// child stays counted until the process that reaped it calls exec, which resets
+// its children's time; the total then falls, which the stall watcher counts as
+// activity. A member that exits while the group is being read is skipped.
 func (t *Tree) CPUTime() (time.Duration, error) {
 	if t == nil || t.proc == nil || t.proc.Process == nil {
 		return 0, errors.New("proctree: the tree has no process")

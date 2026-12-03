@@ -542,8 +542,9 @@ jobs:
           GOOS=windows GOARCH=amd64 go vet -tags winservice ./internal/worker/... ./internal/winsvc/... ./internal/configinit/... ./internal/secretin/... ./internal/log/... ./cmd/... ./test/winservice/...
 
       # The worker's macOS-only files (internal/worker/proctree's sysctl
-      # process reader and libproc CPU-time counter) run in no pull-request test job, so vet type-checks
-      # them here; the macOS runtime smoke job runs their tests on main.
+      # process reader and libproc CPU-time counter) run in no pull-request
+      # test job, so vet type-checks them here; the macOS runtime smoke job
+      # runs their tests on main.
       - name: macOS worker packages vet
         if: env.BUILD == 'true' && matrix.goos == 'darwin' && matrix.goarch == 'arm64'
         run: |

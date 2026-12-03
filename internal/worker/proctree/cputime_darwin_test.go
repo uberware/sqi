@@ -83,8 +83,8 @@ func TestTicksToDuration(t *testing.T) {
 	}
 }
 
-// TestProcPidRusage_Errors: an exited process answers ESRCH, which the group
-// sum skips.
+// TestProcPidRusage_Errors: the worker's own process is readable, and an
+// exited process answers ESRCH, which the group sum skips.
 func TestProcPidRusage_Errors(t *testing.T) {
 	if _, err := procPidRusage(os.Getpid()); err != nil {
 		t.Fatalf("procPidRusage(self): %v", err)
