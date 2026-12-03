@@ -12,8 +12,20 @@ import (
 	"github.com/uberware/sqi/internal/config"
 )
 
+// webSocketEnv is the variable that overrides http.websocket.max_subscriptions.
+const webSocketEnv = "SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS"
+
+// clearWebSocketEnv empties the override for the test, so a value exported
+// in the developer's shell cannot decide it (an empty variable counts as
+// unset). A test that sets its own value calls t.Setenv after this.
+func clearWebSocketEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(webSocketEnv, "")
+}
+
 // loadWebSocketFile writes body as a config file in a fresh directory and
-// loads it.
+// loads it. Tests that want the override set it after clearWebSocketEnv and
+// before calling this.
 func loadWebSocketFile(t *testing.T, body string) (config.Config, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -45,6 +57,7 @@ func TestWebSocketMaxSubscriptions_FromFile(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			clearWebSocketEnv(t)
 			cfg, err := loadWebSocketFile(t, tt.body)
 			if err != nil {
 				t.Fatalf("load: %v", err)
@@ -62,7 +75,7 @@ func TestWebSocketMaxSubscriptions_FromFile(t *testing.T) {
 }
 
 func TestWebSocketMaxSubscriptions_EnvOverridesFile(t *testing.T) {
-	t.Setenv("SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS", "9")
+	t.Setenv(webSocketEnv, "9")
 	cfg, err := loadWebSocketFile(t, "http:\n  websocket:\n    max_subscriptions: 7\n")
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -73,7 +86,7 @@ func TestWebSocketMaxSubscriptions_EnvOverridesFile(t *testing.T) {
 }
 
 func TestWebSocketMaxSubscriptions_MalformedEnvFails(t *testing.T) {
-	t.Setenv("SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS", "abc")
+	t.Setenv(webSocketEnv, "abc")
 	_, err := loadWebSocketFile(t, "")
 	if err == nil || !strings.Contains(err.Error(), "SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS") {
 		t.Fatalf("load error = %v, want one naming SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS", err)
@@ -81,6 +94,7 @@ func TestWebSocketMaxSubscriptions_MalformedEnvFails(t *testing.T) {
 }
 
 func TestWebSocketMaxSubscriptions_UnknownKeyFails(t *testing.T) {
+	clearWebSocketEnv(t)
 	_, err := loadWebSocketFile(t, "http:\n  websocket:\n    max_subscription: 7\n")
 	if err == nil || !strings.Contains(err.Error(), "http.websocket.max_subscription") {
 		t.Fatalf("load error = %v, want one naming http.websocket.max_subscription", err)
@@ -116,8 +130,10 @@ func TestValidate_WebSocketMaxSubscriptions(t *testing.T) {
 
 // TestExampleConfig_WebSocketBlockMatchesDefaults keeps the example file's
 // http.websocket block equal to the shipped defaults, as the other example
-// tests do for their blocks.
+// tests do for their blocks. The override is cleared so an exported value
+// cannot stand in for the file's.
 func TestExampleConfig_WebSocketBlockMatchesDefaults(t *testing.T) {
+	clearWebSocketEnv(t)
 	path := filepath.Join("..", "..", "config", "sqi-server.example.yaml")
 	cfg, err := config.Load(path, config.FlagOverrides{})
 	if err != nil {
