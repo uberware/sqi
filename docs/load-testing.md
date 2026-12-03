@@ -1017,8 +1017,50 @@ p50 of 320 ms in one run and 3.35 s in another), so sizes above 16 are not
 ruled out as better, only not shown to be. Sixteen is the default.
 
 The write pool (16 connections) waited 414,000 times, 69,000 s in all, in the
-16 run, an average of 167 ms: with the read pool no longer the limit, it is the
-next place a run on PostgreSQL queues.
+16 run, an average of 167 ms: with the read pool no longer the limit, it was
+the next place a run on PostgreSQL queued. Later changes cut that queue to
+under 800 s; [PostgreSQL usage-pool lock](#postgresql-usage-pool-lock) has
+the current figures.
+
+### PostgreSQL usage-pool lock
+
+A lease that claims a usage pool locks the pool's row. It used to take that
+lock before its guarded task write. At `ci-medium` about 14 lease transactions
+race for each ready task, so every lease that was going to lose its task
+still queued on the pool row first, about 10 ms each, before finding the task
+gone. The lease now locks its pools only after it has taken the task and
+passed the queue and farm cap checks, so a lease that loses its task never
+touches a pool row.
+
+The runs below are `ci-medium` on PostgreSQL 18.6 (Docker, same WSL host as
+the baselines above, 2026-12-03), three runs per side: before at `0cc28e3a`,
+after at `5397f003`. Both use the default pool sizes (16 read, 16 write).
+Each cell is the median of three runs, with the range in brackets. The
+pool-lock figures come from `pg_stat_statements`, and the write-pool waits
+come from the server's `sqi_store_pool_*` metrics.
+
+| | Before | After |
+|---|---|---|
+| Pool-row lock statements | 77,375 (76,507–78,695) | 5,293 (5,176–5,306) |
+| Pool-row lock mean / total | 10.0 ms / 788 s | 0.03–0.04 ms / under 1 s |
+| Usage claims inserted | 4,369 (4,366–4,382) | 4,359 (4,359–4,380) |
+| Write-pool waits | 82,010 (81,896–84,059) | 92,611 (91,809–92,941) |
+| Write-pool wait time (average) | 758 s (737–783), 9.2 ms | 273 s (262–281), 2.9 ms |
+| Submit→first lease p50 / p95 | 94 ms / 452 ms | 61 ms / 172 ms |
+| Submit→first lease p99 | 2.94 s (0.98–4.41 s) | 423 ms (299–656 ms) |
+| Terminal ingest p50 / p99 | 2.0 ms / 234 ms | 2.0 ms / 97 ms |
+| Drain after submissions | 2m33s (2m22s–2m39s) | 2m08s (1m28s–2m33s) |
+| Invariants | 7/7 | 7/7 |
+
+The pool lock is now taken about 1.2 times per claim rather than about 18
+times. The extra locks belong to transactions that locked a pool but did not
+insert a claim. The write pool waits slightly more often, but each wait is a third as
+long, because a connection is no longer held while its transaction queues on
+a pool row. That shows most clearly in the first-lease tail. Throughput
+does not change, because it is bounded by the offered load. Drain varies too
+much between runs to show a difference. None of the runs that counted
+deadlocks (`pg_stat_database.deadlocks`; the first before run predates the
+counter) recorded one.
 
 ### Task progress snapshots
 
