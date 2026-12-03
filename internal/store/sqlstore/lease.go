@@ -129,9 +129,12 @@ func (s *Store) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.Le
 // The pools are locked after the task write because most leases lose their
 // task to another walk that chose it too: a lease that lost it is refused at
 // the task row and never queues on a pool row that every lease of the pool's
-// tasks would otherwise take in turn. Only leases lock pool rows, and a lease
-// waiting for one holds no task row but its own, so the split adds no lock
-// cycle.
+// tasks would otherwise take in turn. Only a lease holds a pool-row lock while
+// it waits on anything else (a pool's own UPDATE or DELETE is one statement
+// that waits on nothing while holding it), and a lease waiting for a pool row
+// holds no task row but its own, so the split adds no lock cycle. A new
+// transaction that locks a pool row and then waits on a task, job, worker,
+// queue or farm row would break this.
 //
 // Under the first anchors the guarded task write (sqlLeaseTaskGuarded) re-checks
 // that the worker is not disabled, retiring or asleep and that the job is
