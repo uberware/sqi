@@ -1217,6 +1217,8 @@ jobs:
           packages_expected=(
             TestPGRace_AReportedTaskIsNeverReaped
             TestPGRace_PoolCapHoldsUnderConcurrentLeases
+            TestPGRace_LostLeaseDoesNotWaitOnThePool
+            TestPGRace_ExclusionFailureAndSuccess
             TestPGRace_ReaperReturnsExactlyWhatItReset
             TestPGRace_CancelReportsALeaseThatRaced
             TestPGRace_RetryAndCancelSerialize
