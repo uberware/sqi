@@ -117,14 +117,23 @@ func (s *Store) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.Le
 //
 // Statement order. The scope read comes first, only because it names the
 // anchor rows and says which of the queue and the farm are capped. The anchors
-// follow, in the global lock order (worker, job, queue, farm, pools): the
-// requesting worker's row and the task's job row FOR SHARE, then the queue row
-// and the farm row, each only when it has a cap, then every requested pool row
-// in pool-ID order, all three FOR NO KEY UPDATE. Two leases therefore never
-// wait on each other for a worker or a job row, and take the capacity rows
-// they share in the same order, so they cannot deadlock on Postgres.
+// follow, in the global lock order (worker, job, queue, farm, pools), in two
+// calls: first the requesting worker's row and the task's job row FOR SHARE,
+// then the queue row and the farm row, each only when it has a cap; then,
+// after the guarded task write and the queue and farm re-counts, every
+// requested pool row in pool-ID order. The queue, farm and pool rows are FOR
+// NO KEY UPDATE. Two leases therefore never wait on each other for a worker or
+// a job row, and take the capacity rows they share in the same order, so they
+// cannot deadlock on Postgres.
 //
-// Under those locks the guarded task write (sqlLeaseTaskGuarded) re-checks
+// The pools are locked after the task write because most leases lose their
+// task to another walk that chose it too: a lease that lost it is refused at
+// the task row and never queues on a pool row that every lease of the pool's
+// tasks would otherwise take in turn. Only leases lock pool rows, and a lease
+// waiting for one holds no task row but its own, so the split adds no lock
+// cycle.
+//
+// Under the first anchors the guarded task write (sqlLeaseTaskGuarded) re-checks
 // that the worker is not disabled, retiring or asleep and that the job is
 // still in the queue and farm the scope read named, and fullTx re-reads each
 // anchored cap with its count, so the lease decides on the values committed
@@ -161,8 +170,9 @@ func (s *Store) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.Le
 //
 // The task's guarded UPDATE runs before any count: it takes the task's row
 // lock, and every count after it includes the task itself. The queue, farm and
-// pool counts each run under their anchor, so no other lease can change them
-// between this count and this write (I5). A queue or farm read as uncapped is
+// pool counts each run under their anchor, each pool's taken just before its
+// count, so no other lease can change them between this count and this write
+// (I5). A queue or farm read as uncapped is
 // not anchored (see fullTx). The attempt is inserted before its claims, which
 // reference it. On SQLite the locks do nothing, since the single write
 // connection serializes the whole transaction, but the worker re-check still
@@ -179,7 +189,7 @@ func leaseTx(ctx context.Context, tx *dbTx, req store.LeaseRequest) (store.Lease
 	}
 	claims := slices.Clone(req.Claims)
 	slices.SortStableFunc(claims, func(a, b store.UsagePoolClaim) int { return cmp.Compare(a.PoolID, b.PoolID) })
-	if err := tx.lockAnchors(ctx, scope.anchors(req.WorkerID, claims)...); err != nil {
+	if err := tx.lockAnchors(ctx, scope.anchors(req.WorkerID)...); err != nil {
 		return store.LeaseResult{}, err
 	}
 
@@ -193,6 +203,9 @@ func leaseTx(ctx context.Context, tx *dbTx, req store.LeaseRequest) (store.Lease
 	}
 	if full, err := scope.fullTx(ctx, tx); err != nil || full != "" {
 		return store.LeaseResult{Outcome: full}, err
+	}
+	if err := tx.lockAnchors(ctx, poolAnchors(claims)...); err != nil {
+		return store.LeaseResult{}, err
 	}
 	attempt, err := insertLeaseAttemptTx(ctx, tx, req, nowText)
 	if err != nil {
@@ -220,12 +233,12 @@ func readLeaseScopeTx(ctx context.Context, tx *dbTx, taskID string) (scope lease
 	return scope, true, nil
 }
 
-// anchors lists the lease's anchor rows in the global lock order: the worker
-// row and the task's job row shared, then the queue and the farm, each only
-// when capped, then each pool in the order of claims, which the caller has
-// sorted by pool ID. The queue, farm and pool anchors are [LockNoKeyUpdate].
-func (sc *leaseScope) anchors(workerID string, claims []store.UsagePoolClaim) []Anchor {
-	out := make([]Anchor, 0, 4+len(claims))
+// anchors lists the anchor rows the lease takes before its task write, in the
+// global lock order: the worker row and the task's job row shared, then the
+// queue and the farm, each only when capped and then [LockNoKeyUpdate]. The
+// pools come later, from [poolAnchors].
+func (sc *leaseScope) anchors(workerID string) []Anchor {
+	out := make([]Anchor, 0, 4)
 	out = append(out, sharedAnchor(workerAnchor(workerID)), sharedAnchor(jobAnchor(sc.jobID)))
 	if sc.queueCap > 0 {
 		out = append(out, queueAnchor(sc.queueID))
@@ -233,6 +246,14 @@ func (sc *leaseScope) anchors(workerID string, claims []store.UsagePoolClaim) []
 	if sc.farmCap > 0 {
 		out = append(out, farmAnchor(sc.farmID))
 	}
+	return out
+}
+
+// poolAnchors lists the pool rows the lease takes after its task write, one
+// [LockNoKeyUpdate] anchor per claim in the order of claims, which the caller
+// has sorted by pool ID.
+func poolAnchors(claims []store.UsagePoolClaim) []Anchor {
+	out := make([]Anchor, 0, len(claims))
 	for _, c := range claims {
 		out = append(out, poolAnchor(c.PoolID))
 	}

@@ -872,6 +872,45 @@ func TestPGRace_PoolCapHoldsUnderConcurrentLeases(t *testing.T) {
 		t.Fatalf("outcomes: first %s, second %s (full pool %q); want leased and pool_full on %q",
 			first.Outcome, second.Outcome, second.FullPool, pool.Name)
 	}
+	if got := mustTask(t, st, w.Tasks[1]); got.Status != store.TaskStatusReady || got.AssignedWorkerID != "" {
+		t.Fatalf("a pool_full lease left its task %s assigned to %q; want it ready and unassigned", got.Status, got.AssignedWorkerID)
+	}
+}
+
+// TestPGRace_LostLeaseDoesNotWaitOnThePool: a lease whose task another lease
+// already took is refused at the task row, without queueing on a usage-pool
+// row that a lease of a different task holds.
+func TestPGRace_LostLeaseDoesNotWaitOnThePool(t *testing.T) {
+	st, p := pgRace(t)
+	w := seedWorld(t, st, 2, "w1", "w2")
+	pool, err := st.CreateUsagePool(t.Context(), store.UsagePool{ID: "pool-lost", Name: "lic-lost", MaxConcurrent: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func(task, worker string) store.LeaseRequest {
+		r := leaseReq(task, worker)
+		r.Claims = []store.UsagePoolClaim{{ClaimID: uuid.NewString(), PoolID: pool.ID, PoolName: pool.Name}}
+		return r
+	}
+	storetest.Lease(t, st, claim(w.Tasks[1], "w1")) // task 1 is taken and committed
+	p.atStatement(sqlstore.SQLInsertClaim)          // a lease of task 0 holds the pool row
+	var first, stale store.LeaseResult
+	ferr, serr, waited := interleave(t, p,
+		func() (err error) { first, err = st.LeaseTask(t.Context(), claim(w.Tasks[0], "w1")); return },
+		func() (err error) { stale, err = st.LeaseTask(t.Context(), claim(w.Tasks[1], "w2")); return })
+	assertPausedAt(t, p, sqlstore.SQLInsertClaim)
+	if ferr != nil || serr != nil {
+		t.Fatalf("first lease err %v, stale lease err %v", ferr, serr)
+	}
+	if waited {
+		t.Error("the stale lease waited on a lock; it must be refused at its task row without touching the pool")
+	}
+	if first.Outcome != store.LeaseLeased || stale.Outcome != store.LeaseLost {
+		t.Fatalf("outcomes: first %s, stale %s; want leased and lost", first.Outcome, stale.Outcome)
+	}
+	if n, err := st.ActiveClaimCount(t.Context(), pool.ID); err != nil || n != 2 {
+		t.Fatalf("active claims = %d (err %v), want 2 (task 1's and task 0's)", n, err)
+	}
 }
 
 // TestPGRace_RetryAndCancelSerialize: a single-task cancel that arrives
