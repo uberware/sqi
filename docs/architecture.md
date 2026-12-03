@@ -428,6 +428,8 @@ handleLeaseRequest(workerID, queueID)
   │     One transaction (the decision):
   │       guarded ready→assigned (task still leasable), stamp assigned_at,
   │       re-check the queue's and farm's MaxConcurrentTasks,
+  │       lock the requested usage-pool rows (after the task write, so a
+  │       lease that lost its task never queues on a pool row),
   │       insert the running attempt (attempt_number = MAX + 1),
   │       per usage pool: re-read its max_concurrent, count, insert the claim
   │     Any outcome but Leased (Lost, QueueFull, FarmFull, PoolFull) writes
@@ -1504,7 +1506,7 @@ The anchors each operation takes:
 
 | Operation | Anchor rows, in lock order | Notes |
 |---|---|---|
-| `LeaseTask` | the requesting worker's row (shared), the task's job row (shared), the queue row (only if it has a cap), the farm row (only if it has a cap), then each requested usage-pool row, sorted by id; the queue, farm and pool rows `FOR NO KEY UPDATE` | A scope read before the locks names the anchors and says which caps exist. Under the locks the lease refuses a worker that is now disabled, retiring or asleep, and re-reads the job's queue and farm and their caps: if the job moved to another queue or farm meanwhile the lease is `Lost` (its anchors and counts would be for the old rows), and otherwise the caps it enforces are the re-read ones. See [Lock order](#lock-order) for why the worker and job rows are shared. |
+| `LeaseTask` | the requesting worker's row (shared), the task's job row (shared), the queue row (only if it has a cap), the farm row (only if it has a cap); then, after the guarded task write and the queue and farm re-counts, each requested usage-pool row, sorted by id; the queue, farm and pool rows `FOR NO KEY UPDATE` | A scope read before the locks names the anchors and says which caps exist. The pool rows are locked only once the lease holds its task, so a lease that lost its task to another walk is refused at the task row and never queues on a pool row. A lease waiting for a pool row holds no task row but its own, and besides leases only a pool's `UPDATE` or `DELETE` holds a pool row, waiting while it does only on other pool writes or on claim rows, none of which waits on a row a lease holds; so this adds no lock cycle. A transaction that locked a pool row and then waited on a task, job, worker, queue or farm row would add one. Under the locks the lease refuses a worker that is now disabled, retiring or asleep, and re-reads the job's queue and farm and their caps: if the job moved to another queue or farm meanwhile the lease is `Lost` (its anchors and counts would be for the old rows), and otherwise the caps it enforces are the re-read ones. See [Lock order](#lock-order) for why the worker and job rows are shared. |
 | `CompleteTaskAttempt`, `RecordTaskFailure` | the task's job row | They also write the pair's `job_worker_exclusions` row, which needs no anchor of its own (see below). |
 | `StartTaskAttempt`, `ReclaimTaskAttempt` | the task's job row | No task-row lock is needed for the latest-attempt check: a lease holds the job row shared, so no lease commits between the check and the write. `ReclaimTaskAttempt` takes no worker row: it neither reads nor writes one. |
 | `RequeueTaskForRetry` | the task's job row | As above: the guarded `UPDATE`'s latest-attempt check runs under it. |
