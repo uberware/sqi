@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,6 +79,17 @@ func walksBy(s *Scheduler, trigger string) int {
 // walksOf returns how many lease walks s has counted with trigger and outcome.
 func walksOf(s *Scheduler, trigger, outcome string) int {
 	return int(testutil.ToFloat64(s.metrics.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)))
+}
+
+// walksByOutcome lists how many lease walks s has counted with trigger, by
+// outcome, for a failure message. A walk with any outcome but "leased" or
+// "error" re-parked its request, which tells a stalled chain from a slow one.
+func walksByOutcome(s *Scheduler, trigger string) string {
+	parts := make([]string, 0, len(walkOutcomes))
+	for _, o := range walkOutcomes {
+		parts = append(parts, fmt.Sprintf("%s=%d", o, walksOf(s, trigger, o)))
+	}
+	return strings.Join(parts, " ")
 }
 
 // handoffEvents returns the hand-off counter for event.
@@ -329,7 +341,14 @@ func TestHandoffScenario_MixedFarmReachesEligibleWorker(t *testing.T) {
 
 // TestHandoffScenario_FanOutOnPromotion: a finished task that promotes a
 // dependent step of six tasks wakes six parked workers at once through a
-// new-work chain, and every task is leased within a second.
+// new-work chain, and every task is leased well inside the 30 s hold that
+// would answer a request the chain missed.
+//
+// The bound sits well below the hold, not near a typical run. The six woken
+// walks all reach for the step's first ready tasks, so most lose a lease or two
+// before one lands, and on SQLite every attempt waits for the single writer,
+// which can take seconds on a loaded machine. A stalled chain leaves a request
+// parked for the whole hold.
 func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
@@ -362,7 +381,8 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 		replies := parkAll(t, s, workers...)
 
 		reportSucceeded(t, s, attempts[sub.Tasks[0].ID])
-		deadline := time.After(time.Second)
+		const within = 5 * time.Second
+		deadline := time.After(within)
 		for _, id := range workers {
 			select {
 			case res := <-replies[id]:
@@ -373,7 +393,8 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 					t.Errorf("%s leased %d tasks, want 1", id, len(res.ids))
 				}
 			case <-deadline:
-				t.Fatalf("%s got no work within a second of the promotion", id)
+				t.Fatalf("%s got no work within %v of the promotion; new-work walks so far: %s",
+					id, within, walksByOutcome(s, leaseTriggerNewWork))
 			}
 		}
 		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != len(workers) {
