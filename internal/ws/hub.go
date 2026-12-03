@@ -35,7 +35,9 @@
 //          send buffer is full the message is dropped (per-client backpressure).
 //
 //  4. [Hub.Deregister] removes the client from all subscriptions and closes its
-//     send channel so the send goroutine exits cleanly.
+//     send channel so the send goroutine exits cleanly. A subject whose last
+//     subscriber leaves (here or by [Hub.Unsubscribe]) loses its ring at once
+//     when the ring holds no push.
 //
 // # Sequence numbers
 //
@@ -478,6 +480,7 @@ func (h *Hub) Deregister(clientID string) {
 		delete(members, clientID)
 		if len(members) == 0 {
 			delete(h.subs, subject)
+			h.dropEmptyRingLocked(subject)
 		}
 	}
 
@@ -623,6 +626,7 @@ func (h *Hub) Unsubscribe(clientID, subject string) {
 	delete(members, clientID)
 	if len(members) == 0 {
 		delete(h.subs, subject)
+		h.dropEmptyRingLocked(subject)
 	}
 	// Drop the frozen ceiling so a later re-subscribe takes a fresh one at the
 	// then-current ring head. Keeping the stale value would wrongly suppress
@@ -948,6 +952,28 @@ func (h *Hub) sweepRings(now time.Time) int {
 		)
 	}
 	return deleted
+}
+
+// dropEmptyRingLocked deletes subject's ring when it holds no push, called as
+// its last subscriber leaves. A subscribe creates the ring of a subject
+// nothing has written, and without this the ring would wait for the idle
+// sweep, so a client cycling subscribe and unsubscribe (or reconnecting) over
+// fresh subjects could pile up rings far past the subscription cap. An empty
+// ring has nothing to replay, and the ring a later push or subscribe creates
+// starts its seqs above any cursor a client holds (see ensureRingLocked), so
+// dropping it loses nothing. A ring with pushes is kept for replay until the
+// sweep drops it. Caller must hold h.mu for writing.
+func (h *Hub) dropEmptyRingLocked(subject string) {
+	r, ok := h.rings[subject]
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	empty := r.count == 0
+	r.mu.Unlock()
+	if empty {
+		delete(h.rings, subject)
+	}
 }
 
 // ensureRingLocked returns (creating if absent) the ring for subject.

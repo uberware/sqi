@@ -220,6 +220,87 @@ func TestHub_Join_ZeroMaxSubscriptionsIsUnlimited(t *testing.T) {
 	}
 }
 
+// ringCount returns how many replay rings h holds.
+func ringCount(h *Hub) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.rings)
+}
+
+// TestHub_Unsubscribe_ChurnLeavesNoRings pins that a client cycling
+// subscribe/unsubscribe over subjects nothing writes to leaves no rings
+// behind: the cap bounds what a connection holds, and an empty ring with no
+// subscriber holds nothing a later subscriber could replay.
+func TestHub_Unsubscribe_ChurnLeavesNoRings(t *testing.T) {
+	h := newCappedHub(1)
+	h.Register("c1", Scope{All: true})
+	for i := range 1000 {
+		subject := fmt.Sprintf("tasks/t%d/logs", i)
+		if err := h.Subscribe("c1", subject, noReplaySeq); err != nil {
+			t.Fatalf("subscribe %s: %v", subject, err)
+		}
+		h.Unsubscribe("c1", subject)
+	}
+	if n := ringCount(h); n != 0 {
+		t.Fatalf("rings after 1000 subscribe/unsubscribe pairs = %d, want 0", n)
+	}
+}
+
+// TestHub_Deregister_ChurnLeavesNoRings is the same for clients that
+// subscribe and then disconnect.
+func TestHub_Deregister_ChurnLeavesNoRings(t *testing.T) {
+	h := newCappedHub(64)
+	for c := range 20 {
+		id := fmt.Sprintf("c%d", c)
+		h.Register(id, Scope{All: true})
+		for i := range 64 {
+			if err := h.Subscribe(id, fmt.Sprintf("tasks/%s-%d/logs", id, i), noReplaySeq); err != nil {
+				t.Fatalf("subscribe: %v", err)
+			}
+		}
+		h.Deregister(id)
+	}
+	if n := ringCount(h); n != 0 {
+		t.Fatalf("rings after 20 clients each held 64 subjects and left = %d, want 0", n)
+	}
+}
+
+// TestHub_Unsubscribe_KeepsWrittenRing pins that a ring holding pushes
+// survives its last subscriber leaving, so a client that resubscribes (or
+// reconnects) still replays from its cursor; only the idle sweep drops it.
+func TestHub_Unsubscribe_KeepsWrittenRing(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	subject := "tasks/t1/logs"
+	if err := h.Subscribe("c1", subject, noReplaySeq); err != nil {
+		t.Fatal(err)
+	}
+	h.NotifyLog(LogEvent{TaskID: "t1", SeqNum: 1, Stream: "stdout", Data: "kept\n"})
+	h.Unsubscribe("c1", subject)
+	h.Deregister("c1")
+	if got := ringSeqs(h, subject); len(got) != 1 {
+		t.Fatalf("ring seqs after the last subscriber left = %v, want the one push kept", got)
+	}
+}
+
+// TestHub_Unsubscribe_KeepsRingWithOtherSubscribers pins that an empty ring
+// another client still holds is not dropped from under it.
+func TestHub_Unsubscribe_KeepsRingWithOtherSubscribers(t *testing.T) {
+	h := newTestHub()
+	subscribeAll(t, h, "a", SubjectWorkers)
+	subscribeAll(t, h, "b", SubjectWorkers)
+	h.Unsubscribe("a", SubjectWorkers)
+	h.Deregister("a")
+	if n := ringCount(h); n != 1 {
+		t.Fatalf("rings = %d, want the one b still holds", n)
+	}
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+	ch := h.Register("b", Scope{All: true}) // idempotent: b's existing channel
+	if _, ok := drainOrTimeout(ch, time.Second); !ok {
+		t.Fatal("b got no push on the ring it still holds")
+	}
+}
+
 // ── registration ──────────────────────────────────────────────────────────────
 
 func TestHub_RegisterDeregister(t *testing.T) {
