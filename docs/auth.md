@@ -1750,7 +1750,7 @@ provider](development.md#testing-against-a-real-directory-or-identity-provider) 
   [Task isolation](#task-isolation) runs job code as a distinct OS user on
   Linux/macOS workers and as a distinct logon session on Windows workers via
   `LogonUserW`, and both are tested against real OS accounts
-  (`make test-isolation`, `make test-isolation-windows`). The POSIX NSS path
+  (`make test-isolation`, `make test-isolation-macos`, `make test-isolation-windows`). The POSIX NSS path
   for LDAP/AD-backed accounts is tested against canned command output; see
   [`docs/worker-configuration.md`](worker-configuration.md).
 - **`DELETE /workers/{id}/credential` stays mounted with `auth.enabled=false`.**

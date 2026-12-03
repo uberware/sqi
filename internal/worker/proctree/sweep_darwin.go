@@ -16,12 +16,16 @@ const szomb = 5
 const unreadableHint = "macOS lets only root read another account's process arguments"
 
 // listProcs returns every process ID from kern.proc.all.
-func listProcs() ([]int, error) {
+func listProcs() ([]int, error) { return kinfoPIDs("kern.proc.all") }
+
+// kinfoPIDs returns the IDs of the processes the kinfo_proc sysctl name
+// (kern.proc.all, kern.proc.pgrp, …) lists for args.
+func kinfoPIDs(name string, args ...int) ([]int, error) {
 	// The sysctl sizes its buffer, then reads; processes started in between
 	// can overflow it (ENOMEM), so try once more.
-	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	procs, err := unix.SysctlKinfoProcSlice(name, args...)
 	if errors.Is(err, unix.ENOMEM) {
-		procs, err = unix.SysctlKinfoProcSlice("kern.proc.all")
+		procs, err = unix.SysctlKinfoProcSlice(name, args...)
 	}
 	if err != nil {
 		return nil, err

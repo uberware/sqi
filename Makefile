@@ -540,6 +540,13 @@ test-discovery: ## Run the mDNS discovery tests over real multicast (fails rathe
 	SQI_TEST_REQUIRE_MULTICAST=1 go test $(TEST_FLAGS) -tags integration \
 	  -run 'TestDiscovery_|TestZeroConfigFarm' -v -timeout 10m ./test/integration/
 
+# The macOS counterpart: creates the fixture accounts with dscl, runs the
+# tests as root and deletes the accounts again. Run it as yourself (it asks
+# for sudo). ISOLATION_RUN picks the tests; the default is the stall test.
+.PHONY: test-isolation-macos
+test-isolation-macos: ## Run run-as-user isolation tests as root against temporary macOS accounts (asks for sudo)
+	@TEST_FLAGS="$(TEST_FLAGS)" ISOLATION_RUN="$(ISOLATION_RUN)" bash scripts/test-isolation-macos.sh
+
 .PHONY: test-isolation-windows
 test-isolation-windows: ## Run windows run-as-user isolation tests as SYSTEM against real local accounts (needs an elevated shell)
 	@powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-isolation-windows.ps1
