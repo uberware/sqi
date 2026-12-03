@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -297,5 +298,8 @@ func TestRunAction_StallWarningNamesTaskAndAttempt(t *testing.T) {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("stall WARN %q lacks %q", lines[0], want)
 		}
+	}
+	if !regexp.MustCompile(` pid=[1-9][0-9]*( |$)`).MatchString(lines[0]) {
+		t.Errorf("stall WARN %q lacks the action's pid", lines[0])
 	}
 }

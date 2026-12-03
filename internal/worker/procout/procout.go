@@ -151,6 +151,11 @@ func (o *Output) Abort() error {
 	return killErr
 }
 
+// Pid is the started process's ID.
+func (o *Output) Pid() int {
+	return o.cmd.Process.Pid
+}
+
 // Exited returns a channel that is closed once Wait has seen the process
 // exit, before Wait waits for the output to close. A caller that must not act
 // on a process that has already exited, while its output is still being

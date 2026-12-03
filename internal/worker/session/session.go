@@ -1350,7 +1350,7 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	act := &stall.Activity{}
 	done := make(chan actionOutcome, 1)
 	go func() { done <- readAction(out, act, lineHandler) }()
-	stallCfg := stallConfig(action, sessionID, stallInterval, logger)
+	stallCfg := stallConfig(action, sessionID, out.Pid(), stallInterval, logger)
 	stalled, stopWatch := stall.Start(ctx, stallCfg, tree, act, out.Exited())
 	defer stopWatch()
 	res, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, logger, stallCfg.Attrs)
@@ -1361,10 +1361,10 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	return res.err(action.Command)
 }
 
-// stallConfig is the stall watch's configuration for action: the timeout it
-// carries, sampled every interval. logger already names the task and attempt
-// (see [Session.actionLogger]).
-func stallConfig(action *protocol.Action, sessionID string, interval time.Duration, logger *slog.Logger) stall.Config {
+// stallConfig is the stall watch's configuration for action, running as
+// process pid: the timeout it carries, sampled every interval. logger already
+// names the task and attempt (see [Session.actionLogger]).
+func stallConfig(action *protocol.Action, sessionID string, pid int, interval time.Duration, logger *slog.Logger) stall.Config {
 	return stall.Config{
 		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
 		Interval: interval,
@@ -1372,6 +1372,7 @@ func stallConfig(action *protocol.Action, sessionID string, interval time.Durati
 		Attrs: []slog.Attr{
 			slog.String("session_id", sessionID),
 			slog.String("command", action.Command),
+			slog.Int("pid", pid),
 		},
 	}
 }

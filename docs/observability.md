@@ -568,7 +568,7 @@ job. A steady rise in one queue usually means a shared cause on the workers
 (a mount that stops answering, a dialog an application shows after an update)
 rather than bad jobs; the reason on each attempt gives the timeout, and the
 worker's diagnostic log the WARN line `stall: no CPU time or output` with the
-task, attempt, command, `timeout`, `max_cpu_delta` and `last_active`.
+task, attempt, command, `pid`, `timeout`, `max_cpu_delta` and `last_active`.
 
 The worker also logs, at WARN, `stall: cannot read the task's CPU time; no
 stall is detected until a read succeeds` after three failed reads in a row,

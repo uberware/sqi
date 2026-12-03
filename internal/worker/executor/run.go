@@ -874,7 +874,35 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// default; NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify
 	// period).
 	timeout := time.Duration(action.TimeoutSeconds) * time.Second
-	return e.waitForExit(ctx, tree, run, waitDone, treeDone, stalled, startedAt, pid, timeout, action)
+	end := taskEnd{done: treeDone, exited: out.Exited(), alive: tree.Alive}
+	return e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
+}
+
+// taskEnd tells whether a task's process tree has finished. done closes once
+// the process and its tree have finished, or after the output drain when a
+// process outside the tree still holds the output; exited closes when the
+// process exits; alive reports whether any member of the tree is running.
+type taskEnd struct {
+	done   <-chan struct{}
+	exited <-chan struct{}
+	alive  func() bool
+}
+
+// finished reports whether the task's tree has finished: done has closed, or
+// the process has exited and no member of its tree is left, so only a process
+// outside the tree can be holding the output open.
+func (t taskEnd) finished() bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+	}
+	select {
+	case <-t.exited:
+		return !t.alive()
+	default:
+		return false
+	}
 }
 
 // ── Stall watch ───────────────────────────────────────────────────────────────
@@ -906,21 +934,19 @@ func (e *Executor) startStallWatch(
 }
 
 // stallStop decides what a fired stall watch does. A task whose tree has
-// already finished (treeDone is closed) is not stopped (ok is false), so its
+// already finished ([taskEnd.finished]) is not stopped (ok is false), so its
 // exit is reported. A task whose context has ended is stopped as canceled: a
 // cancel and the shutdown drain take precedence over a stall. Any other is
 // stopped as stalled, and the stall's facts are logged at WARN here, where the
 // stop is committed.
-func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, s stall.Stall, treeDone <-chan struct{}) (cause stopCause, ok bool) {
+func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, s stall.Stall, end taskEnd) (cause stopCause, ok bool) {
 	if e.stallHooks != nil && e.stallHooks.fired != nil {
-		e.stallHooks.fired(treeDone)
+		e.stallHooks.fired(end)
 	}
-	// select chooses at random among ready cases, so the exit may have come
-	// first even though the stall was chosen.
-	select {
-	case <-treeDone:
+	// waitForExit's select chooses at random among ready cases, so the exit
+	// may have come first even though the stall was chosen.
+	if end.finished() {
 		return stopNone, false
-	default:
 	}
 	if ctx.Err() != nil {
 		return stopCancel, true
@@ -930,6 +956,7 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 		slog.String("task_id", run.taskID),
 		slog.String("attempt_id", run.attemptID),
 		slog.String("command", command),
+		slog.Int("pid", run.pid),
 	)
 	return stopStall, true
 }
@@ -940,14 +967,14 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 // (only when timeout is positive), ctx is canceled or the stall watch fires (a
 // stall arrives on stalled), whichever comes first. cancelation is the OpenJD
 // Action.cancelation method honored when the process must be forcibly
-// terminated. treeDone closes once the process and its tree have finished,
-// before waitDone reports it after the output drain.
+// terminated. end tells whether the process and its tree have finished, which
+// waitDone reports only after the output drain.
 func (e *Executor) waitForExit(
 	ctx context.Context,
 	tree *proctree.Tree,
 	run *taskRun,
 	waitDone <-chan error,
-	treeDone <-chan struct{},
+	end taskEnd,
 	stalled <-chan stall.Stall,
 	startedAt time.Time,
 	pid int,
@@ -971,7 +998,7 @@ func (e *Executor) waitForExit(
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
 		case s := <-stalled:
 			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, run, action.Command, s, treeDone); ok {
+			if cause, ok := e.stallStop(ctx, run, action.Command, s, end); ok {
 				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
 			}
 		}
