@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 name: chaos-net-blip
-description: chaos - cut every worker (120) from the broker for 5s, then for 15s (half of heartbeat_timeout), under steady load; no reclaims, no rework, 4.25 min
+description: chaos - cut every worker (120) from the broker for 5s, then for 9s, under steady load; no reclaims, no rework, 4.25 min
 # The cuts come at 3m15s and 3m40s, after the server's startup liveness
 # grace: the server runs no liveness sweep for about 3m10s after it starts,
 # so a cut inside that window cannot be mistaken for a dead worker however
@@ -37,10 +37,15 @@ faults:
     duration: 5s
   - at: 3m40s
     partition: {}
-    duration: 15s
+    duration: 9s
 
-# Neither cut outlasts heartbeat_timeout, so no worker goes offline and the
-# server reclaims nothing.
+# A worker is silent from its last heartbeat before a cut, up to one
+# heartbeat interval (15s) earlier, until it redials and re-registers. Its
+# redials come about 4, 12 and 28s after the cut, each ±20%, so after a cut
+# of 9.6s or less the second one (at most 14.4s) gets through, and no worker
+# is silent for heartbeat_timeout (30s): none goes offline and the server
+# reclaims nothing. A longer cut can wait for the third redial, about 28s
+# after the cut, and the worker goes offline.
 expect:
   max_rework_attempts: 0
   max_reclaims: 0

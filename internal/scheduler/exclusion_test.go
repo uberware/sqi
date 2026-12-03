@@ -514,12 +514,16 @@ func TestExclusion_NewExclusionObserved(t *testing.T) {
 }
 
 func TestExclusion_UnschedulableReason(t *testing.T) {
-	// seed submits one task and returns its fixture, with the sweep on.
+	// seed submits one task, ready for a minute so it is past the sweep's
+	// grace, and returns its fixture. A task stamped at submission can share
+	// the sweep's instant where the wall clock is coarse (Windows), and the
+	// sweep then leaves it alone as within grace.
 	seed := func(t *testing.T) (*exclusionFixture, string, string) {
 		t.Helper()
 		f := newExclusionFixture(t, nil)
-		f.s.cfg.UnschedulableGrace = time.Nanosecond
+		f.s.cfg.UnschedulableGrace = time.Millisecond
 		job, ids := f.submit(t, 1, nil)
+		backdateTaskReady(t, f.st, ids[0], -time.Minute)
 		return f, job, ids[0]
 	}
 	reason := func(t *testing.T, f *exclusionFixture, id string) string {

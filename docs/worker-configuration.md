@@ -240,10 +240,12 @@ nats:
 | **Default** | `"2s"` |
 | **Env var** | `SQI_WORKER_NATS_RECONNECT_WAIT` |
 
-Delay before the first reconnection attempt. Each later attempt doubles the
-delay, up to 2 minutes, and every delay varies randomly by ±20% so workers
-that lose the server together do not reconnect in step. Not validated at load;
-`0` reconnects with no delay.
+Base delay between reconnection attempts. The first attempt after the worker
+loses its connection waits twice this delay, and each later attempt doubles it
+again, up to 2 minutes; every delay varies randomly by ±20% so workers that
+lose the server together do not reconnect in step. At the default, the attempts
+come about 4, 12, 28 and 60 seconds after the connection is lost. Not validated
+at load; `0` reconnects with no delay.
 
 ```yaml
 nats:
