@@ -428,8 +428,8 @@ handleLeaseRequest(workerID, queueID)
   │     One transaction (the decision):
   │       guarded ready→assigned (task still leasable), stamp assigned_at,
   │       re-check the queue's and farm's MaxConcurrentTasks,
-  │       lock the requested usage-pool rows (only now, so a lease that
-  │       lost its task never queues on a pool row),
+  │       lock the requested usage-pool rows (after the task write, so a
+  │       lease that lost its task never queues on a pool row),
   │       insert the running attempt (attempt_number = MAX + 1),
   │       per usage pool: re-read its max_concurrent, count, insert the claim
   │     Any outcome but Leased (Lost, QueueFull, FarmFull, PoolFull) writes

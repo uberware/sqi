@@ -132,11 +132,11 @@ func (s *Store) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.Le
 // tasks would otherwise take in turn. It waits only when the winner has not
 // yet committed, and then on that one task row.
 //
-// The split adds no lock cycle. A lease waiting for a pool row holds no task
-// row but its own. Besides leases, only a pool's UPDATE or DELETE holds a pool
+// Locking the pools last adds no lock cycle. A lease waiting for a pool row
+// holds no task row but its own. Besides leases, only a pool's UPDATE or DELETE holds a pool
 // row, and while holding it waits only on other pool writes or on claim rows;
-// none of those waits on a row a lease holds. A new transaction that locks a
-// pool row and then waits on a task, job, worker, queue or farm row would add a
+// none of those waits on a row a lease holds. A transaction that locks a pool
+// row and then waits on a task, job, worker, queue or farm row would add a
 // cycle.
 //
 // Under the first anchors the guarded task write (sqlLeaseTaskGuarded)

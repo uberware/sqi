@@ -1017,30 +1017,29 @@ p50 of 320 ms in one run and 3.35 s in another), so sizes above 16 are not
 ruled out as better, only not shown to be. Sixteen is the default.
 
 The write pool (16 connections) waited 414,000 times, 69,000 s in all, in the
-16 run, an average of 167 ms: with the read pool no longer the limit, it was
-the next place a run on PostgreSQL queued. Later changes cut that queue to
-under 800 s; [PostgreSQL usage-pool lock](#postgresql-usage-pool-lock) has
-the current figures.
+16 run, an average of 167 ms: with the read pool no longer the limit, it is the
+next place a run on PostgreSQL queues. [PostgreSQL usage-pool
+lock](#postgresql-usage-pool-lock) has the write pool at a later commit.
 
 ### PostgreSQL usage-pool lock
 
-A lease that claims a usage pool locks the pool's row. It used to take that
-lock before its guarded task write. At `ci-medium` about 14 lease transactions
-race for each ready task, so every lease that was going to lose its task
-still queued on the pool row first, about 10 ms each, before finding the task
-gone. The lease now locks its pools only after it has taken the task and
-passed the queue and farm cap checks, so a lease that loses its task never
-touches a pool row.
+A lease that claims a usage pool locks the pool's row, and it takes that
+lock only after its guarded task write and the queue and farm cap checks. At
+`ci-medium` about 14 lease transactions race for each ready task. With the
+pool lock taken before the task write, every lease that is going to lose its
+task queues on the pool row first, about 10 ms each, before finding the task
+gone. With the lock taken after it, a lease that loses its task never touches
+a pool row.
 
-The runs below are `ci-medium` on PostgreSQL 18.6 (Docker, same WSL host as
-the baselines above, 2026-12-03), three runs per side: before at `0cc28e3a`,
-and after with the change that moved the pool lock applied to that same
-commit. Both use the default pool sizes (16 read, 16 write).
-Each cell is the median of three runs, with the range in brackets. The
-pool-lock figures come from `pg_stat_statements`, and the write-pool waits
-come from the server's `sqi_store_pool_*` metrics.
+The table compares the two orders on `ci-medium` on PostgreSQL 18.6 (Docker,
+same WSL host as the baselines above, 2026-12-03). **Pool lock first** is
+commit `0cc28e3a`; **Task write first** is the same commit with only the lock
+order changed. Both use the default pool sizes (16 read, 16 write). Each cell
+is the median of three runs, with the range in brackets. The pool-lock
+figures come from `pg_stat_statements`, and the write-pool waits come from
+the server's `sqi_store_pool_*` metrics.
 
-| | Before | After |
+| | Pool lock first | Task write first |
 |---|---|---|
 | Pool-row lock statements | 77,375 (76,507–78,695) | 5,293 (5,176–5,306) |
 | Pool-row lock mean / total | 10.0 ms / 788 s | 0.03–0.04 ms / under 1 s |
@@ -1053,15 +1052,15 @@ come from the server's `sqi_store_pool_*` metrics.
 | Drain after submissions | 2m33s (2m22s–2m39s) | 2m08s (1m28s–2m33s) |
 | Invariants | 7/7 | 7/7 |
 
-The pool lock is now taken about 1.2 times per claim rather than about 18
-times. The extra locks belong to transactions that locked a pool but did not
-insert a claim. The write pool waits about 13% more often, but each wait is
-a third as long, because a connection is no longer held while its
-transaction queues on a pool row. That shows most clearly in the first-lease
-tail. Throughput does not change, because it is bounded by the offered load. Drain varies too
-much between runs to show a difference. None of the runs that counted
-deadlocks (`pg_stat_database.deadlocks`; the first before run predates the
-counter) recorded one.
+With the task write first, the pool lock is taken about 1.2 times per claim
+rather than about 18 times. The extra locks belong to transactions that
+locked a pool but did not insert a claim. The write pool waits about 13% more
+often, but each wait is a third as long, because no connection is held while
+its transaction queues on a pool row. The difference is largest in the
+first-lease tail. Throughput is the same, because the offered load bounds
+it. Drain varies too much between runs to show a difference. No run that
+counted deadlocks (`pg_stat_database.deadlocks`, five of the six) recorded
+one.
 
 ### Task progress snapshots
 
