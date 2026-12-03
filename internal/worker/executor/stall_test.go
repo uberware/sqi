@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -36,16 +37,6 @@ const (
 	burnWindows = `$end = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $end) {}`
 )
 
-// needsCPUAccounting skips a test that needs the stall watcher to read the
-// tree's CPU time, which macOS does not provide: there the watcher fails
-// open and nothing stalls.
-func needsCPUAccounting(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("the process tree's CPU time is not read on macOS")
-	}
-}
-
 // stallExecutor is an executor sampling the stall watcher every stallInterval,
 // with the given hooks, and the recorder of its status reports.
 func stallExecutor(t *testing.T, handler OutputHandler, hooks *stallHooks) (*Executor, *ackRecorder, *recordingObserver) {
@@ -71,7 +62,6 @@ func runStallTask(t *testing.T, e *Executor, rec *ackRecorder, action *protocol.
 // silent is killed, with its whole tree, and failed as stalled and the job's
 // fault.
 func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
-	needsCPUAccounting(t)
 	out := &recordingHandler{}
 	e, rec, obs := stallExecutor(t, out, nil)
 	logs := &lockedBuffer{}
@@ -113,7 +103,13 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 			t.Errorf("stall WARN %q lacks %q", stallLines[0], want)
 		}
 	}
+	if !pidAttr.MatchString(stallLines[0]) {
+		t.Errorf("stall WARN %q lacks the task's pid", stallLines[0])
+	}
 }
+
+// pidAttr matches a positive pid attribute in a slog text line.
+var pidAttr = regexp.MustCompile(` pid=[1-9][0-9]*( |$)`)
 
 // wantPrintedPIDGone checks that the process whose PID the task printed on its
 // first output line is no longer running.
@@ -151,7 +147,6 @@ func processGone(pid int, d time.Duration) bool {
 // stalled, with the child: the watch covers the tree until the whole tree has
 // finished, not only until the top process exits.
 func TestRunTask_DescendantHoldingOutputStalls(t *testing.T) {
-	needsCPUAccounting(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("PowerShell has no plain way to leave a child holding its output after it exits")
 	}
@@ -172,7 +167,6 @@ func TestRunTask_DescendantHoldingOutputStalls(t *testing.T) {
 // succeeds.
 func expectRuns(t *testing.T, action *protocol.Action) {
 	t.Helper()
-	needsCPUAccounting(t)
 	e, rec, _ := stallExecutor(t, DiscardOutput{}, nil)
 	action.StallTimeoutSeconds = 1
 	m := runStallTask(t, e, rec, action)
@@ -210,7 +204,6 @@ func TestRunTask_LauncherWithBusyChildRuns(t *testing.T) {
 // task by its own cancelation method: under NOTIFY_THEN_TERMINATE the task's
 // SIGTERM trap runs.
 func TestRunTask_StallHonoursNotifyThenTerminate(t *testing.T) {
-	needsCPUAccounting(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("a console task on Windows cannot trap the notify; it is killed")
 	}
@@ -296,17 +289,16 @@ func (b *lockedBuffer) String() string {
 // until it fires, and runs onFired when it does, before the executor acts on
 // the stall. It returns the task's terminal status and what the executor
 // logged at WARN and above.
-func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, treeDone <-chan struct{})) (protocol.TaskStatusMsg, string) {
+func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, end taskEnd)) (protocol.TaskStatusMsg, string) {
 	t.Helper()
-	needsCPUAccounting(t)
 	ticks := make(chan time.Time)
 	fired := make(chan struct{})
 	var e *Executor
 	hooks := &stallHooks{
 		ticks: ticks,
-		fired: func(treeDone <-chan struct{}) {
+		fired: func(end taskEnd) {
 			close(fired)
-			onFired(e, treeDone)
+			onFired(e, end)
 		},
 	}
 	e, rec, _ := stallExecutor(t, DiscardOutput{}, hooks)
@@ -325,7 +317,7 @@ func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, 
 // the executor is acting on a stall reports its exit, not a stall.
 func TestRunTask_ExitRacingStallReportsExit(t *testing.T) {
 	// The stall has fired and the task is not stopped yet: let it exit.
-	m, logs := raceStall(t, script("sleep 5", "Start-Sleep 5"), func(_ *Executor, treeDone <-chan struct{}) { <-treeDone })
+	m, logs := raceStall(t, script("sleep 5", "Start-Sleep 5"), func(_ *Executor, end taskEnd) { <-end.done })
 	if m.Status != "succeeded" || m.Stalled {
 		t.Fatalf("terminal = %q %q (stalled %v), want succeeded", m.Status, m.Message, m.Stalled)
 	}
@@ -337,7 +329,7 @@ func TestRunTask_ExitRacingStallReportsExit(t *testing.T) {
 // TestRunTask_CancelBeatsStall checks that a cancel that arrives while the
 // stall has fired ends the task as canceled.
 func TestRunTask_CancelBeatsStall(t *testing.T) {
-	m, logs := raceStall(t, script("sleep 30", "Start-Sleep 30"), func(e *Executor, _ <-chan struct{}) {
+	m, logs := raceStall(t, script("sleep 30", "Start-Sleep 30"), func(e *Executor, _ taskEnd) {
 		e.Cancel("task-1", "attempt-1")
 	})
 	if m.Status != "canceled" || m.Stalled {
@@ -352,7 +344,6 @@ func TestRunTask_CancelBeatsStall(t *testing.T) {
 // that stalls fails the task as stalled and the job's fault, before the task
 // runs.
 func TestRunTask_OnEnterStallMarksStalled(t *testing.T) {
-	needsCPUAccounting(t)
 	e, rec, obs := stallExecutor(t, DiscardOutput{}, nil)
 	enter := script("sleep 30", "Start-Sleep 30")
 	enter.StallTimeoutSeconds = 1

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -34,16 +35,6 @@ func script(posix, windows string) *protocol.Action {
 	return &protocol.Action{Command: "sh", Args: []string{"-c", posix}}
 }
 
-// needsCPUAccounting skips a test that needs the stall watcher to read the
-// tree's CPU time, which macOS does not provide: there the watcher fails
-// open and nothing stalls.
-func needsCPUAccounting(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("the process tree's CPU time is not read on macOS")
-	}
-}
-
 // runActionStall runs action through runAction, sampling its stall watch every
 // stallInterval, in the background, and returns the channel its error arrives
 // on.
@@ -61,7 +52,6 @@ func runActionStall(t *testing.T, action *protocol.Action, handler func(stream, 
 // is stopped, and that its error ends with the stall's reason and matches
 // [stall.ErrStalled].
 func TestRunAction_OnEnterStalls(t *testing.T) {
-	needsCPUAccounting(t)
 	action := script("sleep 30", "Start-Sleep 30")
 	action.StallTimeoutSeconds = 1
 
@@ -234,8 +224,7 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 		}
 	})
 	t.Run("canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
+		// The select can only take the stall, and the cancel must still win.
 		logger, buf := bufferLogger()
 		action := script("sleep 30", "Start-Sleep 30")
 		action.StallTimeoutSeconds = 1
@@ -245,12 +234,12 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 		}
 		done := make(chan actionOutcome, 1)
 		go func() { done <- readAction(out, &stall.Activity{}, nil) }()
-		_, stopErr := awaitAction(ctx, action, tree, out.Exited(), firedStall(), done, logger, nil)
+		_, stopErr := awaitAction(endedCtx{context.Background()}, action, tree, out.Exited(), firedStall(), done, logger, nil)
 		if relErr := tree.Release(); relErr != nil {
 			t.Errorf("release: %v", relErr)
 		}
-		if errors.Is(stopErr, stall.ErrStalled) {
-			t.Fatalf("stop error = %v, want the cancel", stopErr)
+		if !errors.Is(stopErr, context.Canceled) || errors.Is(stopErr, stall.ErrStalled) {
+			t.Fatalf("stop error = %v, want the cancel and not a stall", stopErr)
 		}
 		if got := buf.String(); strings.Contains(got, "stall:") {
 			t.Fatalf("a canceled action logged a stall:\n%s", got)
@@ -258,44 +247,98 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 	})
 }
 
-// TestRunAction_StallWarningNamesTaskAndAttempt checks the one WARN for a
-// stalled environment action carries the session, the command, and the task and
-// attempt of the assignment the session was created for.
-func TestRunAction_StallWarningNamesTaskAndAttempt(t *testing.T) {
-	needsCPUAccounting(t)
-	mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil),
-		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
-	s, err := mgr.Create(context.Background(), &protocol.AssignMsg{JobID: "j", TaskID: "task-7", AttemptID: "att-3"})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	defer mgr.Cleanup(context.Background(), s, false)
+// endedCtx reports that it has been canceled but never closes its Done
+// channel, so awaitAction's select cannot take the cancel and finds it only
+// when it reads Err after taking the stall.
+type endedCtx struct{ context.Context }
 
-	logger, buf := bufferLogger()
-	action := script("sleep 30", "Start-Sleep 30")
-	action.StallTimeoutSeconds = 1
-	err = awaitRunAction(t, func() <-chan error {
-		result := make(chan error, 1)
-		go func() {
-			result <- runAction(context.Background(), action, s.WorkDir, nil, nil, nil, s.ID, s.actionLogger(logger), stallInterval, nil)
-		}()
-		return result
-	}(), 20*time.Second)
-	if !errors.Is(err, stall.ErrStalled) {
-		t.Fatalf("runAction error = %v, want a stall", err)
+func (endedCtx) Done() <-chan struct{} { return nil }
+
+func (endedCtx) Err() error { return context.Canceled }
+
+// TestSession_StallWarningNamesTaskAndAttempt checks the one WARN for a stalled
+// onEnter or onExit carries the session, the command, the pid, and the task and
+// attempt of the assignment the session was created for. It goes through the
+// Manager, so the logger each call site hands runAction is the one checked.
+func TestSession_StallWarningNamesTaskAndAttempt(t *testing.T) {
+	stalling := func() *protocol.Action {
+		a := script("sleep 30", "Start-Sleep 30")
+		a.StallTimeoutSeconds = 1
+		return a
 	}
-	var lines []string
-	for l := range strings.SplitSeq(buf.String(), "\n") {
-		if strings.Contains(l, "stall: no CPU time or output") {
-			lines = append(lines, l)
-		}
+	cases := []struct {
+		name string
+		env  protocol.AssignEnvironment
+		// run creates the session for msg and runs the stalling action. It
+		// returns the session's ID, or "" when Create fails.
+		run func(t *testing.T, mgr *Manager, msg *protocol.AssignMsg) string
+	}{
+		{
+			name: "onEnter",
+			env:  protocol.AssignEnvironment{Name: "env", OnEnter: stalling()},
+			run: func(t *testing.T, mgr *Manager, msg *protocol.AssignMsg) string {
+				t.Helper()
+				result := make(chan error, 1)
+				go func() {
+					_, err := mgr.Create(context.Background(), msg)
+					result <- err
+				}()
+				if err := awaitRunAction(t, result, 20*time.Second); !errors.Is(err, stall.ErrStalled) {
+					t.Fatalf("Create error = %v, want a stall", err)
+				}
+				return ""
+			},
+		},
+		{
+			name: "onExit",
+			env:  protocol.AssignEnvironment{Name: "env", OnEnter: noopAction(), OnExit: stalling()},
+			run: func(t *testing.T, mgr *Manager, msg *protocol.AssignMsg) string {
+				t.Helper()
+				s, err := mgr.Create(context.Background(), msg)
+				if err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+				result := make(chan error, 1)
+				go func() {
+					mgr.Cleanup(context.Background(), s, false)
+					result <- nil
+				}()
+				if err := awaitRunAction(t, result, 20*time.Second); err != nil {
+					t.Fatalf("Cleanup: %v", err)
+				}
+				return s.ID
+			},
+		},
 	}
-	if len(lines) != 1 {
-		t.Fatalf("stall WARN lines = %q, want exactly one", lines)
-	}
-	for _, want := range []string{"task_id=task-7", "attempt_id=att-3", "session_id=" + s.ID, "command=", "timeout=1s", "max_cpu_delta=", "last_active="} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("stall WARN %q lacks %q", lines[0], want)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, buf := bufferLogger()
+			mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil),
+				workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger, WithStallSampleInterval(stallInterval))
+			msg := &protocol.AssignMsg{JobID: "j", TaskID: "task-7", AttemptID: "att-3", Environments: []protocol.AssignEnvironment{tc.env}}
+			sessionID := tc.run(t, mgr, msg)
+
+			var lines []string
+			for l := range strings.SplitSeq(buf.String(), "\n") {
+				if strings.Contains(l, "stall: no CPU time or output") {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 1 {
+				t.Fatalf("stall WARN lines = %q, want exactly one", lines)
+			}
+			wants := []string{"task_id=task-7", "attempt_id=att-3", "session_id=", "command=", "timeout=1s", "max_cpu_delta=", "last_active="}
+			if sessionID != "" {
+				wants = append(wants, "session_id="+sessionID)
+			}
+			for _, want := range wants {
+				if !strings.Contains(lines[0], want) {
+					t.Errorf("stall WARN %q lacks %q", lines[0], want)
+				}
+			}
+			if !regexp.MustCompile(` pid=[1-9][0-9]*( |$)`).MatchString(lines[0]) {
+				t.Errorf("stall WARN %q lacks the action's pid", lines[0])
+			}
+		})
 	}
 }

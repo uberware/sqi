@@ -2425,10 +2425,10 @@ The reason is on the attempt (`GET /tasks/{id}/attempts`), on the task as its
 `failure_reason` once it fails for good, and in the task-failed WebSocket
 event. No outputs are staged out, and `SQI_LOG_CHECKS` patterns are not
 consulted. The worker logs `stall: no CPU time or output` at WARN with the
-task, attempt and command, the `timeout`, the largest CPU time a quiet sample
-used (`max_cpu_delta`) and when the task was last active (`last_active`); it
-shows in the worker's diagnostic log on the worker page. The server counts the
-stall in `sqi_scheduler_task_stalls_total{queue}` (see
+task, attempt, command and process ID (`pid`), the `timeout`, the largest CPU
+time a quiet sample used (`max_cpu_delta`) and when the task was last active
+(`last_active`); it shows in the worker's diagnostic log on the worker page.
+The server counts the stall in `sqi_scheduler_task_stalls_total{queue}` (see
 [Stall metrics](observability.md#stall-metrics)).
 
 A task's OpenJD `timeout` and its stall timeout run side by side, and whichever
