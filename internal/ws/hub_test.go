@@ -21,6 +21,7 @@ package ws
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -121,6 +122,102 @@ func ringSeqs(h *Hub, subject string) []uint64 {
 		seqs = append(seqs, env.Seq)
 	}
 	return seqs
+}
+
+// ── subscription cap ──────────────────────────────────────────────────────────
+
+func newCappedHub(n int) *Hub {
+	return NewHub(slog.New(slog.DiscardHandler), HubOptions{MaxSubscriptions: n})
+}
+
+// subscribeAll registers clientID and subscribes it to every subject, failing
+// the test on the first error.
+func subscribeAll(t *testing.T, h *Hub, clientID string, subjects ...string) {
+	t.Helper()
+	h.Register(clientID, Scope{All: true})
+	for _, s := range subjects {
+		if err := h.Subscribe(clientID, s, noReplaySeq); err != nil {
+			t.Fatalf("subscribe %s: %v", s, err)
+		}
+	}
+}
+
+func TestHub_Join_RefusesPastMaxSubscriptions(t *testing.T) {
+	h := newCappedHub(2)
+	subscribeAll(t, h, "c1", "tasks/a/logs", "tasks/b/logs")
+
+	err := h.Subscribe("c1", "tasks/c/logs", noReplaySeq)
+	if !errors.Is(err, ErrTooManySubscriptions) {
+		t.Fatalf("third subject: err = %v, want ErrTooManySubscriptions", err)
+	}
+	const want = "too many subscriptions: a connection may hold at most 2 (http.websocket.max_subscriptions); unsubscribe from one first"
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+	h.mu.RLock()
+	_, hasRing := h.rings["tasks/c/logs"]
+	members := h.subs["tasks/c/logs"]
+	h.mu.RUnlock()
+	if hasRing {
+		t.Error("a refused subscribe created a ring")
+	}
+	if members != nil {
+		t.Error("a refused subscribe created a subscription set")
+	}
+}
+
+func TestHub_Join_ResubscribeAtCapAllowed(t *testing.T) {
+	h := newCappedHub(2)
+	subscribeAll(t, h, "c1", SubjectJobs, SubjectWorkers)
+	if err := h.Subscribe("c1", SubjectJobs, noReplaySeq); err != nil {
+		t.Fatalf("re-subscribe to a held subject at the cap: %v", err)
+	}
+}
+
+func TestHub_Join_InvalidSubjectAtCapIsUnrecognized(t *testing.T) {
+	h := newCappedHub(1)
+	subscribeAll(t, h, "c1", SubjectJobs)
+	_, err := h.Join("c1", "nope", noReplaySeq)
+	if err == nil || errors.Is(err, ErrTooManySubscriptions) || !strings.Contains(err.Error(), "unrecognized subject") {
+		t.Fatalf("invalid subject at the cap: err = %v, want the unrecognized-subject error", err)
+	}
+}
+
+func TestHub_Unsubscribe_FreesASlot(t *testing.T) {
+	h := newCappedHub(1)
+	subscribeAll(t, h, "c1", SubjectJobs)
+	if err := h.Subscribe("c1", SubjectWorkers, noReplaySeq); !errors.Is(err, ErrTooManySubscriptions) {
+		t.Fatalf("second subject: err = %v, want ErrTooManySubscriptions", err)
+	}
+	h.Unsubscribe("c1", SubjectJobs)
+	if err := h.Subscribe("c1", SubjectWorkers, noReplaySeq); err != nil {
+		t.Fatalf("after unsubscribing: %v", err)
+	}
+}
+
+func TestHub_Unsubscribe_UnheldSubjectFreesNothing(t *testing.T) {
+	h := newCappedHub(1)
+	subscribeAll(t, h, "c1", SubjectJobs)
+	h.Unsubscribe("c1", SubjectWorkers)
+	if err := h.Subscribe("c1", SubjectDiagnostics, noReplaySeq); !errors.Is(err, ErrTooManySubscriptions) {
+		t.Fatalf("err = %v, want ErrTooManySubscriptions", err)
+	}
+}
+
+func TestHub_Join_CapIsPerClient(t *testing.T) {
+	h := newCappedHub(1)
+	subscribeAll(t, h, "a", SubjectJobs)
+	subscribeAll(t, h, "b", SubjectJobs)
+}
+
+func TestHub_Join_ZeroMaxSubscriptionsIsUnlimited(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	for i := range 200 {
+		if err := h.Subscribe("c1", fmt.Sprintf("tasks/t%d/logs", i), noReplaySeq); err != nil {
+			t.Fatalf("subject %d: %v", i, err)
+		}
+	}
 }
 
 // ── registration ──────────────────────────────────────────────────────────────

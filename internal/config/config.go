@@ -65,6 +65,9 @@ type HTTPConfig struct {
 	// RateLimit configures the per-IP API rate limit.
 	RateLimit RateLimitConfig `yaml:"rate_limit"`
 
+	// WebSocket configures the WebSocket gateway at /api/v1/ws.
+	WebSocket WebSocketConfig `yaml:"websocket"`
+
 	// CORSOrigins is the list of browser origins the CORS middleware allows.
 	// Empty means "*" (the router's default). With auth enabled a wildcard is
 	// dropped at startup — credentials cannot be combined with "*" — so a
@@ -74,6 +77,20 @@ type HTTPConfig struct {
 
 	// TLS terminates HTTPS in-process on this listener. Off by default.
 	TLS TLSConfig `yaml:"tls"`
+}
+
+// DefaultWebSocketMaxSubscriptions is the default for
+// http.websocket.max_subscriptions.
+const DefaultWebSocketMaxSubscriptions = 64
+
+// WebSocketConfig controls the WebSocket gateway.
+type WebSocketConfig struct {
+	// MaxSubscriptions is the most subjects one connection may hold at once.
+	// A subscribed subject's replay buffer is never dropped, so this bounds
+	// the memory one connection can keep alive. A subscribe past it is
+	// refused with an ack error; the connection stays open. 0 means no cap.
+	// Env: SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS
+	MaxSubscriptions int `yaml:"max_subscriptions"`
 }
 
 // RateLimitConfig controls the per-IP rate limit on the HTTP API.
@@ -1187,6 +1204,7 @@ func DefaultConfig() Config {
 		HTTP: HTTPConfig{
 			Addr:      "0.0.0.0:8080",
 			RateLimit: RateLimitConfig{Enabled: true},
+			WebSocket: WebSocketConfig{MaxSubscriptions: DefaultWebSocketMaxSubscriptions},
 		},
 		NATS: NATSConfig{
 			Mode: NATSModeEmbedded,

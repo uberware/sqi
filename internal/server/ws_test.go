@@ -9,6 +9,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +46,7 @@ func TestWsJobOwnerResolver(t *testing.T) {
 }
 
 // TestNewWSHub_ScopedClientReceivesOwnJobEventsOnly exercises the actual
-// wiring (*Server).start uses — newWSHub(s.logger, st, true) — end to end
+// wiring (*Server).start uses — newWSHub with auth enabled — end to end
 // through the real Hub API rather than constructing a hub with a hand-rolled
 // resolver. A scoped client must receive NotifyTask pushes for its own job
 // (resolved via the real store, TaskEvent carries no Owner field so the
@@ -59,7 +61,7 @@ func TestNewWSHub_ScopedClientReceivesOwnJobEventsOnly(t *testing.T) {
 	seedTestJob(t, st, "job-alice", "alice")
 	seedTestJob(t, st, "job-bob", "bob")
 
-	hub := newWSHub(testLogger(), st, true)
+	hub := newWSHub(testLogger(), st, true, 0)
 
 	ch := hub.Register("c1", ws.Scope{Owner: "alice"})
 	if err := hub.Subscribe("c1", ws.SubjectJobs, 0); err != nil {
@@ -125,7 +127,7 @@ func TestNewWSHub_AuthDisabled_ResolverNeverReadsStore(t *testing.T) {
 	st := &countingStore{Store: fake.New()}
 	seedTestJob(t, st, "job-1", "") // owner-less: the auth-off norm
 
-	hub := newWSHub(testLogger(), st, false)
+	hub := newWSHub(testLogger(), st, false, 0)
 
 	// Zero registered clients.
 	for range 10 {
@@ -148,7 +150,7 @@ func TestNewWSHub_AuthEnabled_OwnerlessJobResolvesOnce(t *testing.T) {
 	st := &countingStore{Store: fake.New()}
 	seedTestJob(t, st, "job-1", "") // owner-less: a pre-auth job
 
-	hub := newWSHub(testLogger(), st, true)
+	hub := newWSHub(testLogger(), st, true, 0)
 
 	for range 25 {
 		hub.NotifyTask(ws.TaskEvent{JobID: "job-1", TaskID: "t1", Status: "running"})
@@ -172,7 +174,7 @@ func TestNewWSHub_AuthEnabled_FailedLookupIsRateLimited(t *testing.T) {
 	st := &countingStore{Store: fake.New()}
 	// No job seeded, so every GetJob fails with ErrNotFound.
 
-	hub := newWSHub(testLogger(), st, true)
+	hub := newWSHub(testLogger(), st, true, 0)
 
 	for range 25 {
 		hub.NotifyTask(ws.TaskEvent{JobID: "missing", TaskID: "t1", Status: "running"})
@@ -181,5 +183,37 @@ func TestNewWSHub_AuthEnabled_FailedLookupIsRateLimited(t *testing.T) {
 	if got := st.getJobCalls.Load(); got != 1 {
 		t.Fatalf("GetJob calls = %d, want 1 (a failing lookup must be suppressed "+
 			"for the cooldown, not retried on every event)", got)
+	}
+}
+
+// TestNewWSHub_AppliesMaxSubscriptions pins that newWSHub passes the
+// subscription cap to the hub with auth on and off alike.
+func TestNewWSHub_AppliesMaxSubscriptions(t *testing.T) {
+	for _, authEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("auth=%v", authEnabled), func(t *testing.T) {
+			hub := newWSHub(testLogger(), fake.New(), authEnabled, 1)
+			hub.Register("c1", ws.Scope{All: true})
+			if err := hub.Subscribe("c1", ws.SubjectJobs, 0); err != nil {
+				t.Fatalf("first subject: %v", err)
+			}
+			if err := hub.Subscribe("c1", ws.SubjectWorkers, 0); !errors.Is(err, ws.ErrTooManySubscriptions) {
+				t.Fatalf("second subject: err = %v, want ws.ErrTooManySubscriptions", err)
+			}
+		})
+	}
+}
+
+// TestServer_BuildWSHub_CarriesTheConfiguredCap pins the hub both the start
+// path and an HA promotion build: it gets the server's configured cap, so a
+// leader change does not lift it.
+func TestServer_BuildWSHub_CarriesTheConfiguredCap(t *testing.T) {
+	s := &Server{cfg: Config{WSMaxSubscriptions: 1}, store: fake.New(), logger: testLogger()}
+	hub := s.buildWSHub()
+	hub.Register("c1", ws.Scope{All: true})
+	if err := hub.Subscribe("c1", ws.SubjectJobs, 0); err != nil {
+		t.Fatalf("first subject: %v", err)
+	}
+	if err := hub.Subscribe("c1", ws.SubjectWorkers, 0); !errors.Is(err, ws.ErrTooManySubscriptions) {
+		t.Fatalf("second subject: err = %v, want ws.ErrTooManySubscriptions", err)
 	}
 }

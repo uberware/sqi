@@ -5763,6 +5763,15 @@ paths:
         only `tasks/{task_id}/logs` events, and `jobs` events when auth is
         enabled.
 
+        ## Subscription limit
+
+        One connection may hold at most `http.websocket.max_subscriptions`
+        subjects at once (default 64; 0 means no limit).  A `subscribe` to one
+        more is refused with a non-empty `error` in the `ack` that names the
+        limit, and the connection stays open.  Unsubscribing frees a slot, and
+        subscribing again to a subject the connection already holds does not
+        count.
+
         ## Subject formats
 
         | Subject pattern            | Events streamed |

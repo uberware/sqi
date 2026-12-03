@@ -39,6 +39,16 @@ http:
     # Type: bool   Env: SQI_HTTP_RATE_LIMIT_ENABLED
     enabled: true
 
+  # The WebSocket gateway at /api/v1/ws.
+  websocket:
+    # The most subjects one connection may hold at once. A subscribed
+    # subject's replay buffer is never dropped, so this bounds the memory one
+    # connection can keep alive. A subscribe past it is refused with an ack
+    # error. 0 means no cap.
+    # Default: 64
+    # Type: int   Env: SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS
+    max_subscriptions: 64
+
   # In-process TLS termination for the REST API, WebSocket gateway and web UI.
   #
   # Off by default. When enabled, the listener above upgrades in place and no

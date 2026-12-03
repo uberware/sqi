@@ -240,6 +240,9 @@ type fileConfig struct {
 		RateLimit   *struct {
 			Enabled *bool `yaml:"enabled"`
 		} `yaml:"rate_limit"`
+		WebSocket *struct {
+			MaxSubscriptions *int `yaml:"max_subscriptions"`
+		} `yaml:"websocket"`
 		TLS *struct {
 			Enabled  *bool   `yaml:"enabled"`
 			CertFile *string `yaml:"cert_file"`
@@ -466,6 +469,9 @@ func mergeHTTPFile(cfg *Config, fc fileConfig) {
 	}
 	if fc.HTTP.RateLimit != nil {
 		setIfNotNilBool(&cfg.HTTP.RateLimit.Enabled, fc.HTTP.RateLimit.Enabled)
+	}
+	if fc.HTTP.WebSocket != nil && fc.HTTP.WebSocket.MaxSubscriptions != nil {
+		cfg.HTTP.WebSocket.MaxSubscriptions = *fc.HTTP.WebSocket.MaxSubscriptions
 	}
 	mergeHTTPTLSFile(cfg, fc.HTTP.TLS)
 }
@@ -961,6 +967,7 @@ func applyEnv(cfg *Config) error {
 	envvar.String(&cfg.HTTP.Addr, "SQI_HTTP_ADDR")
 	collect(envvar.Bool(&cfg.HTTP.EnablePprof, "SQI_HTTP_ENABLE_PPROF"))
 	collect(envvar.Bool(&cfg.HTTP.RateLimit.Enabled, "SQI_HTTP_RATE_LIMIT_ENABLED"))
+	collect(envvar.Int(&cfg.HTTP.WebSocket.MaxSubscriptions, "SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS"))
 	collect(envvar.Bool(&cfg.HTTP.TLS.Enabled, "SQI_HTTP_TLS_ENABLED"))
 	envvar.String(&cfg.HTTP.TLS.CertFile, "SQI_HTTP_TLS_CERT_FILE")
 	envvar.String(&cfg.HTTP.TLS.KeyFile, "SQI_HTTP_TLS_KEY_FILE")

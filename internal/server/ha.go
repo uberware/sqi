@@ -332,7 +332,7 @@ func (s *Server) buildStandbyAPI(ctx context.Context) error {
 	s.busClient = busClient
 	s.logger.InfoContext(ctx, "bus: typed client connected")
 
-	s.wsHub = newWSHub(s.logger, s.store, s.cfg.AuthEnabled)
+	s.wsHub = s.buildWSHub()
 	s.notifyDiagToHub()
 
 	schedCfg := s.schedulerConfigFor(busClient)

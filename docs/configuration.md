@@ -121,6 +121,36 @@ http:
 
 ---
 
+### `http.websocket.max_subscriptions`
+
+| | |
+|---|---|
+| **Type** | `int` |
+| **Default** | `64` |
+| **Env var** | `SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS` |
+| **CLI flag** | *(none — set via config file or env var)* |
+| **Since** | v0.6.0 |
+
+The most subjects one WebSocket connection may hold at once. While a connection
+is subscribed to a subject, the server keeps that subject's replay buffer (its
+last 256 pushes) and never drops it, so without a cap one connection subscribed
+to the logs of thousands of tasks keeps all their buffers alive for as long as
+it stays connected.
+
+A `subscribe` past the cap is refused with an `error` in its `ack`, and the
+connection stays open. Re-subscribing to a subject the connection already holds
+does not count against the cap, and unsubscribing frees a slot. The web UI holds
+about five subjects at a time. Raise the cap for a client that follows many
+tasks' logs on one connection; `0` removes it. A negative value fails at startup.
+
+```yaml
+http:
+  websocket:
+    max_subscriptions: 64
+```
+
+---
+
 ### `http.cors_origins`
 
 | | |
@@ -2892,6 +2922,7 @@ for the detector schema reference.
 | `http.addr` | string | `0.0.0.0:8080` | `SQI_HTTP_ADDR` | `--http-addr` |
 | `http.enable_pprof` | bool | `false` | `SQI_HTTP_ENABLE_PPROF` | — |
 | `http.rate_limit.enabled` | bool | `true` | `SQI_HTTP_RATE_LIMIT_ENABLED` | — |
+| `http.websocket.max_subscriptions` | int | `64` | `SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS` | — |
 | `http.cors_origins` | []string | `[]` (= `*`) | `SQI_HTTP_CORS_ORIGINS` | `--http-cors-origins` |
 | `http.tls.enabled` | bool | `false` | `SQI_HTTP_TLS_ENABLED` | — |
 | `http.tls.cert_file` | string | `""` | `SQI_HTTP_TLS_CERT_FILE` | — |

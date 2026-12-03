@@ -32,6 +32,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1183,5 +1184,34 @@ func TestWSSubscribeJobs_ScopedClientSeesOnlyOwnJobEvents(t *testing.T) {
 		}
 		t.Fatalf("expected TypePong (no cross-owner push queued), got type=%q subject=%q%s",
 			pong.Type, pong.Subject, detail)
+	}
+}
+
+// TestWSHandler_Subscribe_PastCapAckCarriesTheLimit pins what a client sees
+// past http.websocket.max_subscriptions: the subscribe's ack carries the
+// limit, and the connection stays open for the next message.
+func TestWSHandler_Subscribe_PastCapAckCarriesTheLimit(t *testing.T) {
+	hub := internalws.NewHub(slog.New(slog.DiscardHandler), internalws.HubOptions{MaxSubscriptions: 1})
+	srv := newWSTestServer(t, hub)
+	conn := dialTestWS(t, srv)
+	ctx := context.Background()
+
+	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: internalws.SubjectJobs, Seq: 1})
+	if ack := mustAck(t, ctx, conn, 1); ack.Error != "" {
+		t.Fatalf("first subscribe refused: %q", ack.Error)
+	}
+
+	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: internalws.SubjectWorkers, Seq: 2})
+	const want = "too many subscriptions: a connection may hold at most 1 (http.websocket.max_subscriptions); unsubscribe from one first"
+	if ack := mustAck(t, ctx, conn, 2); ack.Error != want {
+		t.Fatalf("ack error = %q, want %q", ack.Error, want)
+	}
+
+	// Still open: an unsubscribe and a new subscribe are both answered.
+	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeUnsubscribe, Subject: internalws.SubjectJobs, Seq: 3})
+	mustAck(t, ctx, conn, 3)
+	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: internalws.SubjectWorkers, Seq: 4})
+	if ack := mustAck(t, ctx, conn, 4); ack.Error != "" {
+		t.Fatalf("subscribe after freeing a slot refused: %q", ack.Error)
 	}
 }
