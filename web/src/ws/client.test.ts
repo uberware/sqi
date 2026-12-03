@@ -351,6 +351,38 @@ describe('malformed message handling', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
+  it('warns with the subject and the reason when the server refuses a subscribe', () => {
+    const [client, ws] = makeConnected()
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    client.subscribe('jobs', vi.fn())
+    const sent: unknown = JSON.parse(ws.sentMessages.at(-1) ?? '{}')
+    const seq = (sent as { seq: number }).seq
+
+    ws.simulateMessage({
+      type: 'ack',
+      payload: {
+        client_seq: seq,
+        error: 'too many subscriptions: a connection may hold at most 1',
+      },
+      seq: 0,
+    })
+
+    expect(spy).toHaveBeenCalledWith(
+      '[sqi/ws] subscription to jobs refused:',
+      'too many subscriptions: a connection may hold at most 1',
+    )
+  })
+
+  it('does not warn on an accepted subscribe', () => {
+    const [client, ws] = makeConnected()
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    client.subscribe('jobs', vi.fn())
+
+    ws.simulateMessage({ type: 'ack', payload: { client_seq: 1 }, seq: 0 })
+
+    expect(spy).not.toHaveBeenCalled()
+  })
+
   it('ignores push messages that have no subject', () => {
     const [client, ws] = makeConnected()
     const handler = vi.fn()

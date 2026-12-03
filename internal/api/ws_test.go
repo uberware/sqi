@@ -28,6 +28,7 @@ package api
 //   - Disconnect: after client closes, subsequent hub notifications do not block.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,7 +36,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1213,5 +1216,67 @@ func TestWSHandler_Subscribe_PastCapAckCarriesTheLimit(t *testing.T) {
 	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: internalws.SubjectWorkers, Seq: 4})
 	if ack := mustAck(t, ctx, conn, 4); ack.Error != "" {
 		t.Fatalf("subscribe after freeing a slot refused: %q", ack.Error)
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe to write from the server's goroutines and
+// read from the test's.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestWSHandler_Subscribe_PastCapIsLogged pins that the server logs a
+// subscribe refused at the cap, so an operator can see why a client stopped
+// getting events: the first refusal on a connection at Info, later ones at
+// Debug, so a client that keeps trying cannot flood the log.
+func TestWSHandler_Subscribe_PastCapIsLogged(t *testing.T) {
+	var logs syncBuffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	hub := internalws.NewHub(slog.New(slog.DiscardHandler), internalws.HubOptions{MaxSubscriptions: 1})
+	srv := httptest.NewServer(newWSHandler(logger, hub, fake.New(), auth.Anonymous(), wsOriginConfig{}))
+	t.Cleanup(srv.Close)
+	conn := dialTestWS(t, srv)
+	ctx := context.Background()
+
+	for i, subject := range []string{internalws.SubjectJobs, internalws.SubjectWorkers, internalws.SubjectDiagnostics} {
+		seq := uint64(i + 1)
+		wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: subject, Seq: seq})
+		mustAck(t, ctx, conn, seq)
+	}
+
+	type record struct {
+		Level   string `json:"level"`
+		Msg     string `json:"msg"`
+		Subject string `json:"subject"`
+	}
+	var refused []record
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		var r record
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if r.Msg == "ws: subscribe refused: subscription cap reached" {
+			refused = append(refused, r)
+		}
+	}
+	want := []record{
+		{Level: "INFO", Msg: "ws: subscribe refused: subscription cap reached", Subject: internalws.SubjectWorkers},
+		{Level: "DEBUG", Msg: "ws: subscribe refused: subscription cap reached", Subject: internalws.SubjectDiagnostics},
+	}
+	if !slices.Equal(refused, want) {
+		t.Fatalf("refusal log records = %+v, want %+v", refused, want)
 	}
 }
