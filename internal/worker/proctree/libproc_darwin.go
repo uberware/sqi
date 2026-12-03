@@ -14,7 +14,7 @@ import (
 
 // proc_pid_rusage is called the way golang.org/x/sys/unix calls every darwin
 // libc function, with no cgo: a dynamic import, a trampoline in
-// libproc_darwin_<arch>.s, and the runtime's libc call (syscall.syscall6, the
+// libproc_darwin.s, and the runtime's libc call (syscall.syscall6, the
 // function x/sys/unix links to by name).
 
 //go:linkname syscallSyscall6 syscall.syscall6
