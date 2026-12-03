@@ -1530,3 +1530,97 @@ func TestHub_ConcurrentSubscribeAndPush_ExactlyOnce(t *testing.T) {
 		h.Deregister(id)
 	}
 }
+
+// ── disconnect racing a send ──────────────────────────────────────────────────
+
+// noPanic runs f and fails the test if it panics, naming what panicked.
+func noPanic(t *testing.T, what string, f func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("%s panicked: %v", what, r)
+		}
+	}()
+	f()
+}
+
+func TestHub_DeregisterRacingFanout_NoPanic(t *testing.T) {
+	h := newTestHub()
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, noReplaySeq); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	// Disconnect after fanout has taken its subscriber snapshot and released
+	// h.mu, and before it sends to the snapshot.
+	ran := false
+	h.testBeforeSend = func() {
+		h.testBeforeSend = nil
+		ran = true
+		h.Deregister("c1")
+	}
+	noPanic(t, "a push racing Deregister", func() {
+		h.NotifyWorker(WorkerEvent{WorkerID: "w", Status: "online"})
+	})
+	if !ran {
+		t.Fatal("fanout never ran testBeforeSend")
+	}
+	if _, ok := <-ch; ok {
+		t.Fatal("a push reached a client after Deregister")
+	}
+}
+
+func TestHub_ReplayAfterDeregister_NoPanic(t *testing.T) {
+	h := newTestHub()
+	h.NotifyLog(logEvent("a", 1)) // log subjects always buffer: something to replay
+	ch := h.Register("c1", Scope{All: true})
+	j, err := h.Join("c1", fmt.Sprintf(SubjectTaskLogsFmt, "a"), 0)
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if len(j.replay) == 0 {
+		t.Fatal("join owes no replay; the test needs one")
+	}
+
+	h.Deregister("c1")
+	noPanic(t, "Replay after Deregister", func() { h.Replay(j) })
+	if _, ok := <-ch; ok {
+		t.Fatal("a replayed push reached a client after Deregister")
+	}
+}
+
+// TestHub_ConcurrentDeregisterAndPush_NoPanic depends on the race detector:
+// without -race it rarely hits the interleaving that panics.
+// TestHub_DeregisterRacingFanout_NoPanic forces that interleaving.
+func TestHub_ConcurrentDeregisterAndPush_NoPanic(t *testing.T) {
+	h := newTestHub()
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Go(func() {
+		// t.Fatalf may not be called off the test goroutine, so a panic here
+		// is reported with t.Errorf rather than through noPanic.
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a push racing Deregister panicked: %v", r)
+			}
+		}()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			h.NotifyWorker(WorkerEvent{WorkerID: fmt.Sprintf("w%d", i), Status: "online"})
+		}
+	})
+	for round := range 2000 {
+		id := fmt.Sprintf("c%d", round)
+		h.Register(id, Scope{All: true})
+		if err := h.Subscribe(id, SubjectWorkers, noReplaySeq); err != nil {
+			t.Fatalf("subscribe: %v", err)
+		}
+		h.Deregister(id)
+	}
+	close(stop)
+	wg.Wait()
+}

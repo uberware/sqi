@@ -22,6 +22,49 @@ func openPort0(t *testing.T) net.Listener {
 	return ln
 }
 
+// openUnclaimed is openPort0 on a port this process has not handed out. A
+// plain port-0 listen can get such a port: tests that ran earlier release the
+// ports freePort gave them. Listeners on handed-out ports are held until it
+// returns, so the OS cannot offer the same port twice, and then closed.
+func openUnclaimed(t *testing.T) net.Listener {
+	t.Helper()
+	var rejected []net.Listener
+	defer func() {
+		for _, ln := range rejected {
+			_ = ln.Close()
+		}
+	}()
+	for range maxPortDraws {
+		ln := openPort0(t)
+		port := portOf(t, ln)
+		handedOutMu.Lock()
+		_, seen := handedOutPorts[port]
+		handedOutMu.Unlock()
+		if !seen {
+			return ln
+		}
+		rejected = append(rejected, ln)
+	}
+	t.Fatalf("%d port-0 listeners all got a port already handed out", maxPortDraws)
+	return nil
+}
+
+// unclaimedLowPort returns a port below the ephemeral range, so no listener
+// here holds it, that this process has not handed out. claimPort reserves the
+// port it returns, so a fixed port would be taken on the test's second run.
+func unclaimedLowPort(t *testing.T) int {
+	t.Helper()
+	handedOutMu.Lock()
+	defer handedOutMu.Unlock()
+	for port := 1; port < 1024; port++ {
+		if _, seen := handedOutPorts[port]; !seen {
+			return port
+		}
+	}
+	t.Fatal("every port below 1024 has been handed out")
+	return 0
+}
+
 // assertClosed fails the test unless ln is closed. It does not block on an
 // open listener: Accept times out at once instead.
 func assertClosed(t *testing.T, ln net.Listener) {
@@ -48,11 +91,11 @@ func portOf(t *testing.T, ln net.Listener) int {
 // A listener the harness keeps open must not take a port freePort has handed
 // out: that port is released until its server binds it.
 func TestListenClaimed_SkipsAPortAlreadyHandedOut(t *testing.T) {
-	taken := openPort0(t)
+	taken := openUnclaimed(t)
 	if !reservePort(portOf(t, taken)) {
 		t.Fatalf("port %d was already reserved", portOf(t, taken))
 	}
-	fresh := openPort0(t)
+	fresh := openUnclaimed(t)
 	queue := []net.Listener{taken, fresh}
 	listen := func() (net.Listener, error) {
 		ln := queue[0]
@@ -79,7 +122,7 @@ func TestClaimPort_SkipsAPortAListenerHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listenClaimed: %v", err)
 	}
-	const unused = 7 // below the ephemeral range, so no listener here holds it
+	unused := unclaimedLowPort(t)
 	draws := []int{portOf(t, held), unused}
 	draw := func() (int, error) {
 		p := draws[0]

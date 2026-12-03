@@ -215,7 +215,11 @@ func TestExecutor_LogChecks_VerdictFailureDoesNotStageOut(t *testing.T) {
 		nc := &stubNATS{}
 		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		mgr := session.NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
-		cfg := executor.Config{KillGracePeriod: 500 * time.Millisecond, StagingDefaults: true}
+		// Each run gets its own scratch base. Under the default base both runs
+		// stage into the same <base>/job-1/attempt-1, and the first run's
+		// cleanup, which runs after its terminal status, can remove it while
+		// the second run stages in.
+		cfg := executor.Config{KillGracePeriod: 500 * time.Millisecond, StagingDefaults: true, StagingScratchDir: t.TempDir()}
 		exec := executor.New(status.New(nc, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), nil, cfg, logger)
 
 		msg := linesAssign("ERROR boom", nil, checks)
