@@ -2461,11 +2461,7 @@ running is not.
   tree is idle and silent while it works, the task stalls. The same is true of
   a service the task hands its work to. Such a task stays safe if it prints
   something while it waits.
-- **macOS.** The worker cannot read a process tree's CPU time on macOS, so
-  stall detection is off there: no watch is started for a task or environment
-  action, and the worker logs `stall detection unavailable on this platform`
-  (with the `os`) at INFO once, when the first watched action starts.
-- **A read that fails.** On Linux and Windows a sample whose CPU time cannot
+- **A read that fails.** On Linux, macOS and Windows a sample whose CPU time cannot
   be read counts as active, so a sampling error is never a stall. After three
   failed reads in a row the worker logs `stall: cannot read the task's CPU
   time; no stall is detected until a read succeeds` at WARN, once for each
@@ -2482,6 +2478,11 @@ running is not.
   failed read, the watch fails open for that task, and the worker logs the
   `cannot read the task's CPU time` WARN above. A process in the task that
   switches itself to another account is not counted on such a host either.
+- **Another account's process on macOS.** A worker that is not root cannot
+  read a process in the task that switched itself to another account (a
+  setuid helper, say), so that process's CPU time is not counted. A root
+  worker, as [task isolation](auth.md#task-isolation) requires, reads every
+  process in the task.
 - **A hung mount before the task starts.** That is the worker's
   `health.required_paths` check (see
   [`health`](worker-configuration.md#health--worker-health-checks)), which

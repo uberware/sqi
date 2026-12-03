@@ -16,8 +16,10 @@ const CPUTimeSupported = true
 
 // CPUTime returns the user and system time used by every process in the task's
 // process group, plus the time of the children each has waited for, so a
-// short-lived child that has been reaped stays counted. A member that exits
-// while the group is being read is skipped.
+// short-lived child that has been reaped stays counted until the process that
+// reaped it calls exec, which resets its children's time: the total can fall,
+// which the stall watcher counts as activity. A member that exits while the
+// group is being read is skipped.
 func (t *Tree) CPUTime() (time.Duration, error) {
 	if t == nil || t.proc == nil || t.proc.Process == nil {
 		return 0, errors.New("proctree: the tree has no process")
@@ -72,5 +74,5 @@ func groupRusage(leader int, pids []int, read func(pid int) (uint64, error)) (ui
 // Duration, whole seconds and remainder apart so the product cannot overflow.
 func ticksToDuration(ticks, freq uint64) time.Duration {
 	whole, rem := ticks/freq, ticks%freq
-	return time.Duration(whole)*time.Second + time.Duration(rem*uint64(time.Second)/freq) //nolint:gosec // G115: rem < freq, so the product and quotient fit
+	return time.Duration(whole)*time.Second + time.Duration(rem*uint64(time.Second)/freq) //nolint:gosec // G115: rem < freq ≤ 1e9 (Intel; 2.4e7 on Apple silicon), so the product fits
 }
