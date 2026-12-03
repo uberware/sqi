@@ -16,7 +16,6 @@ import (
 // TestRunAction_OnEnterStallKillsTheWholeTree checks that a stall stops every
 // process the action started, not only the one it ran.
 func TestRunAction_OnEnterStallKillsTheWholeTree(t *testing.T) {
-	needsCPUAccounting(t)
 	lowerDrainDelay(t)
 	rec := newChildRecorder(t)
 	action := shAction(backgroundSleep, 0, nil)
@@ -36,7 +35,6 @@ func TestRunAction_OnEnterStallKillsTheWholeTree(t *testing.T) {
 // silent background service and exits at once succeeds, and that its service is
 // not killed for being quiet: the watch ends with the action's own exit.
 func TestRunAction_OnEnterServiceSurvives(t *testing.T) {
-	needsCPUAccounting(t)
 	lowerDrainDelay(t)
 	rec := newChildRecorder(t)
 	action := shAction("sleep 300 & echo child=$!", 0, nil)

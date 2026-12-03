@@ -37,16 +37,6 @@ const (
 	burnWindows = `$end = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $end) {}`
 )
 
-// needsCPUAccounting skips a test that needs the stall watcher to read the
-// tree's CPU time, which macOS does not provide: there the watcher fails
-// open and nothing stalls.
-func needsCPUAccounting(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("the process tree's CPU time is not read on macOS")
-	}
-}
-
 // stallExecutor is an executor sampling the stall watcher every stallInterval,
 // with the given hooks, and the recorder of its status reports.
 func stallExecutor(t *testing.T, handler OutputHandler, hooks *stallHooks) (*Executor, *ackRecorder, *recordingObserver) {
@@ -72,7 +62,6 @@ func runStallTask(t *testing.T, e *Executor, rec *ackRecorder, action *protocol.
 // silent is killed, with its whole tree, and failed as stalled and the job's
 // fault.
 func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
-	needsCPUAccounting(t)
 	out := &recordingHandler{}
 	e, rec, obs := stallExecutor(t, out, nil)
 	logs := &lockedBuffer{}
@@ -158,7 +147,6 @@ func processGone(pid int, d time.Duration) bool {
 // stalled, with the child: the watch covers the tree until the whole tree has
 // finished, not only until the top process exits.
 func TestRunTask_DescendantHoldingOutputStalls(t *testing.T) {
-	needsCPUAccounting(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("PowerShell has no plain way to leave a child holding its output after it exits")
 	}
@@ -179,7 +167,6 @@ func TestRunTask_DescendantHoldingOutputStalls(t *testing.T) {
 // succeeds.
 func expectRuns(t *testing.T, action *protocol.Action) {
 	t.Helper()
-	needsCPUAccounting(t)
 	e, rec, _ := stallExecutor(t, DiscardOutput{}, nil)
 	action.StallTimeoutSeconds = 1
 	m := runStallTask(t, e, rec, action)
@@ -217,7 +204,6 @@ func TestRunTask_LauncherWithBusyChildRuns(t *testing.T) {
 // task by its own cancelation method: under NOTIFY_THEN_TERMINATE the task's
 // SIGTERM trap runs.
 func TestRunTask_StallHonoursNotifyThenTerminate(t *testing.T) {
-	needsCPUAccounting(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("a console task on Windows cannot trap the notify; it is killed")
 	}
@@ -305,7 +291,6 @@ func (b *lockedBuffer) String() string {
 // logged at WARN and above.
 func raceStall(t *testing.T, action *protocol.Action, onFired func(e *Executor, end taskEnd)) (protocol.TaskStatusMsg, string) {
 	t.Helper()
-	needsCPUAccounting(t)
 	ticks := make(chan time.Time)
 	fired := make(chan struct{})
 	var e *Executor
@@ -359,7 +344,6 @@ func TestRunTask_CancelBeatsStall(t *testing.T) {
 // that stalls fails the task as stalled and the job's fault, before the task
 // runs.
 func TestRunTask_OnEnterStallMarksStalled(t *testing.T) {
-	needsCPUAccounting(t)
 	e, rec, obs := stallExecutor(t, DiscardOutput{}, nil)
 	enter := script("sleep 30", "Start-Sleep 30")
 	enter.StallTimeoutSeconds = 1

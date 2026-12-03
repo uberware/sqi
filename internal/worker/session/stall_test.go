@@ -35,16 +35,6 @@ func script(posix, windows string) *protocol.Action {
 	return &protocol.Action{Command: "sh", Args: []string{"-c", posix}}
 }
 
-// needsCPUAccounting skips a test that needs the stall watcher to read the
-// tree's CPU time, which macOS does not provide: there the watcher fails
-// open and nothing stalls.
-func needsCPUAccounting(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("the process tree's CPU time is not read on macOS")
-	}
-}
-
 // runActionStall runs action through runAction, sampling its stall watch every
 // stallInterval, in the background, and returns the channel its error arrives
 // on.
@@ -62,7 +52,6 @@ func runActionStall(t *testing.T, action *protocol.Action, handler func(stream, 
 // is stopped, and that its error ends with the stall's reason and matches
 // [stall.ErrStalled].
 func TestRunAction_OnEnterStalls(t *testing.T) {
-	needsCPUAccounting(t)
 	action := script("sleep 30", "Start-Sleep 30")
 	action.StallTimeoutSeconds = 1
 
@@ -272,7 +261,6 @@ func (endedCtx) Err() error { return context.Canceled }
 // attempt of the assignment the session was created for. It goes through the
 // Manager, so the logger each call site hands runAction is the one checked.
 func TestSession_StallWarningNamesTaskAndAttempt(t *testing.T) {
-	needsCPUAccounting(t)
 	stalling := func() *protocol.Action {
 		a := script("sleep 30", "Start-Sleep 30")
 		a.StallTimeoutSeconds = 1

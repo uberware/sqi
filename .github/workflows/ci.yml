@@ -614,10 +614,15 @@ jobs:
 
       # The process-tree sweep and CPU-time counter read macOS's process table
       # through sysctl and libproc, code no Linux job runs, so their
-      # real-process tests run here.
-      - name: Process-tree tests (macOS)
+      # real-process tests run here, with the stall detection built on them.
+      - name: Process-tree and stall tests (macOS)
         if: runner.os == 'macOS'
-        run: go test -race -count=1 ./internal/worker/proctree/
+        run: |
+          go test -race -count=1 \
+            ./internal/worker/proctree/ \
+            ./internal/worker/stall/ \
+            ./internal/worker/executor/ \
+            ./internal/worker/session/
 
       # scripts/smoke.sh is what `make smoke` runs. Passing the prebuilt
       # binaries skips its internal `make build`, so the Windows runner needs
@@ -1513,7 +1518,9 @@ jobs:
   # internal/worker/envutil and internal/worker/session branch on
   # runtime.GOOS in their tests, so only a Windows run executes the Windows
   # branch. internal/worker/procout reads a task's output through OS pipes,
-  # whose Windows behavior only a Windows run can show.
+  # whose Windows behavior only a Windows run can show. internal/worker/stall
+  # watches a tree only where proctree.CPUTimeSupported is true, so which of
+  # its branches runs depends on the platform.
   #
   # scripts/test-isolation-windows.ps1 exits 0 with a message when the shell
   # is not elevated, so the assertion step fails on that message and requires
@@ -1563,6 +1570,7 @@ jobs:
             ./internal/worker/procout/... \
             ./internal/worker/envutil/... \
             ./internal/worker/session/... \
+            ./internal/worker/stall/... \
             ./internal/worker/staging/... \
             ./internal/winsvc/... \
             ./internal/configinit/... \
