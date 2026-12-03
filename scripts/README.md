@@ -13,6 +13,7 @@ Developer and CI scripts that are easier to express as a script than as a Makefi
 - `expr-oracle.py` — feeds `test/oracle/corpus.txt` to the pinned OpenJD reference implementation over JSON lines for `make test-expr-oracle`
 - `assert-gated-tests.sh` — checks that named tests passed in a `go test -v` log, failing only for those listed in `GATED`; used by the chaos jobs of `load-nightly.yml`
 - `go-mod-download.sh` — `go mod download` with a bounded retry, so a transient module-proxy error does not fail a job before its build; used by the Go jobs of `load-nightly.yml`
+- `test-isolation-macos.sh` — creates temporary macOS fixture accounts (`render-a`, `render-b`, `rendershare`) with `dscl`, runs run-as-user isolation tests as root (by default the stall test), and deletes the accounts again; run it via `make test-isolation-macos` as yourself (it asks for sudo)
 - `test-isolation-windows.ps1` — runs the Windows run-as-user isolation suite (tier 1 as the elevated admin, tier 2 re-launched as SYSTEM via a scheduled task); run it via `make test-isolation-windows` from an elevated shell
 
 Shell scripts here should be POSIX-portable where reasonable

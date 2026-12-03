@@ -872,24 +872,6 @@ func waitForPID(t *testing.T, file string, timeout time.Duration) int {
 	return 0
 }
 
-// realUID returns the real uid of process pid, from /proc.
-func realUID(t *testing.T, pid int) string {
-	t.Helper()
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		t.Fatalf("read the status of process %d: %v", pid, err)
-	}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
-			if f := strings.Fields(rest); len(f) > 0 {
-				return f[0]
-			}
-		}
-	}
-	t.Fatalf("no Uid line in /proc/%d/status", pid)
-	return ""
-}
-
 // TestIsolation_NoRunAsUserBehaviorUnchanged pins the no-isolation default:
 // with no run_as_user configured anywhere, the full daemon environment is
 // inherited, the workdir mode is 0750 and no credential is resolved. It also
