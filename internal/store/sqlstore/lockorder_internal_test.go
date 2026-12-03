@@ -17,6 +17,10 @@ func TestLockOrderCheck(t *testing.T) {
 			sharedAnchor(workerAnchor("w")), sharedAnchor(jobAnchor("j")),
 			queueAnchor("q"), farmAnchor("f"), poolAnchor("a"), poolAnchor("b"),
 		}}, false},
+		{"lease: pools in a second call after the task write", [][]Anchor{
+			{sharedAnchor(workerAnchor("w")), sharedAnchor(jobAnchor("j")), queueAnchor("q"), farmAnchor("f")},
+			{poolAnchor("a"), poolAnchor("b")},
+		}, false},
 		{"a worker after a job", [][]Anchor{{jobAnchor("j"), workerAnchor("w")}}, true},
 		{"a worker after an earlier call's job", [][]Anchor{{jobAnchor("j")}, {workerAnchor("w")}}, true},
 		{"jobs out of id order", [][]Anchor{{jobAnchor("b"), jobAnchor("a")}}, true},
