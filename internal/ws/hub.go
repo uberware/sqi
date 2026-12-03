@@ -173,6 +173,13 @@ type hubClient struct {
 	scope  Scope
 	sendCh chan Envelope
 
+	// sendMu orders every send on sendCh against its close. fanout and Replay
+	// send without holding Hub.mu, so a client can be deregistered between
+	// their snapshot of it and the send, and a send on a closed channel
+	// panics. Sends never block, so it is held only briefly.
+	sendMu sync.Mutex
+	closed bool // sendCh is closed; guarded by sendMu
+
 	// replayCeil is the highest ring seq per subject that this client may
 	// receive via replay, frozen when it first subscribes to that subject.
 	//
@@ -185,6 +192,32 @@ type hubClient struct {
 	//
 	// Guarded by Hub.mu.
 	replayCeil map[string]uint64
+}
+
+// trySend queues env without blocking. It reports false only when the buffer
+// is full; a client already deregistered drops env and reports true, since it
+// is gone rather than slow.
+func (c *hubClient) trySend(env Envelope) bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed {
+		return true
+	}
+	select {
+	case c.sendCh <- env:
+		return true
+	default:
+		return false
+	}
+}
+
+// closeSend closes sendCh so the connection's send goroutine exits. No send
+// follows it.
+func (c *hubClient) closeSend() {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	c.closed = true
+	close(c.sendCh)
 }
 
 // ── subjectRing ───────────────────────────────────────────────────────────────
@@ -344,6 +377,11 @@ type Hub struct {
 	// existing ring is found and before the push is added to it, with h.mu
 	// read-locked. Always nil in production.
 	testAfterRingLookup func()
+
+	// testBeforeSend, when set by a test, runs in fanout after the subscriber
+	// snapshot is taken and h.mu released, and before the sends. Always nil in
+	// production.
+	testBeforeSend func()
 }
 
 // HubOptions configures optional Hub behavior. The zero value is the auth-off
@@ -426,7 +464,7 @@ func (h *Hub) Deregister(clientID string) {
 		}
 	}
 
-	close(c.sendCh)
+	c.closeSend()
 }
 
 // Subscribe registers clientID for push notifications on subject and replays
@@ -511,9 +549,7 @@ func (h *Hub) Join(clientID, subject string, sinceSeq uint64) (Joined, error) {
 // entries are dropped if the buffer is full).
 func (h *Hub) Replay(j Joined) {
 	for _, env := range j.replay {
-		select {
-		case j.c.sendCh <- env:
-		default:
+		if !j.c.trySend(env) {
 			h.logger.WarnContext(
 				context.Background(),
 				"ws: hub: replay dropped (slow client)",
@@ -761,13 +797,14 @@ func (h *Hub) fanout(subject string, env Envelope) {
 	seq, clients := h.addToRing(subject, env, now)
 	env.Seq = seq
 
+	if h.testBeforeSend != nil {
+		h.testBeforeSend()
+	}
 	for _, c := range clients {
 		if !c.scope.allows(env) {
 			continue
 		}
-		select {
-		case c.sendCh <- env:
-		default:
+		if !c.trySend(env) {
 			h.logger.WarnContext(
 				context.Background(),
 				"ws: hub: push dropped (slow client)",
