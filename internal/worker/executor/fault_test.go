@@ -56,7 +56,13 @@ func (failingOutput) TakeFailReason(string) (string, bool)                      
 
 func faultTestExecutor(t *testing.T, cfg Config, handler OutputHandler, mgrOpts ...session.ManagerOption) (*Executor, *ackRecorder) {
 	t.Helper()
-	logger := slog.New(slog.DiscardHandler)
+	return faultTestExecutorLogging(t, cfg, handler, slog.New(slog.DiscardHandler), mgrOpts...)
+}
+
+// faultTestExecutorLogging is faultTestExecutor with the executor's logger
+// supplied.
+func faultTestExecutorLogging(t *testing.T, cfg Config, handler OutputHandler, logger *slog.Logger, mgrOpts ...session.ManagerOption) (*Executor, *ackRecorder) {
+	t.Helper()
 	// An isolated row needs a session root every account can traverse, which
 	// newTraversableSessionDataDir makes under /tmp. Windows has no /tmp, and
 	// its rows run no isolated assignment.
@@ -332,5 +338,97 @@ func TestExecutor_FailureFault_ShutdownNotObserved(t *testing.T) {
 	}
 	if seen := obs.all(); len(seen) != 0 {
 		t.Errorf("observer saw %+v for a shutdown reclaim", seen)
+	}
+}
+
+// TestExecutor_PathSetupFailureIsLogged checks that a staging or path-mapping
+// setup failure logs an error naming the task and attempt before the task is
+// failed, as the other pre-execution failures do.
+func TestExecutor_PathSetupFailureIsLogged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rows launch POSIX commands")
+	}
+	sh := func(script string) *protocol.Action {
+		return &protocol.Action{Command: "sh", Args: []string{"-c", script}}
+	}
+	stageLocally := func() *protocol.AssignMsg {
+		m := faultAssign(sh("true"))
+		m.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}}
+		return m
+	}
+
+	tests := []struct {
+		name string
+		cfg  func(t *testing.T) Config
+		msg  func(t *testing.T) *protocol.AssignMsg
+	}{
+		{
+			name: "staging not configured",
+			cfg:  func(*testing.T) Config { return Config{} },
+			msg:  func(*testing.T) *protocol.AssignMsg { return stageLocally() },
+		},
+		{
+			name: "stage-in fails",
+			cfg: func(t *testing.T) Config {
+				blocker := filepath.Join(t.TempDir(), "file")
+				if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return Config{StagingScratchDir: filepath.Join(blocker, "scratch"), StagingSyncCommand: "cp"}
+			},
+			msg: func(*testing.T) *protocol.AssignMsg { return stageLocally() },
+		},
+		{
+			name: "path-map rule has no destination",
+			cfg:  func(*testing.T) Config { return Config{} },
+			msg: func(*testing.T) *protocol.AssignMsg {
+				m := faultAssign(sh("true"))
+				m.PathMap = []protocol.PathMapRule{{SourcePath: "/mnt/show"}}
+				return m
+			},
+		},
+		{
+			// An onEnter action leaves a non-empty directory where the
+			// rewritten path_mapping.json must go, so writing it fails.
+			name: "translation_file write fails",
+			cfg: func(t *testing.T) Config {
+				return Config{StagingDefaults: true, StagingScratchDir: t.TempDir()}
+			},
+			msg: func(t *testing.T) *protocol.AssignMsg {
+				m := faultAssign(sh("true"))
+				m.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}
+				m.Staging = []protocol.StageEntry{{Path: filepath.Join(t.TempDir(), "out", "frame.exr"), Direction: "OUT"}}
+				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: sh("mkdir -p path_mapping.json/x")}}
+				return m
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &lockedBuffer{}
+			logger := slog.New(slog.NewTextHandler(logs, nil))
+			e, rec := faultTestExecutorLogging(t, tt.cfg(t), DiscardOutput{}, logger)
+
+			if err := e.Dispatch(context.Background(), tt.msg(t)); err != nil {
+				t.Logf("Dispatch: %v", err)
+			}
+			if m := waitTerminal(t, rec); m.Status != "failed" {
+				t.Fatalf("terminal status = %q (%q), want failed", m.Status, m.Message)
+			}
+			var line string
+			for l := range strings.SplitSeq(logs.String(), "\n") {
+				if strings.Contains(l, `msg="executor: staging or path-mapping setup failed — failing task"`) {
+					line = l
+				}
+			}
+			if line == "" {
+				t.Fatalf("no setup-failure error logged; logs:\n%s", logs.String())
+			}
+			for _, want := range []string{"level=ERROR", "task_id=task-1", "attempt_id=attempt-1", "error="} {
+				if !strings.Contains(line, want) {
+					t.Errorf("setup-failure log line lacks %q: %s", want, line)
+				}
+			}
+		})
 	}
 }

@@ -1396,7 +1396,7 @@ func s3Token(s string) (string, bool) {
 // and rewrites path_mapping.json when staging rules are added alongside
 // translation_file.
 //
-// On any failure it calls failPreExec; if staging was not yet active it returns
+// On any failure it calls failPathSetup; if staging was not yet active it returns
 // (nil, "", false), otherwise it returns (nil, scratchDir, false) so the caller's
 // deferred Cleanup always receives the real scratch path. On success it returns
 // the effective lookup, the scratch directory (empty string if staging was not
@@ -1413,13 +1413,13 @@ func (e *Executor) buildEffectiveLookup(
 
 	if hasDelivery(msg.PathDeliveries, "stage_locally") {
 		if !e.stager.Configured() {
-			e.failPreExec(msg, sessID, failed, fault.Worker(errors.New("worker not configured for staging (set staging.scratch_dir and staging.sync_command, or enable staging.defaults)")))
+			e.failPathSetup(ctx, msg, sessID, failed, fault.Worker(errors.New("worker not configured for staging (set staging.scratch_dir and staging.sync_command, or enable staging.defaults)")))
 			return nil, "", false
 		}
 		var stErr error
 		stagingRules, scratchDir, stErr = e.stager.StageIn(ctx, msg.JobID, msg.AttemptID, msg.Staging, cred)
 		if stErr != nil {
-			e.failPreExec(msg, sessID, failed, fault.Worker(stErr))
+			e.failPathSetup(ctx, msg, sessID, failed, fault.Worker(stErr))
 			return nil, "", false
 		}
 	}
@@ -1427,18 +1427,30 @@ func (e *Executor) buildEffectiveLookup(
 	effectiveRules := append(append([]protocol.PathMapRule{}, stagingRules...), msg.PathMap...)
 	lookup, err := pathmap.NewLookup(effectiveRules)
 	if err != nil {
-		e.failPreExec(msg, sessID, failed, err)
+		e.failPathSetup(ctx, msg, sessID, failed, err)
 		return nil, scratchDir, false
 	}
 
 	if len(stagingRules) > 0 && hasDelivery(msg.PathDeliveries, "translation_file") {
 		if werr := pathmap.WritePathMappingFile(workDir, effectiveRules); werr != nil {
-			e.failPreExec(msg, sessID, failed, fault.Worker(werr))
+			e.failPathSetup(ctx, msg, sessID, failed, fault.Worker(werr))
 			return nil, scratchDir, false
 		}
 	}
 
 	return lookup, scratchDir, true
+}
+
+// failPathSetup logs a staging or path-mapping setup failure and fails the
+// task through failPreExec.
+func (e *Executor) failPathSetup(ctx context.Context, msg *protocol.AssignMsg, sessID string, failed *bool, err error) {
+	e.logger.ErrorContext(
+		ctx, "executor: staging or path-mapping setup failed — failing task",
+		slog.String("task_id", msg.TaskID),
+		slog.String("attempt_id", msg.AttemptID),
+		slog.Any("error", err),
+	)
+	e.failPreExec(msg, sessID, failed, err)
 }
 
 // stageOutputs copies staged outputs back to their original paths after a
