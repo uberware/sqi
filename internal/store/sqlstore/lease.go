@@ -127,21 +127,24 @@ func (s *Store) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.Le
 // cannot deadlock on Postgres.
 //
 // The pools are locked after the task write because most leases lose their
-// task to another walk that chose it too: a lease that lost it is refused at
+// task to another walk that chose it too. A lease that lost it is refused at
 // the task row and never queues on a pool row that every lease of the pool's
-// tasks would otherwise take in turn. Only a lease holds a pool-row lock while
-// it waits on anything else (a pool's own UPDATE or DELETE is one statement
-// that waits on nothing while holding it), and a lease waiting for a pool row
-// holds no task row but its own, so the split adds no lock cycle. A new
-// transaction that locks a pool row and then waits on a task, job, worker,
-// queue or farm row would break this.
+// tasks would otherwise take in turn. It waits only when the winner has not
+// yet committed, and then on that one task row.
 //
-// Under the first anchors the guarded task write (sqlLeaseTaskGuarded) re-checks
-// that the worker is not disabled, retiring or asleep and that the job is
-// still in the queue and farm the scope read named, and fullTx re-reads each
-// anchored cap with its count, so the lease decides on the values committed
-// under the locks. An offline worker, or one with no row, is refused only when the
-// request sets RequireOnline (see sqlLeaseTaskGuarded).
+// The split adds no lock cycle. A lease waiting for a pool row holds no task
+// row but its own. Besides leases, only a pool's UPDATE or DELETE holds a pool
+// row, and while holding it waits only on other pool writes or on claim rows;
+// none of those waits on a row a lease holds. A new transaction that locks a
+// pool row and then waits on a task, job, worker, queue or farm row would add a
+// cycle.
+//
+// Under the first anchors the guarded task write (sqlLeaseTaskGuarded)
+// re-checks that the worker is not disabled, retiring or asleep and that the
+// job is still in the queue and farm the scope read named, and fullTx re-reads
+// each anchored cap with its count, so the lease decides on the values
+// committed under the locks. An offline worker, or one with no row, is refused
+// only when the request sets RequireOnline (see sqlLeaseTaskGuarded).
 //
 // Because the lease holds the worker and job rows FOR SHARE, every operation
 // that holds either row FOR UPDATE and the lease wait for each other. On
@@ -173,11 +176,11 @@ func (s *Store) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.Le
 //
 // The task's guarded UPDATE runs before any count: it takes the task's row
 // lock, and every count after it includes the task itself. The queue, farm and
-// pool counts each run under their anchor, each pool's taken just before its
-// count, so no other lease can change them between this count and this write
-// (I5). A queue or farm read as uncapped is
-// not anchored (see fullTx). The attempt is inserted before its claims, which
-// reference it. On SQLite the locks do nothing, since the single write
+// pool counts each run under their anchor (the pools are locked together, after
+// the queue and farm counts and before the attempt), so no other lease can
+// change them between this count and this write (I5). A queue or farm read as
+// uncapped is not anchored (see fullTx). The attempt is inserted before its
+// claims, which reference it. On SQLite the locks do nothing, since the single write
 // connection serializes the whole transaction, but the worker re-check still
 // refuses a worker that became disabled, retiring or asleep after the
 // scheduler read it.

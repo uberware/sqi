@@ -1034,7 +1034,8 @@ touches a pool row.
 
 The runs below are `ci-medium` on PostgreSQL 18.6 (Docker, same WSL host as
 the baselines above, 2026-12-03), three runs per side: before at `0cc28e3a`,
-after at `5397f003`. Both use the default pool sizes (16 read, 16 write).
+and after with the change that moved the pool lock applied to that same
+commit. Both use the default pool sizes (16 read, 16 write).
 Each cell is the median of three runs, with the range in brackets. The
 pool-lock figures come from `pg_stat_statements`, and the write-pool waits
 come from the server's `sqi_store_pool_*` metrics.
@@ -1054,10 +1055,10 @@ come from the server's `sqi_store_pool_*` metrics.
 
 The pool lock is now taken about 1.2 times per claim rather than about 18
 times. The extra locks belong to transactions that locked a pool but did not
-insert a claim. The write pool waits slightly more often, but each wait is a third as
-long, because a connection is no longer held while its transaction queues on
-a pool row. That shows most clearly in the first-lease tail. Throughput
-does not change, because it is bounded by the offered load. Drain varies too
+insert a claim. The write pool waits about 13% more often, but each wait is
+a third as long, because a connection is no longer held while its
+transaction queues on a pool row. That shows most clearly in the first-lease
+tail. Throughput does not change, because it is bounded by the offered load. Drain varies too
 much between runs to show a difference. None of the runs that counted
 deadlocks (`pg_stat_database.deadlocks`; the first before run predates the
 counter) recorded one.
