@@ -231,7 +231,7 @@ type SlowFirstLease struct {
 	AcceptedAt  time.Time `json:"accepted_at"`
 	// AssignedAt is the server's time for the assignment; zero when the
 	// assignment carried none.
-	AssignedAt time.Time `json:"assigned_at"`
+	AssignedAt time.Time `json:"assigned_at,omitzero"`
 	// LeasedAt is when the assignment reached the worker.
 	LeasedAt time.Time `json:"leased_at"`
 	WorkerID string    `json:"worker_id"`
@@ -250,7 +250,7 @@ func KeepSlowest(leases []SlowFirstLease) []SlowFirstLease {
 		}
 		return strings.Compare(a.JobID, b.JobID)
 	})
-	return out[:min(len(out), MaxSlowFirstLeases)]
+	return slices.Clone(out[:min(len(out), MaxSlowFirstLeases)]) // a copy, so the sorted whole is not kept
 }
 
 // Rework is the attempts that ran to completion on a worker and still did not

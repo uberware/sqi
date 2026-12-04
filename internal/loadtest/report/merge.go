@@ -75,6 +75,7 @@ func parseShards(rs []*Record) ([]shardEntry, error) {
 //     carries server observations, so the scenario's counts and rates are per
 //     shard, not for the whole farm;
 //   - Started is the earliest shard's, Ended and WindowEnd the latest shard's;
+//   - SlowFirstLeases are the slowest of every shard's (KeepSlowest);
 //   - the run is Valid and Complete only if every shard is;
 //   - an invariant holds only if it held in every shard, with the shards'
 //     evidence concatenated;

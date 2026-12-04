@@ -644,7 +644,11 @@ simulated worker that received it. A long assignment points at the scheduler;
 line the submission time up with `usage.claims{…}`, `sched.idle_workers` and
 `sched.queue_depth{…}` in `series.csv` to see whether there was room for it.
 Only work a simulated worker leased is listed; the server's time is missing
-(`-`) when its assignment carried none.
+(`-`, and `assigned_at` absent) when its assignment carried none. The
+assignment time is the server's clock and the other two the generator's, so
+against an attached server on another host a clock difference moves time
+between the two parts, and can make one negative; their sum, the first lease,
+is unaffected.
 
 ### Invariants
 
@@ -885,7 +889,8 @@ What a shard does:
   own, and merging would then add up counters from different servers.
 - `merge` needs the records of the same run ID, ideally all `n`; given fewer, it
   says totals are understated and marks the result incomplete. Histograms
-  merge, counters add, and the series, environment and scenario come from
+  merge, counters add, the slowest first leases are the slowest of every
+  shard's, and the series, environment and scenario come from
   shard 0, so run shard 0 where the server observations (`/metrics`, and
   `--data-dir` if readable) should be taken. The merged scenario carries shard
   0's per-shard counts, not the whole farm's. The merged run is valid and
