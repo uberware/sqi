@@ -750,6 +750,20 @@ canceled or deleted mid-walk, at workers or jobs that stopped being leasable, or
 at walks whose wait for each other's leases ran out on a slow store. The table is
 left out when the server exposes no lease-outcome counter.
 
+`sched.lease_walk_outcomes{outcome}` is `sqi_scheduler_lease_walks_total` summed
+over triggers for one walk outcome (`leased`, `blocked`, `worker_specific`,
+`busy`, `error`), and the "Lease walks" section shows it as a second table beside
+the one by trigger. `sched.lease_marks{event}` is `sqi_scheduler_lease_marks_total`
+for one event (`deferred`, `passed_over`, `waited`, `budget_spent`; unit
+`events`), and `sched.lease_mark_wait_s` is
+`sqi_scheduler_lease_mark_wait_seconds_total` (unit `seconds`). The section ends
+with a "Lease marks" table, each event's count and count per finished task, and
+a line giving the total time walks waited for each other's leases and the mean
+per task waited for. `budget_spent` counts the tasks a walk leased while another
+walk was still leasing them because its 250 ms wait budget ran out: those are
+the leases most likely to come back `lost`. The table is left out when the
+server exposes no lease-mark counter.
+
 ### Comparing runs
 
 ```sh

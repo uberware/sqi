@@ -213,7 +213,49 @@ func summaryLeaseWalks(b *strings.Builder, r *Record) {
 		}
 		b.WriteString("\n")
 	}
+	if byOutcome := labeledGrowth(r, leaseWalkOutcomePrefix); len(byOutcome) > 0 {
+		b.WriteString("| Outcome | Walks | Per finished task |\n|---|---:|---:|\n")
+		for _, outcome := range slices.Sorted(maps.Keys(byOutcome)) {
+			v := byOutcome[outcome]
+			fmt.Fprintf(b, "| %s | %.0f | %s |\n", cellReplacer.Replace(outcome), v, perTask(v))
+		}
+		b.WriteString("\n")
+	}
 	summaryLeaseOutcomes(b, r, perTask)
+	summaryLeaseMarks(b, r, perTask)
+}
+
+// leaseWalkOutcomePrefix names the per-outcome lease-walk series.
+const leaseWalkOutcomePrefix = "sched.lease_walk_outcomes{"
+
+// leaseMarkPrefix names the per-event lease-mark series.
+const leaseMarkPrefix = "sched.lease_marks{"
+
+// summaryLeaseMarks reports the tasks walks met marked by other walks, by
+// event and per finished task, and the time walks spent waiting for other
+// walks' leases, in all and per task waited for. It writes nothing when the
+// server exposed no lease-mark counter.
+func summaryLeaseMarks(b *strings.Builder, r *Record, perTask func(float64) string) {
+	byEvent := labeledGrowth(r, leaseMarkPrefix)
+	if len(byEvent) == 0 {
+		return
+	}
+	b.WriteString("### Lease marks\n\n")
+	b.WriteString("| Event | Tasks | Per finished task |\n|---|---:|---:|\n")
+	for _, event := range slices.Sorted(maps.Keys(byEvent)) {
+		v := byEvent[event]
+		fmt.Fprintf(b, "| %s | %.0f | %s |\n", cellReplacer.Replace(event), v, perTask(v))
+	}
+	b.WriteString("\n")
+	wait, _, ok := counterGrowth(findSeries(r, "sched.lease_mark_wait_s"))
+	if !ok {
+		return
+	}
+	mean := "-"
+	if waited := byEvent["waited"]; waited > 0 {
+		mean = strconv.FormatFloat(1000*wait/waited, 'f', 1, 64) + " ms"
+	}
+	fmt.Fprintf(b, "Walks waited %.3f s in all for other walks' leases, %s per task waited for.\n\n", wait, mean)
 }
 
 // leaseOutcomePrefix names the per-outcome lease-transaction series.

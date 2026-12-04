@@ -452,3 +452,91 @@ func TestSummaryLeaseOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestSummaryLeaseWalkOutcomes(t *testing.T) {
+	r := baseRecord()
+	r.Series = []measure.Series{
+		values("sched.lease_walks", "walks", time.Minute, 0, 10),
+		values("sched.lease_walk_outcomes{leased}", "walks", time.Minute, 0, 4),
+		values("sched.lease_walk_outcomes{blocked}", "walks", time.Minute, 0, 6),
+	}
+	r.Counters = map[string]int64{CounterTasksTerminal: 4}
+	var sb strings.Builder
+	summaryLeaseWalks(&sb, r)
+	got := sb.String()
+	for _, w := range []string{
+		"| Outcome | Walks | Per finished task |\n|---|---:|---:|\n| blocked | 6 | 1.50 |\n| leased | 4 | 1.00 |\n",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in:\n%s", w, got)
+		}
+	}
+}
+
+func TestSummaryLeaseMarks(t *testing.T) {
+	walks := values("sched.lease_walks", "walks", time.Minute, 0, 10)
+	tests := []struct {
+		name     string
+		series   []measure.Series
+		terminal int64
+		want     []string
+		absent   bool
+	}{
+		{
+			name: "events per finished task and the wait",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_marks{deferred}", "events", time.Minute, 0, 40),
+				values("sched.lease_marks{passed_over}", "events", time.Minute, 0, 30),
+				values("sched.lease_marks{waited}", "events", time.Minute, 0, 8),
+				values("sched.lease_marks{budget_spent}", "events", time.Minute, 0, 1),
+				values("sched.lease_mark_wait_s", "seconds", time.Minute, 0, 0.4),
+			},
+			terminal: 100,
+			want: []string{
+				"### Lease marks",
+				"| Event | Tasks | Per finished task |\n|---|---:|---:|\n" +
+					"| budget_spent | 1 | 0.01 |\n| deferred | 40 | 0.40 |\n| passed_over | 30 | 0.30 |\n| waited | 8 | 0.08 |\n",
+				"Walks waited 0.400 s in all for other walks' leases, 50.0 ms per task waited for.",
+			},
+		},
+		{
+			name: "no waits",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_marks{deferred}", "events", time.Minute, 0, 2),
+				values("sched.lease_marks{waited}", "events", time.Minute, 0, 0),
+				values("sched.lease_mark_wait_s", "seconds", time.Minute, 0, 0),
+			},
+			terminal: 100,
+			want:     []string{"Walks waited 0.000 s in all for other walks' leases, - per task waited for."},
+		},
+		{
+			name:     "an older server without the counter",
+			series:   []measure.Series{walks},
+			terminal: 100,
+			absent:   true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseRecord()
+			r.Series = tc.series
+			r.Counters = map[string]int64{CounterTasksTerminal: tc.terminal}
+			var sb strings.Builder
+			summaryLeaseWalks(&sb, r)
+			got := sb.String()
+			if tc.absent {
+				if strings.Contains(got, "Lease marks") {
+					t.Fatalf("want no lease marks, got:\n%s", got)
+				}
+				return
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in:\n%s", w, got)
+				}
+			}
+		})
+	}
+}
