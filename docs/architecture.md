@@ -923,6 +923,15 @@ WebSocket hub (internal/ws/hub.go)
   └─ WebSocket write loop drains the send channel to the client
 ```
 
+A subject's replay ring is never evicted while it has a subscriber, so one
+connection may hold at most `http.websocket.max_subscriptions` subjects
+(default 64, 0 = no cap). `Hub.Join` refuses a new subject past the cap before
+creating its ring, and the refusal reaches the client as the subscribe's ack
+error; a re-subscribe to a held subject takes no new slot. When a subject's
+last subscriber leaves (an unsubscribe or a disconnect) and its ring holds no
+push, the ring is dropped at once rather than left for the idle sweep, so a
+client cycling subscriptions over fresh subjects cannot pile up rings.
+
 The `jobs` WebSocket subject carries normal job-status updates and also a
 synthetic `removed` status event when a job is hard-deleted — either manually
 via `DELETE /api/v1/jobs/{id}` or by the retention sweep. Clients that display

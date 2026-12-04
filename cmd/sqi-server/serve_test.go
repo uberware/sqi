@@ -90,6 +90,10 @@ func TestServerConfig_DefaultsAreTheConfigDefaults(t *testing.T) {
 		t.Errorf("at defaults OpenJDExprLimits = %+v, want %+v",
 			got.OpenJDExprLimits, openjd.DefaultExprLimits())
 	}
+	if got.WSMaxSubscriptions != config.DefaultWebSocketMaxSubscriptions {
+		t.Errorf("at defaults WSMaxSubscriptions = %d, want %d",
+			got.WSMaxSubscriptions, config.DefaultWebSocketMaxSubscriptions)
+	}
 }
 
 // TestServerConfig_CarriesTheRestOfTheConfig spot-checks the other fields
@@ -106,6 +110,7 @@ func TestServerConfig_CarriesTheRestOfTheConfig(t *testing.T) {
 	cfg.Store.Driver = config.StoreDriverPostgres
 	cfg.Store.Postgres.DSN = "postgres://u@db.example/sqi"
 	cfg.Store.Postgres.MaxConns = 23
+	cfg.HTTP.WebSocket.MaxSubscriptions = 5
 
 	got := serverConfig(cfg, scheduler.Config{FarmID: "farm-42"})
 
@@ -141,6 +146,9 @@ func TestServerConfig_CarriesTheRestOfTheConfig(t *testing.T) {
 	}
 	if got.Scheduler.FarmID != "farm-42" {
 		t.Errorf("Scheduler.FarmID = %q, want the caller's scheduler config", got.Scheduler.FarmID)
+	}
+	if got.WSMaxSubscriptions != 5 {
+		t.Errorf("WSMaxSubscriptions = %d, want the configured 5", got.WSMaxSubscriptions)
 	}
 	if !got.SeedDefaults {
 		t.Error("SeedDefaults = false; this binary always seeds")

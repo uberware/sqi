@@ -121,6 +121,12 @@ type Config struct {
 	// Default "sqi-server".
 	DiscoveryInstanceName string
 
+	// WSMaxSubscriptions is the most subjects one WebSocket connection may
+	// hold. Mirror of config.HTTPConfig.WebSocket.MaxSubscriptions; 0 means no
+	// cap, which is what every test that constructs a server.Config literal
+	// without it gets.
+	WSMaxSubscriptions int
+
 	// DisableRateLimit turns off per-IP API rate limiting. Only set this in
 	// tests and benchmarks; never in production.
 	DisableRateLimit bool
@@ -760,7 +766,7 @@ func (s *Server) start(ctx context.Context) error {
 	// ── WebSocket hub ────────────────────────────────────────
 	// The hub bridges scheduler events to subscribed WebSocket clients.
 	// It is created before the scheduler so it can be passed as the notifier.
-	s.wsHub = newWSHub(s.logger, s.store, s.cfg.AuthEnabled)
+	s.wsHub = s.buildWSHub()
 	s.logger.InfoContext(ctx, "ws: hub created")
 
 	// Wire the diagnostic buffer's notifier to the hub now that the hub exists,
@@ -962,6 +968,13 @@ func wsJobOwnerResolver(st store.Store) func(jobID string) (string, error) {
 	}
 }
 
+// buildWSHub builds the server's WebSocket hub from its configuration. Both
+// start and an HA promotion (buildStandbyAPI) build the hub through it, so
+// they cannot disagree on its options.
+func (s *Server) buildWSHub() *ws.Hub {
+	return newWSHub(s.logger, s.store, s.cfg.AuthEnabled, s.cfg.WSMaxSubscriptions)
+}
+
 // newWSHub constructs the WebSocket hub used by (*Server).start. It is a named
 // function so tests can check the wiring without booting the full server.
 //
@@ -971,13 +984,17 @@ func wsJobOwnerResolver(st store.Store) func(jobID string) (string, error) {
 // resolve owners, and the job-summary paths fall back to their watched
 // guard, which keeps marshaling and ring writes off the auth-off hot
 // path when nobody is connected.
-func newWSHub(logger *slog.Logger, st store.Store, authEnabled bool) *ws.Hub {
+//
+// maxSubscriptions caps the subjects one connection may hold, with auth on
+// and off alike (0 means no cap).
+func newWSHub(logger *slog.Logger, st store.Store, authEnabled bool, maxSubscriptions int) *ws.Hub {
 	if !authEnabled {
-		return ws.NewHub(logger, ws.HubOptions{})
+		return ws.NewHub(logger, ws.HubOptions{MaxSubscriptions: maxSubscriptions})
 	}
 	return ws.NewHub(logger, ws.HubOptions{
-		OwnerScoping: true,
-		JobOwner:     wsJobOwnerResolver(st),
+		OwnerScoping:     true,
+		JobOwner:         wsJobOwnerResolver(st),
+		MaxSubscriptions: maxSubscriptions,
 	})
 }
 

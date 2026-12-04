@@ -1099,6 +1099,13 @@ The acknowledgement (sent before any replayed pushes):
 A non-empty `ack.error` (e.g. an unknown subject) means the subscription was
 rejected; treat it like an `error` frame.
 
+One connection may hold at most
+[`http.websocket.max_subscriptions`](configuration.md#httpwebsocketmax_subscriptions)
+subjects at once (default 64). A `subscribe` to one more is refused with an
+`ack.error` that names the limit, and the connection stays open. Unsubscribe from
+a subject to free a slot; subscribing again to a subject the connection already
+holds does not count.
+
 `"replay_gap": true` on the ack of a subscribe with a non-zero `since_seq`
 means the server cannot replay every event after it. Either those events have
 left the buffer, or they happened while the subject had no subscriber and were

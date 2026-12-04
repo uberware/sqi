@@ -16,7 +16,9 @@
 //     envelope when SinceSeq is 0, otherwise those after SinceSeq) along with
 //     whether that replay misses events. After writing the ack the read loop
 //     calls [Hub.Replay] to queue the replay into the client's send channel.
-//     [Hub.Subscribe] does both at once.
+//     [Hub.Subscribe] does both at once. A client already holding
+//     [HubOptions.MaxSubscriptions] subjects is refused a new one before any
+//     ring is created for it.
 //
 //  3. When the scheduler processes a NATS message it calls one of the
 //     Notify* methods ([Notifier] implementation):
@@ -33,7 +35,9 @@
 //          send buffer is full the message is dropped (per-client backpressure).
 //
 //  4. [Hub.Deregister] removes the client from all subscriptions and closes its
-//     send channel so the send goroutine exits cleanly.
+//     send channel so the send goroutine exits cleanly. A subject whose last
+//     subscriber leaves (here or by [Hub.Unsubscribe]) loses its ring at once
+//     when the ring holds no push.
 //
 // # Sequence numbers
 //
@@ -60,6 +64,7 @@ package ws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -361,6 +366,9 @@ type Hub struct {
 	// "ownership is resolvable" are different questions.
 	ownerScoping bool
 
+	// maxSubs is [HubOptions.MaxSubscriptions]; 0 means no cap.
+	maxSubs int
+
 	// now is the hub's clock. It seeds new rings' seqs and stamps ring writes.
 	now func() time.Time
 
@@ -399,7 +407,17 @@ type HubOptions struct {
 	// former is memoized. Required when OwnerScoping is set: without it,
 	// scoped clients receive no task events (fail closed).
 	JobOwner func(jobID string) (string, error)
+
+	// MaxSubscriptions is the most subjects one client may hold at once
+	// (http.websocket.max_subscriptions); 0 means no cap. A subject's ring is
+	// never evicted while it has a subscriber, so without a cap one client
+	// subscribed to many subjects keeps every one of their rings alive.
+	MaxSubscriptions int
 }
+
+// ErrTooManySubscriptions is returned by [Hub.Join] and [Hub.Subscribe] when
+// the client already holds [HubOptions.MaxSubscriptions] subjects.
+var ErrTooManySubscriptions = errors.New("too many subscriptions")
 
 // NewHub creates a Hub ready for use.
 func NewHub(logger *slog.Logger, opts HubOptions) *Hub {
@@ -415,6 +433,7 @@ func newHub(logger *slog.Logger, opts HubOptions, now func() time.Time) *Hub {
 		rings:        make(map[string]*subjectRing),
 		owners:       newOwnerCache(opts.JobOwner),
 		ownerScoping: opts.OwnerScoping,
+		maxSubs:      opts.MaxSubscriptions,
 		now:          now,
 	}
 	h.lastSweep.Store(now().UnixNano())
@@ -461,6 +480,7 @@ func (h *Hub) Deregister(clientID string) {
 		delete(members, clientID)
 		if len(members) == 0 {
 			delete(h.subs, subject)
+			h.dropEmptyRingLocked(subject)
 		}
 	}
 
@@ -472,8 +492,9 @@ func (h *Hub) Deregister(clientID string) {
 // channel (best-effort; entries are dropped if the buffer is full). 0 replays
 // everything buffered; noReplaySeq replays nothing.
 //
-// Returns an error if subject is not a recognized subscription subject or if
-// clientID is not currently registered.
+// Returns an error if subject is not a recognized subscription subject, if
+// clientID is not currently registered, or if the client already holds
+// [HubOptions.MaxSubscriptions] other subjects ([ErrTooManySubscriptions]).
 func (h *Hub) Subscribe(clientID, subject string, sinceSeq uint64) error {
 	j, err := h.Join(clientID, subject, sinceSeq)
 	if err != nil {
@@ -500,8 +521,9 @@ type Joined struct {
 // does, but replays nothing: it returns the subscription, whose ReplayGap the
 // caller can report to the client before calling [Hub.Replay].
 //
-// Returns an error if subject is not a recognized subscription subject or if
-// clientID is not currently registered.
+// Returns an error if subject is not a recognized subscription subject, if
+// clientID is not currently registered, or if the client already holds
+// [HubOptions.MaxSubscriptions] other subjects ([ErrTooManySubscriptions]).
 func (h *Hub) Join(clientID, subject string, sinceSeq uint64) (Joined, error) {
 	if !isValidSubject(subject) {
 		return Joined{}, fmt.Errorf("unrecognized subject %q", subject)
@@ -512,6 +534,12 @@ func (h *Hub) Join(clientID, subject string, sinceSeq uint64) (Joined, error) {
 	c, ok := h.clients[clientID]
 	if !ok {
 		return Joined{}, fmt.Errorf("ws: hub: client %q not registered", clientID)
+	}
+	if h.atCapLocked(c, subject) {
+		return Joined{}, fmt.Errorf(
+			"%w: a connection may hold at most %d (http.websocket.max_subscriptions); unsubscribe from one first",
+			ErrTooManySubscriptions, h.maxSubs,
+		)
 	}
 	if h.subs[subject] == nil {
 		h.subs[subject] = make(map[string]*hubClient)
@@ -543,6 +571,21 @@ func (h *Hub) Join(clientID, subject string, sinceSeq uint64) (Joined, error) {
 		}
 	}
 	return Joined{ReplayGap: gap, c: c, subject: subject, sinceSeq: sinceSeq, replay: replay}, nil
+}
+
+// atCapLocked reports whether c may not subscribe to subject: the hub has a
+// cap, c does not hold subject already (a re-subscribe takes no new slot), and
+// c holds the cap's worth of subjects. c's replayCeil has one key per subject
+// it holds (set on its first subscribe, deleted on Unsubscribe), so it is the
+// count. The caller holds h.mu.
+func (h *Hub) atCapLocked(c *hubClient, subject string) bool {
+	if h.maxSubs <= 0 {
+		return false
+	}
+	if _, held := c.replayCeil[subject]; held {
+		return false
+	}
+	return len(c.replayCeil) >= h.maxSubs
 }
 
 // Replay queues j's replay into the client's send channel (best-effort;
@@ -583,6 +626,7 @@ func (h *Hub) Unsubscribe(clientID, subject string) {
 	delete(members, clientID)
 	if len(members) == 0 {
 		delete(h.subs, subject)
+		h.dropEmptyRingLocked(subject)
 	}
 	// Drop the frozen ceiling so a later re-subscribe takes a fresh one at the
 	// then-current ring head. Keeping the stale value would wrongly suppress
@@ -908,6 +952,28 @@ func (h *Hub) sweepRings(now time.Time) int {
 		)
 	}
 	return deleted
+}
+
+// dropEmptyRingLocked deletes subject's ring when it holds no push, called as
+// its last subscriber leaves. A subscribe creates the ring of a subject
+// nothing has written, and without this the ring would wait for the idle
+// sweep, so a client cycling subscribe and unsubscribe (or reconnecting) over
+// fresh subjects could pile up rings far past the subscription cap. An empty
+// ring has nothing to replay, and the ring a later push or subscribe creates
+// starts its seqs above any cursor a client holds (see ensureRingLocked), so
+// dropping it loses nothing. A ring with pushes is kept for replay until the
+// sweep drops it. Caller must hold h.mu for writing.
+func (h *Hub) dropEmptyRingLocked(subject string) {
+	r, ok := h.rings[subject]
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	empty := r.count == 0
+	r.mu.Unlock()
+	if empty {
+		delete(h.rings, subject)
+	}
 }
 
 // ensureRingLocked returns (creating if absent) the ring for subject.

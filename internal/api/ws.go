@@ -202,6 +202,11 @@ type wsConn struct {
 	hub    *internalws.Hub // may be nil when no hub is wired
 	store  store.Store     // may be nil; used to resolve job ownership for the subscribe gate
 
+	// capRefusalLogged is set once a subscribe on this connection has been
+	// refused at the subscription cap and logged at Info; later refusals log
+	// at Debug. Only the read loop touches it.
+	capRefusalLogged bool
+
 	mu sync.Mutex // serializes all conn.Write and conn.Ping calls
 }
 
@@ -458,6 +463,9 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 	// replays all buffered messages; >0 replays from that cursor.
 	joined, err := wc.hub.Join(wc.id, env.Subject, payload.SinceSeq)
 	if err != nil {
+		if errors.Is(err, internalws.ErrTooManySubscriptions) {
+			wc.logCapRefusal(ctx, env.Subject, err)
+		}
 		wc.sendAck(ctx, env.Seq, err.Error())
 		return
 	}
@@ -469,6 +477,24 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 		ctx, "ws: subscribed",
 		slog.String("subject", env.Subject),
 		slog.Uint64("since_seq", payload.SinceSeq),
+	)
+}
+
+// logCapRefusal logs a subscribe refused at the subscription cap
+// (http.websocket.max_subscriptions), so an operator can see why a client
+// stopped getting events. The first refusal on a connection logs at Info and
+// later ones at Debug, so a client that keeps retrying cannot flood the log.
+func (wc *wsConn) logCapRefusal(ctx context.Context, subject string, err error) {
+	level := slog.LevelDebug
+	if !wc.capRefusalLogged {
+		wc.capRefusalLogged = true
+		level = slog.LevelInfo
+	}
+	wc.logger.Log(
+		ctx, level, "ws: subscribe refused: subscription cap reached",
+		slog.String("client_id", wc.id),
+		slog.String("subject", subject),
+		slog.String("error", err.Error()),
 	)
 }
 

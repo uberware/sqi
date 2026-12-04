@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { ConnectionState, Envelope, MessageHandler } from './types'
+import type { AckPayload, ConnectionState, Envelope, MessageHandler } from './types'
 
 export type { ConnectionState, Envelope, MessageHandler }
 
@@ -30,6 +30,8 @@ export class WebSocketClient {
   private stateListeners = new Set<(state: ConnectionState) => void>()
   private handlers = new Map<string, Set<MessageHandler>>()
   private seq = 0
+  /** Subject of each subscribe awaiting its ack, by the seq it was sent with. */
+  private pendingSubscribes = new Map<number, string>()
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
@@ -111,6 +113,8 @@ export class WebSocketClient {
     this._setState('connecting')
     const ws = new WebSocket(this.url)
     this.ws = ws
+    // Acks for the previous connection's subscribes will never arrive.
+    this.pendingSubscribes.clear()
 
     ws.onopen = () => {
       this.reconnectAttempt = 0
@@ -169,9 +173,29 @@ export class WebSocketClient {
       console.error('[sqi/ws] server error:', parsed.payload)
       return
     }
+    if (parsed.type === 'ack') {
+      this._handleAck(parsed.payload)
+      return
+    }
     if (parsed.type !== 'push' || !parsed.subject) return
     const handlers = this.handlers.get(parsed.subject)
     handlers?.forEach((h) => h(parsed.payload, parsed))
+  }
+
+  /**
+   * Warns when the server refuses a subscribe (e.g. past the server's
+   * `http.websocket.max_subscriptions`), naming the subject, which otherwise
+   * just never receives a push.
+   */
+  private _handleAck(payload: unknown): void {
+    if (typeof payload !== 'object' || payload === null) return
+    const { client_seq: clientSeq, error } = payload as Partial<Record<keyof AckPayload, unknown>>
+    if (typeof clientSeq !== 'number') return
+    const subject = this.pendingSubscribes.get(clientSeq)
+    this.pendingSubscribes.delete(clientSeq)
+    if (subject !== undefined && typeof error === 'string' && error !== '') {
+      console.warn(`[sqi/ws] subscription to ${subject} refused:`, error)
+    }
   }
 
   private _send(msg: object): void {
@@ -181,7 +205,9 @@ export class WebSocketClient {
   }
 
   private _sendSubscribe(subject: string): void {
-    this._send({ type: 'subscribe', subject, seq: ++this.seq, payload: { since_seq: 0 } })
+    const seq = ++this.seq
+    if (this.ws?.readyState === WebSocket.OPEN) this.pendingSubscribes.set(seq, subject)
+    this._send({ type: 'subscribe', subject, seq, payload: { since_seq: 0 } })
   }
 
   private _sendUnsubscribe(subject: string): void {

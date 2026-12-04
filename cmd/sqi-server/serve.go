@@ -229,6 +229,7 @@ func serverConfig(cfg config.Config, schedCfg scheduler.Config) server.Config {
 		SQLitePath:                   cfg.Store.SQLitePath,
 		EnablePprof:                  cfg.HTTP.EnablePprof,
 		DisableRateLimit:             !cfg.HTTP.RateLimit.Enabled,
+		WSMaxSubscriptions:           cfg.HTTP.WebSocket.MaxSubscriptions,
 		CheckpointInterval:           cfg.Store.CheckpointInterval,
 		StoreDriver:                  cfg.Store.Driver,
 		PostgresDSN:                  cfg.Store.Postgres.DSN,

@@ -71,7 +71,19 @@ func validateHTTP(cfg HTTPConfig) []ValidationError {
 		}}
 	}
 	errs := validateCORSOrigins(cfg.CORSOrigins)
+	errs = append(errs, validateWebSocket(cfg.WebSocket)...)
 	return append(errs, validateHTTPTLS(cfg.TLS)...)
+}
+
+// validateWebSocket rejects a negative subscription cap; 0 means no cap.
+func validateWebSocket(cfg WebSocketConfig) []ValidationError {
+	if cfg.MaxSubscriptions < 0 {
+		return []ValidationError{{
+			Field:   "http.websocket.max_subscriptions",
+			Message: fmt.Sprintf("must be 0 (no cap) or more, got %d", cfg.MaxSubscriptions),
+		}}
+	}
+	return nil
 }
 
 // validateCORSOrigins rejects origins go-chi/cors can never match, so a typo
