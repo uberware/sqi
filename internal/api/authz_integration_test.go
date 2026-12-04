@@ -488,17 +488,11 @@ type ownershipFixture struct {
 	taskStatus store.TaskStatus
 }
 
-// ownershipFixtureFor picks a job/task status that lets the route's own
-// eligibility guard answer (404/409/204) before the handler reaches h.sched
-// where possible. authRouter leaves Deps.Scheduler nil, so a call that reaches
-// the scheduler nil-pointer-panics and chi's Recoverer turns it into a 500.
-// Two routes reach it regardless of status and answer that recovered 500 on
-// their own case: POST /api/v1/jobs/{id}/retry (retryJob calls h.sched.RetryJob
-// unconditionally once the job is found) and DELETE /api/v1/jobs/{id}
-// (deleteJob calls h.sched.ReconcileDependents unconditionally after the
-// delete, though the terminal status chosen here skips its conditional
-// CancelJob call). A non-403 there still shows the ownership gate let the
-// request through, which is all this sweep checks.
+// ownershipFixtureFor picks a job/task status that lets the route do its work
+// with no scheduler. authRouter leaves Deps.Scheduler nil, so a route that
+// needs the scheduler answers 503 (POST /api/v1/jobs/{id}/retry always does);
+// the statuses chosen here let cancel answer from its idempotent fast path,
+// delete skip its CancelJob call, and task cancel answer 409 first.
 func ownershipFixtureFor(method, pattern string) ownershipFixture {
 	f := ownershipFixture{jobStatus: store.JobStatusPending, taskStatus: store.TaskStatusReady}
 	switch {
@@ -543,6 +537,9 @@ func assertOwnershipGate(t *testing.T, st *fake.Store, srv *httptest.Server, coo
 	defer ownResp.Body.Close()
 	if ownResp.StatusCode == http.StatusForbidden {
 		t.Errorf("alice on her own object (%s %s): got 403, want non-403", e.method, e.pattern)
+	}
+	if ownResp.StatusCode == http.StatusInternalServerError {
+		t.Errorf("alice on her own object (%s %s): got 500, want the route's own answer", e.method, e.pattern)
 	}
 
 	otherJobID, otherTaskID := fmt.Sprintf("ownsweep-job-other-%d", idx), fmt.Sprintf("ownsweep-task-other-%d", idx)

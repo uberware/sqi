@@ -27,6 +27,12 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, detail str
 	middleware.WriteProblem(w, r, status, detail)
 }
 
+// writeSchedulerUnavailable answers 503 for a route that needs the scheduler
+// to do its work when none is wired (see [Deps.Scheduler]).
+func writeSchedulerUnavailable(w http.ResponseWriter, r *http.Request) {
+	writeProblem(w, r, http.StatusServiceUnavailable, "scheduler unavailable")
+}
+
 // writeJSON serializes v to w with the given HTTP status code and
 // Content-Type: application/json. Used for all non-error responses.
 func writeJSON(w http.ResponseWriter, status int, v any) {
