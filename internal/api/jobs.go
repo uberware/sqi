@@ -73,7 +73,8 @@ type JobSubmitter interface {
 type jobHandler struct {
 	store     store.Store
 	submitter JobSubmitter
-	sched     jobCanceler
+	// sched is nil when no scheduler is wired: see [Deps.Scheduler].
+	sched jobCanceler
 	// notifier pushes a removed event when a job is deleted so other connected
 	// clients drop it live. May be nil (no push).
 	notifier ws.Notifier
@@ -442,7 +443,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 	// Wake one parked lease request per ready task so the new tasks are leased
 	// without waiting out the long-poll hold. A paused job has nothing to
 	// lease.
-	if !ov.paused {
+	if !ov.paused && h.sched != nil {
 		h.sched.WakeQueueForTasks(result.Job.QueueID, result.Job.FarmID, readyTaskCount(result.Tasks))
 	}
 
@@ -1072,10 +1073,13 @@ func (h *jobHandler) applyStatusChange(
 // alone, and a failure is logged and left to that sweep. A job that ends up
 // pending wakes its queue's parked workers, as a submission does. If the job
 // cannot be re-read, the response reports the status ResumeJob wrote, with the
-// other fields as the handler last read them.
+// other fields as the handler last read them. With no scheduler wired, the
+// reconcile and the wake are skipped.
 func (h *jobHandler) resumedJob(ctx context.Context, job store.Job) store.Job {
-	if err := h.sched.ReconcileBlockedJob(ctx, job.ID); err != nil {
-		h.logger.ErrorContext(ctx, "jobs: reconcile after resume failed", slog.String("id", job.ID), slog.Any("error", err))
+	if h.sched != nil {
+		if err := h.sched.ReconcileBlockedJob(ctx, job.ID); err != nil {
+			h.logger.ErrorContext(ctx, "jobs: reconcile after resume failed", slog.String("id", job.ID), slog.Any("error", err))
+		}
 	}
 	got, err := h.store.GetJob(ctx, job.ID)
 	if err != nil {
@@ -1086,7 +1090,7 @@ func (h *jobHandler) resumedJob(ctx context.Context, job store.Job) store.Job {
 		}
 		return job
 	}
-	if got.Status == store.JobStatusPending {
+	if got.Status == store.JobStatusPending && h.sched != nil {
 		h.sched.WakeQueue(got.QueueID)
 	}
 	return got
@@ -1135,6 +1139,10 @@ func (h *jobHandler) cancelJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.sched == nil {
+		writeSchedulerUnavailable(w, r)
+		return
+	}
 	// CancelJob cancels the tasks, finalizes the steps and cancels the job row
 	// in one store transaction, then sends the workers their cancel signals.
 	if err = h.sched.CancelJob(ctx, id); err != nil {
@@ -1194,6 +1202,10 @@ func (h *jobHandler) retryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.sched == nil {
+		writeSchedulerUnavailable(w, r)
+		return
+	}
 	n, err := h.sched.RetryJob(ctx, id)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "jobs: retry failed", slog.String("id", id), slog.Any("error", err))
@@ -1228,6 +1240,10 @@ func (h *jobHandler) deleteJob(w http.ResponseWriter, r *http.Request) {
 	// Active job → cancel its tasks immediately so workers stop. Terminal jobs
 	// have nothing in flight, so the cancel is skipped.
 	if !job.Status.IsTerminal() {
+		if h.sched == nil {
+			writeSchedulerUnavailable(w, r)
+			return
+		}
 		if err := h.sched.CancelJob(ctx, id); err != nil {
 			h.logger.ErrorContext(ctx, "jobs: delete cancel failed", slog.String("id", id), slog.Any("error", err))
 			writeProblem(w, r, http.StatusInternalServerError, "failed to cancel job tasks")
@@ -1263,9 +1279,11 @@ func (h *jobHandler) deleteJob(w http.ResponseWriter, r *http.Request) {
 
 	// A deleted upstream can never satisfy jobs blocked on it, so cancel them
 	// immediately rather than waiting for the periodic sweep.
-	if err := h.sched.ReconcileDependents(ctx, id); err != nil {
-		h.logger.ErrorContext(ctx, "jobs: reconcile dependents after delete failed",
-			slog.String("job_id", id), slog.Any("error", err))
+	if h.sched != nil {
+		if err := h.sched.ReconcileDependents(ctx, id); err != nil {
+			h.logger.ErrorContext(ctx, "jobs: reconcile dependents after delete failed",
+				slog.String("job_id", id), slog.Any("error", err))
+		}
 	}
 
 	w.WriteHeader(http.StatusNoContent)

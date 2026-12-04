@@ -37,7 +37,8 @@ type taskCanceler interface {
 
 // taskHandler handles all task-related REST endpoints.
 type taskHandler struct {
-	store  store.Store
+	store store.Store
+	// sched is nil when no scheduler is wired: see [Deps.Scheduler].
 	sched  taskCanceler
 	logger *slog.Logger
 }
@@ -481,6 +482,10 @@ func (h *taskHandler) retryTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.sched == nil {
+		writeSchedulerUnavailable(w, r)
+		return
+	}
 	if err = h.sched.RetryTask(ctx, id); err != nil {
 		h.logger.ErrorContext(ctx, "tasks: retry failed", slog.String("id", id), slog.Any("error", err))
 		writeProblem(w, r, http.StatusInternalServerError, "failed to queue task retry")
@@ -601,6 +606,10 @@ func (h *taskHandler) cancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.sched == nil {
+		writeSchedulerUnavailable(w, r)
+		return
+	}
 	if err = h.sched.CancelTask(ctx, id); err != nil {
 		h.logger.ErrorContext(ctx, "tasks: cancel failed", slog.String("id", id), slog.Any("error", err))
 		writeProblem(w, r, http.StatusInternalServerError, "failed to cancel task")
