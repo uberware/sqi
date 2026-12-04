@@ -60,63 +60,66 @@ func TestLeaseMarks_Claim(t *testing.T) {
 	}{
 		{
 			name: "unmarked",
-			run: func(m *leaseMarks, c *manualClock) (markState, bool) {
-				_, st := m.claim("t1", c.now())
+			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+				_, st := m.claim("t1", m.pageStamp())
 				return st, false
 			},
 			wantState: markClaimed, wantLen: 1,
 		},
 		{
 			name: "in flight",
-			run: func(m *leaseMarks, c *manualClock) (markState, bool) {
-				first, _ := m.claim("t1", c.now())
-				mk, st := m.claim("t1", c.now())
+			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+				first, _ := m.claim("t1", m.pageStamp())
+				mk, st := m.claim("t1", m.pageStamp())
 				return st, mk == first
 			},
 			wantState: markInFlight, wantSame: true, wantLen: 1,
 		},
 		{
 			name: "taken after the page was read",
-			run: func(m *leaseMarks, c *manualClock) (markState, bool) {
-				pageAt := c.now()
-				first, _ := m.claim("t1", pageAt)
-				c.advance(time.Second)
+			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+				page := m.pageStamp()
+				first, _ := m.claim("t1", page)
 				first.resolve(true)
-				mk, st := m.claim("t1", pageAt)
+				mk, st := m.claim("t1", page)
 				return st, mk == first
 			},
 			wantState: markTaken, wantSame: true, wantLen: 1,
 		},
 		{
-			name: "taken at the page's own time",
-			run: func(m *leaseMarks, c *manualClock) (markState, bool) {
-				first, _ := m.claim("t1", c.now())
+			// The clock never moves: the order comes from the counter, so a
+			// lease and a later page within one clock reading do not tie.
+			name: "taken before the page was read, same clock reading",
+			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+				first, _ := m.claim("t1", m.pageStamp())
 				first.resolve(true)
-				mk, st := m.claim("t1", c.now())
-				return st, mk == first
-			},
-			wantState: markTaken, wantSame: true, wantLen: 1,
-		},
-		{
-			name: "taken before the page was read",
-			run: func(m *leaseMarks, c *manualClock) (markState, bool) {
-				first, _ := m.claim("t1", c.now())
-				first.resolve(true)
-				c.advance(time.Nanosecond)
-				mk, st := m.claim("t1", c.now())
+				mk, st := m.claim("t1", m.pageStamp())
 				return st, mk == first
 			},
 			wantState: markClaimed, wantSame: false, wantLen: 1,
 		},
 		{
+			name: "taken by another task's lease after the page was read",
+			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+				first, _ := m.claim("t1", m.pageStamp())
+				first.resolve(true)
+				page := m.pageStamp()
+				other, _ := m.claim("t2", page)
+				other.resolve(true)
+				mk, st := m.claim("t1", page)
+				return st, mk == first
+			},
+			wantState: markClaimed, wantSame: false, wantLen: 2,
+		},
+		{
 			name: "not leased",
-			run: func(m *leaseMarks, c *manualClock) (markState, bool) {
-				first, _ := m.claim("t1", c.now())
+			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+				first, _ := m.claim("t1", m.pageStamp())
 				first.resolve(false)
 				if m.len() != 0 {
 					return markInFlight, true // reported as a mismatch below
 				}
-				mk, st := m.claim("t1", c.now())
+				mk, st := m.claim("t1", m.pageStamp())
 				return st, mk == first
 			},
 			wantState: markClaimed, wantSame: false, wantLen: 1,
@@ -137,8 +140,9 @@ func TestLeaseMarks_Claim(t *testing.T) {
 }
 
 func TestLeaseMarks_ResolveOnce(t *testing.T) {
-	m, c := newClockedMarks(leaseMarkRetention)
-	mk, _ := m.claim("t1", c.now())
+	m := newLeaseMarks(leaseMarkRetention)
+	page := m.pageStamp()
+	mk, _ := m.claim("t1", page)
 	if isClosed(mk.Done()) {
 		t.Fatal("Done closed before resolve")
 	}
@@ -147,7 +151,7 @@ func TestLeaseMarks_ResolveOnce(t *testing.T) {
 		t.Fatal("Done not closed after resolve")
 	}
 	mk.resolve(false) // must neither panic nor undo the first resolution
-	if _, st := m.claim("t1", c.now()); st != markTaken {
+	if _, st := m.claim("t1", page); st != markTaken {
 		t.Errorf("after resolve(true) then resolve(false): state %d, want markTaken", st)
 	}
 	var nilMark *leaseMark
@@ -157,25 +161,25 @@ func TestLeaseMarks_ResolveOnce(t *testing.T) {
 func TestLeaseMarks_ResolveRemovesOnlyItsOwnEntry(t *testing.T) {
 	t.Run("replaced after taken", func(t *testing.T) {
 		m, c := newClockedMarks(leaseMarkRetention)
-		a, _ := m.claim("t1", c.now())
+		a, _ := m.claim("t1", m.pageStamp())
 		a.resolve(true)
 		c.advance(time.Second)
-		b, st := m.claim("t1", c.now())
+		b, st := m.claim("t1", m.pageStamp())
 		if st != markClaimed || b == a {
 			t.Fatalf("re-claim = state %d, same mark %v; want markClaimed, a new mark", st, b == a)
 		}
 		a.resolve(false)
-		if got, st := m.claim("t1", c.now()); st != markInFlight || got != b {
+		if got, st := m.claim("t1", m.pageStamp()); st != markInFlight || got != b {
 			t.Errorf("after a stale resolve: state %d, mark is b %v; want markInFlight, b", st, got == b)
 		}
 	})
 	t.Run("replaced after removed", func(t *testing.T) {
-		m, c := newClockedMarks(leaseMarkRetention)
-		a, _ := m.claim("t1", c.now())
+		m := newLeaseMarks(leaseMarkRetention)
+		a, _ := m.claim("t1", m.pageStamp())
 		a.resolve(false)
-		b, _ := m.claim("t1", c.now())
+		b, _ := m.claim("t1", m.pageStamp())
 		a.resolve(false)
-		if got, st := m.claim("t1", c.now()); st != markInFlight || got != b {
+		if got, st := m.claim("t1", m.pageStamp()); st != markInFlight || got != b {
 			t.Errorf("after a stale resolve: state %d, mark is b %v; want markInFlight, b", st, got == b)
 		}
 	})
@@ -183,23 +187,23 @@ func TestLeaseMarks_ResolveRemovesOnlyItsOwnEntry(t *testing.T) {
 
 func TestLeaseMarks_Prune(t *testing.T) {
 	m, c := newClockedMarks(30 * time.Second)
-	taken, _ := m.claim("taken", c.now())
+	taken, _ := m.claim("taken", m.pageStamp())
 	taken.resolve(true)
-	m.claim("inflight", c.now())
+	m.claim("inflight", m.pageStamp())
 
 	c.advance(29 * time.Second)
-	m.claim("other-1", c.now())
+	m.claim("other-1", m.pageStamp())
 	if got := m.len(); got != 3 {
 		t.Fatalf("at +29s: len = %d, want 3 (taken, in flight, other-1)", got)
 	}
 	c.advance(time.Second)
-	m.claim("other-2", c.now())
-	if _, st := m.claim("taken", time.Time{}); st != markClaimed {
+	m.claim("other-2", m.pageStamp())
+	if _, st := m.claim("taken", m.pageStamp()); st != markClaimed {
 		t.Errorf("at +30s: the taken mark was not pruned (claim state %d)", st)
 	}
 	c.advance(5 * time.Minute)
-	m.claim("other-3", c.now())
-	if _, st := m.claim("inflight", c.now()); st != markInFlight {
+	m.claim("other-3", m.pageStamp())
+	if _, st := m.claim("inflight", m.pageStamp()); st != markInFlight {
 		t.Errorf("at +5m30s: the in-flight mark was pruned (claim state %d)", st)
 	}
 }
@@ -214,7 +218,7 @@ func TestLeaseMarks_ConcurrentClaims(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			<-start
-			marks[i], states[i] = m.claim("t1", m.now())
+			marks[i], states[i] = m.claim("t1", m.pageStamp())
 		})
 	}
 	close(start)

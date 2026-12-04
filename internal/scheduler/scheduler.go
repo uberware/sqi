@@ -425,6 +425,13 @@ type Scheduler struct {
 	// held only around selectLeaseBatch, never across the long-poll park.
 	leaseLocks sync.Map // workerID -> *sync.Mutex
 
+	// leaseMarks holds the tasks lease walks are leasing, so concurrent walks
+	// pass over each other's tasks instead of racing for them; a walk waits
+	// for other walks' leases at most leaseMarkWaitBudget in total. See
+	// leasemarks.go.
+	leaseMarks          *leaseMarks
+	leaseMarkWaitBudget time.Duration
+
 	// exprCapWarned de-duplicates the registration-time EXPR-limit warning:
 	// workerID -> the last shortfall text logged for it. See
 	// [Scheduler.warnOnExprCapShortfall]. Entries are cleared when a worker
@@ -665,18 +672,20 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 	)
 	waiters.setExhaustedHook(handoffs.WithLabelValues("exhausted").Inc)
 	return &Scheduler{
-		cfg:               cfg,
-		store:             st,
-		bus:               busClient,
-		metrics:           m,
-		logger:            logger,
-		notifier:          n,
-		diagBuf:           diagBuf,
-		waiters:           waiters,
-		disabledWaiters:   newWaiterRegistry(),
-		attemptCache:      newAttemptOwnerCache(),
-		leaseHoldTimeout:  defaultLeaseHoldTimeout,
-		leaseRefusalDelay: time.Second,
+		cfg:                 cfg,
+		store:               st,
+		bus:                 busClient,
+		metrics:             m,
+		logger:              logger,
+		notifier:            n,
+		diagBuf:             diagBuf,
+		waiters:             waiters,
+		disabledWaiters:     newWaiterRegistry(),
+		attemptCache:        newAttemptOwnerCache(),
+		leaseMarks:          newLeaseMarks(leaseMarkRetention),
+		leaseMarkWaitBudget: leaseMarkWaitBudget,
+		leaseHoldTimeout:    defaultLeaseHoldTimeout,
+		leaseRefusalDelay:   time.Second,
 		// About half a minute of refusals at leaseRefusalDelay on one queue:
 		// far longer than a registration takes to land.
 		instanceRefusalWarnAfter: 30,

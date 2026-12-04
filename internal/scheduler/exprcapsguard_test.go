@@ -16,7 +16,9 @@ import (
 // TestDispatchHasOneGatedPath is the completeness guard behind exprCapsBlock.
 // The EXPR cap gate lives in judgeRow, which protects exactly one path to a
 // worker: leaseBatch -> leaseWalk.walk -> walkRows -> drainRow -> leaseTask ->
-// buildAssignMsg, where walkRows drains only a row judgeRow passed, and
+// buildAssignMsg (drainRow also reaches leaseTask through revisitDeferred, for
+// the tasks of the same row it set aside), where walkRows drains only a row
+// judgeRow passed, and
 // leaseBatch is reached through selectLeaseBatch or selectLeaseBatchVerdict. A
 // second dispatch path would hand out EXPR assignments without consulting a
 // worker's advertised caps, and every test in exprcaps_test.go would still
@@ -26,7 +28,8 @@ import (
 //
 //  1. buildAssignMsg, the only production function that builds a
 //     protocol.AssignMsg, is called from exactly three production functions; and
-//  2. the one that delivers it is leaseTask, reached only through drainRow from
+//  2. the one that delivers it is leaseTask, reached only through drainRow
+//     (directly, or through revisitDeferred, which only drainRow calls) from
 //     leaseWalk.walkRows, which also calls judgeRow and is itself called only by
 //     leaseWalk.walk, called only by leaseBatch, which selectLeaseBatch and
 //     selectLeaseBatchVerdict call.
@@ -53,9 +56,15 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 			"EXPR caps are below this server's is given work it cannot run", callers, want)
 	}
 
-	if drains := productionCallersOf(t, "leaseTask"); len(drains) != 1 || drains[0] != "drainRow" {
-		t.Fatalf("leaseTask is called from %v; want exactly [drainRow], which drains "+
-			"only rows the gate passed, so the gate cannot be bypassed", drains)
+	if drains := productionCallersOf(t, "leaseTask"); !slices.Equal(slices.Sorted(slices.Values(drains)),
+		[]string{"drainRow", "revisitDeferred"}) {
+		t.Fatalf("leaseTask is called from %v; want exactly [drainRow revisitDeferred]: drainRow "+
+			"drains only rows the gate passed, and revisitDeferred only the tasks drainRow set "+
+			"aside, so the gate cannot be bypassed", drains)
+	}
+	if revisits := productionCallersOf(t, "revisitDeferred"); len(revisits) != 1 || revisits[0] != "drainRow" {
+		t.Fatalf("revisitDeferred is called from %v; want exactly [drainRow], so it leases "+
+			"only tasks of a row the gate passed", revisits)
 	}
 	if walks := productionCallersOf(t, "drainRow"); len(walks) != 1 || walks[0] != "walkRows" {
 		t.Fatalf("drainRow is called from %v; want exactly [walkRows], which "+

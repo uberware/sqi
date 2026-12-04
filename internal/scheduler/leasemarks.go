@@ -20,8 +20,9 @@ import (
 
 const (
 	// leaseMarkRetention is how long a taken mark is kept. It bounds memory
-	// only: whether a taken mark still applies is decided by when the walk's
-	// page was read ([leaseMarks.claim]), not by its age.
+	// only: whether a taken mark still applies is decided by whether the
+	// walk's page was read before the lease ([leaseMarks.claim]), not by its
+	// age.
 	leaseMarkRetention = 30 * time.Second
 
 	// leaseMarkWaitBudget is the most one lease walk waits, in total, for
@@ -39,19 +40,25 @@ type markState int
 const (
 	markClaimed  markState = iota // the caller now holds the returned mark and leases the task
 	markInFlight                  // another walk holds the returned mark and is leasing the task
-	markTaken                     // another walk leased the task, possibly after the caller's page was read: skip it
+	markTaken                     // another walk leased the task after the caller's page was read: skip it
 )
 
 // leaseMarks is the table of marks, keyed by task ID. It is safe for
 // concurrent use.
+//
+// Whether a page of ready tasks was read before or after a lease is decided by
+// a counter, not a clock: seq counts the leases that took a task, a page is
+// stamped with its value when it is read ([leaseMarks.pageStamp]), and a taken
+// mark with the value it gave. A clock would tie when a lease, the task's
+// requeue and the next page all fall within one reading (Windows advances its
+// clock in steps of up to 15.6 ms), and a tie would hide a ready task.
 type leaseMarks struct {
 	mu        sync.Mutex
 	marks     map[string]*leaseMark
+	seq       uint64
 	retention time.Duration
 	lastPrune time.Time
-	// now is the clock marks are stamped and compared by. It must be the one
-	// a walk reads its page times from; [time.Now] keeps its monotonic
-	// reading.
+	// now is the clock taken marks are aged by, for pruning only.
 	now func() time.Time
 }
 
@@ -63,7 +70,8 @@ type leaseMark struct {
 	taskID     string
 	done       chan struct{}
 	resolved   bool
-	resolvedAt time.Time // when it was taken
+	takenSeq   uint64    // the lease counter's value when it was taken
+	resolvedAt time.Time // when it was taken, for pruning
 }
 
 // newLeaseMarks returns an empty table that keeps taken marks for retention.
@@ -71,21 +79,28 @@ func newLeaseMarks(retention time.Duration) *leaseMarks {
 	return &leaseMarks{marks: map[string]*leaseMark{}, retention: retention, now: time.Now}
 }
 
-// claim looks up taskID's mark for a walk whose page of ready tasks was read at
-// pageAt:
+// pageStamp returns the stamp for a page of ready tasks about to be read: the
+// number of leases that have taken a task so far.
+func (m *leaseMarks) pageStamp() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.seq
+}
+
+// claim looks up taskID's mark for a walk whose page of ready tasks was
+// stamped page before it was read ([leaseMarks.pageStamp]):
 //
 //   - no mark: the caller claims the task (markClaimed) and must resolve the
 //     returned mark however its attempt ends.
 //   - in flight: another walk is leasing the task (markInFlight); the returned
 //     mark is that walk's, to wait on.
-//   - taken after pageAt, or at the same reading: the page may predate the
-//     lease, so the task may no longer be ready (markTaken). A tie counts as
-//     taken because a page read after the lease committed would not hold the
-//     task, so skipping costs nothing then.
-//   - taken before pageAt: the page was read after the lease, so the task is
-//     ready again (its attempt ended and it was requeued); the caller claims it
+//   - taken after the stamp: the page may have been read before the lease
+//     committed, so the task may no longer be ready (markTaken).
+//   - taken before the stamp: the lease had returned, so had committed, before
+//     the page was read, and the page still holds the task, so it is ready
+//     again (its attempt ended and it was requeued); the caller claims it
 //     afresh (markClaimed).
-func (m *leaseMarks) claim(taskID string, pageAt time.Time) (*leaseMark, markState) {
+func (m *leaseMarks) claim(taskID string, page uint64) (*leaseMark, markState) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked()
@@ -93,7 +108,7 @@ func (m *leaseMarks) claim(taskID string, pageAt time.Time) (*leaseMark, markSta
 		switch {
 		case !mk.resolved:
 			return mk, markInFlight
-		case !pageAt.After(mk.resolvedAt):
+		case page < mk.takenSeq:
 			return mk, markTaken
 		}
 	}
@@ -142,6 +157,8 @@ func (mk *leaseMark) resolve(leased bool) {
 	}
 	mk.resolved = true
 	if leased {
+		m.seq++
+		mk.takenSeq = m.seq
 		mk.resolvedAt = m.now()
 	} else if m.marks[mk.taskID] == mk {
 		delete(m.marks, mk.taskID)
