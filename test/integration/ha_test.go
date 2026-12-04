@@ -55,6 +55,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uberware/sqi/internal/ha"
 	"github.com/uberware/sqi/internal/store/backend"
 	"github.com/uberware/sqi/internal/store/storetest"
 )
@@ -1296,6 +1297,50 @@ func (s serversWire) leaders() []string {
 	return out
 }
 
+// getServers sends GET /api/v1/servers to n and returns the status, the
+// Retry-After header and the body.
+func (g *haGroup) getServers(n *haNode) (status int, retryAfter string, body []byte) {
+	t := g.t
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+n.httpAddr+"/api/v1/servers", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/servers on %s: %v", n.name, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header.Get("Retry-After"), data
+}
+
+// assertStandbyNamesLeader checks that standby n refuses GET /api/v1/servers
+// with 503 naming leader. A standby learns the leader's name only when it
+// next reads the lease, so one that last looked before the election may
+// still name none: it gets two observation intervals to catch up.
+func (g *haGroup) assertStandbyNamesLeader(n, leader *haNode) {
+	t := g.t
+	t.Helper()
+	deadline := time.Now().Add(2 * ha.RenewInterval(haLeaseTTL))
+	for {
+		status, retryAfter, data := g.getServers(n)
+		if status == http.StatusServiceUnavailable && retryAfter != "" &&
+			strings.Contains(string(data), `"leader":"`+leader.name+`"`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("standby %s answered GET /api/v1/servers %d (Retry-After %q): %s; want 503 naming %s",
+				n.name, status, retryAfter, data, leader.name)
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // assertServers checks GET /api/v1/servers on each server directly: the
 // leader lists itself as leader and the others as standbys; a standby
 // refuses with 503 naming the leader.
@@ -1303,30 +1348,14 @@ func (g *haGroup) assertServers(leader *haNode) {
 	t := g.t
 	t.Helper()
 	for _, n := range g.nodes {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+n.httpAddr+"/api/v1/servers", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			t.Fatalf("GET /api/v1/servers on %s: %v", n.name, err)
-		}
-		data, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
 		if n != leader {
-			if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" ||
-				!strings.Contains(string(data), `"leader":"`+leader.name+`"`) {
-				t.Errorf("standby %s answered GET /api/v1/servers %d (Retry-After %q): %s; want 503 naming %s",
-					n.name, resp.StatusCode, resp.Header.Get("Retry-After"), data, leader.name)
-			}
+			g.assertStandbyNamesLeader(n, leader)
 			continue
 		}
+		status, _, data := g.getServers(n)
 		var s serversWire
-		if resp.StatusCode != http.StatusOK || json.Unmarshal(data, &s) != nil {
-			t.Fatalf("leader %s answered GET /api/v1/servers %d: %s", n.name, resp.StatusCode, data)
+		if status != http.StatusOK || json.Unmarshal(data, &s) != nil {
+			t.Fatalf("leader %s answered GET /api/v1/servers %d: %s", n.name, status, data)
 		}
 		roles := map[string]string{}
 		for _, m := range s.Servers {
