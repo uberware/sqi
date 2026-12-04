@@ -308,6 +308,12 @@ func (s *Scheduler) countLeaseOutcome(outcome store.LeaseOutcome, err error) {
 	s.metrics.SchedulerLeaseOutcomes.WithLabelValues(label).Inc()
 }
 
+// countLeaseMark counts one lease-mark event (see
+// [metrics.Metrics.SchedulerLeaseMarks]).
+func (s *Scheduler) countLeaseMark(event string) {
+	s.metrics.SchedulerLeaseMarks.WithLabelValues(event).Inc()
+}
+
 // countHandoffs adds n to the hand-off counter for event.
 func (s *Scheduler) countHandoffs(event string, n int) {
 	if n > 0 {

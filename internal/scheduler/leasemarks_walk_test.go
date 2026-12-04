@@ -79,6 +79,18 @@ func assertLeaseOutcomes(t *testing.T, s *Scheduler, want map[string]float64) {
 	}
 }
 
+// assertMarkEvents checks the events of sqi_scheduler_lease_marks_total
+// named in want; events want leaves out are not checked, since whether a walk
+// had to wait can depend on timing.
+func assertMarkEvents(t *testing.T, s *Scheduler, want map[string]float64) {
+	t.Helper()
+	for event, n := range want {
+		if got := testutil.ToFloat64(s.metrics.SchedulerLeaseMarks.WithLabelValues(event)); got != n {
+			t.Errorf("sqi_scheduler_lease_marks_total{event=%q} = %v, want %v", event, got, n)
+		}
+	}
+}
+
 // assertAssignedTo checks that task id is assigned to worker.
 func assertAssignedTo(t *testing.T, st store.Store, id, worker string) {
 	t.Helper()
@@ -120,6 +132,7 @@ func TestLeaseWalk_ConcurrentWalksLoseNoLeases(t *testing.T) {
 				t.Errorf("leased %d tasks (%v), want %d", leased, got, tasks)
 			}
 			assertLeaseOutcomes(t, s, map[string]float64{"leased": tasks})
+			assertMarkEvents(t, s, map[string]float64{"budget_spent": 0})
 		})
 	}
 }
@@ -134,16 +147,19 @@ func TestLeaseWalk_DeferredTaskAfterOtherWalk(t *testing.T) {
 		result     *store.LeaseResult // walk A's lease result; nil leases for real
 		wantBLease int
 		want       map[string]float64
+		wantMarks  map[string]float64
 	}{
 		{
 			name:       "other lease lost",
 			result:     &store.LeaseResult{Outcome: store.LeaseLost},
 			wantBLease: 1,
 			want:       map[string]float64{"lost": 1, "leased": 1},
+			wantMarks:  map[string]float64{"deferred": 1, "passed_over": 0, "budget_spent": 0},
 		},
 		{
-			name: "other lease took it",
-			want: map[string]float64{"leased": 1},
+			name:      "other lease took it",
+			want:      map[string]float64{"leased": 1},
+			wantMarks: map[string]float64{"deferred": 1, "passed_over": 1, "budget_spent": 0},
 		},
 	}
 	for _, tc := range cases {
@@ -178,6 +194,7 @@ func TestLeaseWalk_DeferredTaskAfterOtherWalk(t *testing.T) {
 				assertAssignedTo(t, inner, ids[0], b.ID)
 			}
 			assertLeaseOutcomes(t, s, tc.want)
+			assertMarkEvents(t, s, tc.wantMarks)
 		})
 	}
 }
@@ -204,6 +221,7 @@ func TestLeaseWalk_DeferredTaskAfterUnbuiltLease(t *testing.T) {
 	}
 	assertAssignedTo(t, inner, ids[0], b.ID)
 	assertLeaseOutcomes(t, s, map[string]float64{"leased": 1})
+	assertMarkEvents(t, s, map[string]float64{"deferred": 1, "passed_over": 0, "budget_spent": 0})
 }
 
 // TestLeaseWalk_ReReadiedAfterTakenMark pins that a task leased by another
@@ -227,6 +245,7 @@ func TestLeaseWalk_ReReadiedAfterTakenMark(t *testing.T) {
 		t.Fatalf("leased %d tasks, want 1", got)
 	}
 	assertAssignedTo(t, inner, ids[0], w.ID)
+	assertMarkEvents(t, s, map[string]float64{"deferred": 0, "passed_over": 0, "waited": 0, "budget_spent": 0})
 }
 
 // TestLeaseWalk_OwnLeaseErrorResolvesMark pins that a walk whose own lease
@@ -247,7 +266,9 @@ func TestLeaseWalk_OwnLeaseErrorResolvesMark(t *testing.T) {
 }
 
 // TestLeaseWalk_MarkWaitBudget pins that a walk waits for other walks' leases
-// at most its budget in total, then leases the tasks it set aside anyway.
+// at most its budget in total, then leases the tasks it set aside anyway, and
+// that the counters show it: both tasks set aside, the first waited on, both
+// leased with the budget spent, and the time waited.
 func TestLeaseWalk_MarkWaitBudget(t *testing.T) {
 	const budget = 500 * time.Millisecond
 	inner := newCheckedFake(t)
@@ -272,6 +293,10 @@ func TestLeaseWalk_MarkWaitBudget(t *testing.T) {
 	}
 	if elapsed < budget || elapsed >= 2*budget {
 		t.Errorf("walk took %v, want at least %v and under %v (one shared budget)", elapsed, budget, 2*budget)
+	}
+	assertMarkEvents(t, s, map[string]float64{"deferred": 2, "passed_over": 0, "waited": 1, "budget_spent": 2})
+	if got := testutil.ToFloat64(s.metrics.SchedulerLeaseMarkWait); got < budget.Seconds() || got >= 2*budget.Seconds() {
+		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, want at least %v and under %v", got, budget.Seconds(), 2*budget.Seconds())
 	}
 }
 

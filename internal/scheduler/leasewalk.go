@@ -570,8 +570,10 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 			mark, state := w.s.leaseMarks.claim(task.ID, page)
 			switch state {
 			case markTaken:
+				w.s.countLeaseMark("passed_over")
 				continue
 			case markInFlight:
+				w.s.countLeaseMark("deferred")
 				deferred = append(deferred, deferredTask{task: task, page: page})
 				continue
 			case markClaimed:
@@ -629,6 +631,7 @@ func (w *leaseWalk) revisitDeferred(
 		}
 		mark, state := w.awaitMark(ctx, d)
 		if state == markTaken {
+			w.s.countLeaseMark("passed_over")
 			continue
 		}
 		next, err := w.leaseTask(ctx, row, rec, d.task, mark) // mark is nil when still in flight
@@ -647,16 +650,23 @@ func (w *leaseWalk) revisitDeferred(
 // on it: markClaimed with the walk's own mark when the other lease did not
 // take the task (or the task is ready again), markTaken when it did, and
 // markInFlight with no mark when the budget is spent (or the walk's context
-// ended) before it resolved.
+// ended) before it resolved. It counts a task it waits for as waited, one it
+// gives up on as budget_spent, and the time it waits.
 func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, markState) {
 	marks := w.s.leaseMarks
+	waited := false
 	for {
 		mark, state := marks.claim(d.task.ID, d.page)
 		if state != markInFlight {
 			return mark, state
 		}
 		if w.markWait <= 0 {
+			w.s.countLeaseMark("budget_spent")
 			return nil, markInFlight
+		}
+		if !waited {
+			waited = true
+			w.s.countLeaseMark("waited")
 		}
 		start := marks.now()
 		timer := time.NewTimer(w.markWait)
@@ -669,6 +679,7 @@ func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, 
 			w.markWait = 0
 		}
 		timer.Stop()
+		w.s.metrics.SchedulerLeaseMarkWait.Add(max(0, marks.now().Sub(start).Seconds()))
 	}
 }
 

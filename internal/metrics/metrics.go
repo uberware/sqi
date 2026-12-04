@@ -117,6 +117,18 @@ type Metrics struct {
 	// queue_full, farm_full, pool_full, error.
 	SchedulerLeaseOutcomes *prometheus.CounterVec
 
+	// SchedulerLeaseMarks counts what lease walks did with tasks other walks
+	// had marked, by event: deferred (set aside because another walk was
+	// leasing it), passed_over (another walk had leased it), waited (set aside
+	// and still in flight when revisited, so the walk waited for it) and
+	// budget_spent (leased while the other walk's lease was still in flight,
+	// the walk's wait budget spent).
+	SchedulerLeaseMarks *prometheus.CounterVec
+
+	// SchedulerLeaseMarkWait is the time, in seconds, lease walks spent
+	// waiting for other walks' leases of tasks they set aside.
+	SchedulerLeaseMarkWait prometheus.Counter
+
 	// ── Workers ───────────────────────────────────────────────────────────────
 
 	// WorkersTotal is the current number of registered workers, partitioned by
@@ -353,6 +365,25 @@ func New() *Metrics {
 				Help:      "Lease transactions (one per task a lease walk tried to lease), partitioned by outcome (leased, lost, queue_full, farm_full, pool_full, error).",
 			},
 			[]string{"outcome"},
+		),
+
+		SchedulerLeaseMarks: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "lease_marks_total",
+				Help:      "Tasks lease walks met marked by other walks, partitioned by event (deferred, passed_over, waited, budget_spent).",
+			},
+			[]string{"event"},
+		),
+
+		SchedulerLeaseMarkWait: prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "lease_mark_wait_seconds_total",
+				Help:      "Seconds lease walks spent waiting for other walks' leases of tasks they set aside.",
+			},
 		),
 
 		SchedulerAssignmentDuration: prometheus.NewHistogramVec(
@@ -621,6 +652,8 @@ func New() *Metrics {
 		m.SchedulerLeaseWalks,
 		m.SchedulerLeaseHandoffs,
 		m.SchedulerLeaseOutcomes,
+		m.SchedulerLeaseMarks,
+		m.SchedulerLeaseMarkWait,
 		m.WorkersTotal,
 		m.NATSPublishedTotal,
 		m.NATSConsumedTotal,
@@ -654,8 +687,8 @@ func New() *Metrics {
 	for _, outcome := range []string{"accepted", "refused", "error"} {
 		m.SchedulerWorkerReregisterRequests.WithLabelValues(outcome)
 	}
-	// And each lease walk trigger and outcome, each hand-off event and each
-	// lease outcome.
+	// And each lease walk trigger and outcome, each hand-off event, each
+	// lease outcome and each lease-mark event.
 	for _, trigger := range []string{"fresh", "broadcast", "handoff", "sweep", "new_work"} {
 		for _, outcome := range []string{"leased", "blocked", "worker_specific", "busy", "error"} {
 			m.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)
@@ -666,6 +699,9 @@ func New() *Metrics {
 	}
 	for _, outcome := range []string{"leased", "lost", "queue_full", "farm_full", "pool_full", "error"} {
 		m.SchedulerLeaseOutcomes.WithLabelValues(outcome)
+	}
+	for _, event := range []string{"deferred", "passed_over", "waited", "budget_spent"} {
+		m.SchedulerLeaseMarks.WithLabelValues(event)
 	}
 
 	return m
