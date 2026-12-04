@@ -669,6 +669,7 @@ func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowR
 		Claims:        buildUsageClaims(row.Step, rec.pools),
 		RequireOnline: w.worker.Status == store.WorkerStatusOnline,
 	})
+	s.countLeaseOutcome(res.Outcome, err)
 	if err != nil {
 		return leaseWalkStopped, fmt.Errorf("lease: lease task %s: %w", task.ID, err)
 	}

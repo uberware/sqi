@@ -112,6 +112,11 @@ type Metrics struct {
 	// pending_consumed, pending_dropped.
 	SchedulerLeaseHandoffs *prometheus.CounterVec
 
+	// SchedulerLeaseOutcomes counts the scheduler's lease transactions (one
+	// per task a lease walk tries to lease), by outcome: leased, lost,
+	// queue_full, farm_full, pool_full, error.
+	SchedulerLeaseOutcomes *prometheus.CounterVec
+
 	// ── Workers ───────────────────────────────────────────────────────────────
 
 	// WorkersTotal is the current number of registered workers, partitioned by
@@ -338,6 +343,16 @@ func New() *Metrics {
 				Help:      "Hand-off wakes of parked lease requests, partitioned by event (started, passed, stopped, exhausted, pending_recorded, pending_consumed, pending_dropped).",
 			},
 			[]string{"event"},
+		),
+
+		SchedulerLeaseOutcomes: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "lease_outcomes_total",
+				Help:      "Lease transactions (one per task a lease walk tried to lease), partitioned by outcome (leased, lost, queue_full, farm_full, pool_full, error).",
+			},
+			[]string{"outcome"},
 		),
 
 		SchedulerAssignmentDuration: prometheus.NewHistogramVec(
@@ -605,6 +620,7 @@ func New() *Metrics {
 		m.SchedulerWorkerReregisterRequests,
 		m.SchedulerLeaseWalks,
 		m.SchedulerLeaseHandoffs,
+		m.SchedulerLeaseOutcomes,
 		m.WorkersTotal,
 		m.NATSPublishedTotal,
 		m.NATSConsumedTotal,
@@ -638,7 +654,8 @@ func New() *Metrics {
 	for _, outcome := range []string{"accepted", "refused", "error"} {
 		m.SchedulerWorkerReregisterRequests.WithLabelValues(outcome)
 	}
-	// And each lease walk trigger and outcome, and each hand-off event.
+	// And each lease walk trigger and outcome, each hand-off event and each
+	// lease outcome.
 	for _, trigger := range []string{"fresh", "broadcast", "handoff", "sweep", "new_work"} {
 		for _, outcome := range []string{"leased", "blocked", "worker_specific", "busy", "error"} {
 			m.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)
@@ -646,6 +663,9 @@ func New() *Metrics {
 	}
 	for _, event := range []string{"started", "passed", "stopped", "exhausted", "pending_recorded", "pending_consumed", "pending_dropped"} {
 		m.SchedulerLeaseHandoffs.WithLabelValues(event)
+	}
+	for _, outcome := range []string{"leased", "lost", "queue_full", "farm_full", "pool_full", "error"} {
+		m.SchedulerLeaseOutcomes.WithLabelValues(outcome)
 	}
 
 	return m
