@@ -211,6 +211,19 @@ func (s *scrapeState) recordScheduler(rec *measure.Recorder, t time.Time, fams m
 	forEach(fams, "sqi_scheduler_lease_handoffs_total", func(m *dto.Metric, v float64) {
 		rec.Add(labeled("sched.lease_handoffs", labelValue(m, "event")), "events", t, v)
 	})
+
+	leases, byOutcome, haveLeases := 0.0, map[string]float64{}, false
+	forEach(fams, "sqi_scheduler_lease_outcomes_total", func(m *dto.Metric, v float64) {
+		leases += v
+		byOutcome[labelValue(m, "outcome")] += v
+		haveLeases = true
+	})
+	if haveLeases {
+		rec.Add("sched.lease_outcomes", "leases", t, leases)
+		for outcome, v := range byOutcome {
+			rec.Add(labeled("sched.lease_outcomes", outcome), "leases", t, v)
+		}
+	}
 }
 
 // routeHistograms merges the request-duration histograms by route. The

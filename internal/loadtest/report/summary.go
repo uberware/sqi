@@ -202,23 +202,67 @@ func summaryLeaseWalks(b *strings.Builder, r *Record) {
 	}
 	b.WriteString("\n\n")
 	var rows []string
+	for trigger, v := range labeledGrowth(r, leaseWalkPrefix) {
+		rows = append(rows, fmt.Sprintf("| %s | %.0f | %s |\n", cellReplacer.Replace(trigger), v, perTask(v)))
+	}
+	if len(rows) > 0 {
+		slices.Sort(rows)
+		b.WriteString("| Trigger | Walks | Per finished task |\n|---|---:|---:|\n")
+		for _, row := range rows {
+			b.WriteString(row)
+		}
+		b.WriteString("\n")
+	}
+	summaryLeaseOutcomes(b, r, perTask)
+}
+
+// leaseOutcomePrefix names the per-outcome lease-transaction series.
+const leaseOutcomePrefix = "sched.lease_outcomes{"
+
+// labeledGrowth returns the growth of each series named prefix + label + "}",
+// by label.
+func labeledGrowth(r *Record, prefix string) map[string]float64 {
+	out := map[string]float64{}
 	for i := range r.Series {
 		name := r.Series[i].Name
-		if !strings.HasPrefix(name, leaseWalkPrefix) || !strings.HasSuffix(name, "}") {
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, "}") {
 			continue
 		}
 		if v, _, ok := counterGrowth(&r.Series[i]); ok {
-			trigger := strings.TrimSuffix(strings.TrimPrefix(name, leaseWalkPrefix), "}")
-			rows = append(rows, fmt.Sprintf("| %s | %.0f | %s |\n", cellReplacer.Replace(trigger), v, perTask(v)))
+			out[strings.TrimSuffix(strings.TrimPrefix(name, prefix), "}")] = v
 		}
 	}
-	if len(rows) == 0 {
+	return out
+}
+
+// summaryLeaseOutcomes reports the lease transactions (LeaseTask calls) the
+// walks made, in total, per finished task and by outcome with each outcome's
+// share of the total. The lost share is the lease writes spent on a task that
+// was no longer ready, most often because another walk had taken it. It
+// writes nothing when the server exposed no lease-outcome counter.
+func summaryLeaseOutcomes(b *strings.Builder, r *Record, perTask func(float64) string) {
+	total, resets, ok := counterGrowth(findSeries(r, "sched.lease_outcomes"))
+	if !ok {
 		return
 	}
-	slices.Sort(rows)
-	b.WriteString("| Trigger | Walks | Per finished task |\n|---|---:|---:|\n")
-	for _, row := range rows {
-		b.WriteString(row)
+	b.WriteString("### Lease transactions\n\n")
+	fmt.Fprintf(b, "%.0f lease transactions over the run, %s per finished task.", total, perTask(total))
+	if resets > 0 {
+		fmt.Fprintf(b, " Counter resets (server restarts): %d; the transactions after each reset are added on.", resets)
+	}
+	b.WriteString("\n\n")
+	byOutcome := labeledGrowth(r, leaseOutcomePrefix)
+	if len(byOutcome) == 0 {
+		return
+	}
+	b.WriteString("| Outcome | Transactions | Per finished task | Share |\n|---|---:|---:|---:|\n")
+	for _, outcome := range slices.Sorted(maps.Keys(byOutcome)) {
+		v := byOutcome[outcome]
+		share := "-"
+		if total > 0 {
+			share = strconv.FormatFloat(100*v/total, 'f', 1, 64) + "%"
+		}
+		fmt.Fprintf(b, "| %s | %.0f | %s | %s |\n", cellReplacer.Replace(outcome), v, perTask(v), share)
 	}
 	b.WriteString("\n")
 }

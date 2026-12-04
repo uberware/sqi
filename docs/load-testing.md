@@ -735,6 +735,17 @@ section then says how many resets it saw). The section is left out when the
 server exposes no lease-walk counter, and the per-task figures are `-` when no
 task finished.
 
+`sched.lease_outcomes` is the sum of `sqi_scheduler_lease_outcomes_total`
+(cumulative, unit `leases`), the lease transactions the walks made: one per task
+a walk tried to lease. `sched.lease_outcomes{outcome}` is the same counter for
+one outcome (`leased`, `lost`, `queue_full`, `farm_full`, `pool_full`,
+`error`). The "Lease walks" section ends with a "Lease transactions" table: the
+transactions over the run, per finished task, and each outcome's count, count
+per finished task and share of the total, with growth and restarts read as for
+the walks. The `lost` share is the lease writes spent on a task that was no
+longer ready, usually because another walk had just taken it. The table is left
+out when the server exposes no lease-outcome counter.
+
 ### Comparing runs
 
 ```sh
