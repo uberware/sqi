@@ -638,7 +638,7 @@ p50, p95, p99 and max:
 Below the histograms, **Slowest first leases** lists the ten jobs behind
 `first_lease`'s tail, slowest first (`slow_first_leases` in `run.json`, which
 also has each job's acceptance time): the job and its class, when it was
-submitted (seconds from the run's start), its first lease, and that split in
+submitted (from the run's start), its first lease, and that split in
 two: the submission to the server's assignment, and the assignment to the
 simulated worker that received it. A long assignment points at the scheduler;
 line the submission time up with `usage.claims{…}`, `sched.idle_workers` and
@@ -767,7 +767,7 @@ over triggers for one walk outcome (`leased`, `blocked`, `worker_specific`,
 the one by trigger. `sched.lease_marks{event}` is `sqi_scheduler_lease_marks_total`
 for one event (`deferred`, `passed_over`, `waited`, `budget_spent`; unit
 `events`), and `sched.lease_mark_wait_s` is
-`sqi_scheduler_lease_mark_wait_seconds_total` (unit `seconds`). The section ends
+`sqi_scheduler_lease_mark_wait_seconds_total` (unit `s`). The section ends
 with a "Lease marks" table, each event's count and count per finished task, and
 a line giving the total time walks waited for each other's leases and the mean
 per task waited for. `budget_spent` counts the tasks a walk leased while another

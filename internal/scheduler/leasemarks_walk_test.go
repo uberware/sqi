@@ -234,7 +234,7 @@ func TestLeaseWalk_ReReadiedAfterTakenMark(t *testing.T) {
 	s := newMetricsScheduler(inner, &recordBus{}, "f1")
 	// The clock is frozen: the walk must order its page after the lease by
 	// the marks' counter, not by a clock reading.
-	clock := newManualClock()
+	clock := &fakeClock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	s.leaseMarks.now = clock.now
 
 	taken, _ := s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp())

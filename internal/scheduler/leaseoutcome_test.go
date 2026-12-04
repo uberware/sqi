@@ -7,8 +7,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/prometheus/client_golang/prometheus/testutil"
-
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -76,11 +74,7 @@ func TestLeaseWalk_CountsLeaseOutcomes(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("walk error = %v, want error %v", err, tc.wantErr)
 			}
-			for _, o := range leaseOutcomeLabels {
-				if got := testutil.ToFloat64(s.metrics.SchedulerLeaseOutcomes.WithLabelValues(o)); got != tc.want[o] {
-					t.Errorf("sqi_scheduler_lease_outcomes_total{outcome=%q} = %v, want %v", o, got, tc.want[o])
-				}
-			}
+			assertLeaseOutcomes(t, s, tc.want)
 		})
 	}
 }

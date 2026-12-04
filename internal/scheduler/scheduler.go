@@ -682,7 +682,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		waiters:             waiters,
 		disabledWaiters:     newWaiterRegistry(),
 		attemptCache:        newAttemptOwnerCache(),
-		leaseMarks:          newLeaseMarks(leaseMarkRetention),
+		leaseMarks:          newLeaseMarks(),
 		leaseMarkWaitBudget: leaseMarkWaitBudget,
 		leaseHoldTimeout:    defaultLeaseHoldTimeout,
 		leaseRefusalDelay:   time.Second,

@@ -202,26 +202,8 @@ func summaryLeaseWalks(b *strings.Builder, r *Record) {
 		fmt.Fprintf(b, " Counter resets (server restarts): %d; the walks after each reset are added on.", resets)
 	}
 	b.WriteString("\n\n")
-	var rows []string
-	for trigger, v := range labeledGrowth(r, leaseWalkPrefix) {
-		rows = append(rows, fmt.Sprintf("| %s | %.0f | %s |\n", cellReplacer.Replace(trigger), v, perTask(v)))
-	}
-	if len(rows) > 0 {
-		slices.Sort(rows)
-		b.WriteString("| Trigger | Walks | Per finished task |\n|---|---:|---:|\n")
-		for _, row := range rows {
-			b.WriteString(row)
-		}
-		b.WriteString("\n")
-	}
-	if byOutcome := labeledGrowth(r, leaseWalkOutcomePrefix); len(byOutcome) > 0 {
-		b.WriteString("| Outcome | Walks | Per finished task |\n|---|---:|---:|\n")
-		for _, outcome := range slices.Sorted(maps.Keys(byOutcome)) {
-			v := byOutcome[outcome]
-			fmt.Fprintf(b, "| %s | %.0f | %s |\n", cellReplacer.Replace(outcome), v, perTask(v))
-		}
-		b.WriteString("\n")
-	}
+	writeGrowthTable(b, "Trigger", "Walks", labeledGrowth(r, leaseWalkPrefix), perTask)
+	writeGrowthTable(b, "Outcome", "Walks", labeledGrowth(r, leaseWalkOutcomePrefix), perTask)
 	summaryLeaseOutcomes(b, r, perTask)
 	summaryLeaseMarks(b, r, perTask)
 }
@@ -242,21 +224,31 @@ func summaryLeaseMarks(b *strings.Builder, r *Record, perTask func(float64) stri
 		return
 	}
 	b.WriteString("### Lease marks\n\n")
-	b.WriteString("| Event | Tasks | Per finished task |\n|---|---:|---:|\n")
-	for _, event := range slices.Sorted(maps.Keys(byEvent)) {
-		v := byEvent[event]
-		fmt.Fprintf(b, "| %s | %.0f | %s |\n", cellReplacer.Replace(event), v, perTask(v))
-	}
-	b.WriteString("\n")
+	writeGrowthTable(b, "Event", "Tasks", byEvent, perTask)
 	wait, _, ok := counterGrowth(findSeries(r, "sched.lease_mark_wait_s"))
 	if !ok {
 		return
 	}
 	mean := "-"
 	if waited := byEvent["waited"]; waited > 0 {
-		mean = strconv.FormatFloat(1000*wait/waited, 'f', 1, 64) + " ms"
+		mean = fmtValue("s", wait/waited)
 	}
-	fmt.Fprintf(b, "Walks waited %.3f s in all for other walks' leases, %s per task waited for.\n\n", wait, mean)
+	fmt.Fprintf(b, "Walks waited %s in all for other walks' leases, %s per task waited for.\n\n", fmtValue("s", wait), mean)
+}
+
+// writeGrowthTable writes byLabel as a table of each label's growth, in unit,
+// and its growth per finished task, sorted by label. It writes nothing for an
+// empty map.
+func writeGrowthTable(b *strings.Builder, label, unit string, byLabel map[string]float64, perTask func(float64) string) {
+	if len(byLabel) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "| %s | %s | Per finished task |\n|---|---:|---:|\n", label, unit)
+	for _, k := range slices.Sorted(maps.Keys(byLabel)) {
+		v := byLabel[k]
+		fmt.Fprintf(b, "| %s | %.0f | %s |\n", tableCell(k), v, perTask(v))
+	}
+	b.WriteString("\n")
 }
 
 // leaseOutcomePrefix names the per-outcome lease-transaction series.
@@ -281,7 +273,8 @@ func labeledGrowth(r *Record, prefix string) map[string]float64 {
 // summaryLeaseOutcomes reports the lease transactions (LeaseTask calls) the
 // walks made, in total, per finished task and by outcome with each outcome's
 // share of the total. The lost share is the lease writes spent on a task that
-// was no longer ready, most often because another walk had taken it. It
+// was no longer ready: canceled or backing off, its job, queue or worker no
+// longer leasable, or taken by a walk whose mark this one did not see. It
 // writes nothing when the server exposed no lease-outcome counter.
 func summaryLeaseOutcomes(b *strings.Builder, r *Record, perTask func(float64) string) {
 	total, resets, ok := counterGrowth(findSeries(r, "sched.lease_outcomes"))
@@ -346,9 +339,9 @@ func summarySlowFirstLeases(b *strings.Builder, r *Record) {
 		if !l.AssignedAt.IsZero() {
 			assigned, delivered = fmtDur(l.AssignedAt.Sub(l.SubmittedAt)), fmtDur(l.LeasedAt.Sub(l.AssignedAt))
 		}
-		fmt.Fprintf(b, "| %s | %s | %+.1fs | %s | %s | %s | %s |\n",
-			cellReplacer.Replace(l.JobID), cellReplacer.Replace(l.Class), l.SubmittedAt.Sub(r.Started).Seconds(),
-			fmtDur(l.Wait()), assigned, delivered, orDash(cellReplacer.Replace(l.WorkerID)))
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n",
+			tableCell(l.JobID), tableCell(l.Class), fmtOffset(l.SubmittedAt.Sub(r.Started)),
+			fmtDur(l.Wait()), assigned, delivered, orDash(tableCell(l.WorkerID)))
 	}
 	b.WriteString("\n")
 }

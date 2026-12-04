@@ -8,32 +8,10 @@ import (
 	"time"
 )
 
-// manualClock is a clock a test advances by hand.
-type manualClock struct {
-	mu sync.Mutex
-	t  time.Time
-}
-
-func newManualClock() *manualClock {
-	return &manualClock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
-}
-
-func (c *manualClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.t
-}
-
-func (c *manualClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.t = c.t.Add(d)
-}
-
-// newClockedMarks returns a mark table on a manual clock.
-func newClockedMarks(retention time.Duration) (*leaseMarks, *manualClock) {
-	m := newLeaseMarks(retention)
-	c := newManualClock()
+// newClockedMarks returns a mark table on a clock the test advances.
+func newClockedMarks() (*leaseMarks, *fakeClock) {
+	m := newLeaseMarks()
+	c := &fakeClock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	m.now = c.now
 	return m, c
 }
@@ -53,14 +31,14 @@ func TestLeaseMarks_Claim(t *testing.T) {
 		name string
 		// run claims and resolves marks on m, then returns the state of the
 		// last claim and whether that claim returned first's mark.
-		run       func(m *leaseMarks, c *manualClock) (state markState, sameAsFirst bool)
+		run       func(m *leaseMarks, c *fakeClock) (state markState, sameAsFirst bool)
 		wantState markState
 		wantSame  bool
 		wantLen   int
 	}{
 		{
 			name: "unmarked",
-			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+			run: func(m *leaseMarks, _ *fakeClock) (markState, bool) {
 				_, st := m.claim("t1", m.pageStamp())
 				return st, false
 			},
@@ -68,7 +46,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 		},
 		{
 			name: "in flight",
-			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+			run: func(m *leaseMarks, _ *fakeClock) (markState, bool) {
 				first, _ := m.claim("t1", m.pageStamp())
 				mk, st := m.claim("t1", m.pageStamp())
 				return st, mk == first
@@ -77,7 +55,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 		},
 		{
 			name: "taken after the page was read",
-			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+			run: func(m *leaseMarks, _ *fakeClock) (markState, bool) {
 				page := m.pageStamp()
 				first, _ := m.claim("t1", page)
 				first.resolve(true)
@@ -90,7 +68,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 			// The clock never moves: the order comes from the counter, so a
 			// lease and a later page within one clock reading do not tie.
 			name: "taken before the page was read, same clock reading",
-			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+			run: func(m *leaseMarks, _ *fakeClock) (markState, bool) {
 				first, _ := m.claim("t1", m.pageStamp())
 				first.resolve(true)
 				mk, st := m.claim("t1", m.pageStamp())
@@ -100,7 +78,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 		},
 		{
 			name: "taken by another task's lease after the page was read",
-			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+			run: func(m *leaseMarks, _ *fakeClock) (markState, bool) {
 				first, _ := m.claim("t1", m.pageStamp())
 				first.resolve(true)
 				page := m.pageStamp()
@@ -113,7 +91,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 		},
 		{
 			name: "not leased",
-			run: func(m *leaseMarks, _ *manualClock) (markState, bool) {
+			run: func(m *leaseMarks, _ *fakeClock) (markState, bool) {
 				first, _ := m.claim("t1", m.pageStamp())
 				first.resolve(false)
 				if m.len() != 0 {
@@ -127,7 +105,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m, c := newClockedMarks(leaseMarkRetention)
+			m, c := newClockedMarks()
 			st, same := tc.run(m, c)
 			if st != tc.wantState || same != tc.wantSame {
 				t.Errorf("claim = state %d, same mark %v; want state %d, same mark %v", st, same, tc.wantState, tc.wantSame)
@@ -140,7 +118,7 @@ func TestLeaseMarks_Claim(t *testing.T) {
 }
 
 func TestLeaseMarks_ResolveOnce(t *testing.T) {
-	m := newLeaseMarks(leaseMarkRetention)
+	m := newLeaseMarks()
 	page := m.pageStamp()
 	mk, _ := m.claim("t1", page)
 	if isClosed(mk.Done()) {
@@ -160,7 +138,7 @@ func TestLeaseMarks_ResolveOnce(t *testing.T) {
 
 func TestLeaseMarks_ResolveRemovesOnlyItsOwnEntry(t *testing.T) {
 	t.Run("replaced after taken", func(t *testing.T) {
-		m, c := newClockedMarks(leaseMarkRetention)
+		m, c := newClockedMarks()
 		a, _ := m.claim("t1", m.pageStamp())
 		a.resolve(true)
 		c.advance(time.Second)
@@ -174,7 +152,7 @@ func TestLeaseMarks_ResolveRemovesOnlyItsOwnEntry(t *testing.T) {
 		}
 	})
 	t.Run("replaced after removed", func(t *testing.T) {
-		m := newLeaseMarks(leaseMarkRetention)
+		m := newLeaseMarks()
 		a, _ := m.claim("t1", m.pageStamp())
 		a.resolve(false)
 		b, _ := m.claim("t1", m.pageStamp())
@@ -186,7 +164,7 @@ func TestLeaseMarks_ResolveRemovesOnlyItsOwnEntry(t *testing.T) {
 }
 
 func TestLeaseMarks_Prune(t *testing.T) {
-	m, c := newClockedMarks(30 * time.Second)
+	m, c := newClockedMarks()
 	taken, _ := m.claim("taken", m.pageStamp())
 	taken.resolve(true)
 	m.claim("inflight", m.pageStamp())
@@ -210,7 +188,7 @@ func TestLeaseMarks_Prune(t *testing.T) {
 
 func TestLeaseMarks_ConcurrentClaims(t *testing.T) {
 	const n = 64
-	m := newLeaseMarks(leaseMarkRetention)
+	m := newLeaseMarks()
 	marks := make([]*leaseMark, n)
 	states := make([]markState, n)
 	start := make(chan struct{})

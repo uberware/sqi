@@ -196,14 +196,13 @@ func (s *scrapeState) recordScheduler(rec *measure.Recorder, t time.Time, fams m
 		rec.Add(labeled("usage.claims", labelValue(m, "pool")), "claims", t, v)
 	})
 
-	walks, byTrigger, byWalkOutcome, haveWalks := 0.0, map[string]float64{}, map[string]float64{}, false
+	walks, byTrigger, byWalkOutcome := 0.0, map[string]float64{}, map[string]float64{}
 	forEach(fams, "sqi_scheduler_lease_walks_total", func(m *dto.Metric, v float64) {
 		walks += v
 		byTrigger[labelValue(m, "trigger")] += v
 		byWalkOutcome[labelValue(m, "outcome")] += v
-		haveWalks = true
 	})
-	if haveWalks {
+	if len(byTrigger) > 0 {
 		rec.Add("sched.lease_walks", "walks", t, walks)
 		for trigger, v := range byTrigger {
 			rec.Add(labeled("sched.lease_walks", trigger), "walks", t, v)
@@ -216,13 +215,12 @@ func (s *scrapeState) recordScheduler(rec *measure.Recorder, t time.Time, fams m
 		rec.Add(labeled("sched.lease_handoffs", labelValue(m, "event")), "events", t, v)
 	})
 
-	leases, byOutcome, haveLeases := 0.0, map[string]float64{}, false
+	leases, byOutcome := 0.0, map[string]float64{}
 	forEach(fams, "sqi_scheduler_lease_outcomes_total", func(m *dto.Metric, v float64) {
 		leases += v
 		byOutcome[labelValue(m, "outcome")] += v
-		haveLeases = true
 	})
-	if haveLeases {
+	if len(byOutcome) > 0 {
 		rec.Add("sched.lease_outcomes", "leases", t, leases)
 		for outcome, v := range byOutcome {
 			rec.Add(labeled("sched.lease_outcomes", outcome), "leases", t, v)
@@ -231,9 +229,9 @@ func (s *scrapeState) recordScheduler(rec *measure.Recorder, t time.Time, fams m
 	forEach(fams, "sqi_scheduler_lease_marks_total", func(m *dto.Metric, v float64) {
 		rec.Add(labeled("sched.lease_marks", labelValue(m, "event")), "events", t, v)
 	})
-	forEach(fams, "sqi_scheduler_lease_mark_wait_seconds_total", func(_ *dto.Metric, v float64) {
-		rec.Add("sched.lease_mark_wait_s", "seconds", t, v)
-	})
+	if v, ok := gauge(fams, "sqi_scheduler_lease_mark_wait_seconds_total"); ok {
+		rec.Add("sched.lease_mark_wait_s", "s", t, v)
+	}
 }
 
 // routeHistograms merges the request-duration histograms by route. The

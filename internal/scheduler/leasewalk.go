@@ -668,18 +668,23 @@ func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, 
 			waited = true
 			w.s.countLeaseMark("waited")
 		}
-		start := marks.now()
+		start := time.Now()
 		timer := time.NewTimer(w.markWait)
+		resolved := false
 		select {
 		case <-mark.Done():
-			w.markWait = max(0, w.markWait-marks.now().Sub(start))
+			resolved = true
 		case <-ctx.Done():
-			w.markWait = 0
 		case <-timer.C:
-			w.markWait = 0
 		}
 		timer.Stop()
-		w.s.metrics.SchedulerLeaseMarkWait.Add(max(0, marks.now().Sub(start).Seconds()))
+		spent := time.Since(start)
+		if resolved {
+			w.markWait = max(0, w.markWait-spent)
+		} else { // the budget ran out, or the walk's context ended
+			w.markWait = 0
+		}
+		w.s.metrics.SchedulerLeaseMarkWait.Add(spent.Seconds())
 	}
 }
 

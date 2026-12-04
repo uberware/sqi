@@ -56,7 +56,6 @@ type leaseMarks struct {
 	mu        sync.Mutex
 	marks     map[string]*leaseMark
 	seq       uint64
-	retention time.Duration
 	lastPrune time.Time
 	// now is the clock taken marks are aged by, for pruning only.
 	now func() time.Time
@@ -74,9 +73,10 @@ type leaseMark struct {
 	resolvedAt time.Time // when it was taken, for pruning
 }
 
-// newLeaseMarks returns an empty table that keeps taken marks for retention.
-func newLeaseMarks(retention time.Duration) *leaseMarks {
-	return &leaseMarks{marks: map[string]*leaseMark{}, retention: retention, now: time.Now}
+// newLeaseMarks returns an empty table that keeps taken marks for
+// leaseMarkRetention.
+func newLeaseMarks() *leaseMarks {
+	return &leaseMarks{marks: map[string]*leaseMark{}, now: time.Now}
 }
 
 // pageStamp returns the stamp for a page of ready tasks about to be read: the
@@ -117,16 +117,16 @@ func (m *leaseMarks) claim(taskID string, page uint64) (*leaseMark, markState) {
 	return mk, markClaimed
 }
 
-// pruneLocked drops the taken marks older than the retention, at most once per
-// retention. In-flight marks are never dropped: their walk resolves them.
+// pruneLocked drops the taken marks older than leaseMarkRetention, at most
+// once per leaseMarkRetention. In-flight marks are never dropped: their walk resolves them.
 func (m *leaseMarks) pruneLocked() {
 	now := m.now()
-	if now.Sub(m.lastPrune) < m.retention {
+	if now.Sub(m.lastPrune) < leaseMarkRetention {
 		return
 	}
 	m.lastPrune = now
 	for id, mk := range m.marks {
-		if mk.resolved && now.Sub(mk.resolvedAt) >= m.retention {
+		if mk.resolved && now.Sub(mk.resolvedAt) >= leaseMarkRetention {
 			delete(m.marks, id)
 		}
 	}

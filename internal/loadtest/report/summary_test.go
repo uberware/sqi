@@ -490,14 +490,14 @@ func TestSummaryLeaseMarks(t *testing.T) {
 				values("sched.lease_marks{passed_over}", "events", time.Minute, 0, 30),
 				values("sched.lease_marks{waited}", "events", time.Minute, 0, 8),
 				values("sched.lease_marks{budget_spent}", "events", time.Minute, 0, 1),
-				values("sched.lease_mark_wait_s", "seconds", time.Minute, 0, 0.4),
+				values("sched.lease_mark_wait_s", "s", time.Minute, 0, 0.4),
 			},
 			terminal: 100,
 			want: []string{
 				"### Lease marks",
 				"| Event | Tasks | Per finished task |\n|---|---:|---:|\n" +
 					"| budget_spent | 1 | 0.01 |\n| deferred | 40 | 0.40 |\n| passed_over | 30 | 0.30 |\n| waited | 8 | 0.08 |\n",
-				"Walks waited 0.400 s in all for other walks' leases, 50.0 ms per task waited for.",
+				"Walks waited 400ms in all for other walks' leases, 50ms per task waited for.",
 			},
 		},
 		{
@@ -506,10 +506,10 @@ func TestSummaryLeaseMarks(t *testing.T) {
 				walks,
 				values("sched.lease_marks{deferred}", "events", time.Minute, 0, 2),
 				values("sched.lease_marks{waited}", "events", time.Minute, 0, 0),
-				values("sched.lease_mark_wait_s", "seconds", time.Minute, 0, 0),
+				values("sched.lease_mark_wait_s", "s", time.Minute, 0, 0),
 			},
 			terminal: 100,
-			want:     []string{"Walks waited 0.000 s in all for other walks' leases, - per task waited for."},
+			want:     []string{"Walks waited 0s in all for other walks' leases, - per task waited for."},
 		},
 		{
 			name:     "an older server without the counter",
@@ -555,8 +555,8 @@ func TestSummarySlowFirstLeases(t *testing.T) {
 	got := sb.String()
 	want := "### Slowest first leases\n\n" +
 		"| Job | Class | Submitted | First lease | Server assigned | Delivered | Worker |\n|---|---|---:|---:|---:|---:|---|\n" +
-		"| job-1 | comp | +90.0s | 2.005s | 2s | 5ms | w-7 |\n" +
-		"| job-2 | shot-render | +5.0s | 1s | - | - | - |\n\n"
+		"| job-1 | comp | +1m30s | 2.005s | 2s | 5ms | w-7 |\n" +
+		"| job-2 | shot-render | +5s | 1s | - | - | - |\n\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("missing\n%s\nin:\n%s", want, got)
 	}
