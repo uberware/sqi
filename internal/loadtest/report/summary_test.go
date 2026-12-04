@@ -540,3 +540,31 @@ func TestSummaryLeaseMarks(t *testing.T) {
 		})
 	}
 }
+
+func TestSummarySlowFirstLeases(t *testing.T) {
+	r := baseRecord()
+	r.SlowFirstLeases = []SlowFirstLease{
+		{
+			JobID: "job-1", Class: "comp", SubmittedAt: t0.Add(90 * time.Second), AcceptedAt: t0.Add(90*time.Second + 20*time.Millisecond),
+			AssignedAt: t0.Add(92 * time.Second), LeasedAt: t0.Add(92*time.Second + 5*time.Millisecond), WorkerID: "w-7",
+		},
+		{JobID: "job-2", Class: "shot-render", SubmittedAt: t0.Add(5 * time.Second), LeasedAt: t0.Add(6 * time.Second)},
+	}
+	var sb strings.Builder
+	summarySlowFirstLeases(&sb, r)
+	got := sb.String()
+	want := "### Slowest first leases\n\n" +
+		"| Job | Class | Submitted | First lease | Server assigned | Delivered | Worker |\n|---|---|---:|---:|---:|---:|---|\n" +
+		"| job-1 | comp | +90.0s | 2.005s | 2s | 5ms | w-7 |\n" +
+		"| job-2 | shot-render | +5.0s | 1s | - | - | - |\n\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("missing\n%s\nin:\n%s", want, got)
+	}
+
+	r.SlowFirstLeases = nil
+	sb.Reset()
+	summarySlowFirstLeases(&sb, r)
+	if strings.Contains(sb.String(), "Slowest first leases") {
+		t.Errorf("want no slow first leases without any, got:\n%s", sb.String())
+	}
+}

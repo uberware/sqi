@@ -51,6 +51,7 @@ func writeSummary(w io.Writer, r *Record) error {
 	summaryThroughput(&b, r)
 	summaryLeaseWalks(&b, r)
 	summaryLatency(&b, r)
+	summarySlowFirstLeases(&b, r)
 	summaryResources(&b, r)
 	summaryGrowth(&b, r)
 	summaryFaults(&b, r)
@@ -325,6 +326,29 @@ func summaryLatency(b *strings.Builder, r *Record) {
 		}
 		fmt.Fprintf(b, "| %s | %d | %s | %s | %s | %s |\n", k, h.Count(),
 			fmtDur(h.Quantile(0.5)), fmtDur(h.Quantile(0.95)), fmtDur(h.Quantile(0.99)), fmtDur(h.Max()))
+	}
+	b.WriteString("\n")
+}
+
+// summarySlowFirstLeases lists the jobs behind first_lease's tail: when each
+// was submitted (from the run's start), how long its first lease took, how
+// much of that came before the server assigned the task and how much the
+// assignment took to reach the worker. It writes nothing for a record without
+// any.
+func summarySlowFirstLeases(b *strings.Builder, r *Record) {
+	if len(r.SlowFirstLeases) == 0 {
+		return
+	}
+	b.WriteString("### Slowest first leases\n\n")
+	b.WriteString("| Job | Class | Submitted | First lease | Server assigned | Delivered | Worker |\n|---|---|---:|---:|---:|---:|---|\n")
+	for _, l := range r.SlowFirstLeases {
+		assigned, delivered := "-", "-"
+		if !l.AssignedAt.IsZero() {
+			assigned, delivered = fmtDur(l.AssignedAt.Sub(l.SubmittedAt)), fmtDur(l.LeasedAt.Sub(l.AssignedAt))
+		}
+		fmt.Fprintf(b, "| %s | %s | %+.1fs | %s | %s | %s | %s |\n",
+			cellReplacer.Replace(l.JobID), cellReplacer.Replace(l.Class), l.SubmittedAt.Sub(r.Started).Seconds(),
+			fmtDur(l.Wait()), assigned, delivered, orDash(cellReplacer.Replace(l.WorkerID)))
 	}
 	b.WriteString("\n")
 }

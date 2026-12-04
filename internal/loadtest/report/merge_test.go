@@ -57,6 +57,36 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+// TestMerge_SlowFirstLeases checks that a merged record keeps the slowest
+// first leases of every shard, slowest first.
+func TestMerge_SlowFirstLeases(t *testing.T) {
+	lease := func(id string, wait time.Duration) SlowFirstLease {
+		return SlowFirstLease{JobID: id, SubmittedAt: t0, LeasedAt: t0.Add(wait)}
+	}
+	s0 := shardRecord("0/2", 1, 1)
+	s1 := shardRecord("1/2", 1, 1)
+	for i := range MaxSlowFirstLeases {
+		s0.SlowFirstLeases = append(s0.SlowFirstLeases, lease(fmt.Sprintf("a%02d", i), time.Duration(2*i)*time.Second))
+		s1.SlowFirstLeases = append(s1.SlowFirstLeases, lease(fmt.Sprintf("b%02d", i), time.Duration(2*i+1)*time.Second))
+	}
+	got, err := Merge([]*Record{s0, s1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.SlowFirstLeases) != MaxSlowFirstLeases {
+		t.Fatalf("merged %d slow first leases, want %d", len(got.SlowFirstLeases), MaxSlowFirstLeases)
+	}
+	for i, s := range got.SlowFirstLeases {
+		want := 2*MaxSlowFirstLeases - 1 - i
+		if s.Wait() != time.Duration(want)*time.Second {
+			t.Errorf("slow[%d] waited %s, want %ds", i, s.Wait(), want)
+		}
+	}
+	if len(s0.SlowFirstLeases) != MaxSlowFirstLeases || s0.SlowFirstLeases[0].JobID != "a00" {
+		t.Error("Merge modified its input")
+	}
+}
+
 func TestMerge_Errors(t *testing.T) {
 	for _, tc := range []struct {
 		name string

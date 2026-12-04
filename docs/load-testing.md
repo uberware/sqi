@@ -635,6 +635,17 @@ p50, p95, p99 and max:
 | `ws_lag` | WebSocket push lag: server event time to receive time. |
 | `rest.<endpoint>` | REST poller latency per endpoint. |
 
+Below the histograms, **Slowest first leases** lists the ten jobs behind
+`first_lease`'s tail, slowest first (`slow_first_leases` in `run.json`, which
+also has each job's acceptance time): the job and its class, when it was
+submitted (seconds from the run's start), its first lease, and that split in
+two: the submission to the server's assignment, and the assignment to the
+simulated worker that received it. A long assignment points at the scheduler;
+line the submission time up with `usage.claims{…}`, `sched.idle_workers` and
+`sched.queue_depth{…}` in `series.csv` to see whether there was room for it.
+Only work a simulated worker leased is listed; the server's time is missing
+(`-`) when its assignment carried none.
+
 ### Invariants
 
 Seven invariants are checked at the end of every run, after the drain, with

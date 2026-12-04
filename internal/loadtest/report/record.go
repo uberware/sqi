@@ -12,11 +12,14 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/uberware/sqi/internal/loadtest/measure"
@@ -207,6 +210,47 @@ type Record struct {
 	// Reclaims are the attempts the server took back from a worker; nil when
 	// the run did not measure them (as for Rework).
 	Reclaims *Reclaims `json:"reclaims,omitempty"`
+	// SlowFirstLeases are the run's slowest first leases, slowest first, at
+	// most MaxSlowFirstLeases: the jobs behind the tail of HistFirstLease.
+	SlowFirstLeases []SlowFirstLease `json:"slow_first_leases,omitempty"`
+}
+
+// MaxSlowFirstLeases is how many of its slowest first leases a record keeps.
+const MaxSlowFirstLeases = 10
+
+// SlowFirstLease is one job's first lease: when the job was submitted, and
+// when its first leased task was assigned by the server and reached a
+// simulated worker.
+type SlowFirstLease struct {
+	JobID string `json:"job_id"`
+	// Class is the scenario job class.
+	Class string `json:"class"`
+	// SubmittedAt is when the request left the generator, AcceptedAt when its
+	// answer arrived.
+	SubmittedAt time.Time `json:"submitted_at"`
+	AcceptedAt  time.Time `json:"accepted_at"`
+	// AssignedAt is the server's time for the assignment; zero when the
+	// assignment carried none.
+	AssignedAt time.Time `json:"assigned_at"`
+	// LeasedAt is when the assignment reached the worker.
+	LeasedAt time.Time `json:"leased_at"`
+	WorkerID string    `json:"worker_id"`
+}
+
+// Wait is the job's first lease latency: its submission to its first lease.
+func (l SlowFirstLease) Wait() time.Duration { return l.LeasedAt.Sub(l.SubmittedAt) }
+
+// KeepSlowest returns the slowest of leases, slowest first (ties by job ID),
+// at most MaxSlowFirstLeases. It does not modify leases.
+func KeepSlowest(leases []SlowFirstLease) []SlowFirstLease {
+	out := slices.Clone(leases)
+	slices.SortFunc(out, func(a, b SlowFirstLease) int {
+		if c := cmp.Compare(b.Wait(), a.Wait()); c != 0 {
+			return c
+		}
+		return strings.Compare(a.JobID, b.JobID)
+	})
+	return out[:min(len(out), MaxSlowFirstLeases)]
 }
 
 // Rework is the attempts that ran to completion on a worker and still did not
