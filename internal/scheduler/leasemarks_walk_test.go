@@ -326,4 +326,49 @@ func TestLeaseWalk_MarkWaitEndsOnCancel(t *testing.T) {
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Errorf("walk took %v after cancel, want under 1s", elapsed)
 	}
+	// The walk waited and gave up because its context ended, not because its
+	// budget was spent.
+	assertMarkEvents(t, s, map[string]float64{"deferred": 1, "waited": 1, "budget_spent": 0})
+	if got := testutil.ToFloat64(s.metrics.SchedulerLeaseMarkWait); got >= 1 {
+		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, want under 1", got)
+	}
+}
+
+// TestLeaseWalk_MarkWaitEndsOnResolve pins what a walk counts when another
+// walk's lease resolves while it waits: one task waited for, the time it
+// waited, its budget charged for that time and not spent.
+func TestLeaseWalk_MarkWaitEndsOnResolve(t *testing.T) {
+	const (
+		budget = 10 * time.Second
+		hold   = 100 * time.Millisecond
+	)
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, nil)
+	one := 1
+	ids := submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
+	listed := newListedStore(inner, w.ID)
+	s := newMetricsScheduler(listed, &recordBus{}, "f1")
+	s.leaseMarkWaitBudget = budget
+	other, _ := s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp())
+
+	walk := s.newLeaseWalk(w, w.CPUCount)
+	done := startWalk(t.Context(), walk)
+	<-listed.listed
+	time.Sleep(hold) // let the walk park on the other mark
+	other.resolve(false)
+	if err := <-done; err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+
+	if got := len(walk.batch); got != 1 {
+		t.Errorf("leased %d tasks, want 1", got)
+	}
+	assertMarkEvents(t, s, map[string]float64{"deferred": 1, "passed_over": 0, "waited": 1, "budget_spent": 0})
+	waited := testutil.ToFloat64(s.metrics.SchedulerLeaseMarkWait)
+	if waited < hold.Seconds()/2 || waited >= budget.Seconds()/2 {
+		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, want about %v", waited, hold.Seconds())
+	}
+	if left := walk.markWait; left <= budget/2 || left > budget-hold/2 {
+		t.Errorf("budget left = %v, want the budget less about %v", left, hold)
+	}
 }

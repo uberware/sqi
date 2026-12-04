@@ -651,7 +651,8 @@ func (w *leaseWalk) revisitDeferred(
 // take the task (or the task is ready again), markTaken when it did, and
 // markInFlight with no mark when the budget is spent (or the walk's context
 // ended) before it resolved. It counts a task it waits for as waited, one it
-// gives up on as budget_spent, and the time it waits.
+// gives up on because the budget is spent as budget_spent (not one it gives up
+// on because the walk's context ended), and the time it waits.
 func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, markState) {
 	marks := w.s.leaseMarks
 	waited := false
@@ -661,7 +662,9 @@ func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, 
 			return mark, state
 		}
 		if w.markWait <= 0 {
-			w.s.countLeaseMark("budget_spent")
+			if ctx.Err() == nil { // a walk whose context ended did not run out of budget
+				w.s.countLeaseMark("budget_spent")
+			}
 			return nil, markInFlight
 		}
 		if !waited {
