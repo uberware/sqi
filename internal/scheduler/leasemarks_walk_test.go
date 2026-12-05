@@ -74,9 +74,9 @@ func assertMarkEvents(t *testing.T, s *Scheduler, want map[string]float64) {
 }
 
 // waitMarkEvent waits until sqi_scheduler_lease_marks_total{event} reaches n.
-// A test that must act after a walk has looked at a task's mark waits on the
-// event that look counts: a walk's page read returning says nothing about
-// whether it has reached the mark yet.
+// A test that must act only after a walk has checked a task's mark waits for
+// the event that check counts: the walk's page read returning does not mean
+// it has reached the mark.
 func waitMarkEvent(t *testing.T, s *Scheduler, event string, n float64) {
 	t.Helper()
 	const timeout = 10 * time.Second
@@ -362,11 +362,11 @@ func TestLeaseWalk_MarkWaitEndsOnResolve(t *testing.T) {
 		t.Errorf("leased %d tasks, want 1", got)
 	}
 	assertMarkEvents(t, s, map[string]float64{"deferred": 1, "passed_over": 0, "waited": 1, "budget_spent": 0})
-	// How long the walk waited depends on when it reached the wait, which the
-	// test cannot see (a walk delayed after counting waited can find the mark
-	// resolved), so the bounds hold whatever the timing: the budget is charged
-	// exactly the time the counter recorded, and that is no more than the walk
-	// ran.
+	// The time waited depends on when the walk starts its wait, which the test
+	// cannot observe: a walk delayed after counting waited can find the mark
+	// already resolved. The checks therefore hold for any timing: the budget is
+	// charged exactly the time the counter recorded, and that time is no longer
+	// than the walk ran.
 	waited := testutil.ToFloat64(s.metrics.SchedulerLeaseMarkWait)
 	if charged := (budget - walk.markWait).Seconds(); math.Abs(charged-waited) > 1e-9 {
 		t.Errorf("budget charged %vs, but sqi_scheduler_lease_mark_wait_seconds_total = %v", charged, waited)
