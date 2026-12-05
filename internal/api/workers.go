@@ -695,7 +695,7 @@ func decodeWorkerRetryRequest(r *http.Request) (since time.Time, dryRun bool, pr
 func (h *workerHandler) retryFailedTasks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if h.retrier == nil {
-		writeProblem(w, r, http.StatusServiceUnavailable, "scheduler unavailable")
+		writeSchedulerUnavailable(w, r)
 		return
 	}
 	since, dryRun, problem := decodeWorkerRetryRequest(r)

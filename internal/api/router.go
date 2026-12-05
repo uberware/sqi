@@ -145,9 +145,12 @@ type Deps struct {
 	// a recording stub — see [JobSubmitter] for why that matters.
 	Submitter JobSubmitter
 
-	// Scheduler is the running scheduler instance. It is called by
-	// DELETE /api/v1/jobs/{id} to propagate cancellation to workers
-	// and by the task retry and cancel endpoints.
+	// Scheduler is the running scheduler instance, called by the job, task,
+	// worker, queue and product routes that cancel, retry or wake work. May
+	// be nil: a route that needs it to do its work (cancel, retry, deleting
+	// an active job) then answers 503 and changes nothing, and a route that
+	// only uses it to act sooner (a queue wake, reconciling a resumed or
+	// dependent job) skips the call.
 	Scheduler *scheduler.Scheduler
 
 	// Hub is the WebSocket fan-out hub used by the /api/v1/ws handler.
@@ -371,9 +374,11 @@ func mountObservability(r chi.Router, cfg Config, logger *slog.Logger, m *metric
 	}
 }
 
-// schedulerHooks is what the worker and queue handlers call the scheduler
-// with.
+// schedulerHooks is what the job, task, worker and queue handlers call the
+// scheduler with.
 type schedulerHooks interface {
+	jobCanceler
+	taskCanceler
 	workerWaker
 	workerRetrier
 	queueWaker
@@ -482,10 +487,10 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	if deps.Scheduler != nil {
 		retryDefaults = deps.Scheduler.RetryDefaults()
 	}
-	jobs := newJobHandler(deps.Store, deps.Submitter, deps.Scheduler, notifier, logger, retryDefaults,
-		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
-	tasks := newTaskHandler(deps.Store, deps.Scheduler, logger)
 	hooks := schedulerHooksOf(deps.Scheduler)
+	jobs := newJobHandler(deps.Store, deps.Submitter, hooks, notifier, logger, retryDefaults,
+		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
+	tasks := newTaskHandler(deps.Store, hooks, logger)
 	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, logger)
 	farms := newFarmHandler(deps.Store, logger)
 	queues := newQueueHandler(deps.Store, hooks, logger)
