@@ -32,7 +32,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/grandcat/zeroconf"
+	"github.com/libp2p/zeroconf/v2"
 
 	"github.com/uberware/sqi/internal/redact"
 	"github.com/uberware/sqi/internal/version"

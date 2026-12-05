@@ -2111,7 +2111,7 @@ jobs:
       #  2. A non-loopback address. zeroconf builds the advertisement's address
       #     records from the interface's addresses minus loopback ones
       #     (addrsForInterface: `!ipnet.IP.IsLoopback()`). Linux `lo` has only
-      #     127.0.0.1 and ::1, so registration fails with "Could not determine
+      #     127.0.0.1 and ::1, so registration fails with "could not determine
       #     host IP addresses". macOS lo0 also has fe80::1; adding it here
       #     makes the two alike, and a link-local address is not routed.
       - name: Prepare loopback for mDNS
@@ -2135,6 +2135,7 @@ jobs:
 
           expected=(
             TestDiscovery_FoundAfterTheAnnouncements
+            TestDiscovery_ShutdownRightAfterStart
             TestDiscovery_TLSRecordsCrossTheWire
             TestDiscovery_AdvertisedBrokerTLSReachesWorkerConfig
             TestDiscovery_RealBinaryFindsItsServerOverMDNS

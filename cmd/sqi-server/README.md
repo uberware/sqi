@@ -288,7 +288,7 @@ cmd/sqi-server/
 internal/
 ├── bus/               Broker (embedded and external), auth-callout responder, account guard, typed JetStream client, subjects.
 ├── config/            Config struct, layered loader, and startup validator.
-├── discovery/         mDNS responder (grandcat/zeroconf).
+├── discovery/         mDNS responder (libp2p/zeroconf).
 ├── health/            /healthz and /readyz handlers.
 ├── log/               slog-based structured logger and request-scoped middleware.
 ├── metrics/           Prometheus metric definitions and the /metrics handler.
