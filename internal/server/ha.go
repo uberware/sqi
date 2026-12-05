@@ -80,7 +80,8 @@ type haState struct {
 	loops  sync.WaitGroup
 
 	// warned holds the version and grants pairs already warned about. Only
-	// the group observer's goroutine touches it.
+	// the group observer touches it: startStandby's first observation, then
+	// watchGroup's goroutine, which starts after it.
 	warned map[string]bool
 }
 
@@ -220,7 +221,9 @@ func (s *Server) startStandby(ctx context.Context) error {
 	s.health.Register("nats", health.CheckerFunc(hb.Check))
 	s.health.SetRoleProvider(s.ha.role.info)
 	// Observed once before the listener opens, so a standby never answers
-	// ready, or gates a request, without naming the leader it knows of.
+	// ready, or gates a request, without naming the leader it knows of. It
+	// delays the listener, liveness probe included, by at most the read's
+	// RenewInterval bound, which is what keeps a slow store from holding it.
 	s.observeGroup(ctx)
 	s.ha.loops.Go(func() { s.watchGroup(ctx) })
 

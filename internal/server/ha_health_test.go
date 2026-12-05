@@ -78,10 +78,6 @@ func requireReady(t *testing.T, got readyz) {
 	}
 }
 
-// TestStandbyReadiness_BrokerAndStore is the readiness contract of a warm
-// standby: ready exactly when its store answers and its broker is connected
-// with the standby checks passed, so a balancer or a rollout waits for a
-// standby that could take over.
 // TestStandbyReadiness_NamesTheLeaderFromTheFirstAnswer: a standby reads the
 // group before its listener opens, so no /readyz answer, ready or not, lacks
 // the leader it can see. The lease read is slowed so that a listener opened
@@ -102,6 +98,10 @@ func TestStandbyReadiness_NamesTheLeaderFromTheFirstAnswer(t *testing.T) {
 	}
 }
 
+// TestStandbyReadiness_BrokerAndStore is the readiness contract of a warm
+// standby: ready exactly when its store answers and its broker is connected
+// with the standby checks passed, so a balancer or a rollout waits for a
+// standby that could take over.
 func TestStandbyReadiness_BrokerAndStore(t *testing.T) {
 	t.Run("broker and store up is ready", func(t *testing.T) {
 		h := startHarness(t, haSetup{ha: true, seed: func(st *haStore) { holdLease(t, st, "alpha", "") }})

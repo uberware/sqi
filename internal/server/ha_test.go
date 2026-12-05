@@ -124,11 +124,13 @@ func TestHA_StandbyServesHealthOnly(t *testing.T) {
 
 	h.waitHTTP("/healthz", http.StatusOK)
 	const wantReady = `{"status":"ok","checks":{"nats":{"status":"ok"},"postgres":{"status":"ok"}},"role":"standby","leader":"alpha","epoch":1}`
+	var code int
+	var body string
 	h.waitFor(30*time.Second, "a warm standby's /readyz", func() bool {
-		code, _, body := h.get("/readyz")
+		code, _, body = h.get("/readyz")
 		return code == http.StatusOK && body == wantReady
-	})
-	code, _, body := h.get("/leaderz")
+	}, func() string { return fmt.Sprintf("%d %s", code, body) })
+	code, _, body = h.get("/leaderz")
 	if code != http.StatusServiceUnavailable || body != `{"status":"standby","role":"standby","leader":"alpha","epoch":1}` {
 		t.Fatalf("/leaderz = %d %s; want 503 naming the leader", code, body)
 	}

@@ -631,11 +631,11 @@ func (h *haHarness) waitLeader() {
 }
 
 // get fetches path from the server's HTTP listener. A request that gets no
-// answer in a few seconds is given up, like one refused, so a listener that
-// accepts and never answers cannot outlast a wait's deadline.
+// whole answer within getTimeout is given up, like one refused (code 0), so a
+// listener that accepts and never answers cannot outlast a wait's deadline.
 func (h *haHarness) get(path string) (int, http.Header, string) {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(h.t.Context(), getTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+h.srv.cfg.HTTPAddr+path, nil)
 	if err != nil {
@@ -648,10 +648,15 @@ func (h *haHarness) get(path string) (int, http.Header, string) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		h.t.Fatal(err)
+		return 0, nil, err.Error()
 	}
 	return resp.StatusCode, resp.Header, strings.TrimSpace(string(body))
 }
+
+// getTimeout bounds one harness request. It is well above /readyz's own
+// 5 s budget for its checkers, so a hung checker answers 503 rather than
+// reading as no answer, and well below a wait's 30 s.
+const getTimeout = 12 * time.Second
 
 // waitHTTP waits until path answers want.
 func (h *haHarness) waitHTTP(path string, want int) string {
