@@ -301,6 +301,12 @@ type Server struct {
 	openBackend  func(context.Context, backend.Options) (backend.Backend, error)
 	newResponder func(discovery.Config, *slog.Logger) (responder, error)
 
+	// listenHTTP, when set, opens the HTTP listener in place of
+	// [net.ListenConfig.Listen], so a test can hand over a listener it bound
+	// itself rather than a port it released. Test seam; production leaves it
+	// nil.
+	listenHTTP func(ctx context.Context, addr string) (net.Listener, error)
+
 	// checkpointDone closes after the SQLite WAL checkpointer's final TRUNCATE;
 	// nil on a backend with no checkpointer.
 	checkpointDone <-chan struct{}
@@ -356,8 +362,14 @@ func (s *Server) serveHTTP(ctx context.Context) error {
 	if addr == "" {
 		addr = ":http" // as http.Server.ListenAndServe defaults it
 	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", addr)
+	listen := func(ctx context.Context, addr string) (net.Listener, error) {
+		var lc net.ListenConfig
+		return lc.Listen(ctx, "tcp", addr)
+	}
+	if s.listenHTTP != nil {
+		listen = s.listenHTTP
+	}
+	ln, err := listen(ctx, addr)
 	if err != nil {
 		return fmt.Errorf("http: listen on %s: %w", addr, err)
 	}

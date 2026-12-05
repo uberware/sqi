@@ -5,6 +5,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -42,12 +43,12 @@ func (h *haHarness) readyzNow() (int, readyz) {
 // waitReadyz waits until /readyz answers code, and returns its body.
 func (h *haHarness) waitReadyz(code int) readyz {
 	h.t.Helper()
+	var c int
 	var got readyz
-	waitFor(h.t, 30*time.Second, "/readyz answering", func() bool {
-		var c int
+	h.waitFor(30*time.Second, fmt.Sprintf("/readyz answering %d", code), func() bool {
 		c, got = h.readyzNow()
 		return c == code
-	})
+	}, func() string { return fmt.Sprintf("%d %+v", c, got) })
 	return got
 }
 
@@ -74,6 +75,26 @@ func requireReady(t *testing.T, got readyz) {
 		if c := got.Checks[name]; c.Status != "ok" {
 			t.Errorf("check %q = %+v, want ok", name, c)
 		}
+	}
+}
+
+// TestStandbyReadiness_NamesTheLeaderFromTheFirstAnswer: a standby reads the
+// group before its listener opens, so no /readyz answer, ready or not, lacks
+// the leader it can see. The lease read is slowed so that a listener opened
+// first would answer without one.
+func TestStandbyReadiness_NamesTheLeaderFromTheFirstAnswer(t *testing.T) {
+	h := startHarness(t, haSetup{ha: true, seed: func(st *haStore) {
+		holdLease(t, st, "alpha", "")
+		st.slowLeaseReads(300 * time.Millisecond)
+	}})
+	var code int
+	var got readyz
+	h.waitFor(30*time.Second, "a first /readyz answer", func() bool {
+		code, got = h.readyzNow()
+		return code != 0
+	})
+	if got.Leader != "alpha" {
+		t.Errorf("first /readyz = %d %+v; want it to name alpha", code, got)
 	}
 }
 

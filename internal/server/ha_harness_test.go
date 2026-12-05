@@ -6,13 +6,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,9 +93,10 @@ type haStore struct {
 
 	rec *recorder
 
-	mu      sync.Mutex
-	epochs  map[string]int64 // event → the epoch on its context, -1 for none
-	pingErr error
+	mu        sync.Mutex
+	epochs    map[string]int64 // event → the epoch on its context, -1 for none
+	pingErr   error
+	leaseWait time.Duration // added to every GetLeadership
 }
 
 func newHAStore(rec *recorder) *haStore {
@@ -103,6 +107,27 @@ func (s *haStore) Ping(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.pingErr
+}
+
+func (s *haStore) GetLeadership(ctx context.Context) (store.Lease, error) {
+	s.mu.Lock()
+	wait := s.leaseWait
+	s.mu.Unlock()
+	if wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return store.Lease{}, ctx.Err()
+		}
+	}
+	return s.Store.GetLeadership(ctx)
+}
+
+// slowLeaseReads delays every GetLeadership by d.
+func (s *haStore) slowLeaseReads(d time.Duration) {
+	s.mu.Lock()
+	s.leaseWait = d
+	s.mu.Unlock()
 }
 
 // failPing makes the store's Ping, and so its readiness check, return err.
@@ -410,14 +435,17 @@ type haSetup struct {
 }
 
 // haConfig is a server configuration for the harness: HA on unless disabled,
-// a fake-store-backed "postgres", an embedded broker on a free port.
+// a fake-store-backed "postgres", an embedded broker on a port it picks.
+// startHarness sets HTTPAddr.
 func haConfig(t *testing.T, haOn bool) Config {
 	t.Helper()
 	tmp := t.TempDir()
 	cfg := Config{
-		HTTPAddr: freeLoopbackAddr(t),
 		NATS: config.NATSConfig{Embedded: config.NATSEmbeddedConfig{
-			Addr: freeLoopbackAddr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
+			// -1 is nats-server's RANDOM_PORT: the broker binds a port the
+			// OS picks, so no other process can take it first. Tests reach
+			// the broker through its ClientURL.
+			Addr: "127.0.0.1:-1", DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
 		}},
 		Scheduler:        scheduler.DefaultConfig(),
 		DisableRateLimit: true,
@@ -441,7 +469,9 @@ func startHarness(t *testing.T, setup haSetup) *haHarness {
 	if setup.seed != nil {
 		setup.seed(h.st)
 	}
+	httpLn := listenHTTPLoopback(t)
 	cfg := haConfig(t, setup.ha)
+	cfg.HTTPAddr = httpLn.Addr().String()
 	if setup.mutateCfg != nil {
 		setup.mutateCfg(&cfg)
 	}
@@ -458,6 +488,7 @@ func startHarness(t *testing.T, setup haSetup) *haHarness {
 		h.disc.onStart = func() { setup.onDiscoveryStart(h.srv) }
 	}
 	h.srv.newResponder = func(discovery.Config, *slog.Logger) (responder, error) { return h.disc, nil }
+	h.srv.listenHTTP = handOver(httpLn)
 	if setup.ha {
 		brokerReady := make(chan *fakeHABroker, 1)
 		h.srv.wrapBroker = func(b bus.Broker) bus.Broker {
@@ -513,30 +544,100 @@ func (h *haHarness) await(d time.Duration) {
 	}
 }
 
-// waitFor polls cond until it holds or d passes.
-func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
-	t.Helper()
+// stopped reports whether Run has returned, keeping its result.
+func (h *haHarness) stopped() bool {
+	if h.ended {
+		return true
+	}
+	select {
+	case h.result = <-h.done:
+		h.ended = true
+		return true
+	default:
+		return false
+	}
+}
+
+// waitFor polls cond until it holds or d passes. It fails at once, with Run's
+// error, when the server stops first, and prints the end of the server's log
+// either way: a server that failed to start would otherwise read as a plain
+// timeout. state, when given, describes what was last seen.
+func (h *haHarness) waitFor(d time.Duration, what string, cond func() bool, state ...func() string) {
+	h.t.Helper()
+	seen := func() string {
+		if len(state) == 0 {
+			return ""
+		}
+		return "; last seen: " + state[0]()
+	}
 	deadline := time.Now().Add(d)
 	for !cond() {
+		if h.stopped() && !cond() {
+			h.t.Fatalf("waiting for %s: the server stopped first, Run = %v%s\n%s", what, h.result, seen(), h.logTail())
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %v waiting for %s", d, what)
+			h.t.Fatalf("timed out after %v waiting for %s%s\n%s", d, what, seen(), h.logTail())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// logTail is the end of the server's log, for a failure message.
+func (h *haHarness) logTail() string {
+	const keep = 40
+	lines := strings.Split(strings.TrimRight(h.logs.String(), "\n"), "\n")
+	if len(lines) > keep {
+		lines = lines[len(lines)-keep:]
+	}
+	return "server log (last lines):\n" + strings.Join(lines, "\n")
+}
+
+// listenHTTPLoopback binds a loopback listener for the server's HTTP API.
+// The harness binds it and hands it over (see handOver) rather than releasing
+// a free port for the server to bind: between the two, a test in another
+// package's process could take the port, and the server would never start.
+func listenHTTPLoopback(t *testing.T) net.Listener {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the HTTP API: %v", err)
+	}
+	// Run's shutdown closes it once handed over; this covers a server that
+	// never got that far.
+	t.Cleanup(func() { ln.Close() })
+	return ln
+}
+
+// handOver is a Server.listenHTTP that returns ln for its own address, once,
+// and listens normally otherwise.
+func handOver(ln net.Listener) func(context.Context, string) (net.Listener, error) {
+	var handed atomic.Bool
+	return func(ctx context.Context, addr string) (net.Listener, error) {
+		if addr == ln.Addr().String() && handed.CompareAndSwap(false, true) {
+			return ln, nil
+		}
+		var lc net.ListenConfig
+		return lc.Listen(ctx, "tcp", addr)
 	}
 }
 
 // waitLeader waits until the server has promoted itself.
 func (h *haHarness) waitLeader() {
 	h.t.Helper()
-	waitFor(h.t, 30*time.Second, "promotion", func() bool {
+	h.waitFor(30*time.Second, "promotion", func() bool {
 		return h.rec.count("StartStandby") > 0 && h.srv.ha.role.isLeader()
 	})
 }
 
-// get fetches path from the server's HTTP listener.
+// get fetches path from the server's HTTP listener. A request that gets no
+// whole answer within getTimeout is given up, like one refused (code 0), so a
+// listener that accepts and never answers cannot outlast a wait's deadline.
 func (h *haHarness) get(path string) (int, http.Header, string) {
 	h.t.Helper()
-	req, err := http.NewRequestWithContext(h.t.Context(), http.MethodGet, "http://"+h.srv.cfg.HTTPAddr+path, nil)
+	ctx, cancel := context.WithTimeout(h.t.Context(), getTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+h.srv.cfg.HTTPAddr+path, nil)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -547,20 +648,25 @@ func (h *haHarness) get(path string) (int, http.Header, string) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		h.t.Fatal(err)
+		return 0, nil, err.Error()
 	}
 	return resp.StatusCode, resp.Header, strings.TrimSpace(string(body))
 }
 
+// getTimeout bounds one harness request. It is well above /readyz's own
+// 5 s budget for its checkers, so a hung checker answers 503 rather than
+// reading as no answer, and well below a wait's 30 s.
+const getTimeout = 12 * time.Second
+
 // waitHTTP waits until path answers want.
 func (h *haHarness) waitHTTP(path string, want int) string {
 	h.t.Helper()
+	var code int
 	var body string
-	waitFor(h.t, 30*time.Second, path+" answering", func() bool {
-		var code int
+	h.waitFor(30*time.Second, fmt.Sprintf("%s answering %d", path, want), func() bool {
 		code, _, body = h.get(path)
 		return code == want
-	})
+	}, func() string { return fmt.Sprintf("%d %s", code, body) })
 	return body
 }
 
