@@ -144,6 +144,9 @@ type leaseWalk struct {
 	// stopped is set when a lease's outcome ended the whole walk
 	// ([leaseWalkStopped]).
 	stopped bool
+	// markWait is what is left of the time the walk may wait for other
+	// walks' leases of tasks it set aside ([leaseWalk.awaitMark]).
+	markWait time.Duration
 
 	// Per-walk memos: each record and count is read at most once per walk.
 	jobs        map[string]store.Job
@@ -176,6 +179,7 @@ func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
 		// server's configuration, so it is computed once for the whole walk.
 		exprShortfall: s.workerExprShortfall(worker),
 		replyCap:      s.cfg.AssignBatchSize,
+		markWait:      s.leaseMarkWaitBudget,
 		locs:          newStorageLocations(s.store),
 		refused:       map[refusalKey]bool{},
 		passed:        map[refusalKey]bool{},
@@ -517,9 +521,16 @@ func (w *leaseWalk) poolsAllow(ctx context.Context, row store.ReadyStep) (bool, 
 // whose job or queue stopped being leasable after the list was read is refused
 // and drains nothing.
 //
+// Each task is claimed in [Scheduler.leaseMarks] before it is built. A task
+// another walk leased after the page was read is passed over; one another walk
+// is leasing now is set aside and revisited once the row's pages are read
+// ([leaseWalk.revisitDeferred]), so concurrent walks on one step spend their
+// lease transactions on different tasks.
+//
 // It ends: every task it hands to leaseTask comes from a page after the
-// cursor, which then moves past it, so a row makes at most one build and one
-// LeaseTask call per ready task of its step, whatever their outcomes.
+// cursor, which then moves past it, or from the tasks set aside, each
+// revisited once, so a row makes at most one build and one LeaseTask call per
+// ready task of its step, whatever their outcomes.
 func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop bool, err error) {
 	rec, ok, err := w.drainRecords(ctx, row)
 	if err != nil || !ok {
@@ -528,7 +539,10 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 	w.rowLost = 0
 
 	cost := coresCost(row.RequiredCores, w.worker)
-	var after store.TaskCursor
+	var (
+		after    store.TaskCursor
+		deferred []deferredTask
+	)
 	for limit := 0; ; {
 		room := w.room(cost)
 		if room <= 0 {
@@ -538,11 +552,13 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		// a lease that takes all it can ends on that task, seen to remain
 		// ([leaseWalk.outOfRoom]), or on a short page, and makes no further
 		// read. A later page is read only because tasks of the one before were
-		// not leased (skipped for a refused location, lost to another lease, or
-		// settled as undeliverable), and doubles up to maxReadyTaskPage, so a
-		// step of skipped tasks costs a few reads. A page is fetched only after
-		// a full one: a short page is the end of the row.
+		// not leased (skipped for a refused location, passed over for another
+		// walk's lease, lost to another lease, or settled as undeliverable),
+		// and doubles up to maxReadyTaskPage, so a step of skipped tasks costs
+		// a few reads. A page is fetched only after a full one: a short page is
+		// the end of the row.
 		limit = max(room+1, min(2*limit, maxReadyTaskPage))
+		page := w.s.leaseMarks.pageStamp()
 		tasks, err := w.s.store.ListReadyTasksInStep(ctx, row.Step.ID, row.RequiredCores, w.worker.ID, w.now, after, limit)
 		if err != nil {
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
@@ -551,24 +567,127 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 			if w.outOfRoom(w.room(cost)) { // task remains, unleased
 				return false, nil
 			}
-			next, err := w.leaseTask(ctx, row, rec, task)
+			mark, state := w.s.leaseMarks.claim(task.ID, page)
+			switch state {
+			case markTaken:
+				w.s.countLeaseMark("passed_over")
+				continue
+			case markInFlight:
+				w.s.countLeaseMark("deferred")
+				deferred = append(deferred, deferredTask{task: task, page: page})
+				continue
+			case markClaimed:
+			}
+			next, err := w.leaseTask(ctx, row, rec, task, mark)
 			if err != nil {
 				return false, err
 			}
-			switch next {
-			case leaseRowRefused:
-				return false, nil
-			case leaseWalkStopped:
-				w.stopped = true
-				return true, nil
-			case leaseNext:
+			if end, stop := w.rowEnds(next); end {
+				return stop, nil
 			}
 		}
 		if len(tasks) < limit {
-			return false, nil
+			return w.revisitDeferred(ctx, row, rec, cost, deferred)
 		}
 		last := tasks[len(tasks)-1]
 		after = store.TaskCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+	}
+}
+
+// rowEnds reports whether next, what leasing a task means for the walk, ends
+// the row, and whether it stops the whole walk too.
+func (w *leaseWalk) rowEnds(next leaseStep) (end, stop bool) {
+	switch next {
+	case leaseRowRefused:
+		return true, false
+	case leaseWalkStopped:
+		w.stopped = true
+		return true, true
+	case leaseNext:
+	}
+	return false, false
+}
+
+// deferredTask is a task drainRow set aside because another walk was leasing
+// it, and the stamp of the page holding it ([leaseMarks.pageStamp]).
+type deferredTask struct {
+	task store.Task
+	page uint64
+}
+
+// revisitDeferred goes back, once the row's pages are read, to the tasks it set
+// aside because another walk was leasing them ([leaseWalk.awaitMark]): one
+// that walk leased is passed over, one it did not take is leased here, and one
+// still in flight when the walk's wait budget is spent is leased anyway, at
+// worst a lost lease. The walk waits only here, after every
+// mark it claimed in the row is resolved, so two walks never wait on each
+// other.
+func (w *leaseWalk) revisitDeferred(
+	ctx context.Context, row store.ReadyStep, rec rowRecords, cost int, deferred []deferredTask,
+) (stop bool, err error) {
+	for _, d := range deferred {
+		if w.outOfRoom(w.room(cost)) { // task remains, unleased
+			return false, nil
+		}
+		mark, state := w.awaitMark(ctx, d)
+		if state == markTaken {
+			w.s.countLeaseMark("passed_over")
+			continue
+		}
+		next, err := w.leaseTask(ctx, row, rec, d.task, mark) // mark is nil when still in flight
+		if err != nil {
+			return false, err
+		}
+		if end, stop := w.rowEnds(next); end {
+			return stop, nil
+		}
+	}
+	return false, nil
+}
+
+// awaitMark waits, within what is left of the walk's budget, for another
+// walk's lease of d's task to resolve, and returns the mark the walk now holds
+// on it: markClaimed with the walk's own mark when the other lease did not
+// take the task (or the task is ready again), markTaken when it did, and
+// markInFlight with no mark when the budget is spent (or the walk's context
+// ended) before it resolved. It counts a task it waits for as waited, one it
+// gives up on because the budget is spent as budget_spent (not one it gives up
+// on because the walk's context ended), and the time it waits.
+func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, markState) {
+	marks := w.s.leaseMarks
+	waited := false
+	for {
+		mark, state := marks.claim(d.task.ID, d.page)
+		if state != markInFlight {
+			return mark, state
+		}
+		if w.markWait <= 0 {
+			if ctx.Err() == nil { // a walk whose context ended did not run out of budget
+				w.s.countLeaseMark("budget_spent")
+			}
+			return nil, markInFlight
+		}
+		if !waited {
+			waited = true
+			w.s.countLeaseMark("waited")
+		}
+		start := time.Now()
+		timer := time.NewTimer(w.markWait)
+		resolved := false
+		select {
+		case <-mark.Done():
+			resolved = true
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+		spent := time.Since(start)
+		if resolved {
+			w.markWait = max(0, w.markWait-spent)
+		} else { // the budget ran out, or the walk's context ended
+			w.markWait = 0
+		}
+		w.s.metrics.SchedulerLeaseMarkWait.Add(spent.Seconds())
 	}
 }
 
@@ -629,7 +748,14 @@ func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowR
 // leaseTask builds one task's assignment and leases it: the only production
 // caller of buildAssignMsg on the lease path. A leased task's payload joins the
 // batch and its cores leave the free count.
-func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowRecords, task store.Task) (leaseStep, error) {
+//
+// mark is the walk's claim on the task in [Scheduler.leaseMarks] (nil for
+// none). It is resolved as soon as the lease returns, taken only when the lease
+// took the task, and removed on every path that returns before then.
+func (w *leaseWalk) leaseTask(
+	ctx context.Context, row store.ReadyStep, rec rowRecords, task store.Task, mark *leaseMark,
+) (leaseStep, error) {
+	defer mark.resolve(false)
 	s := w.s
 	if w.namesRefusedLocation(task) {
 		w.skipFor()
@@ -669,6 +795,8 @@ func (w *leaseWalk) leaseTask(ctx context.Context, row store.ReadyStep, rec rowR
 		Claims:        buildUsageClaims(row.Step, rec.pools),
 		RequireOnline: w.worker.Status == store.WorkerStatusOnline,
 	})
+	mark.resolve(err == nil && res.Outcome == store.LeaseLeased)
+	s.countLeaseOutcome(res.Outcome, err)
 	if err != nil {
 		return leaseWalkStopped, fmt.Errorf("lease: lease task %s: %w", task.ID, err)
 	}

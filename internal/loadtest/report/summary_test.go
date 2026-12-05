@@ -364,3 +364,207 @@ func TestSummaryLeaseWalks(t *testing.T) {
 		})
 	}
 }
+
+func TestSummaryLeaseOutcomes(t *testing.T) {
+	walks := values("sched.lease_walks", "walks", time.Minute, 0, 10)
+	tests := []struct {
+		name     string
+		series   []measure.Series
+		terminal int64
+		want     []string
+		absent   bool
+	}{
+		{
+			name: "outcomes per finished task and share",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_outcomes", "leases", time.Minute, 0, 150),
+				values("sched.lease_outcomes{leased}", "leases", time.Minute, 0, 100),
+				values("sched.lease_outcomes{lost}", "leases", time.Minute, 0, 50),
+			},
+			terminal: 100,
+			want: []string{
+				"### Lease transactions",
+				"150 lease transactions over the run, 1.50 per finished task.\n",
+				"| Outcome | Transactions | Per finished task | Share |",
+				"| leased | 100 | 1.00 | 66.7% |",
+				"| lost | 50 | 0.50 | 33.3% |",
+			},
+		},
+		{
+			name: "a server restart mid-run",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_outcomes", "leases", time.Minute, 100, 600, 50, 250),
+				values("sched.lease_outcomes{lost}", "leases", time.Minute, 100, 600, 50, 250),
+			},
+			terminal: 300,
+			want: []string{
+				"750 lease transactions over the run, 2.50 per finished task. " +
+					"Counter resets (server restarts): 1; the transactions after each reset are added on.",
+				"| lost | 750 | 2.50 | 100.0% |",
+			},
+		},
+		{
+			name:     "a server without the counter",
+			series:   []measure.Series{walks},
+			terminal: 100,
+			absent:   true,
+		},
+		{
+			name: "no finished tasks",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_outcomes", "leases", time.Minute, 0, 4),
+				values("sched.lease_outcomes{lost}", "leases", time.Minute, 0, 1),
+				values("sched.lease_outcomes{leased}", "leases", time.Minute, 0, 3),
+			},
+			terminal: 0,
+			want: []string{
+				"4 lease transactions over the run, - per finished task.",
+				"| lost | 1 | - | 25.0% |",
+				"| leased | 3 | - | 75.0% |",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseRecord()
+			r.Series = tc.series
+			r.Counters = map[string]int64{CounterTasksTerminal: tc.terminal}
+			var sb strings.Builder
+			summaryLeaseWalks(&sb, r)
+			got := sb.String()
+			if !strings.Contains(got, "## Lease walks") {
+				t.Fatalf("no lease walks section:\n%s", got)
+			}
+			if tc.absent {
+				if strings.Contains(got, "Lease transactions") {
+					t.Fatalf("want no lease transactions, got:\n%s", got)
+				}
+				return
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in:\n%s", w, got)
+				}
+			}
+		})
+	}
+}
+
+func TestSummaryLeaseWalkOutcomes(t *testing.T) {
+	r := baseRecord()
+	r.Series = []measure.Series{
+		values("sched.lease_walks", "walks", time.Minute, 0, 10),
+		values("sched.lease_walk_outcomes{leased}", "walks", time.Minute, 0, 4),
+		values("sched.lease_walk_outcomes{blocked}", "walks", time.Minute, 0, 6),
+	}
+	r.Counters = map[string]int64{CounterTasksTerminal: 4}
+	var sb strings.Builder
+	summaryLeaseWalks(&sb, r)
+	got := sb.String()
+	for _, w := range []string{
+		"| Outcome | Walks | Per finished task |\n|---|---:|---:|\n| blocked | 6 | 1.50 |\n| leased | 4 | 1.00 |\n",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in:\n%s", w, got)
+		}
+	}
+}
+
+func TestSummaryLeaseMarks(t *testing.T) {
+	walks := values("sched.lease_walks", "walks", time.Minute, 0, 10)
+	tests := []struct {
+		name     string
+		series   []measure.Series
+		terminal int64
+		want     []string
+		absent   bool
+	}{
+		{
+			name: "events per finished task and the wait",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_marks{deferred}", "events", time.Minute, 0, 40),
+				values("sched.lease_marks{passed_over}", "events", time.Minute, 0, 30),
+				values("sched.lease_marks{waited}", "events", time.Minute, 0, 8),
+				values("sched.lease_marks{budget_spent}", "events", time.Minute, 0, 1),
+				values("sched.lease_mark_wait_s", "s", time.Minute, 0, 0.4),
+			},
+			terminal: 100,
+			want: []string{
+				"### Lease marks",
+				"| Event | Tasks | Per finished task |\n|---|---:|---:|\n" +
+					"| budget_spent | 1 | 0.01 |\n| deferred | 40 | 0.40 |\n| passed_over | 30 | 0.30 |\n| waited | 8 | 0.08 |\n",
+				"Walks waited 400ms in all for other walks' leases, 50ms per task waited for.",
+			},
+		},
+		{
+			name: "no waits",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_marks{deferred}", "events", time.Minute, 0, 2),
+				values("sched.lease_marks{waited}", "events", time.Minute, 0, 0),
+				values("sched.lease_mark_wait_s", "s", time.Minute, 0, 0),
+			},
+			terminal: 100,
+			want:     []string{"Walks waited 0s in all for other walks' leases, - per task waited for."},
+		},
+		{
+			name:     "a server without the counter",
+			series:   []measure.Series{walks},
+			terminal: 100,
+			absent:   true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseRecord()
+			r.Series = tc.series
+			r.Counters = map[string]int64{CounterTasksTerminal: tc.terminal}
+			var sb strings.Builder
+			summaryLeaseWalks(&sb, r)
+			got := sb.String()
+			if tc.absent {
+				if strings.Contains(got, "Lease marks") {
+					t.Fatalf("want no lease marks, got:\n%s", got)
+				}
+				return
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in:\n%s", w, got)
+				}
+			}
+		})
+	}
+}
+
+func TestSummarySlowFirstLeases(t *testing.T) {
+	r := baseRecord()
+	r.SlowFirstLeases = []SlowFirstLease{
+		{
+			JobID: "job-1", Class: "comp", SubmittedAt: t0.Add(90 * time.Second), AcceptedAt: t0.Add(90*time.Second + 20*time.Millisecond),
+			AssignedAt: t0.Add(92 * time.Second), LeasedAt: t0.Add(92*time.Second + 5*time.Millisecond), WorkerID: "w-7",
+		},
+		{JobID: "job-2", Class: "shot-render", SubmittedAt: t0.Add(5 * time.Second), LeasedAt: t0.Add(6 * time.Second)},
+	}
+	var sb strings.Builder
+	summarySlowFirstLeases(&sb, r)
+	got := sb.String()
+	want := "### Slowest first leases\n\n" +
+		"| Job | Class | Submitted | First lease | Server assigned | Delivered | Worker |\n|---|---|---:|---:|---:|---:|---|\n" +
+		"| job-1 | comp | +1m30s | 2.005s | 2s | 5ms | w-7 |\n" +
+		"| job-2 | shot-render | +5s | 1s | - | - | - |\n\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("missing\n%s\nin:\n%s", want, got)
+	}
+
+	r.SlowFirstLeases = nil
+	sb.Reset()
+	summarySlowFirstLeases(&sb, r)
+	if strings.Contains(sb.String(), "Slowest first leases") {
+		t.Errorf("want no slow first leases without any, got:\n%s", sb.String())
+	}
+}

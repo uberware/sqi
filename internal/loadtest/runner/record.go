@@ -44,7 +44,7 @@ func (r *run) record() *report.Record {
 	}
 	accepted := r.jobs.Accepted()
 	events := r.ledger.Events()
-	ledgerHistograms(events, accepted, r.metrics)
+	rec.SlowFirstLeases = ledgerHistograms(events, accepted, r.metrics)
 	jobHistogram(r.serverJobs, accepted, r.metrics)
 	r.mu.Lock()
 	ingested := terminalIngest(events, r.tasks, r.metrics)
@@ -243,15 +243,16 @@ func histograms(m *driver.Metrics) map[string]*measure.Histogram {
 // lease reaching the worker to the worker publishing its terminal status
 // (succeeded, failed or canceled), so it holds the task's sampled duration; a
 // crash or a shutdown give-up does not end a task. Real workers keep no
-// ledger, so work only they ran is not counted.
-func ledgerHistograms(events []simworker.Event, jobs []driver.SubmittedJob, m *driver.Metrics) {
-	firstLease := map[string]time.Time{}
+// ledger, so work only they ran is not counted. It returns the slowest first
+// leases (report.KeepSlowest).
+func ledgerHistograms(events []simworker.Event, jobs []driver.SubmittedJob, m *driver.Metrics) []report.SlowFirstLease {
+	firstLease := map[string]simworker.Event{}
 	leasedAt := map[string]time.Time{}
 	for _, e := range events {
 		switch e.Kind {
 		case simworker.KindLeased:
-			if t, ok := firstLease[e.JobID]; !ok || e.At.Before(t) {
-				firstLease[e.JobID] = e.At
+			if f, ok := firstLease[e.JobID]; !ok || e.At.Before(f.At) {
+				firstLease[e.JobID] = e
 			}
 			leasedAt[e.AttemptID] = e.At
 		case simworker.KindTerminal, simworker.KindCanceled:
@@ -264,11 +265,17 @@ func ledgerHistograms(events []simworker.Event, jobs []driver.SubmittedJob, m *d
 			}
 		}
 	}
+	var leases []report.SlowFirstLease
 	for _, j := range jobs {
-		if t, ok := firstLease[j.ID]; ok {
-			m.FirstLease.Record(max(t.Sub(j.SubmittedAt), 0))
+		if e, ok := firstLease[j.ID]; ok {
+			m.FirstLease.Record(max(e.At.Sub(j.SubmittedAt), 0))
+			leases = append(leases, report.SlowFirstLease{
+				JobID: j.ID, Class: j.Class, SubmittedAt: j.SubmittedAt, AcceptedAt: j.AcceptedAt,
+				AssignedAt: e.AssignedAt, LeasedAt: e.At, WorkerID: e.WorkerID,
+			})
 		}
 	}
+	return report.KeepSlowest(leases)
 }
 
 // taskEnd is what terminalIngest needs of a task the server listed.

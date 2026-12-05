@@ -405,6 +405,20 @@ handleLeaseRequest(workerID, queueID)
   │     skipped tasks costs a few reads. A job found paused, terminal, deleted or
   │     moved to another queue or farm when the drain reads it, or a paused or
   │     deleted queue, is refused whole
+  ├─ Lease marks (internal/scheduler/leasemarks.go): walks for different
+  │     workers run at once and read a step's ready tasks in the same order, so
+  │     without marks they would race for the same first tasks and lose most of
+  │     their lease transactions. Before building a task the walk claims it in an
+  │     in-memory table keyed by task ID. It passes over a task another walk
+  │     leased after its page was read (a counter, not a clock, orders the two),
+  │     and sets aside one another walk is leasing now. Once the row's pages are
+  │     read it revisits the tasks it set aside, waiting for the other walks'
+  │     leases at most 250 ms per walk in total: one the other lease took is
+  │     passed over, one it did not take (any other outcome, a lost lease
+  │     included, removes the mark) is leased here, and one still in flight when
+  │     the wait is spent is leased anyway. A taken mark is kept at least 30 s.
+  │     The marks only steer walks; LeaseTask decides. Only the leader leases,
+  │     so one in-memory table sees every walk
   ├─ For each task, build the AssignMsg for this worker, before anything is written:
   │     a store read failed → lease nothing more, stop the walk;
   │     a loc:// storage location has no root for this worker's compute
@@ -435,11 +449,11 @@ handleLeaseRequest(workerID, queueID)
   │     Any outcome but Leased (Lost, QueueFull, FarmFull, PoolFull) writes
   │     nothing and the task stays ready for the next request. A full queue, farm
   │     or pool is recorded as a refusal that ends the row and covers later rows;
-  │     a lost lease skips the task. Losing the race to another walk on the same
-  │     step is the common cause; the lost task is no longer ready, so the walk
-  │     pages on to other tasks. After three lost leases in a row the walk re-reads
-  │     the worker and ends only if it may no longer take work (disabled, retiring,
-  │     asleep, or offline or gone when it was read online); after three in a row
+  │     a lost lease skips the task, which is no longer ready (or no longer
+  │     this worker's to take), so the walk pages on to other tasks. After three
+  │     lost leases in a row the walk re-reads the worker and ends only if it
+  │     may no longer take work (disabled, retiring, asleep, or offline or gone
+  │     when it was read online); after three in a row
   │     in one row it also re-reads that row's job and queue, refusing a job that
   │     is paused, terminal, moved or deleted, or a queue that is paused or
   │     deleted, and ending the row. Each lost lease uses up one ready task of the

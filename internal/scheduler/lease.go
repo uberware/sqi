@@ -297,6 +297,23 @@ func (s *Scheduler) countLeaseWalk(trigger string, v leaseVerdict) {
 	s.metrics.SchedulerLeaseWalks.WithLabelValues(trigger, v.outcome()).Inc()
 }
 
+// countLeaseOutcome counts one LeaseTask call: by its outcome, or as error
+// when it failed. An outcome the scheduler does not know is counted under its
+// own value.
+func (s *Scheduler) countLeaseOutcome(outcome store.LeaseOutcome, err error) {
+	label := string(outcome)
+	if err != nil {
+		label = "error"
+	}
+	s.metrics.SchedulerLeaseOutcomes.WithLabelValues(label).Inc()
+}
+
+// countLeaseMark counts one lease-mark event (see
+// [metrics.Metrics.SchedulerLeaseMarks]).
+func (s *Scheduler) countLeaseMark(event string) {
+	s.metrics.SchedulerLeaseMarks.WithLabelValues(event).Inc()
+}
+
 // countHandoffs adds n to the hand-off counter for event.
 func (s *Scheduler) countHandoffs(event string, n int) {
 	if n > 0 {

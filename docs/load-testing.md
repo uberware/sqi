@@ -635,6 +635,21 @@ p50, p95, p99 and max:
 | `ws_lag` | WebSocket push lag: server event time to receive time. |
 | `rest.<endpoint>` | REST poller latency per endpoint. |
 
+Below the histograms, **Slowest first leases** lists the ten jobs behind
+`first_lease`'s tail, slowest first (`slow_first_leases` in `run.json`, which
+also has each job's acceptance time): the job and its class, when it was
+submitted (from the run's start), its first lease, and that split in
+two: the submission to the server's assignment, and the assignment to the
+simulated worker that received it. A long assignment points at the scheduler;
+line the submission time up with `usage.claims{…}`, `sched.idle_workers` and
+`sched.queue_depth{…}` in `series.csv` to see whether there was room for it.
+Only work a simulated worker leased is listed; the server's time is missing
+(`-`, and `assigned_at` absent) when its assignment carried none. The
+assignment time is the server's clock and the other two the generator's, so
+against an attached server on another host a clock difference moves time
+between the two parts, and can make one negative; their sum, the first lease,
+is unaffected.
+
 ### Invariants
 
 Seven invariants are checked at the end of every run, after the drain, with
@@ -734,6 +749,35 @@ backwards is read as a server restart, whose walks after it are added on (the
 section then says how many resets it saw). The section is left out when the
 server exposes no lease-walk counter, and the per-task figures are `-` when no
 task finished.
+
+`sched.lease_outcomes` is the sum of `sqi_scheduler_lease_outcomes_total`
+(cumulative, unit `leases`), the lease transactions the walks made: one per task
+a walk tried to lease. `sched.lease_outcomes{outcome}` is the same counter for
+one outcome (`leased`, `lost`, `queue_full`, `farm_full`, `pool_full`,
+`error`). The "Lease walks" section ends with a "Lease transactions" table: the
+transactions over the run, per finished task, and each outcome's count, count
+per finished task and share of the total, with growth and restarts read as for
+the walks. The `lost` share is the lease writes spent on a task that was no
+longer ready, or no longer this worker's to take. Walks mark the tasks they are
+leasing and pass over each other's ([architecture](architecture.md), lease marks),
+so a race between walks is rarely the cause: a large `lost` share points at tasks
+canceled or deleted mid-walk, at workers or jobs that stopped being leasable, or
+at walks whose wait for each other's leases ran out on a slow store. The table is
+left out when the server exposes no lease-outcome counter.
+
+`sched.lease_walk_outcomes{outcome}` is `sqi_scheduler_lease_walks_total` summed
+over triggers for one walk outcome (`leased`, `blocked`, `worker_specific`,
+`busy`, `error`), and the "Lease walks" section shows it as a second table beside
+the one by trigger. `sched.lease_marks{event}` is `sqi_scheduler_lease_marks_total`
+for one event (`deferred`, `passed_over`, `waited`, `budget_spent`; unit
+`events`), and `sched.lease_mark_wait_s` is
+`sqi_scheduler_lease_mark_wait_seconds_total` (unit `s`). The section ends
+with a "Lease marks" table, each event's count and count per finished task, and
+a line giving the total time walks waited for each other's leases and the mean
+per task waited for. `budget_spent` counts the tasks a walk leased while another
+walk was still leasing them because its 250 ms wait budget ran out: those are
+the leases most likely to come back `lost`. The table is left out when the
+server exposes no lease-mark counter.
 
 ### Comparing runs
 
@@ -845,7 +889,8 @@ What a shard does:
   own, and merging would then add up counters from different servers.
 - `merge` needs the records of the same run ID, ideally all `n`; given fewer, it
   says totals are understated and marks the result incomplete. Histograms
-  merge, counters add, and the series, environment and scenario come from
+  merge, counters add, the slowest first leases are the slowest of every
+  shard's, and the series, environment and scenario come from
   shard 0, so run shard 0 where the server observations (`/metrics`, and
   `--data-dir` if readable) should be taken. The merged scenario carries shard
   0's per-shard counts, not the whole farm's. The merged run is valid and

@@ -12,10 +12,11 @@ import (
 )
 
 // TestLeaseWalk_ConcurrentWorkersOnOneStep pins that workers walking the same
-// step at once all come back with work while the step has enough of it. Every
-// walk pages the same first tasks and races the others for them, so most of
-// its first leases are lost; a lost race must not end the walk while the
-// worker can still take work.
+// step at once all come back with work while the step has enough of it, and
+// spend one lease transaction per task. Every walk pages the same first tasks;
+// it passes over the ones the others are leasing ([leaseMarks]) rather than
+// racing for them, and comes back at the end of the step to those another
+// walk's lease did not take.
 //
 // Each round registers fresh workers, so every one starts with all its cores
 // free, and starts their lease requests together. The step has more one-core
@@ -38,6 +39,7 @@ func TestLeaseWalk_ConcurrentWorkersOnOneStep(t *testing.T) {
 			}
 			submitReadyWith(t, st, "q1", cores, nil, nil)
 			s := newMetricsScheduler(st, &recordBus{}, "f1")
+			s.leaseMarkWaitBudget = 10 * time.Second
 
 			ready := tasks
 			for round := range rounds {
@@ -62,6 +64,7 @@ func TestLeaseWalk_ConcurrentWorkersOnOneStep(t *testing.T) {
 				}
 				ready -= leased
 			}
+			assertLeaseOutcomes(t, s, map[string]float64{"leased": tasks})
 		})
 	}
 }

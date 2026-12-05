@@ -190,11 +190,15 @@ func TestNew_ServesTaskStalls(t *testing.T) {
 }
 
 // TestNew_ServesLeaseWakeMetrics pins the lease walk and hand-off counters'
-// names, and that their series are served from the start.
+// names, the lease-outcome and lease-mark counters', and that their series are
+// served from the start.
 func TestNew_ServesLeaseWakeMetrics(t *testing.T) {
 	m := metrics.New()
 	m.SchedulerLeaseWalks.WithLabelValues("handoff", "leased").Inc()
 	m.SchedulerLeaseHandoffs.WithLabelValues("passed").Add(2)
+	m.SchedulerLeaseOutcomes.WithLabelValues("lost").Add(3)
+	m.SchedulerLeaseMarks.WithLabelValues("deferred").Add(4)
+	m.SchedulerLeaseMarkWait.Add(0.5)
 	rec := httptest.NewRecorder()
 	m.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	body := rec.Body.String()
@@ -212,6 +216,17 @@ func TestNew_ServesLeaseWakeMetrics(t *testing.T) {
 		`sqi_scheduler_lease_handoffs_total{event="pending_recorded"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="pending_consumed"} 0`,
 		`sqi_scheduler_lease_handoffs_total{event="pending_dropped"} 0`,
+		`sqi_scheduler_lease_outcomes_total{outcome="lost"} 3`,
+		`sqi_scheduler_lease_outcomes_total{outcome="leased"} 0`,
+		`sqi_scheduler_lease_outcomes_total{outcome="queue_full"} 0`,
+		`sqi_scheduler_lease_outcomes_total{outcome="farm_full"} 0`,
+		`sqi_scheduler_lease_outcomes_total{outcome="pool_full"} 0`,
+		`sqi_scheduler_lease_outcomes_total{outcome="error"} 0`,
+		`sqi_scheduler_lease_marks_total{event="deferred"} 4`,
+		`sqi_scheduler_lease_marks_total{event="passed_over"} 0`,
+		`sqi_scheduler_lease_marks_total{event="waited"} 0`,
+		`sqi_scheduler_lease_marks_total{event="budget_spent"} 0`,
+		`sqi_scheduler_lease_mark_wait_seconds_total 0.5`,
 	} {
 		if !strings.Contains(body, want+"\n") {
 			t.Errorf("exposition missing %q", want)

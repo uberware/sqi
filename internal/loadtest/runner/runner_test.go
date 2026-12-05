@@ -5,9 +5,11 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -320,22 +322,31 @@ func TestLedgerHistograms(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(s float64) time.Time { return t0.Add(time.Duration(s * float64(time.Second))) }
 	jobs := []driver.SubmittedJob{
-		{ID: "j1", SubmittedAt: at(0), AcceptedAt: at(1), Status: 201},
-		{ID: "j2", SubmittedAt: at(10), AcceptedAt: at(11), Status: 201},
+		{ID: "j1", Class: "render", SubmittedAt: at(0), AcceptedAt: at(1), Status: 201},
+		{ID: "j2", Class: "comp", SubmittedAt: at(10), AcceptedAt: at(11), Status: 201},
 		{ID: "j3", SubmittedAt: at(20), AcceptedAt: at(21), Status: 201}, // never leased
 	}
 	events := []simworker.Event{
 		{At: at(3), JobID: "j1", TaskID: "t1", AttemptID: "a1", Kind: simworker.KindLeased},
-		{At: at(2), JobID: "j1", TaskID: "t2", AttemptID: "a2", Kind: simworker.KindLeased},
+		{At: at(2), AssignedAt: at(1.5), WorkerID: "w1", JobID: "j1", TaskID: "t2", AttemptID: "a2", Kind: simworker.KindLeased},
 		{At: at(5), JobID: "j1", TaskID: "t1", AttemptID: "a1", Kind: simworker.KindTerminal, Outcome: simworker.OutcomeSucceeded},
 		{At: at(6), JobID: "j1", TaskID: "t2", AttemptID: "a2", Kind: simworker.KindCrashed},
-		{At: at(14), JobID: "j2", TaskID: "t3", AttemptID: "a3", Kind: simworker.KindLeased},
+		{At: at(14), AssignedAt: at(13.75), WorkerID: "w2", JobID: "j2", TaskID: "t3", AttemptID: "a3", Kind: simworker.KindLeased},
 		{At: at(15), JobID: "j2", TaskID: "t3", AttemptID: "a3", Kind: simworker.KindCanceled},
 		{At: at(16), JobID: "j2", TaskID: "t4", AttemptID: "a4", Kind: simworker.KindLeased},
 		{At: at(16.5), JobID: "j2", TaskID: "t4", AttemptID: "a4", Kind: simworker.KindTerminal, Outcome: "worker_shutdown"},
 	}
 	m := driver.NewMetrics(nil)
-	ledgerHistograms(events, jobs, m)
+	slow := ledgerHistograms(events, jobs, m)
+	// The slowest first leases, slowest first, each from its job's first
+	// leased task.
+	want := []report.SlowFirstLease{
+		{JobID: "j2", Class: "comp", SubmittedAt: at(10), AcceptedAt: at(11), AssignedAt: at(13.75), LeasedAt: at(14), WorkerID: "w2"},
+		{JobID: "j1", Class: "render", SubmittedAt: at(0), AcceptedAt: at(1), AssignedAt: at(1.5), LeasedAt: at(2), WorkerID: "w1"},
+	}
+	if !reflect.DeepEqual(slow, want) {
+		t.Errorf("slow first leases:\n got %+v\nwant %+v", slow, want)
+	}
 	// First lease: j1 at 2 s after its submission, j2 at 4 s; j3 none.
 	if n := m.FirstLease.Count(); n != 2 {
 		t.Errorf("first_lease has %d samples, want 2", n)
@@ -350,6 +361,29 @@ func TestLedgerHistograms(t *testing.T) {
 	}
 	if lo, hi := m.TaskE2E.Min(), m.TaskE2E.Max(); !near(lo, time.Second) || !near(hi, 2*time.Second) {
 		t.Errorf("task_e2e min %s max %s, want 1s and 2s", lo, hi)
+	}
+}
+
+// TestLedgerHistograms_KeepsTheSlowest checks that only the slowest first
+// leases are kept, slowest first.
+func TestLedgerHistograms_KeepsTheSlowest(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var jobs []driver.SubmittedJob
+	var events []simworker.Event
+	n := report.MaxSlowFirstLeases + 5
+	for i := range n {
+		id := fmt.Sprintf("j%02d", i)
+		jobs = append(jobs, driver.SubmittedJob{ID: id, SubmittedAt: t0, Status: 201})
+		events = append(events, simworker.Event{At: t0.Add(time.Duration(i) * time.Second), JobID: id, AttemptID: "a" + id, Kind: simworker.KindLeased})
+	}
+	slow := ledgerHistograms(events, jobs, driver.NewMetrics(nil))
+	if len(slow) != report.MaxSlowFirstLeases {
+		t.Fatalf("kept %d slow first leases, want %d", len(slow), report.MaxSlowFirstLeases)
+	}
+	for i, s := range slow {
+		if want := fmt.Sprintf("j%02d", n-1-i); s.JobID != want {
+			t.Errorf("slow[%d] = %s, want %s", i, s.JobID, want)
+		}
 	}
 }
 

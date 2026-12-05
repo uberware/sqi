@@ -270,6 +270,17 @@ sqi_scheduler_idle_workers{farm=""} 0
 # TYPE sqi_scheduler_lease_handoffs_total counter
 sqi_scheduler_lease_handoffs_total{event="passed"} 4
 sqi_scheduler_lease_handoffs_total{event="started"} 6
+# HELP sqi_scheduler_lease_mark_wait_seconds_total Seconds lease walks waited on other walks' leases.
+# TYPE sqi_scheduler_lease_mark_wait_seconds_total counter
+sqi_scheduler_lease_mark_wait_seconds_total 0.25
+# HELP sqi_scheduler_lease_marks_total Tasks lease walks met marked by other walks, by event.
+# TYPE sqi_scheduler_lease_marks_total counter
+sqi_scheduler_lease_marks_total{event="deferred"} 3
+sqi_scheduler_lease_marks_total{event="passed_over"} 2
+# HELP sqi_scheduler_lease_outcomes_total Lease transactions, by outcome.
+# TYPE sqi_scheduler_lease_outcomes_total counter
+sqi_scheduler_lease_outcomes_total{outcome="leased"} 6
+sqi_scheduler_lease_outcomes_total{outcome="lost"} 9
 # HELP sqi_scheduler_lease_walks_total Lease walks, by trigger and outcome.
 # TYPE sqi_scheduler_lease_walks_total counter
 sqi_scheduler_lease_walks_total{outcome="blocked",trigger="broadcast"} 5
