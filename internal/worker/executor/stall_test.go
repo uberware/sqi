@@ -63,7 +63,12 @@ func runStallTask(t *testing.T, e *Executor, rec *ackRecorder, action *protocol.
 // fault.
 func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	out := &recordingHandler{}
-	e, rec, obs := stallExecutor(t, out, nil)
+	// The test ticks the stall watch itself, and only once the PID is out: a
+	// task slow to start (PowerShell on a loaded runner) could otherwise be
+	// stopped as stalled before it printed it.
+	ticks := make(chan time.Time)
+	fired := make(chan struct{})
+	e, rec, obs := stallExecutor(t, out, &stallHooks{ticks: ticks, fired: func(taskEnd) { close(fired) }})
 	logs := &lockedBuffer{}
 	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	// The task prints the PID of its sleeping child (on Windows, its own) and
@@ -72,7 +77,12 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	action.StallTimeoutSeconds = 1
 
 	start := time.Now()
-	m := runStallTask(t, e, rec, action)
+	if err := e.Dispatch(context.Background(), faultAssign(action)); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitFirstLine(t, out, 30*time.Second)
+	fireStall(t, ticks, fired)
+	m := waitTerminal(t, rec)
 
 	if want := protocol.StallReason(time.Second); m.Status != "failed" || m.Message != want {
 		t.Fatalf("terminal = %q %q, want failed %q", m.Status, m.Message, want)
@@ -105,6 +115,24 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	}
 	if !pidAttr.MatchString(stallLines[0]) {
 		t.Errorf("stall WARN %q lacks the task's pid", stallLines[0])
+	}
+}
+
+// waitFirstLine waits up to d for the task to print a line.
+func waitFirstLine(t *testing.T, out *recordingHandler, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		out.mu.Lock()
+		n := len(out.lines)
+		out.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the task printed nothing within %v", d)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
