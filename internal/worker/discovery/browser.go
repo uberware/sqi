@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/grandcat/zeroconf"
+	"github.com/libp2p/zeroconf/v2"
 
 	"github.com/uberware/sqi/internal/discovery"
 	"github.com/uberware/sqi/internal/redact"
@@ -133,38 +133,20 @@ func browseService(ctx context.Context, service string, timeout time.Duration, l
 		slog.Duration("timeout", timeout),
 	)
 
-	resolver, err := zeroconf.NewResolver(nil)
-	if err != nil {
-		return Result{}, fmt.Errorf("discovery: create mDNS resolver: %w", err)
-	}
-
-	// entries is owned by the zeroconf resolver. Do not close it here; the
-	// resolver closes it when browseCtx is canceled (via defer cancelBrowse).
-	// Closing it a second time would panic. The buffer of 8 prevents the
-	// resolver's goroutines from blocking on a write after we return.
-	entries := make(chan *zeroconf.ServiceEntry, 8)
-
 	browseCtx, cancelBrowse := context.WithTimeout(ctx, timeout)
 	defer cancelBrowse()
 
-	if err := resolver.Browse(browseCtx, service, domain, entries); err != nil {
-		return Result{}, fmt.Errorf("discovery: browse %s: %w", service, err)
-	}
+	b := startBrowse(browseCtx, service)
+	defer b.stop(cancelBrowse)
 
 	for {
 		select {
-		case entry, ok := <-entries:
+		case entry, ok := <-b.entries:
 			if !ok {
-				// Channel closed — browse ended. When the caller's context was
-				// canceled, zeroconf closes the entries channel as part of its
-				// own cleanup, so both this case and browseCtx.Done() become
-				// ready simultaneously. Prefer the caller's cancellation error
-				// so callers can detect context.Canceled / context.DeadlineExceeded
-				// rather than the internal ErrDiscoveryTimeout sentinel.
-				if ctx.Err() != nil {
-					return Result{}, ctx.Err()
-				}
-				return Result{}, ErrDiscoveryTimeout
+				// zeroconf closes entries when the browse ends, which is also
+				// when the caller's context ends.
+				<-b.done
+				return Result{}, b.ended(ctx, service)
 			}
 			result, err := entryToResult(entry)
 			if err != nil {
@@ -187,6 +169,12 @@ func browseService(ctx context.Context, service string, timeout time.Duration, l
 			)
 			return result, nil
 
+		case <-b.done:
+			// The browse returned with entries still open: it failed before
+			// it started, typically because it could not join the multicast
+			// groups.
+			return Result{}, b.ended(ctx, service)
+
 		case <-browseCtx.Done():
 			// browseCtx fires for both our internal timeout and an external
 			// cancellation/deadline on ctx. Check ctx.Err() to distinguish:
@@ -202,6 +190,61 @@ func browseService(ctx context.Context, service string, timeout time.Duration, l
 			return Result{}, ErrDiscoveryTimeout
 		}
 	}
+}
+
+// browse is one zeroconf.Browse running in its own goroutine.
+//
+// zeroconf.Browse blocks until its context ends, and its receive loop sends on
+// entries without a select, so a loop stuck on a full channel never sees the
+// cancel. [browse.stop] therefore keeps reading entries until Browse returns.
+// zeroconf closes entries itself; closing it here would panic.
+type browse struct {
+	entries chan *zeroconf.ServiceEntry
+	done    chan struct{} // closed when Browse has returned
+	err     error         // Browse's result; read only after done is closed
+}
+
+func startBrowse(ctx context.Context, service string) *browse {
+	b := &browse{
+		entries: make(chan *zeroconf.ServiceEntry, 8),
+		done:    make(chan struct{}),
+	}
+	go func() {
+		defer close(b.done)
+		b.err = zeroconf.Browse(ctx, service, domain, b.entries)
+	}()
+	return b
+}
+
+// stop cancels the browse and waits for it to return, discarding any entries
+// it still delivers.
+func (b *browse) stop(cancel context.CancelFunc) {
+	cancel()
+	entries := b.entries
+	for {
+		select {
+		case _, ok := <-entries:
+			if !ok {
+				entries = nil // closed: stop selecting on it
+			}
+		case <-b.done:
+			return
+		}
+	}
+}
+
+// ended is the error for a browse that returned without finding a server. It
+// must be called only after b.done is closed. The caller's own cancellation or
+// deadline wins over ErrDiscoveryTimeout so callers can detect
+// context.Canceled and context.DeadlineExceeded.
+func (b *browse) ended(ctx context.Context, service string) error {
+	if b.err != nil {
+		return fmt.Errorf("discovery: browse %s: %w", service, b.err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return ErrDiscoveryTimeout
 }
 
 // entryToResult converts a raw zeroconf ServiceEntry into a [Result].

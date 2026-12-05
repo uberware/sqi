@@ -86,12 +86,42 @@ func TestDiscovery_FoundAfterTheAnnouncements(t *testing.T) {
 	noForeignServer(t)
 
 	instance := advertise(t, false, false)
-	// zeroconf announces twice, about 1 s and then 2 s apart, after a probe
-	// of up to 0.75 s: by 5 s every announcement has gone out.
+	// zeroconf announces twice, 1 s apart, after a probe of up to 1 s: by
+	// 5 s every announcement has gone out.
 	time.Sleep(5 * time.Second)
 
 	if found := browseOnce(t); found.InstanceName != instance {
 		t.Errorf("found %q, want %q", found.InstanceName, instance)
+	}
+}
+
+// TestDiscovery_ShutdownRightAfterStart stops responders the moment they start,
+// under the race detector. grandcat/zeroconf's receive goroutines called the
+// shutdown WaitGroup's Add themselves, so a Shutdown that had to wait for one
+// raced its Add; the race detector reported it only when Wait blocked, so the
+// cycle is repeated. It needs registration on loopback, not a round trip.
+func TestDiscovery_ShutdownRightAfterStart(t *testing.T) {
+	lo := loopbackIfaces()
+	if len(lo) == 0 || !anyAdvertisable(lo) {
+		skipOrFail(t, "loopback cannot carry an advertisement on this host; "+
+			"see docs/development.md for the two loopback settings")
+		return
+	}
+	for i := range 50 {
+		resp, err := serverdiscovery.New(serverdiscovery.Config{
+			Enabled:      true,
+			InstanceName: instanceName(t, "sqi-stop"),
+			HTTPAddr:     "127.0.0.1:18080",
+			NATSURL:      "nats://127.0.0.1:14222",
+			Interfaces:   lo,
+		}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatalf("cycle %d: responder New: %v", i, err)
+		}
+		if err := resp.Start(context.Background()); err != nil {
+			t.Fatalf("cycle %d: responder Start: %v", i, err)
+		}
+		resp.Shutdown()
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/grandcat/zeroconf"
+	"github.com/libp2p/zeroconf/v2"
 )
 
 // testLogger returns a logger that only emits errors, keeping test output clean.

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/grandcat/zeroconf"
+	"github.com/libp2p/zeroconf/v2"
 )
 
 func discardLogger() *slog.Logger {
@@ -294,7 +294,7 @@ func TestStart_AdvertisesTheHostsAddresses(t *testing.T) {
 	var gotHost string
 	var gotIPs []string
 	orig := registerProxy
-	registerProxy = func(_, _, _ string, _ int, host string, ips, _ []string, _ []net.Interface) (*zeroconf.Server, error) {
+	registerProxy = func(_, _, _ string, _ int, host string, ips, _ []string, _ []net.Interface, _ ...zeroconf.ServerOption) (*zeroconf.Server, error) {
 		gotHost, gotIPs = host, ips
 		return nil, nil
 	}

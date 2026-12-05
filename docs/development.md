@@ -408,7 +408,7 @@ sudo ip -6 addr add fe80::1/64 dev lo # and with no non-loopback address
 zeroconf builds the advertisement's address records from the advertising
 interface's addresses and discards loopback ones. Linux `lo` carries only
 `127.0.0.1` and `::1`, so without the second command registration fails with
-"Could not determine host IP addresses" even with the multicast flag set. macOS
+"could not determine host IP addresses" even with the multicast flag set. macOS
 `lo0` already carries `fe80::1`. The link-local address is scoped to the link
 and not routed. The `discovery-integration` CI job runs both commands.
 

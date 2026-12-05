@@ -132,7 +132,7 @@ func anyAdvertisable(ifaces []net.Interface) bool {
 //
 // zeroconf fills the A/AAAA records from the interface's own addresses and
 // drops every loopback one (addrsForInterface: `!ipnet.IP.IsLoopback()`), then
-// fails with "Could not determine host IP addresses" if nothing is left. Linux
+// fails with "could not determine host IP addresses" if nothing is left. Linux
 // `lo` carries only 127.0.0.1 and ::1, so registering on loopback alone fails
 // there; macOS lo0 also carries fe80::1, so it succeeds on a Mac. Without this
 // check the failure is an error from deep inside zeroconf that does not
