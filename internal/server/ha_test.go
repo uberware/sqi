@@ -124,7 +124,7 @@ func TestHA_StandbyServesHealthOnly(t *testing.T) {
 
 	h.waitHTTP("/healthz", http.StatusOK)
 	const wantReady = `{"status":"ok","checks":{"nats":{"status":"ok"},"postgres":{"status":"ok"}},"role":"standby","leader":"alpha","epoch":1}`
-	waitFor(t, 30*time.Second, "a warm standby's /readyz", func() bool {
+	h.waitFor(30*time.Second, "a warm standby's /readyz", func() bool {
 		code, _, body := h.get("/readyz")
 		return code == http.StatusOK && body == wantReady
 	})
@@ -157,7 +157,7 @@ func TestHA_PromotionOrder(t *testing.T) {
 	h := startHarness(t, haSetup{ha: true, mutateCfg: func(c *Config) { c.AuthEnabled = true }})
 	h.waitLeader()
 	h.waitHTTP("/leaderz", http.StatusOK)
-	waitFor(t, 10*time.Second, "the scheduler", func() bool { return h.rec.count("scheduler.Run") > 0 })
+	h.waitFor(10*time.Second, "the scheduler", func() bool { return h.rec.count("scheduler.Run") > 0 })
 
 	// scheduler.Run is started in its place but runs on its own goroutine, as
 	// without HA; its first store read can land after the steps that follow
@@ -217,7 +217,7 @@ func TestHA_ReconcileBrokerLayoutNeverOnStandby(t *testing.T) {
 		holdLease(t, st, "alpha", "")
 	}})
 	h.waitHTTP("/readyz", http.StatusOK)
-	waitFor(t, 30*time.Second, "the standby to campaign", func() bool { return h.rec.count("AcquireAttempt") >= 2 })
+	h.waitFor(30*time.Second, "the standby to campaign", func() bool { return h.rec.count("AcquireAttempt") >= 2 })
 
 	if n := h.rec.count("reconcileBrokerLayout"); n != 0 {
 		t.Fatalf("a standby read the broker identity %d times; the reconcile is the leader's", n)
@@ -277,7 +277,7 @@ func TestHA_SlowPromotionKeepsTheLease(t *testing.T) {
 // under way ends it there.
 func TestHA_LossDuringPromotionStopsIt(t *testing.T) {
 	h := startHarness(t, haSetup{ha: true, mutateBr: func(b *fakeHABroker) { b.takeWait = time.Minute }})
-	waitFor(t, 30*time.Second, "promotion to start", func() bool { return h.rec.count("TakeLeadership") > 0 })
+	h.waitFor(30*time.Second, "promotion to start", func() bool { return h.rec.count("TakeLeadership") > 0 })
 
 	h.srv.ha.elector.Lose(ha.ReasonRenewRefused, errors.New("induced by the test"))
 	err := h.wait(30 * time.Second)
@@ -450,7 +450,7 @@ func TestPromotionReason(t *testing.T) {
 func TestHA_GracefulStopReleases(t *testing.T) {
 	h := startHarness(t, haSetup{ha: true})
 	h.waitLeader()
-	waitFor(t, 10*time.Second, "discovery", func() bool { return h.rec.count("discovery.Start") > 0 })
+	h.waitFor(10*time.Second, "discovery", func() bool { return h.rec.count("discovery.Start") > 0 })
 
 	h.cancel()
 	if err := h.wait(30 * time.Second); err != nil {
@@ -489,7 +489,7 @@ func TestStandby_NoBrokerNeverCampaigns(t *testing.T) {
 
 	up := time.Now()
 	h.br.bringUp()
-	waitFor(t, 1500*time.Millisecond, "a campaign once the broker is up", func() bool {
+	h.waitFor(1500*time.Millisecond, "a campaign once the broker is up", func() bool {
 		return h.rec.count("AcquireAttempt") > 0
 	})
 	t.Logf("first acquire %v after the broker came up", time.Since(up))
@@ -644,7 +644,7 @@ func TestHA_PromotionResumesPausedCallout(t *testing.T) {
 			otherEpoch = epoch
 		},
 	})
-	waitFor(t, 10*time.Second, "the standby to leave the callout group", func() bool {
+	h.waitFor(10*time.Second, "the standby to leave the callout group", func() bool {
 		return slices.Contains(h.br.calloutStates(), false)
 	})
 	if err := h.st.Store.ReleaseLeadership(context.Background(), "other-instance", otherEpoch); err != nil {
@@ -695,7 +695,7 @@ func TestHA_StandbyDiagSubscribed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 10*time.Second, "a worker diagnostic on the standby", func() bool {
+	h.waitFor(10*time.Second, "a worker diagnostic on the standby", func() bool {
 		if err := nc.Publish(bus.SubjectWorkerDiagPrefix+".w1", msg); err != nil {
 			t.Fatal(err)
 		}
@@ -717,7 +717,7 @@ func TestHA_LeaderPrunesMembers(t *testing.T) {
 		st.SetClock(nil)
 	}})
 	h.waitLeader()
-	waitFor(t, 10*time.Second, "member pruning", func() bool {
+	h.waitFor(10*time.Second, "member pruning", func() bool {
 		members, _, err := h.st.ListServerMembers(context.Background())
 		if err != nil {
 			t.Fatal(err)

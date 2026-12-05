@@ -11,18 +11,19 @@ import (
 	"github.com/uberware/sqi/internal/store"
 )
 
-// watchGroup observes the group at once and then at the membership cadence
-// ([ha.RenewInterval]), until ctx ends.
+// watchGroup observes the group at the membership cadence ([ha.RenewInterval]),
+// until ctx ends. The first observation is the caller's: startStandby makes it
+// before the HTTP listener opens.
 func (s *Server) watchGroup(ctx context.Context) {
 	t := time.NewTicker(ha.RenewInterval(s.cfg.HA.LeaseTTL))
 	defer t.Stop()
 	for {
-		s.observeGroup(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+		s.observeGroup(ctx)
 	}
 }
 

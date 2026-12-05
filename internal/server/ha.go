@@ -219,6 +219,9 @@ func (s *Server) startStandby(ctx context.Context) error {
 	}
 	s.health.Register("nats", health.CheckerFunc(hb.Check))
 	s.health.SetRoleProvider(s.ha.role.info)
+	// Observed once before the listener opens, so a standby never answers
+	// ready, or gates a request, without naming the leader it knows of.
+	s.observeGroup(ctx)
 	s.ha.loops.Go(func() { s.watchGroup(ctx) })
 
 	s.ha.handler.set(s.probeHandler())
