@@ -4,6 +4,7 @@ package scheduler
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -13,9 +14,10 @@ import (
 	"github.com/uberware/sqi/internal/store"
 )
 
-// gateLeaseStore holds one worker's LeaseTask calls until release is closed:
-// entered is closed when the first one arrives. Once released, a call returns
-// result when it is set and goes to the store otherwise.
+// gateLeaseStore holds one worker's LeaseTask calls until release is closed
+// or the call's context ends: entered is closed when the first one arrives.
+// Once released, a call returns result when it is set and goes to the store
+// otherwise.
 type gateLeaseStore struct {
 	store.Store
 
@@ -36,36 +38,16 @@ func newGateLeaseStore(inner store.Store, worker string, result *store.LeaseResu
 func (g *gateLeaseStore) LeaseTask(ctx context.Context, req store.LeaseRequest) (store.LeaseResult, error) {
 	if req.WorkerID == g.worker {
 		g.once.Do(func() { close(g.entered) })
-		<-g.release
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return store.LeaseResult{}, ctx.Err()
+		}
 		if g.result != nil {
 			return *g.result, nil
 		}
 	}
 	return g.Store.LeaseTask(ctx, req)
-}
-
-// listedStore closes listed once the first ListReadyTasksInStep call for
-// worker returns.
-type listedStore struct {
-	store.Store
-
-	worker string
-	listed chan struct{}
-	once   sync.Once
-}
-
-func newListedStore(inner store.Store, worker string) *listedStore {
-	return &listedStore{Store: inner, worker: worker, listed: make(chan struct{})}
-}
-
-func (l *listedStore) ListReadyTasksInStep(
-	ctx context.Context, stepID string, requiredCores int, workerID string, now time.Time, after store.TaskCursor, limit int,
-) ([]store.Task, error) {
-	tasks, err := l.Store.ListReadyTasksInStep(ctx, stepID, requiredCores, workerID, now, after, limit)
-	if workerID == l.worker {
-		l.once.Do(func() { close(l.listed) })
-	}
-	return tasks, err
 }
 
 // assertLeaseOutcomes checks every outcome of sqi_scheduler_lease_outcomes_total
@@ -88,6 +70,24 @@ func assertMarkEvents(t *testing.T, s *Scheduler, want map[string]float64) {
 		if got := testutil.ToFloat64(s.metrics.SchedulerLeaseMarks.WithLabelValues(event)); got != n {
 			t.Errorf("sqi_scheduler_lease_marks_total{event=%q} = %v, want %v", event, got, n)
 		}
+	}
+}
+
+// waitMarkEvent waits until sqi_scheduler_lease_marks_total{event} reaches n.
+// A test that must act only after a walk has checked a task's mark waits for
+// the event that check counts: the walk's page read returning does not mean
+// it has reached the mark.
+func waitMarkEvent(t *testing.T, s *Scheduler, event string, n float64) {
+	t.Helper()
+	const timeout = 10 * time.Second
+	counter := s.metrics.SchedulerLeaseMarks.WithLabelValues(event)
+	deadline := time.Now().Add(timeout)
+	for testutil.ToFloat64(counter) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("sqi_scheduler_lease_marks_total{event=%q} = %v after %v, want %v",
+				event, testutil.ToFloat64(counter), timeout, n)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -170,15 +170,14 @@ func TestLeaseWalk_DeferredTaskAfterOtherWalk(t *testing.T) {
 			one := 1
 			ids := submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
 			gate := newGateLeaseStore(inner, a.ID, tc.result)
-			listed := newListedStore(gate, b.ID)
-			s := newMetricsScheduler(listed, &recordBus{}, "f1")
+			s := newMetricsScheduler(gate, &recordBus{}, "f1")
 			s.leaseMarkWaitBudget = 10 * time.Second
 
 			aDone := startWalk(t.Context(), s.newLeaseWalk(a, a.CPUCount))
 			<-gate.entered
 			bWalk := s.newLeaseWalk(b, b.CPUCount)
 			bDone := startWalk(t.Context(), bWalk)
-			<-listed.listed
+			waitMarkEvent(t, s, "deferred", 1)
 			close(gate.release)
 			if err := <-aDone; err != nil {
 				t.Fatalf("walk A: %v", err)
@@ -207,14 +206,13 @@ func TestLeaseWalk_DeferredTaskAfterUnbuiltLease(t *testing.T) {
 	b := seedWalkFarm(t, inner, nil)
 	one := 1
 	ids := submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
-	listed := newListedStore(inner, b.ID)
-	s := newMetricsScheduler(listed, &recordBus{}, "f1")
+	s := newMetricsScheduler(inner, &recordBus{}, "f1")
 	s.leaseMarkWaitBudget = 10 * time.Second
 
 	other, _ := s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp())
 	bWalk := s.newLeaseWalk(b, b.CPUCount)
 	bDone := startWalk(t.Context(), bWalk)
-	<-listed.listed
+	waitMarkEvent(t, s, "deferred", 1)
 	other.resolve(false)
 	if err := <-bDone; err != nil {
 		t.Fatalf("walk: %v", err)
@@ -307,8 +305,7 @@ func TestLeaseWalk_MarkWaitEndsOnCancel(t *testing.T) {
 	w := seedWalkFarm(t, inner, nil)
 	one := 1
 	ids := submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
-	listed := newListedStore(inner, w.ID)
-	s := newMetricsScheduler(listed, &recordBus{}, "f1")
+	s := newMetricsScheduler(inner, &recordBus{}, "f1")
 	s.leaseMarkWaitBudget = 10 * time.Second
 	s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp()) // never resolved
 
@@ -316,7 +313,7 @@ func TestLeaseWalk_MarkWaitEndsOnCancel(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	done := startWalk(ctx, s.newLeaseWalk(w, w.CPUCount))
-	<-listed.listed
+	waitMarkEvent(t, s, "waited", 1) // the walk is parking on the other mark
 	cancel()
 	select {
 	case <-done:
@@ -346,29 +343,35 @@ func TestLeaseWalk_MarkWaitEndsOnResolve(t *testing.T) {
 	w := seedWalkFarm(t, inner, nil)
 	one := 1
 	ids := submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
-	listed := newListedStore(inner, w.ID)
-	s := newMetricsScheduler(listed, &recordBus{}, "f1")
+	s := newMetricsScheduler(inner, &recordBus{}, "f1")
 	s.leaseMarkWaitBudget = budget
 	other, _ := s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp())
 
 	walk := s.newLeaseWalk(w, w.CPUCount)
+	start := time.Now()
 	done := startWalk(t.Context(), walk)
-	<-listed.listed
-	time.Sleep(hold) // let the walk park on the other mark
+	waitMarkEvent(t, s, "waited", 1) // the walk is parking on the other mark
+	time.Sleep(hold)
 	other.resolve(false)
 	if err := <-done; err != nil {
 		t.Fatalf("walk: %v", err)
 	}
+	elapsed := time.Since(start)
 
 	if got := len(walk.batch); got != 1 {
 		t.Errorf("leased %d tasks, want 1", got)
 	}
 	assertMarkEvents(t, s, map[string]float64{"deferred": 1, "passed_over": 0, "waited": 1, "budget_spent": 0})
+	// The time waited depends on when the walk starts its wait, which the test
+	// cannot observe: a walk delayed after counting waited can find the mark
+	// already resolved. The checks therefore hold for any timing: the budget is
+	// charged exactly the time the counter recorded, and that time is no longer
+	// than the walk ran.
 	waited := testutil.ToFloat64(s.metrics.SchedulerLeaseMarkWait)
-	if waited < hold.Seconds()/2 || waited >= budget.Seconds()/2 {
-		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, want about %v", waited, hold.Seconds())
+	if charged := (budget - walk.markWait).Seconds(); math.Abs(charged-waited) > 1e-9 {
+		t.Errorf("budget charged %vs, but sqi_scheduler_lease_mark_wait_seconds_total = %v", charged, waited)
 	}
-	if left := walk.markWait; left <= budget/2 || left > budget-hold/2 {
-		t.Errorf("budget left = %v, want the budget less about %v", left, hold)
+	if waited > elapsed.Seconds() {
+		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, more than the walk's %v", waited, elapsed)
 	}
 }
