@@ -407,8 +407,8 @@ handleLeaseRequest(workerID, queueID)
   │     deleted queue, is refused whole
   ├─ Lease marks (internal/scheduler/leasemarks.go): walks for different
   │     workers run at once and read a step's ready tasks in the same order, so
-  │     without help they race for the same first tasks and most of their lease
-  │     transactions are lost. Before building a task the walk claims it in an
+  │     without marks they would race for the same first tasks and lose most of
+  │     their lease transactions. Before building a task the walk claims it in an
   │     in-memory table keyed by task ID. It passes over a task another walk
   │     leased after its page was read (a counter, not a clock, orders the two),
   │     and sets aside one another walk is leasing now. Once the row's pages are
@@ -416,9 +416,9 @@ handleLeaseRequest(workerID, queueID)
   │     leases at most 250 ms per walk in total: one the other lease took is
   │     passed over, one it did not take (any other outcome, a lost lease
   │     included, removes the mark) is leased here, and one still in flight when
-  │     the wait is spent is leased anyway. A taken mark is kept 30 s. The marks
-  │     only steer walks; LeaseTask is still the decision. Only the leader
-  │     leases, so one in-memory table sees every walk
+  │     the wait is spent is leased anyway. A taken mark is kept at least 30 s.
+  │     The marks only steer walks; LeaseTask decides. Only the leader leases,
+  │     so one in-memory table sees every walk
   ├─ For each task, build the AssignMsg for this worker, before anything is written:
   │     a store read failed → lease nothing more, stop the walk;
   │     a loc:// storage location has no root for this worker's compute

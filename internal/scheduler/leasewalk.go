@@ -619,7 +619,7 @@ type deferredTask struct {
 // aside because another walk was leasing them ([leaseWalk.awaitMark]): one
 // that walk leased is passed over, one it did not take is leased here, and one
 // still in flight when the walk's wait budget is spent is leased anyway, at
-// worst a lost lease as before marks. The walk waits only here, after every
+// worst a lost lease. The walk waits only here, after every
 // mark it claimed in the row is resolved, so two walks never wait on each
 // other.
 func (w *leaseWalk) revisitDeferred(

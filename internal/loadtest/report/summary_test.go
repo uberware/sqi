@@ -406,7 +406,7 @@ func TestSummaryLeaseOutcomes(t *testing.T) {
 			},
 		},
 		{
-			name:     "an older server without the counter",
+			name:     "a server without the counter",
 			series:   []measure.Series{walks},
 			terminal: 100,
 			absent:   true,
@@ -512,7 +512,7 @@ func TestSummaryLeaseMarks(t *testing.T) {
 			want:     []string{"Walks waited 0s in all for other walks' leases, - per task waited for."},
 		},
 		{
-			name:     "an older server without the counter",
+			name:     "a server without the counter",
 			series:   []measure.Series{walks},
 			terminal: 100,
 			absent:   true,

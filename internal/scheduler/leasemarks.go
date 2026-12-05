@@ -6,9 +6,10 @@ package scheduler
 // walks, which read a step's ready tasks in the same order, stop spending
 // lease transactions on the same few tasks. A walk claims a task before it
 // builds and leases it; another walk that meets the claim passes over the
-// task, or waits for the lease to resolve when it has nothing better to do.
-// Marks only steer walks: [store.TaskStore.LeaseTask] stays the decision, and a
-// walk that ignored every mark would behave as one did before marks existed.
+// task, or sets it aside and waits for the lease to resolve once the rest of
+// the step is read. Marks only steer walks: [store.TaskStore.LeaseTask] decides,
+// so a walk that ignored every mark would still lease correctly, only losing
+// more leases.
 //
 // Only the server that schedules (the HA leader) leases, so a table in memory
 // sees every walk.
@@ -19,7 +20,8 @@ import (
 )
 
 const (
-	// leaseMarkRetention is how long a taken mark is kept. It bounds memory
+	// leaseMarkRetention is the least time a taken mark is kept, and the
+	// interval between prunes ([leaseMarks.pruneLocked]). It bounds memory
 	// only: whether a taken mark still applies is decided by whether the
 	// walk's page was read before the lease ([leaseMarks.claim]), not by its
 	// age.
@@ -118,7 +120,8 @@ func (m *leaseMarks) claim(taskID string, page uint64) (*leaseMark, markState) {
 }
 
 // pruneLocked drops the taken marks older than leaseMarkRetention, at most
-// once per leaseMarkRetention. In-flight marks are never dropped: their walk resolves them.
+// once per leaseMarkRetention. In-flight marks are never dropped: their walk
+// resolves them.
 func (m *leaseMarks) pruneLocked() {
 	now := m.now()
 	if now.Sub(m.lastPrune) < leaseMarkRetention {
