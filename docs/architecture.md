@@ -2013,12 +2013,21 @@ The store does not close the following.
   ask again as soon as the empty reply arrives, so a worker whose registration
   never lands (the message was discarded, or two live processes share a worker
   ID) asks about once a second per queue for as long as that lasts, and gets no
-  work. Once such a process has been refused 30 times
+  work. This refusal carries no reason, so the process is not told to register
+  again: the server cannot tell a dead earlier process from a second live one
+  sharing the worker ID, and two live processes told to register would take
+  the ID from each other every 30 s, each registration handing the other's
+  running tasks back to ready. Once such a process has been refused 30 times
   in a row the server logs a Warn naming the worker and both instance IDs, at
   most once every 5 minutes per process. A request from a worker ID the store
   does not hold (its registration has not landed yet, or never will), or one
   the store fails to read, is held for the same `leaseRefusalDelay` but counts
-  toward no Warn. Without that delay every worker waiting to register would ask
+  toward no Warn. The first is told so (`refusal.code` `not_registered` in the
+  lease reply), and the worker registers again, at most once every 30 s
+  counted from its last registration or attempt, so a registration that was
+  discarded, or a row deleted while its worker ran, comes back by itself, and
+  one still on its way is not sent twice within that window. A store read
+  error carries no reason. Without that delay every worker waiting to register would ask
   again immediately, each ask a store read, and on PostgreSQL those reads take
   the connections the registrations need, so a large fleet starting together
   would stop registering. A disabled worker does not do this: its requests are
