@@ -2682,7 +2682,7 @@ deregistration.
 
 | Subject pattern | Transport | Direction | Purpose |
 |---|---|---|---|
-| `work.lease.<worker_id>.<queue>` | Core NATS request/reply | worker → server (request); server → worker (reply) | Worker requests a batch of tasks; server replies with assignments or empty on timeout |
+| `work.lease.<worker_id>.<queue>` | Core NATS request/reply | worker → server (request); server → worker (reply) | Worker requests a batch of tasks (`protocol.LeaseRequest`: `worker_id`, optional `instance_id` and `protocol_version`); server replies with assignments or empty on timeout (`protocol.LeaseReply`). Neither envelope is version-gated; an empty reply may carry a `refusal` with a `code` and the server's `server_protocol_version`, whose names are frozen so a worker of any version can read them |
 | `task.status.<worker_id>.<job_id>` | JetStream (`SQI_TASK`, MaxAge 24 h) | worker → server | Terminal and first-`running` reports, published with a stream ack, a `Nats-Msg-Id` of `<attemptID>:<kind>` and retried until acked; progress snapshots are plain publishes |
 | `task.logs.<worker_id>.<task_id>` | JetStream (`SQI_LOGS`, removed on ack, MaxAge 96 h) | worker → server | Log chunk delivery |
 | `task.cancel.<worker_id>` | JetStream (`SQI_CANCEL`, MaxAge 5 min) | server → worker | Cancellation signal for a run the worker holds; the worker interrupts the process. Each worker receives its own on one core subscription made before its first lease request, and nothing reads the stream's copy. An `attempt_id` limits it to that attempt (sent for an attempt the server has closed: in answer to a `running` report, or while heartbeats still list it) |

@@ -18,22 +18,8 @@ import (
 
 	"github.com/uberware/sqi/internal/bus"
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/worker/protocol"
 )
-
-// leaseRequest is the worker's work-lease request payload.
-type leaseRequest struct {
-	WorkerID string `json:"worker_id"`
-	// InstanceID is the requesting worker process's instance ID, the one it
-	// sends in its registration. Empty from a worker that sends
-	// none. See [Scheduler.leaseFromUnregisteredInstance].
-	InstanceID string `json:"instance_id,omitempty"`
-}
-
-// leaseReply is the server's batch response. Assignments holds marshaled
-// protocol.AssignMsg payloads (json.RawMessage) so the worker can decode each.
-type leaseReply struct {
-	Assignments []json.RawMessage `json:"assignments"`
-}
 
 // defaultLeaseHoldTimeout is how long a lease request that finds nothing
 // parks before replying empty, so the worker asks again.
@@ -65,7 +51,7 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 	if s.deposed() {
 		return s.refuseLeaseAfterDelay(ctx)
 	}
-	var req leaseRequest
+	var req protocol.LeaseRequest
 	if err := json.Unmarshal(data, &req); err != nil || req.WorkerID == "" {
 		// Two cases, both refused the same way: a body this server cannot
 		// decode, and one that decodes but carries no identity to check
@@ -509,11 +495,11 @@ func (s *Scheduler) workerLeaseLock(workerID string) *sync.Mutex {
 }
 
 func marshalLeaseReply(batch [][]byte) []byte {
-	reply := leaseReply{Assignments: make([]json.RawMessage, 0, len(batch))}
+	reply := protocol.LeaseReply{Assignments: make([]json.RawMessage, 0, len(batch))}
 	for _, b := range batch {
 		reply.Assignments = append(reply.Assignments, json.RawMessage(b))
 	}
-	out, _ := json.Marshal(reply) //nolint:errcheck // leaseReply always marshals
+	out, _ := json.Marshal(reply) //nolint:errcheck // protocol.LeaseReply always marshals
 	return out
 }
 

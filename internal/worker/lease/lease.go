@@ -56,15 +56,6 @@ type holder interface {
 	Hold(attemptID string)
 }
 
-type request struct {
-	WorkerID   string `json:"worker_id"`
-	InstanceID string `json:"instance_id,omitempty"`
-}
-
-type reply struct {
-	Assignments []json.RawMessage `json:"assignments"`
-}
-
 // Loop runs one lease goroutine per queue.
 type Loop struct {
 	transport Transport
@@ -113,7 +104,9 @@ func (l *Loop) Run(ctx context.Context) {
 
 // runQueue keeps one outstanding request for queueID, dispatching each batch.
 func (l *Loop) runQueue(ctx context.Context, queueID string) {
-	reqBytes, _ := json.Marshal(request{WorkerID: l.cfg.WorkerID, InstanceID: l.cfg.InstanceID}) //nolint:errcheck // simple struct, never fails
+	reqBytes, _ := json.Marshal(protocol.LeaseRequest{
+		WorkerID: l.cfg.WorkerID, InstanceID: l.cfg.InstanceID, ProtocolVersion: protocol.ProtocolVersion,
+	}) //nolint:errcheck // simple struct, never fails
 	for {
 		if ctx.Err() != nil {
 			return
@@ -133,7 +126,7 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			}
 			continue
 		}
-		var rep reply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(data, &rep); err != nil {
 			l.logger.WarnContext(ctx, "lease: malformed reply", slog.Any("error", err))
 			continue

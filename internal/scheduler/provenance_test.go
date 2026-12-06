@@ -425,14 +425,14 @@ func TestProvenance_LeaseAsAnotherWorker(t *testing.T) {
 
 	s := newMetricsScheduler(st, &recordBus{}, "f1")
 
-	req, err := json.Marshal(leaseRequest{WorkerID: workerB})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: workerB})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
 
 	reply := s.handleLeaseRequest(workerA, "q1", req)
 
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(reply, &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}

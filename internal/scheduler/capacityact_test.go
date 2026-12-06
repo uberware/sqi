@@ -1003,7 +1003,7 @@ func TestLease_RetiringAndAsleepParked(t *testing.T) {
 			}
 			tc.state(t, st, g.ID)
 
-			req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+			req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
@@ -1014,7 +1014,7 @@ func TestLease_RetiringAndAsleepParked(t *testing.T) {
 
 			select {
 			case raw := <-done:
-				var rep leaseReply
+				var rep protocol.LeaseReply
 				if err := json.Unmarshal(raw, &rep); err != nil {
 					t.Fatalf("unmarshal: %v", err)
 				}
@@ -1161,7 +1161,7 @@ func TestHeartbeat_DoesNotReviveAsleepMember(t *testing.T) {
 		t.Fatalf("m1 after a heartbeat = %s/%s, want asleep and offline", w.PowerState, w.Status)
 	}
 
-	req, err := json.Marshal(leaseRequest{WorkerID: "m1"})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: "m1"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -1171,7 +1171,7 @@ func TestHeartbeat_DoesNotReviveAsleepMember(t *testing.T) {
 	f.s.WakeWorker("m1")
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}

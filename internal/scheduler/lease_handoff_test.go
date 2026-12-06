@@ -87,7 +87,7 @@ type leaseOutcome struct {
 func requestLease(s *Scheduler, workerID, queueID string) <-chan leaseOutcome {
 	out := make(chan leaseOutcome, 1)
 	go func() {
-		req, err := json.Marshal(leaseRequest{WorkerID: workerID})
+		req, err := json.Marshal(protocol.LeaseRequest{WorkerID: workerID})
 		if err != nil {
 			out <- leaseOutcome{err: err}
 			return
@@ -103,7 +103,7 @@ func requestLease(s *Scheduler, workerID, queueID string) <-chan leaseOutcome {
 
 // decodeLeaseReply returns the task IDs a lease reply assigns.
 func decodeLeaseReply(raw []byte) ([]string, error) {
-	var rep leaseReply
+	var rep protocol.LeaseReply
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		return nil, fmt.Errorf("unmarshal lease reply: %w", err)
 	}

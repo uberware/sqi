@@ -25,6 +25,7 @@ import (
 	"github.com/uberware/sqi/internal/diag"
 	"github.com/uberware/sqi/internal/metrics"
 	"github.com/uberware/sqi/internal/store/fake"
+	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/ws"
 )
 
@@ -245,7 +246,7 @@ func TestStop_ParkedLeaseAnsweredEmpty(t *testing.T) {
 		if elapsed := time.Since(stopped); elapsed > 100*time.Millisecond {
 			t.Errorf("the parked request was answered %v after Stop, want within 100ms", elapsed)
 		}
-		var reply leaseReply
+		var reply protocol.LeaseReply
 		if err := json.Unmarshal(raw, &reply); err != nil {
 			t.Fatalf("unmarshal reply %s: %v", raw, err)
 		}

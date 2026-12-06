@@ -515,7 +515,7 @@ func leaseReplyOf(t *testing.T, limit time.Duration, handler func() []byte) []pr
 	case <-time.After(limit):
 		t.Fatalf("the lease request was not answered within %v", limit)
 	}
-	var reply leaseReply
+	var reply protocol.LeaseReply
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		t.Fatalf("unmarshal reply %s: %v", raw, err)
 	}
@@ -533,7 +533,7 @@ func leaseReplyOf(t *testing.T, limit time.Duration, handler func() []byte) []pr
 // leaseRequestBody marshals w's lease request.
 func leaseRequestBody(t *testing.T, workerID string) []byte {
 	t.Helper()
-	b, err := json.Marshal(leaseRequest{WorkerID: workerID})
+	b, err := json.Marshal(protocol.LeaseRequest{WorkerID: workerID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}

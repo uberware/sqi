@@ -35,7 +35,7 @@ func (f *fakeTransport) RequestLease(_ context.Context, _, _ string, data []byte
 		f.requests = append(f.requests, data)
 	}
 	if len(f.replies) == 0 {
-		out, _ := json.Marshal(reply{}) //nolint:errcheck // simple struct, never fails
+		out, _ := json.Marshal(protocol.LeaseReply{}) //nolint:errcheck // simple struct, never fails
 		return out, nil
 	}
 	r := f.replies[0]
@@ -57,8 +57,8 @@ func (d *recDispatcher) Dispatch(_ context.Context, m *protocol.AssignMsg) error
 
 func TestLoop_DispatchesLeasedBatch(t *testing.T) {
 	asn := protocol.AssignMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeAssign, TaskID: "t1"}
-	asnJSON, _ := json.Marshal(asn)                                          //nolint:errcheck // simple struct, never fails
-	batch, _ := json.Marshal(reply{Assignments: []json.RawMessage{asnJSON}}) //nolint:errcheck // simple struct, never fails
+	asnJSON, _ := json.Marshal(asn)                                                        //nolint:errcheck // simple struct, never fails
+	batch, _ := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{asnJSON}}) //nolint:errcheck // simple struct, never fails
 
 	tr := &fakeTransport{replies: [][]byte{batch}}
 	d := &recDispatcher{}
@@ -118,9 +118,9 @@ func TestLease_AcceptsCurrentProtocolVersion(t *testing.T) {
 func TestLoop_SkipsWrongVersionAssignmentButDispatchesRest(t *testing.T) {
 	bad := protocol.AssignMsg{Version: "999", Type: protocol.TypeAssign, TaskID: "bad"}
 	good := protocol.AssignMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeAssign, TaskID: "good"}
-	badJSON, _ := json.Marshal(bad)                                                    //nolint:errcheck // simple struct, never fails
-	goodJSON, _ := json.Marshal(good)                                                  //nolint:errcheck // simple struct, never fails
-	batch, _ := json.Marshal(reply{Assignments: []json.RawMessage{badJSON, goodJSON}}) //nolint:errcheck // simple struct, never fails
+	badJSON, _ := json.Marshal(bad)                                                                  //nolint:errcheck // simple struct, never fails
+	goodJSON, _ := json.Marshal(good)                                                                //nolint:errcheck // simple struct, never fails
+	batch, _ := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{badJSON, goodJSON}}) //nolint:errcheck // simple struct, never fails
 
 	tr := &fakeTransport{replies: [][]byte{batch}}
 	d := &recDispatcher{}
@@ -141,7 +141,7 @@ func TestLoop_SkipsWrongVersionAssignmentButDispatchesRest(t *testing.T) {
 // the process's instance ID from Config: the server holds work
 // back from a process whose registration it has not applied yet, which it can
 // only do if the request says which process is asking.
-func TestLoop_RequestCarriesTheInstanceID(t *testing.T) {
+func TestLoop_RequestCarriesTheInstanceAndProtocolVersion(t *testing.T) {
 	tr := &fakeTransport{}
 	l := New(tr, &recDispatcher{}, Config{
 		QueueIDs: []string{"q1"}, RequestTimeout: 50 * time.Millisecond,
@@ -158,12 +158,13 @@ func TestLoop_RequestCarriesTheInstanceID(t *testing.T) {
 		t.Fatal("no lease request was sent")
 	}
 	for i, data := range tr.requests {
-		var got request
+		var got protocol.LeaseRequest
 		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatalf("request %d: unmarshal: %v", i, err)
 		}
-		if got.WorkerID != "w1" || got.InstanceID != "inst-1" {
-			t.Fatalf("request %d = %s, want worker_id w1 and instance_id inst-1", i, data)
+		if got.WorkerID != "w1" || got.InstanceID != "inst-1" || got.ProtocolVersion != protocol.ProtocolVersion {
+			t.Fatalf("request %d = %s, want worker_id w1, instance_id inst-1 and protocol_version %s",
+				i, data, protocol.ProtocolVersion)
 		}
 	}
 }
@@ -197,7 +198,7 @@ func TestLoop_HoldsTheWholeBatchBeforeDispatchingAny(t *testing.T) {
 		b, _ := json.Marshal(protocol.AssignMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeAssign, TaskID: "t-" + id, AttemptID: id}) //nolint:errcheck // simple struct, never fails
 		raws = append(raws, b)
 	}
-	batch, _ := json.Marshal(reply{Assignments: raws}) //nolint:errcheck // simple struct, never fails
+	batch, _ := json.Marshal(protocol.LeaseReply{Assignments: raws}) //nolint:errcheck // simple struct, never fails
 
 	d := &holdingDispatcher{}
 	l := New(&fakeTransport{replies: [][]byte{batch}}, d, Config{QueueIDs: []string{"q1"}, RequestTimeout: 50 * time.Millisecond}, nil)
@@ -220,7 +221,7 @@ func TestLoop_HoldsTheWholeBatchBeforeDispatchingAny(t *testing.T) {
 func TestLoop_DoesNotHoldAMalformedAssignment(t *testing.T) {
 	bad, _ := json.Marshal(protocol.AssignMsg{Version: "999", Type: protocol.TypeAssign, TaskID: "bad", AttemptID: "a-bad"})                       //nolint:errcheck // simple struct, never fails
 	good, _ := json.Marshal(protocol.AssignMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeAssign, TaskID: "good", AttemptID: "a-good"}) //nolint:errcheck // simple struct, never fails
-	batch, _ := json.Marshal(reply{Assignments: []json.RawMessage{bad, good}})                                                                     //nolint:errcheck // simple struct, never fails
+	batch, _ := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{bad, good}})                                                       //nolint:errcheck // simple struct, never fails
 
 	d := &holdingDispatcher{}
 	l := New(&fakeTransport{replies: [][]byte{batch}}, d, Config{QueueIDs: []string{"q1"}, RequestTimeout: 50 * time.Millisecond}, nil)

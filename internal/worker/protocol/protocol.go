@@ -8,7 +8,8 @@
 // Each message type flows in a specific direction over NATS. Five of the eight
 // ride JetStream streams for at-least-once delivery. AssignMsg is the reply
 // half of a core-NATS request/reply exchange with no stream behind it, and
-// ControlMsg is the request half of another.
+// ControlMsg is the request half of another. The lease exchange's own
+// envelopes, LeaseRequest and LeaseReply, carry the AssignMsg payloads.
 // TaskCancelMsg is published through JetStream but received on a core
 // subscription, so a cancel sent while the worker is disconnected is missed
 // (see internal/bus for the full subject/stream split):
@@ -16,7 +17,9 @@
 //	RegisterMsg    worker → server   JetStream    (worker.register.<worker>)
 //	DeregisterMsg  worker → server   JetStream    (worker.deregister.<worker>)
 //	HeartbeatMsg   worker → server   JetStream    (worker.heartbeat.<worker>)
-//	AssignMsg      server → worker   core NATS    (reply to work.lease.<worker>.<queue>)
+//	LeaseRequest   worker → server   core NATS    (request on work.lease.<worker>.<queue>)
+//	LeaseReply     server → worker   core NATS    (reply to it; carries AssignMsg payloads)
+//	AssignMsg      server → worker   core NATS    (inside a LeaseReply)
 //	TaskStatusMsg  worker → server   JetStream    (task.status.<worker>.<job>)
 //	LogChunkMsg    worker → server   JetStream    (task.logs.<worker>.<task>)
 //	TaskCancelMsg  server → worker   core NATS    (received on task.cancel.<worker>)
@@ -44,6 +47,13 @@
 //
 // The gate is an exact match on one version string; there is no compatibility
 // matrix.
+//
+// The lease envelopes, LeaseRequest and LeaseReply, are not gated. The request
+// carries the worker's version in LeaseRequest.ProtocolVersion, and a server
+// that sees another one answers with a LeaseReply.Refusal naming its own, so a
+// mismatched worker learns why it gets no work. The refusal's wire names are
+// frozen for exactly that reader. Both fields are omitempty additions an older
+// peer ignores, so neither changed ProtocolVersion.
 //
 // # Encoding
 //
