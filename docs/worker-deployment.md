@@ -1253,7 +1253,7 @@ worker's own log shows one of these:
 | Log line | Meaning and fix |
 |---|---|
 | `lease: the server does not hold this worker's registration; registering again` (Warn) | The server has no record of this worker: its registration was lost (for example during a long database outage), or the worker was deleted while it kept running. The worker registers again on its own, at most once every 30 s, and gets work once that registration lands. Nothing to do unless it repeats. |
-| `lease: the server speaks another wire protocol version and leases this worker no work` (Error, repeated every 5 minutes) | The worker and the server are different builds. The line names both versions (`worker_protocol_version`, `server_protocol_version`). Upgrade the worker to the server's version; upgrade servers first, then workers. |
+| `lease: the server speaks another wire protocol version and leases this worker no work` (Error, repeated every 5 minutes) | The worker and the server are different builds. The line names both versions (`worker_protocol_version`, `server_protocol_version`). Run the same sqi version on both: upgrade whichever is older, servers first, then workers. |
 | `lease: the server refused work for a reason this worker does not know` (Warn, once) | The server is newer than the worker and refused for a reason this build cannot read. Upgrade the worker. |
 
 Two cases still get no line in the worker's log:

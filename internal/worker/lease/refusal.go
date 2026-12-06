@@ -93,7 +93,7 @@ func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
 		ctx, "lease: the server speaks another wire protocol version and leases this worker no work",
 		slog.String("worker_protocol_version", protocol.ProtocolVersion),
 		slog.String("server_protocol_version", r.ServerProtocolVersion),
-		slog.String("remediation", "upgrade the worker to match the server (server first, then workers)"),
+		slog.String("remediation", "run the same sqi version on the server and its workers (upgrade servers first, then workers)"),
 	)
 }
 

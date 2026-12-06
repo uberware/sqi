@@ -178,6 +178,11 @@ func TestLoop_ProtocolMismatchLogsErrorRateLimited(t *testing.T) {
 		if n := reg.registerCalls(); n != 0 {
 			t.Fatalf("Register called %d times, want 0", n)
 		}
+		// Either side may be the older one, so the remedy must not assume the
+		// worker is.
+		if logs.count("upgrade the worker") != 0 || logs.count("same sqi version") != 1 {
+			t.Fatalf("the error's remedy assumes which side is older:\n%s", logs.b.String())
+		}
 	})
 
 	t.Run("again after the interval", func(t *testing.T) {
