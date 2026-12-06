@@ -452,17 +452,7 @@ func TestHandleWorkerRegister_EventCarriesTheStoredStatus(t *testing.T) {
 // returns the assigned task IDs and how long the handler took to answer.
 func leaseAs(t *testing.T, s *Scheduler, workerID, instance string) ([]string, time.Duration) {
 	t.Helper()
-	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: workerID, InstanceID: instance})
-	if err != nil {
-		t.Fatalf("marshal lease request: %v", err)
-	}
-	start := time.Now()
-	raw := s.handleLeaseRequest(workerID, "q1", req)
-	took := time.Since(start)
-	var rep protocol.LeaseReply
-	if err := json.Unmarshal(raw, &rep); err != nil {
-		t.Fatalf("unmarshal lease reply: %v", err)
-	}
+	rep, took := leaseReplyAs(t, s, protocol.LeaseRequest{WorkerID: workerID, InstanceID: instance})
 	ids := make([]string, 0, len(rep.Assignments))
 	for _, a := range rep.Assignments {
 		var m protocol.AssignMsg
@@ -472,6 +462,24 @@ func leaseAs(t *testing.T, s *Scheduler, workerID, instance string) ([]string, t
 		ids = append(ids, m.TaskID)
 	}
 	return ids, took
+}
+
+// leaseReplyAs sends req on queue q1 and returns the decoded reply and how long
+// the handler took to answer.
+func leaseReplyAs(t *testing.T, s *Scheduler, req protocol.LeaseRequest) (protocol.LeaseReply, time.Duration) {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal lease request: %v", err)
+	}
+	start := time.Now()
+	raw := s.handleLeaseRequest(req.WorkerID, "q1", body)
+	took := time.Since(start)
+	var rep protocol.LeaseReply
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatalf("unmarshal lease reply %s: %v", raw, err)
+	}
+	return rep, took
 }
 
 func mustRegisterInstance(t *testing.T, st store.Store, w store.Worker, instance string) []store.Task {

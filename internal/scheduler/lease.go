@@ -10,6 +10,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -44,12 +45,25 @@ const defaultLeaseHoldTimeout = 30 * time.Second
 // not spin against it. A request from a worker the store does not hold or
 // cannot read is answered the same way.
 //
+// Some of those refusals say why, in [protocol.LeaseReply.Refusal], so the
+// worker can act on it:
+//
+//   - [protocol.LeaseRefusalProtocolMismatch]: the request carries a protocol
+//     version other than this server's. The worker logs both.
+//   - [protocol.LeaseRefusalNotRegistered]: the store does not hold the worker,
+//     or holds another process's registration for it. The worker registers
+//     again, since a dropped registration is never sent twice.
+//
+// The others say nothing on purpose. A fenced scheduler is not the one that
+// serves the worker, and a store read error says nothing about the worker, so
+// re-registering would only add load.
+//
 // workerID is the identity carried by the request's subject; queueID is the
 // queue the worker asked about.
 func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []byte {
 	ctx := s.ctx
 	if s.deposed() {
-		return s.refuseLeaseAfterDelay(ctx)
+		return s.refuseLeaseAfterDelay(ctx, nil)
 	}
 	var req protocol.LeaseRequest
 	if err := json.Unmarshal(data, &req); err != nil || req.WorkerID == "" {
@@ -64,6 +78,18 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 			slog.String("subject_worker_id", workerID),
 		)
 		return marshalLeaseReply(nil)
+	}
+
+	if req.ProtocolVersion != "" && req.ProtocolVersion != protocol.ProtocolVersion {
+		// Debug: the registration discard already warns once per connect, and
+		// this repeats once a second per queue for as long as the worker runs.
+		s.logger.DebugContext(
+			ctx, "scheduler: lease request on another wire protocol version — refusing",
+			slog.String("worker_id", workerID),
+			slog.String("request_version", req.ProtocolVersion),
+			slog.String("server_version", protocol.ProtocolVersion),
+		)
+		return s.refuseLeaseAfterDelay(ctx, leaseRefusal(protocol.LeaseRefusalProtocolMismatch))
 	}
 
 	// The subject is authoritative. A payload that names a different worker
@@ -89,8 +115,13 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		// again as soon as it is answered, and every ask is another store
 		// read, so an immediate answer would spin it. Many workers waiting to
 		// register then take the store's connections from the registrations
-		// they are waiting for, and those registrations stop landing.
-		return s.refuseLeaseAfterDelay(ctx)
+		// they are waiting for, and those registrations stop landing. Only a
+		// worker the store does not hold is told to register again: a read
+		// error says nothing about the worker.
+		if errors.Is(err, store.ErrNotFound) {
+			return s.refuseLeaseAfterDelay(ctx, leaseRefusal(protocol.LeaseRefusalNotRegistered))
+		}
+		return s.refuseLeaseAfterDelay(ctx, nil)
 	}
 	// A disabled worker drains: it finishes the tasks it holds and is leased
 	// nothing new (docs/api.md). A disable that lands between this check and
@@ -106,7 +137,7 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, req.InstanceID, enabled))
 	}
 	if s.leaseFromUnregisteredInstance(ctx, worker, req.InstanceID) {
-		return s.refuseLeaseAfterDelay(ctx)
+		return s.refuseLeaseAfterDelay(ctx, leaseRefusal(protocol.LeaseRefusalNotRegistered))
 	}
 	s.instanceRefusals.Delete(instanceRefusalKey{workerID, req.InstanceID})
 
@@ -332,22 +363,30 @@ func (s *Scheduler) holdDisabledLease(ctx context.Context, workerID, instanceID 
 }
 
 // refuseLeaseAfterDelay answers a lease request this scheduler will not serve
-// now: an empty batch, held for leaseRefusalDelay (or until ctx ends). It
-// covers a fenced scheduler, a worker the store does not hold or cannot read,
-// and a worker process whose registration has not landed. The worker
+// now: an empty batch carrying refusal (nil for none), held for
+// leaseRefusalDelay (or until ctx ends). It covers a fenced scheduler, a
+// worker the store does not hold or cannot read, a worker process whose
+// registration has not landed, and a worker on another protocol version. The worker
 // re-requests as soon as a reply arrives, so an immediate answer would spin
 // its lease loop for as long as the condition lasts. It holds no lock and
 // touches nothing; each request runs on its own goroutine, and a worker keeps
 // one request outstanding per queue, so a well-behaved process holds at most
 // one of these per queue.
-func (s *Scheduler) refuseLeaseAfterDelay(ctx context.Context) []byte {
+func (s *Scheduler) refuseLeaseAfterDelay(ctx context.Context, refusal *protocol.LeaseRefusal) []byte {
 	t := time.NewTimer(s.leaseRefusalDelay)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 	case <-t.C:
 	}
-	return marshalLeaseReply(nil)
+	out, _ := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{}, Refusal: refusal}) //nolint:errcheck // LeaseReply always marshals
+	return out
+}
+
+// leaseRefusal is the refusal with code, naming this server's protocol
+// version.
+func leaseRefusal(code string) *protocol.LeaseRefusal {
+	return &protocol.LeaseRefusal{Code: code, ServerProtocolVersion: protocol.ProtocolVersion}
 }
 
 // leaseAfterPark is the walk a parked lease request makes each time it is
