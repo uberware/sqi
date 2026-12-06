@@ -30,6 +30,19 @@ type Config struct {
 	// Gate, when non-nil, holds the loop back: while its Reason is not empty
 	// no queue requests work (the worker's health monitor).
 	Gate Gate
+	// Registration, when non-nil, is the worker's registrar: the loop
+	// registers again through it when the server says it does not hold this
+	// worker's registration ([protocol.LeaseRefusalNotRegistered]). Nil never
+	// registers.
+	Registration Registration
+}
+
+// Registration is the worker's registrar, as the lease loop uses it.
+type Registration interface {
+	// Register publishes the worker's registration.
+	Register(ctx context.Context) error
+	// LastRegisteredAt is when Register last succeeded, zero if never.
+	LastRegisteredAt() time.Time
 }
 
 // Gate reports why the worker should take no work, "" when it may.
@@ -71,6 +84,25 @@ type Loop struct {
 	// see it.
 	gateMu     sync.Mutex
 	gateReason string
+
+	// reregisterEvery is the least time between two registrations the loop
+	// starts, counted from the later of the last successful one and the last
+	// attempt. mismatchLogEvery is the least time between two protocol
+	// mismatch errors.
+	reregisterEvery  time.Duration
+	mismatchLogEvery time.Duration
+
+	// refusalMu protects the refusal state below, shared by every queue so a
+	// worker on several queues acts on a refusal once.
+	refusalMu sync.Mutex
+	// registering is true while a queue's Register call runs.
+	registering bool
+	// lastReregister is when the loop last started a registration.
+	lastReregister time.Time
+	// lastMismatchLog is when the loop last logged a protocol mismatch.
+	lastMismatchLog time.Time
+	// unknownCodes holds the refusal codes already logged as unknown.
+	unknownCodes map[string]bool
 }
 
 // New builds a Loop. A nil logger is replaced with a discard logger.
@@ -81,7 +113,10 @@ func New(t Transport, d Dispatcher, cfg Config, logger *slog.Logger) *Loop {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Loop{transport: t, dispatch: d, cfg: cfg, logger: logger, gateWait: time.Second}
+	return &Loop{
+		transport: t, dispatch: d, cfg: cfg, logger: logger, gateWait: time.Second,
+		reregisterEvery: defaultReregisterEvery, mismatchLogEvery: defaultMismatchLogEvery,
+	}
 }
 
 // Run blocks until ctx is canceled, running one request loop per queue.
@@ -104,9 +139,7 @@ func (l *Loop) Run(ctx context.Context) {
 
 // runQueue keeps one outstanding request for queueID, dispatching each batch.
 func (l *Loop) runQueue(ctx context.Context, queueID string) {
-	reqBytes, _ := json.Marshal(protocol.LeaseRequest{
-		WorkerID: l.cfg.WorkerID, InstanceID: l.cfg.InstanceID, ProtocolVersion: protocol.ProtocolVersion,
-	}) //nolint:errcheck // simple struct, never fails
+	reqBytes := l.requestBody()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -131,15 +164,11 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			l.logger.WarnContext(ctx, "lease: malformed reply", slog.Any("error", err))
 			continue
 		}
-		batch := make([]*protocol.AssignMsg, 0, len(rep.Assignments))
-		for _, raw := range rep.Assignments {
-			m, err := decodeAssignment(raw)
-			if err != nil {
-				l.logger.WarnContext(ctx, "lease: malformed assignment", slog.Any("error", err))
-				continue
-			}
-			batch = append(batch, m)
+		if len(rep.Assignments) == 0 && rep.Refusal != nil {
+			l.onRefusal(ctx, rep.Refusal)
+			continue
 		}
+		batch := l.decodeBatch(ctx, rep.Assignments)
 		// Hold the whole batch first: dispatch is sequential, and an attempt
 		// waiting behind another's session setup must already be reported.
 		if h, ok := l.dispatch.(holder); ok {
@@ -153,6 +182,30 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			}
 		}
 	}
+}
+
+// requestBody is the lease request this worker sends on every queue.
+func (l *Loop) requestBody() []byte {
+	req := protocol.LeaseRequest{
+		WorkerID: l.cfg.WorkerID, InstanceID: l.cfg.InstanceID, ProtocolVersion: protocol.ProtocolVersion,
+	}
+	b, _ := json.Marshal(req) //nolint:errcheck // simple struct, never fails
+	return b
+}
+
+// decodeBatch decodes a reply's assignments, logging and skipping any that
+// are malformed or of another protocol version.
+func (l *Loop) decodeBatch(ctx context.Context, raws []json.RawMessage) []*protocol.AssignMsg {
+	batch := make([]*protocol.AssignMsg, 0, len(raws))
+	for _, raw := range raws {
+		m, err := decodeAssignment(raw)
+		if err != nil {
+			l.logger.WarnContext(ctx, "lease: malformed assignment", slog.Any("error", err))
+			continue
+		}
+		batch = append(batch, m)
+	}
+	return batch
 }
 
 // pause waits d, returning false early when ctx is done.

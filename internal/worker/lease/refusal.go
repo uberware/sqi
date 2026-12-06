@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package lease
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/uberware/sqi/internal/worker/protocol"
+)
+
+const (
+	// defaultReregisterEvery is long enough for a registration on its way to
+	// the server to land, so a fresh start does not register twice, and short
+	// enough that a worker whose registration was dropped is back within
+	// about half a minute.
+	defaultReregisterEvery = 30 * time.Second
+	// defaultMismatchLogEvery keeps a protocol mismatch in the worker's log
+	// without repeating it once a second per queue.
+	defaultMismatchLogEvery = 5 * time.Minute
+)
+
+// onRefusal acts on the reason a server gave for leasing nothing. The loop
+// keeps asking for work at its usual pace whatever the reason.
+func (l *Loop) onRefusal(ctx context.Context, r *protocol.LeaseRefusal) {
+	switch r.Code {
+	case protocol.LeaseRefusalNotRegistered:
+		l.reregister(ctx)
+	case protocol.LeaseRefusalProtocolMismatch:
+		l.logMismatch(ctx, r)
+	default:
+		l.logUnknownRefusal(ctx, r)
+	}
+}
+
+// reregister registers the worker again, unless no registration is wired,
+// another queue is already registering, or the last registration or attempt
+// is more recent than reregisterEvery. The server sends a dropped
+// registration no second time, so only the worker can bring it back.
+func (l *Loop) reregister(ctx context.Context) {
+	reg := l.cfg.Registration
+	if reg == nil || !l.claimReregister(reg.LastRegisteredAt()) {
+		return
+	}
+	defer l.releaseReregister()
+	l.logger.WarnContext(ctx, "lease: the server does not hold this worker's registration; registering again")
+	if err := reg.Register(ctx); err != nil {
+		l.logger.WarnContext(ctx, "lease: registering again failed", slog.Any("error", err))
+	}
+}
+
+// claimReregister reports whether this queue may start a registration now,
+// and if so marks one as running.
+func (l *Loop) claimReregister(lastRegistered time.Time) bool {
+	l.refusalMu.Lock()
+	defer l.refusalMu.Unlock()
+	if l.registering {
+		return false
+	}
+	last := lastRegistered
+	if l.lastReregister.After(last) {
+		last = l.lastReregister
+	}
+	if !last.IsZero() && time.Since(last) < l.reregisterEvery {
+		return false
+	}
+	l.registering = true
+	l.lastReregister = time.Now()
+	return true
+}
+
+// releaseReregister marks the running registration as finished.
+func (l *Loop) releaseReregister() {
+	l.refusalMu.Lock()
+	defer l.refusalMu.Unlock()
+	l.registering = false
+}
+
+// logMismatch logs a protocol mismatch as an Error, at most once per
+// mismatchLogEvery for the whole worker.
+func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
+	l.refusalMu.Lock()
+	due := l.lastMismatchLog.IsZero() || time.Since(l.lastMismatchLog) >= l.mismatchLogEvery
+	if due {
+		l.lastMismatchLog = time.Now()
+	}
+	l.refusalMu.Unlock()
+	if !due {
+		return
+	}
+	l.logger.ErrorContext(
+		ctx, "lease: the server speaks another wire protocol version and leases this worker no work",
+		slog.String("worker_protocol_version", protocol.ProtocolVersion),
+		slog.String("server_protocol_version", r.ServerProtocolVersion),
+		slog.String("remediation", "upgrade the worker to match the server (server first, then workers)"),
+	)
+}
+
+// logUnknownRefusal logs, once per code, a refusal code this worker does not
+// know (a newer server's).
+func (l *Loop) logUnknownRefusal(ctx context.Context, r *protocol.LeaseRefusal) {
+	l.refusalMu.Lock()
+	seen := l.unknownCodes[r.Code]
+	if !seen {
+		if l.unknownCodes == nil {
+			l.unknownCodes = make(map[string]bool)
+		}
+		l.unknownCodes[r.Code] = true
+	}
+	l.refusalMu.Unlock()
+	if seen {
+		return
+	}
+	l.logger.WarnContext(
+		ctx, "lease: the server refused work for a reason this worker does not know",
+		slog.String("code", r.Code),
+		slog.String("server_protocol_version", r.ServerProtocolVersion),
+	)
+}

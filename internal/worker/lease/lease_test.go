@@ -20,6 +20,9 @@ type fakeTransport struct {
 	replies  [][]byte
 	calls    int
 	requests [][]byte // the first maxRecordedRequests request bodies, in order
+	// fixed, when set, is the reply once replies runs out; otherwise an empty
+	// batch.
+	fixed []byte
 }
 
 // maxRecordedRequests caps fakeTransport.requests: a loop against an
@@ -35,6 +38,9 @@ func (f *fakeTransport) RequestLease(_ context.Context, _, _ string, data []byte
 		f.requests = append(f.requests, data)
 	}
 	if len(f.replies) == 0 {
+		if f.fixed != nil {
+			return f.fixed, nil
+		}
 		out, _ := json.Marshal(protocol.LeaseReply{}) //nolint:errcheck // simple struct, never fails
 		return out, nil
 	}
