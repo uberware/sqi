@@ -36,8 +36,8 @@ func (l *Loop) onRefusal(ctx context.Context, r *protocol.LeaseRefusal) {
 
 // reregister registers the worker again, unless no registration is wired,
 // another queue is already registering, or the last registration or attempt
-// is more recent than reregisterEvery. The server sends a dropped
-// registration no second time, so only the worker can bring it back.
+// is more recent than reregisterEvery. Nothing else sends a dropped
+// registration a second time, so only the worker can bring it back.
 func (l *Loop) reregister(ctx context.Context) {
 	reg := l.cfg.Registration
 	if reg == nil || !l.claimReregister(reg.LastRegisteredAt()) {

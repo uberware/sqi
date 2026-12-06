@@ -31,8 +31,7 @@ type LeaseReply struct {
 	//
 	// Frozen: the names "refusal", "code" and "server_protocol_version", and
 	// the code strings below, are never renamed, moved or reused. A worker on
-	// another protocol version is exactly the reader that must still
-	// understand them.
+	// another protocol version must still understand them.
 	Refusal *LeaseRefusal `json:"refusal,omitempty"`
 }
 

@@ -51,16 +51,16 @@ const defaultLeaseHoldTimeout = 30 * time.Second
 //   - [protocol.LeaseRefusalProtocolMismatch]: the request carries a protocol
 //     version other than this server's. The worker logs both.
 //   - [protocol.LeaseRefusalNotRegistered]: the store does not hold the worker.
-//     The worker registers again, since a dropped registration is never sent
-//     twice.
+//     The worker registers again: nothing else sends a dropped registration
+//     a second time.
 //
-// The others say nothing on purpose. A fenced scheduler is not the one that
+// The others carry no reason. A fenced scheduler is not the one that
 // serves the worker, and a store read error says nothing about the worker, so
 // re-registering would only add load. A process whose registration the store
 // has not applied (another instance's is stored) may be a dead process's
 // successor, but may as well be a second live process sharing the worker ID,
 // which the server cannot tell apart; told to register again, two such
-// processes would take the ID from each other every few seconds, each
+// processes would take the ID from each other every 30 s, each
 // registration handing the other's running tasks back to ready.
 //
 // workerID is the identity carried by the request's subject; queueID is the

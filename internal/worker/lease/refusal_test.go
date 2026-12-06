@@ -216,8 +216,8 @@ func TestLoop_UnknownRefusalCodeLoggedOnce(t *testing.T) {
 }
 
 // TestLoop_ReplyWithoutRefusalChangesNothing pins that a server that sends no
-// refusal (one that predates it) gets exactly the old behavior: no
-// registration and nothing new in the log.
+// refusal (one that predates it) causes no registration and logs no
+// warning or error.
 func TestLoop_ReplyWithoutRefusalChangesNothing(t *testing.T) {
 	reg := &fakeRegistration{}
 	l, tr, logs := newRefusalLoop([]byte(`{"assignments":[]}`), reg, "q1", "q2")

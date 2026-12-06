@@ -52,8 +52,8 @@
 // carries the worker's version in LeaseRequest.ProtocolVersion, and a server
 // that sees another one answers with a LeaseReply.Refusal naming its own, so a
 // mismatched worker learns why it gets no work. The refusal's wire names are
-// frozen for exactly that reader. Both fields are omitempty additions an older
-// peer ignores, so neither changed ProtocolVersion.
+// frozen so that reader can always read them. Both fields are omitempty, so an
+// older peer ignores them and neither needs a ProtocolVersion change.
 //
 // # Encoding
 //

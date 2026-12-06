@@ -55,8 +55,7 @@ func TestWorkerRegistersAgainWhenTheServerLosesItsRegistration(t *testing.T) {
 // removeWorkerRow takes w offline and deletes its row. A heartbeat recorded
 // between the two makes the server ask the (offline) worker to register again
 // over the control channel, which puts it back online and makes the delete
-// fail; the removal is then retried, so the recovery the test sees can only
-// come from the lease refusal.
+// fail; the removal is then retried until the row is gone.
 func removeWorkerRow(t *testing.T, st store.Store, w store.Worker) {
 	t.Helper()
 	for attempt := 1; ; attempt++ {

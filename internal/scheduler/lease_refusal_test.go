@@ -80,8 +80,8 @@ func TestLeaseRefusal_NotRegistered(t *testing.T) {
 // registration the store has not applied (another instance's row is stored)
 // is given no reason. The server cannot tell a dead earlier process from a
 // second live one sharing the worker ID, and telling that second process to
-// register again would have the two take the ID from each other every few
-// seconds, each registration handing the other's running tasks back to ready.
+// register again would have the two take the ID from each other every 30 s,
+// each registration handing the other's running tasks back to ready.
 func TestLeaseRefusal_NoneForAnotherInstance(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
@@ -129,9 +129,8 @@ func TestLeaseRefusal_NoneWhenFenced(t *testing.T) {
 }
 
 // TestLeaseRefusal_NoneWhenServed pins that a request with the server's
-// protocol version, or none (a worker that predates the field), is served as
-// before: with nothing to lease it parks for the hold and replies with no
-// refusal.
+// protocol version, or none (a worker that predates the field), is served:
+// with nothing to lease it parks for the hold and replies with no refusal.
 func TestLeaseRefusal_NoneWhenServed(t *testing.T) {
 	for _, version := range []string{"", protocol.ProtocolVersion} {
 		t.Run("version="+version, func(t *testing.T) {

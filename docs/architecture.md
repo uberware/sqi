@@ -2022,16 +2022,16 @@ The store does not close the following.
   most once every 5 minutes per process. A request from a worker ID the store
   does not hold (its registration has not landed yet, or never will), or one
   the store fails to read, is held for the same `leaseRefusalDelay` but counts
-  toward no Warn. The first is told so (`refusal.code` `not_registered` in the
-  lease reply), and the worker registers again, at most once every 30 s
-  counted from its last registration or attempt, so a registration that was
-  discarded, or a row deleted while its worker ran, comes back by itself, and
-  one still on its way is not sent twice within that window. A store read
-  error carries no reason. Without that delay every worker waiting to register would ask
-  again immediately, each ask a store read, and on PostgreSQL those reads take
-  the connections the registrations need, so a large fleet starting together
-  would stop registering. A disabled worker does not do this: its requests are
-  parked for the full lease hold.
+  toward no Warn. Without that delay every worker waiting to register would
+  ask again immediately, each ask a store read, and on PostgreSQL those reads
+  take the connections the registrations need, so a large fleet starting
+  together would stop registering. A worker the store does not hold is told
+  so (`refusal.code` `not_registered` in the lease reply), and registers
+  again, at most once every 30 s counted from its last registration or
+  attempt, so a registration that was discarded, or a row deleted while its
+  worker ran, comes back by itself, and one still on its way is not sent twice
+  within that window. A store read error carries no reason. A disabled worker
+  is not refused this way: its requests are parked for the full lease hold.
 - **A retry whose dependency resolution fails with the server up can
   finalize a pending step `failed`.** The start-up reconcile closes the window
   for a server stop between `RetryTasks` and `ResolveDependencies`, but
