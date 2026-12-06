@@ -76,11 +76,13 @@ func TestLeaseRefusal_NotRegistered(t *testing.T) {
 	}
 }
 
-// TestLeaseRefusal_InstanceMismatch pins that a process whose registration
-// the store has not applied (another instance's row is stored) is told it is
-// not registered: if that registration was dropped, only registering again
-// brings it back.
-func TestLeaseRefusal_InstanceMismatch(t *testing.T) {
+// TestLeaseRefusal_NoneForAnotherInstance pins that a process whose
+// registration the store has not applied (another instance's row is stored)
+// is given no reason. The server cannot tell a dead earlier process from a
+// second live one sharing the worker ID, and telling that second process to
+// register again would have the two take the ID from each other every few
+// seconds, each registration handing the other's running tasks back to ready.
+func TestLeaseRefusal_NoneForAnotherInstance(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			s := newRefusalScheduler(t, st)
@@ -91,9 +93,7 @@ func TestLeaseRefusal_InstanceMismatch(t *testing.T) {
 			rep, took := leaseReplyAs(t, s, protocol.LeaseRequest{
 				WorkerID: w.ID, InstanceID: "inst-b", ProtocolVersion: protocol.ProtocolVersion,
 			})
-			assertRefusal(t, s, rep, took, &protocol.LeaseRefusal{
-				Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: protocol.ProtocolVersion,
-			})
+			assertRefusal(t, s, rep, took, nil)
 		})
 	}
 }

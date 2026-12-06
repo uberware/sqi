@@ -50,13 +50,18 @@ const defaultLeaseHoldTimeout = 30 * time.Second
 //
 //   - [protocol.LeaseRefusalProtocolMismatch]: the request carries a protocol
 //     version other than this server's. The worker logs both.
-//   - [protocol.LeaseRefusalNotRegistered]: the store does not hold the worker,
-//     or holds another process's registration for it. The worker registers
-//     again, since a dropped registration is never sent twice.
+//   - [protocol.LeaseRefusalNotRegistered]: the store does not hold the worker.
+//     The worker registers again, since a dropped registration is never sent
+//     twice.
 //
 // The others say nothing on purpose. A fenced scheduler is not the one that
 // serves the worker, and a store read error says nothing about the worker, so
-// re-registering would only add load.
+// re-registering would only add load. A process whose registration the store
+// has not applied (another instance's is stored) may be a dead process's
+// successor, but may as well be a second live process sharing the worker ID,
+// which the server cannot tell apart; told to register again, two such
+// processes would take the ID from each other every few seconds, each
+// registration handing the other's running tasks back to ready.
 //
 // workerID is the identity carried by the request's subject; queueID is the
 // queue the worker asked about.
@@ -137,7 +142,7 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, req.InstanceID, enabled))
 	}
 	if s.leaseFromUnregisteredInstance(ctx, worker, req.InstanceID) {
-		return s.refuseLeaseAfterDelay(ctx, leaseRefusal(protocol.LeaseRefusalNotRegistered))
+		return s.refuseLeaseAfterDelay(ctx, nil) // no reason: see the function comment
 	}
 	s.instanceRefusals.Delete(instanceRefusalKey{workerID, req.InstanceID})
 
