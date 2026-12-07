@@ -157,6 +157,13 @@ func (s *Scheduler) countFirstClose(
 // (done is true, nothing else to do). RecordWorkerFault counts the exclusion in
 // the transaction that returns the task to ready, so the worker cannot lease
 // it again before the exclusion it earned exists.
+//
+// With exclusion on, the task also avoids the faulting worker for faultHold
+// (the retry delay, capped at the exclusion cooldown): any other worker may
+// take it at once, and the faulting worker gets it back after the hold. The
+// worker's further faults at the job within the hold count as one failure
+// toward its exclusion, so a momentary fault (a full disk) on a whole leased
+// batch cannot spend both of its strikes within milliseconds.
 func (s *Scheduler) tryWorkerFault(
 	ctx context.Context, attempt store.TaskAttempt, m protocol.TaskStatusMsg, task store.Task, job store.Job, policy RetryPolicy, at time.Time,
 ) (_ protocol.TaskStatusMsg, reclassified, done bool, err error) {
@@ -175,7 +182,12 @@ func (s *Scheduler) tryWorkerFault(
 		return m, true, false, nil
 	}
 
-	requeued, firstClose, ex, err := s.store.RecordWorkerFault(ctx, attempt.ID, m.TaskID, m.ExitCode, m.SessionID, m.Message, exclusionPolicy(policy), at)
+	var avoid retryAvoidance
+	hold := faultHold(policy)
+	if hold > 0 {
+		avoid = retryAvoidance{workerID: attempt.WorkerID, until: time.Now().UTC().Add(hold)}
+	}
+	requeued, firstClose, ex, err := s.store.RecordWorkerFault(ctx, attempt.ID, m.TaskID, m.ExitCode, m.SessionID, m.Message, exclusionPolicy(policy), avoid.until, at)
 	if err != nil {
 		return m, false, false, err
 	}
@@ -195,6 +207,12 @@ func (s *Scheduler) tryWorkerFault(
 		slog.String("task_id", m.TaskID), slog.String("worker_id", attempt.WorkerID))
 	s.notifyTaskReady(task, time.Now().UTC())
 	s.wakeRequeued(job.QueueID, job.FarmID, attempt.WorkerID, attempt.WorkerID)
+	if !avoid.until.IsZero() && (ex.Row.ExcludedUntil == nil || !ex.Row.ExcludedUntil.After(avoid.until)) {
+		// The faulting worker may be the only one that can take the task: wake
+		// a request when its avoidance ends rather than leave it to the sweep.
+		// A worker excluded from the job past then stays off it anyway.
+		s.scheduleRetryWake(job.QueueID, job.FarmID, avoid, hold)
+	}
 	return m, false, true, nil
 }
 
@@ -261,7 +279,21 @@ func exclusionPolicy(policy RetryPolicy) store.ExclusionPolicy {
 		Limit:       policy.WorkerFailureLimit,
 		Cooldown:    policy.WorkerFailureCooldown,
 		MaxCooldown: policy.WorkerFailureMaxCooldown,
+		FaultWindow: faultHold(policy),
 	}
+}
+
+// faultHold is how long a worker fault keeps its task off the faulting worker,
+// and the window in which that worker's further faults at the job count as one
+// failure toward excluding it: the retry delay, but no longer than an
+// exclusion's cooldown, so one fault never keeps a worker off work for longer
+// than excluding it would. It is 0, and a fault holds nothing, while exclusion
+// is off.
+func faultHold(policy RetryPolicy) time.Duration {
+	if policy.WorkerFailureLimit <= 0 {
+		return 0
+	}
+	return max(0, min(policy.RetryDelay, policy.WorkerFailureCooldown))
 }
 
 // noteExclusion reports what a recorded failure did to the job's exclusion of

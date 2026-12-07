@@ -11,9 +11,19 @@ import (
 // it. Limit is the failure count at which the job excludes the worker, 0 for
 // never; Cooldown is how long the first exclusion lasts; each failed probe
 // after an exclusion ends doubles it, up to MaxCooldown (0 for no cap).
+//
+// FaultWindow makes worker faults that come close together one failure: a
+// worker fault within FaultWindow of the row's last counted failure, when the
+// row already holds a worker fault, adds to WorkerFaults but not to Failures
+// and leaves UpdatedAt as it is. A worker leases a batch of a job's tasks at
+// once, so one momentary fault (a full disk) fails all of them within
+// milliseconds and would otherwise spend the whole Limit. The window does not
+// slide: it runs from the last counted failure, so a fault that outlasts it is
+// counted again and a worker that keeps faulting is still excluded. A failure
+// that is not a worker fault is always counted. 0 counts every fault.
 type ExclusionPolicy struct {
-	Limit                 int
-	Cooldown, MaxCooldown time.Duration
+	Limit                              int
+	Cooldown, MaxCooldown, FaultWindow time.Duration
 }
 
 // WorkerJobExclusion is one job's record of one worker's failures at it.

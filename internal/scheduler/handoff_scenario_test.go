@@ -666,6 +666,37 @@ func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
 	}
 }
 
+// TestHandoffScenario_WorkerFaultWakesTheLoneWorkerAfterItsAvoidance: a worker
+// fault keeps the task off the faulting worker for the retry delay. On a farm
+// with no other worker, that worker's parked request is woken when the
+// avoidance ends and leases the task within a second of it, not at the sweep.
+func TestHandoffScenario_WorkerFaultWakesTheLoneWorkerAfterItsAvoidance(t *testing.T) {
+	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
+		const delay = time.Second // the policy keeps whole seconds
+		s.cfg.DefaultMaxAttempts = 3
+		s.cfg.RetryDelay = delay
+		s.cfg.DefaultWorkerFailureLimit = 2
+		seedWalkFarm(t, wc, func(w *store.Worker) { w.CPUCount = 1 })
+		a := runOn(t, wc, "w1", nil)
+		reply := requestLease(s, "w1", "q1")
+		waitParked(t, s.waiters, 1)
+
+		start := time.Now()
+		reportFailed(t, s, a, true)
+		res := awaitLease(t, reply, 5*time.Second)
+		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
+			t.Fatalf("w1 leased %v, want [%s]", res.ids, a.TaskID)
+		}
+		took := time.Since(start)
+		if took < delay {
+			t.Errorf("w1 leased the task %v after its fault, want not before the %v avoidance", took, delay)
+		}
+		if took >= delay+time.Second {
+			t.Errorf("w1 leased the task %v after its fault, want within a second of the %v avoidance", took, delay)
+		}
+	})
+}
+
 // TestHandoffScenario_RetryNeverSpendsItsWakeOnTheAvoidedWorker: with worker
 // avoidance on (the default worker-failure limit), an immediate retry avoids
 // the one-core worker that failed it. That worker is woken for its freed core

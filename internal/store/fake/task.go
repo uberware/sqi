@@ -803,8 +803,7 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 	t.RetryAfter = &ra
 	t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
 	if !avoidUntil.IsZero() {
-		au := avoidUntil.UTC()
-		t.AvoidWorkerID, t.AvoidWorkerUntil = s.taskAttempts[attemptID].WorkerID, &au
+		s.avoidAttemptWorkerLocked(&t, attemptID, avoidUntil)
 	}
 	t.FailureReason = ""
 	t.UpdatedAt = now
@@ -815,9 +814,9 @@ func (s *Store) RequeueTaskForRetry(ctx context.Context, taskID, attemptID strin
 // RecordWorkerFault implements [store.TaskStore]: closes the attempt failed
 // (only while it is running) and releases its claims as RecordTaskFailure
 // does, without the counters, then returns the task to ready with no
-// RetryAfter under RequeueTaskForRetry's guard, leaving its avoidance as it
-// is.
-func (s *Store) RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p store.ExclusionPolicy, now time.Time) (requeued, firstClose bool, ex store.ExclusionUpdate, err error) {
+// RetryAfter under RequeueTaskForRetry's guard, setting the avoidance as the
+// interface describes.
+func (s *Store) RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p store.ExclusionPolicy, avoidUntil, now time.Time) (requeued, firstClose bool, ex store.ExclusionUpdate, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
@@ -855,10 +854,20 @@ func (s *Store) RecordWorkerFault(ctx context.Context, attemptID, taskID string,
 	t.AssignedWorkerID = ""
 	t.AssignedAt = nil
 	t.RetryAfter = nil
+	if !avoidUntil.IsZero() && (t.AvoidWorkerUntil == nil || !t.AvoidWorkerUntil.After(avoidUntil)) {
+		s.avoidAttemptWorkerLocked(&t, attemptID, avoidUntil)
+	}
 	t.FailureReason = ""
 	t.UpdatedAt = serverNow
 	s.tasks[taskID] = t
 	return true, firstClose, ex, nil
+}
+
+// avoidAttemptWorkerLocked makes t avoid attemptID's worker until until. s.mu
+// must be held.
+func (s *Store) avoidAttemptWorkerLocked(t *store.Task, attemptID string, until time.Time) {
+	u := until.UTC()
+	t.AvoidWorkerID, t.AvoidWorkerUntil = s.taskAttempts[attemptID].WorkerID, &u
 }
 
 // cmpReadyTask orders tasks by job priority descending, then CreatedAt ascending.

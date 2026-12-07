@@ -40,11 +40,15 @@ func (s *Store) recordWorkerJobFailureLocked(
 	if !ok {
 		row = store.WorkerJobExclusion{JobID: jobID, WorkerID: workerID, FirstFailedAt: now.UTC()}
 	}
-	row.Failures++
+	inWindow := ok && workerFault && p.FaultWindow > 0 && row.WorkerFaults > 0 &&
+		row.UpdatedAt.After(now.Add(-p.FaultWindow))
+	if !inWindow {
+		row.Failures++
+		row.UpdatedAt = now.UTC()
+	}
 	if workerFault {
 		row.WorkerFaults++
 	}
-	row.UpdatedAt = now.UTC()
 	up, _ := store.NextExclusion(row, p, now.UTC())
 	s.exclusions[k] = up.Row
 	up.Row = copyExclusion(up.Row)

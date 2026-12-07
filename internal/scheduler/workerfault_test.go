@@ -188,3 +188,143 @@ func TestWorkerFault_ExcludedBeforeTheTaskIsReady(t *testing.T) {
 		t.Fatalf("exclusion log lines = %d, want 1", n)
 	}
 }
+
+// TestWorkerFault_AvoidsTheFaultingWorkerForTheRetryDelay: the faulting worker
+// cannot take the task back until the retry delay has passed, so one momentary
+// fault cannot use up both of its strikes at the job.
+func TestWorkerFault_AvoidsTheFaultingWorkerForTheRetryDelay(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	f.s.cfg.RetryDelay = 30 * time.Second
+	job, ids := f.submit(t, 1, nil)
+
+	f.faultOn(t, ids[0], "w1")
+	if got := f.lease(t, f.w1); len(got) != 0 {
+		t.Fatalf("w1 leased %v straight after its fault, want none", got)
+	}
+	if got := f.leaseAt(t, f.w1, time.Now().UTC().Add(29*time.Second)); len(got) != 0 {
+		t.Fatalf("w1 leased %v inside the retry delay, want none", got)
+	}
+	if got := f.leaseAt(t, f.w1, time.Now().UTC().Add(31*time.Second)); !sameIDs(got, ids) {
+		t.Fatalf("w1 after the retry delay leased %v, want %v", got, ids)
+	}
+	if r := f.mustRow(t, job, "w1"); r.Failures != 1 || r.ExcludedUntil != nil {
+		t.Fatalf("w1 row = %+v, want one failure and no exclusion", r)
+	}
+}
+
+// TestWorkerFault_AnotherWorkerTakesTheTaskAtOnce: the avoidance holds back only
+// the faulting worker.
+func TestWorkerFault_AnotherWorkerTakesTheTaskAtOnce(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	f.s.cfg.RetryDelay = 30 * time.Second
+	_, ids := f.submit(t, 1, nil)
+
+	f.faultOn(t, ids[0], "w1")
+	if got := f.lease(t, f.w2); !sameIDs(got, ids) {
+		t.Fatalf("w2 leased %v, want %v", got, ids)
+	}
+}
+
+// TestWorkerFault_NoAvoidance: with no retry delay, or with exclusion off (a
+// worker-failure limit of 0, which turns retry avoidance off too), a worker
+// fault sets no avoidance and the faulting worker may lease the task again.
+func TestWorkerFault_NoAvoidance(t *testing.T) {
+	cases := []struct {
+		name  string
+		delay time.Duration
+		limit int
+	}{
+		{"no retry delay", 0, 2},
+		{"exclusion off", 30 * time.Second, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExclusionFixture(t, nil)
+			f.s.cfg.RetryDelay = tc.delay
+			f.s.cfg.DefaultWorkerFailureLimit = tc.limit
+			_, ids := f.submit(t, 1, nil)
+
+			f.faultOn(t, ids[0], "w1")
+			if task := mustTask(t, f.st, ids[0]); task.AvoidWorkerID != "" || task.AvoidWorkerUntil != nil {
+				t.Fatalf("avoidance = (%q, %v), want none", task.AvoidWorkerID, task.AvoidWorkerUntil)
+			}
+			if got := f.lease(t, f.w1); !sameIDs(got, ids) {
+				t.Fatalf("w1 leased %v, want %v", got, ids)
+			}
+		})
+	}
+}
+
+// TestWorkerFault_BatchIsOneStrike: a worker leased a batch of a job's tasks
+// and faults on all of them at once (a full disk). That is one strike at the
+// job, not one per task, so the worker is not excluded, and the tasks avoid it
+// for the retry delay while another worker takes them.
+func TestWorkerFault_BatchIsOneStrike(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	f.s.cfg.RetryDelay = 30 * time.Second
+	job, ids := f.submit(t, 3, nil)
+
+	leased := f.lease(t, f.w1)
+	if !sameIDs(leased, ids) {
+		t.Fatalf("w1 leased %v, want the batch %v", leased, ids)
+	}
+	for _, id := range ids {
+		a, err := f.st.LatestTaskAttempt(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storetest.Start(t, f.st, a)
+		f.reportFault(t, a, "no space left on device")
+	}
+	if r := f.mustRow(t, job, "w1"); r.Failures != 1 || r.WorkerFaults != 3 || r.ExcludedUntil != nil {
+		t.Fatalf("w1 row = %+v, want one strike, three faults and no exclusion", r)
+	}
+	if got := f.lease(t, f.w2); !sameIDs(got, ids) {
+		t.Fatalf("w2 leased %v, want %v", got, ids)
+	}
+}
+
+// TestWorkerFault_WakeOnlyWhileTheWorkerMayTakeTheTask: the wake at the end of
+// a worker fault's avoidance is scheduled only when the faulting worker may
+// lease the job by then; a fault that excludes it from the job for longer
+// schedules none.
+func TestWorkerFault_WakeOnlyWhileTheWorkerMayTakeTheTask(t *testing.T) {
+	cases := []struct {
+		name      string
+		limit     int
+		wantWakes int
+	}{
+		{"not excluded", 2, 1},
+		{"excluded past the avoidance", 1, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExclusionFixture(t, nil)
+			f.s.cfg.RetryDelay = 30 * time.Second
+			f.s.cfg.DefaultWorkerFailureLimit = tc.limit
+			_, ids := f.submit(t, 1, nil)
+
+			f.faultOn(t, ids[0], "w1")
+			f.s.retryWakeMu.Lock()
+			n := len(f.s.retryWakeTimers)
+			f.s.retryWakeMu.Unlock()
+			if n != tc.wantWakes {
+				t.Fatalf("scheduled wakes = %d, want %d", n, tc.wantWakes)
+			}
+		})
+	}
+}
+
+// TestWorkerFault_AvoidanceIsCappedAtTheCooldown: a long retry delay does not
+// hold a faulted task off its worker for longer than an exclusion would.
+func TestWorkerFault_AvoidanceIsCappedAtTheCooldown(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	f.s.cfg.RetryDelay = time.Hour
+	f.s.cfg.DefaultWorkerFailureCooldown = time.Minute
+	_, ids := f.submit(t, 1, nil)
+
+	f.faultOn(t, ids[0], "w1")
+	if got := f.leaseAt(t, f.w1, time.Now().UTC().Add(61*time.Second)); !sameIDs(got, ids) {
+		t.Fatalf("w1 a minute after its fault leased %v, want %v", got, ids)
+	}
+}

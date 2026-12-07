@@ -485,9 +485,13 @@ reclaimed tasks of that queue's jobs; if a job cannot be read, every parked
 request is woken instead). A failed task's requeue never wakes the worker the
 task avoids after failing on it, nor the worker that reported a worker fault on
 it: that walk could not see the task, or should not take it, and would stop the
-chain. The cores the failed attempt freed get a hand-off of their own, the
-failing worker's request first. With fewer requests parked than tasks it wakes
-them all, and with none parked the chain is kept pending as below. **New work of
+chain. A task that avoids a worker after a worker fault also gets a wake when
+its avoidance ends (the retry delay, capped at the exclusion cooldown), for a
+farm where that worker is the only one that can take it, unless the fault
+excluded the worker from the job for longer. The cores the failed attempt
+freed get a hand-off of their own, the failing worker's request first. With
+fewer requests parked than tasks it wakes them all, and with none parked the
+chain is kept pending as below. **New work of
 unknown size** is a broadcast that wakes every request parked on the queue and
 on the wildcard key: a job resumed or released from its dependencies, or a queue
 unpaused. **Freed capacity** starts a hand-off chain on the queue, which wakes
