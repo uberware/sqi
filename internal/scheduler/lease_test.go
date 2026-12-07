@@ -15,6 +15,7 @@ import (
 	"github.com/uberware/sqi/internal/bus"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/storetest"
+	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
 // TestHandleLeaseRequest_QueuelessWorkerWildcardToken reproduces the
@@ -29,13 +30,13 @@ func TestHandleLeaseRequest_QueuelessWorkerWildcardToken(t *testing.T) {
 	one := 1
 	w, _ := seedLeaseFixture(t, st, []*int{&one, &one}) // worker has no QueueIDs
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
 	reply := s.handleLeaseRequest(w.ID, bus.WildcardQueueToken, req)
 
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(reply, &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}
@@ -103,13 +104,13 @@ func TestHandleLeaseRequest_WakeBetweenSelectionAndParkIsNotLost(t *testing.T) {
 			one := 1
 			w, _ := seedLeaseFixture(t, inner, []*int{&one})
 
-			req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+			req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 			if err != nil {
 				t.Fatalf("marshal request: %v", err)
 			}
 			start := time.Now()
 			reply := s.handleLeaseRequest(w.ID, queue, req)
-			var got leaseReply
+			var got protocol.LeaseReply
 			if err := json.Unmarshal(reply, &got); err != nil {
 				t.Fatalf("unmarshal reply: %v", err)
 			}
@@ -158,13 +159,13 @@ func TestHandleLeaseRequest_EnableBetweenReadAndHoldIsNotLost(t *testing.T) {
 	w, _ := seedLeaseFixture(t, inner, []*int{&one})
 	st.afterRead = func() { s.WakeWorker(w.ID) }
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
 	start := time.Now()
 	reply := s.handleLeaseRequest(w.ID, "q1", req)
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(reply, &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}
@@ -375,13 +376,13 @@ func TestHandleLeaseRequest_ReturnsBatch(t *testing.T) {
 	one := 1
 	w, _ := seedLeaseFixture(t, st, []*int{&one, &one})
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
 	reply := s.handleLeaseRequest(w.ID, "q1", req)
 
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(reply, &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}
@@ -419,11 +420,11 @@ func TestLease_MultiQueueWorkerTakesOnlyItsQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(s.handleLeaseRequest(w.ID, "qA", req), &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}
@@ -522,7 +523,7 @@ func TestHandleLeaseRequest_ConcurrentSameWorkerDoesNotOverLease(t *testing.T) {
 	one := 1
 	w, _ := seedLeaseFixture(t, st, []*int{&one, &one, &one, &one, &one, &one})
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
@@ -650,7 +651,7 @@ func TestHandleLeaseRequest_EmptyTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req, err := json.Marshal(leaseRequest{WorkerID: "w1"})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: "w1"})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
@@ -659,7 +660,7 @@ func TestHandleLeaseRequest_EmptyTimesOut(t *testing.T) {
 	if elapsed := time.Since(start); elapsed < 30*time.Millisecond {
 		t.Errorf("returned too fast (%v); expected to park until timeout", elapsed)
 	}
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(reply, &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}

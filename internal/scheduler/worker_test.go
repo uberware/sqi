@@ -452,17 +452,7 @@ func TestHandleWorkerRegister_EventCarriesTheStoredStatus(t *testing.T) {
 // returns the assigned task IDs and how long the handler took to answer.
 func leaseAs(t *testing.T, s *Scheduler, workerID, instance string) ([]string, time.Duration) {
 	t.Helper()
-	req, err := json.Marshal(leaseRequest{WorkerID: workerID, InstanceID: instance})
-	if err != nil {
-		t.Fatalf("marshal lease request: %v", err)
-	}
-	start := time.Now()
-	raw := s.handleLeaseRequest(workerID, "q1", req)
-	took := time.Since(start)
-	var rep leaseReply
-	if err := json.Unmarshal(raw, &rep); err != nil {
-		t.Fatalf("unmarshal lease reply: %v", err)
-	}
+	rep, took := leaseReplyAs(t, s, protocol.LeaseRequest{WorkerID: workerID, InstanceID: instance})
 	ids := make([]string, 0, len(rep.Assignments))
 	for _, a := range rep.Assignments {
 		var m protocol.AssignMsg
@@ -472,6 +462,24 @@ func leaseAs(t *testing.T, s *Scheduler, workerID, instance string) ([]string, t
 		ids = append(ids, m.TaskID)
 	}
 	return ids, took
+}
+
+// leaseReplyAs sends req on queue q1 and returns the decoded reply and how long
+// the handler took to answer.
+func leaseReplyAs(t *testing.T, s *Scheduler, req protocol.LeaseRequest) (protocol.LeaseReply, time.Duration) {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal lease request: %v", err)
+	}
+	start := time.Now()
+	raw := s.handleLeaseRequest(req.WorkerID, "q1", body)
+	took := time.Since(start)
+	var rep protocol.LeaseReply
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatalf("unmarshal lease reply %s: %v", raw, err)
+	}
+	return rep, took
 }
 
 func mustRegisterInstance(t *testing.T, st store.Store, w store.Worker, instance string) []store.Task {
@@ -642,7 +650,7 @@ func TestParkedLeaseFromASupersededProcessGetsNoWork(t *testing.T) {
 
 			// p1 asks again with nothing ready, and parks. The goroutine only
 			// calls the handler; the reply is decoded on the test goroutine.
-			req, err := json.Marshal(leaseRequest{WorkerID: w.ID, InstanceID: "p1"})
+			req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID, InstanceID: "p1"})
 			if err != nil {
 				t.Fatalf("marshal lease request: %v", err)
 			}
@@ -668,7 +676,7 @@ func TestParkedLeaseFromASupersededProcessGetsNoWork(t *testing.T) {
 			s.waiters.notifyAll()
 			select {
 			case raw := <-done:
-				var rep leaseReply
+				var rep protocol.LeaseReply
 				if err := json.Unmarshal(raw, &rep); err != nil {
 					t.Fatalf("unmarshal lease reply: %v", err)
 				}
@@ -699,7 +707,7 @@ func TestHeldLeaseRefusalEndsWithTheScheduler(t *testing.T) {
 	w, ids := seedLeaseFixture(t, st, []*int{&one})
 	mustRegisterInstance(t, st, w, "p1")
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID, InstanceID: "p2"})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID, InstanceID: "p2"})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
@@ -710,7 +718,7 @@ func TestHeldLeaseRefusalEndsWithTheScheduler(t *testing.T) {
 
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal lease reply: %v", err)
 		}
@@ -813,7 +821,7 @@ func TestEnablingAWorkerWakesItsHeldLease(t *testing.T) {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
@@ -841,7 +849,7 @@ func TestEnablingAWorkerWakesItsHeldLease(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("a woken lease request was not answered")
 		}
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal lease reply: %v", err)
 		}
@@ -892,7 +900,7 @@ func TestParkedLeaseOfAWorkerDisabledMeanwhileGetsNoWork(t *testing.T) {
 	if got, _ := leaseAs(t, s, w.ID, ""); len(got) != 1 {
 		t.Fatalf("first lease = %v, want the one task", got)
 	}
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
@@ -929,7 +937,7 @@ func TestParkedLeaseOfAWorkerDisabledMeanwhileGetsNoWork(t *testing.T) {
 
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal lease reply: %v", err)
 		}
@@ -1094,11 +1102,11 @@ func TestPartialLeaseBatchIsDelivered(t *testing.T) {
 	s.leaseHoldTimeout = 20 * time.Millisecond
 	one := 1
 	w, _ := seedLeaseFixture(t, base, []*int{&one, &one})
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(s.handleLeaseRequest(w.ID, "q1", req), &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -1244,7 +1252,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork(t *testing.T) {
 	if got, _ := leaseAs(t, s, w.ID, ""); len(got) != 1 {
 		t.Fatalf("first lease = %v, want the one task", got)
 	}
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
@@ -1272,7 +1280,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork(t *testing.T) {
 
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal lease reply: %v", err)
 		}
@@ -1326,7 +1334,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineWhileLeasingGetsNoWork(t *testing.T) {
 						}
 					}
 				}}
-				req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+				req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 				if err != nil {
 					t.Fatalf("marshal lease request: %v", err)
 				}
@@ -1365,7 +1373,7 @@ func TestParkedLeaseOfAWorkerTakenOfflineWhileLeasingGetsNoWork(t *testing.T) {
 
 				select {
 				case raw := <-done:
-					var rep leaseReply
+					var rep protocol.LeaseReply
 					if err := json.Unmarshal(raw, &rep); err != nil {
 						t.Fatalf("unmarshal lease reply: %v", err)
 					}

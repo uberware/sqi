@@ -332,7 +332,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	leaseLoop := lease.New(
 		lease.NATSTransport{NC: nc},
 		exec, // *executor.Executor implements lease.Dispatcher
-		leaseConfig(cfg.Worker.QueueIDs, workerID, reg.InstanceID(), mon),
+		leaseConfig(cfg.Worker.QueueIDs, workerID, reg.InstanceID(), mon, reg),
 		logger,
 	)
 	go leaseLoop.Run(ctx)
@@ -966,13 +966,15 @@ func withDiagnosticSink(
 // carries the same instance ID as this process's registration, so the server
 // can tell a request from a process whose registration it has not applied
 // yet. gate (the health monitor) holds the loop back while the worker is
-// unhealthy; nil never does.
-func leaseConfig(queueIDs []string, workerID, instanceID string, gate lease.Gate) lease.Config {
+// unhealthy; nil never does. reg is the registrar the loop registers again
+// through when the server says it does not hold this worker's registration.
+func leaseConfig(queueIDs []string, workerID, instanceID string, gate lease.Gate, reg lease.Registration) lease.Config {
 	return lease.Config{
-		QueueIDs:   lease.QueueIDs(queueIDs),
-		WorkerID:   workerID,
-		InstanceID: instanceID,
-		Gate:       gate,
+		QueueIDs:     lease.QueueIDs(queueIDs),
+		WorkerID:     workerID,
+		InstanceID:   instanceID,
+		Gate:         gate,
+		Registration: reg,
 	}
 }
 

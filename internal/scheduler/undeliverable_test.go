@@ -68,11 +68,11 @@ func TestHandleLeaseRequest_UndeliverableTaskIsFailedAndBatchContinues(t *testin
 	w, healthy := seedLeaseFixture(t, st, []*int{&one})
 	brokenJob, broken := submitBrokenJob(t, st)
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
-	var got leaseReply
+	var got protocol.LeaseReply
 	if err := json.Unmarshal(s.handleLeaseRequest(w.ID, "q1", req), &got); err != nil {
 		t.Fatalf("unmarshal reply: %v", err)
 	}

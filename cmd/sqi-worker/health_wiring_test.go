@@ -51,7 +51,7 @@ func TestHeartbeatState_ReportsAttemptsAndHealth(t *testing.T) {
 // TestLeaseConfig_CarriesTheGate pins that the lease loop is given the gate.
 func TestLeaseConfig_CarriesTheGate(t *testing.T) {
 	mon := workerhealth.New(workerconfig.HealthConfig{}, nil, nil, nil)
-	if got := leaseConfig(nil, "w-1", "inst-1", mon); got.Gate != lease.Gate(mon) {
+	if got := leaseConfig(nil, "w-1", "inst-1", mon, nil); got.Gate != lease.Gate(mon) {
 		t.Fatalf("leaseConfig(...).Gate = %v, want the monitor", got.Gate)
 	}
 }

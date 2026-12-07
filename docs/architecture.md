@@ -2017,16 +2017,25 @@ The store does not close the following.
   ask again as soon as the empty reply arrives, so a worker whose registration
   never lands (the message was discarded, or two live processes share a worker
   ID) asks about once a second per queue for as long as that lasts, and gets no
-  work. Once such a process has been refused 30 times
+  work. This refusal carries no reason, so the process is not told to register
+  again: the server cannot tell a dead earlier process from a second live one
+  sharing the worker ID, and two live processes told to register would take
+  the ID from each other every 30 s, each registration handing the other's
+  running tasks back to ready. Once such a process has been refused 30 times
   in a row the server logs a Warn naming the worker and both instance IDs, at
   most once every 5 minutes per process. A request from a worker ID the store
   does not hold (its registration has not landed yet, or never will), or one
   the store fails to read, is held for the same `leaseRefusalDelay` but counts
-  toward no Warn. Without that delay every worker waiting to register would ask
-  again immediately, each ask a store read, and on PostgreSQL those reads take
-  the connections the registrations need, so a large fleet starting together
-  would stop registering. A disabled worker does not do this: its requests are
-  parked for the full lease hold.
+  toward no Warn. Without that delay every worker waiting to register would
+  ask again immediately, each ask a store read, and on PostgreSQL those reads
+  take the connections the registrations need, so a large fleet starting
+  together would stop registering. A worker the store does not hold is told
+  so (`refusal.code` `not_registered` in the lease reply), and registers
+  again, at most once every 30 s counted from its last registration or
+  attempt, so a registration that was discarded, or a row deleted while its
+  worker ran, comes back by itself, and one still on its way is not sent twice
+  within that window. A store read error carries no reason. A disabled worker
+  is not refused this way: its requests are parked for the full lease hold.
 - **A retry whose dependency resolution fails with the server up can
   finalize a pending step `failed`.** The start-up reconcile closes the window
   for a server stop between `RetryTasks` and `ResolveDependencies`, but
@@ -2686,7 +2695,7 @@ deregistration.
 
 | Subject pattern | Transport | Direction | Purpose |
 |---|---|---|---|
-| `work.lease.<worker_id>.<queue>` | Core NATS request/reply | worker → server (request); server → worker (reply) | Worker requests a batch of tasks; server replies with assignments or empty on timeout |
+| `work.lease.<worker_id>.<queue>` | Core NATS request/reply | worker → server (request); server → worker (reply) | Worker requests a batch of tasks (`protocol.LeaseRequest`: `worker_id`, optional `instance_id` and `protocol_version`); server replies with assignments or empty on timeout (`protocol.LeaseReply`). Neither envelope is version-gated; an empty reply may carry a `refusal` with a `code` and the server's `server_protocol_version`, whose names are frozen so a worker of any version can read them |
 | `task.status.<worker_id>.<job_id>` | JetStream (`SQI_TASK`, MaxAge 24 h) | worker → server | Terminal and first-`running` reports, published with a stream ack, a `Nats-Msg-Id` of `<attemptID>:<kind>` and retried until acked; progress snapshots are plain publishes |
 | `task.logs.<worker_id>.<task_id>` | JetStream (`SQI_LOGS`, removed on ack, MaxAge 96 h) | worker → server | Log chunk delivery |
 | `task.cancel.<worker_id>` | JetStream (`SQI_CANCEL`, MaxAge 5 min) | server → worker | Cancellation signal for a run the worker holds; the worker interrupts the process. Each worker receives its own on one core subscription made before its first lease request, and nothing reads the stream's copy. An `attempt_id` limits it to that attempt (sent for an attempt the server has closed: in answer to a `running` report, or while heartbeats still list it) |

@@ -22,7 +22,7 @@ type NATSTransport struct {
 
 // RequestLease sends a work-lease request for queueID on behalf of workerID and
 // waits up to timeout for the server's reply. It returns the raw reply bytes (a
-// marshaled leaseReply) for the lease loop to decode.
+// marshaled [protocol.LeaseReply]) for the lease loop to decode.
 func (t NATSTransport) RequestLease(ctx context.Context, workerID, queueID string, data []byte, timeout time.Duration) ([]byte, error) {
 	reqCtx, cancelReq := context.WithTimeout(ctx, timeout)
 	defer cancelReq()

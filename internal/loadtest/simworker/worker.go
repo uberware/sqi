@@ -363,7 +363,7 @@ func (w *Worker) launch(ctx context.Context) (*incarnation, error) {
 	}
 	hb := heartbeat.New(nc, id, g.CPU, interval, d, inc, w.logger).WithClock(wire)
 	loop := lease.New(lease.NATSTransport{NC: nc}, d, lease.Config{
-		QueueIDs: lease.QueueIDs(g.Queues), WorkerID: id, InstanceID: inc.instanceID,
+		QueueIDs: lease.QueueIDs(g.Queues), WorkerID: id, InstanceID: inc.instanceID, Registration: inc,
 	}, w.logger)
 
 	hbCtx, stopHB := context.WithCancel(context.Background())
