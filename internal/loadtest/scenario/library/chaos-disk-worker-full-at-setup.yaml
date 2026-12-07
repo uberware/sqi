@@ -8,12 +8,23 @@ description: chaos - leave the 2 real workers' session volume no free space or i
 # runs; the hold tasks write nothing themselves. Each real worker serves its
 # own queue with its own hold job, so both are given work after the fault: a
 # worker that stopped taking work leaves its queue's tasks unfinished, which
-# the terminal check fails. Each job submits every 20s and its tasks run 30s,
-# so on each worker a task starts every 20s and one ends 10s after each start;
-# a task that ends frees the session directory the next start needs. The fault
-# comes at 1m15s, 5s after an end and 5s before a start, so the start finds the
-# volume full. 60 simulated workers carry the background load on render. The
-# space returns at 2m15s.
+# the terminal check fails, as does one still held off its own queue's work
+# when the run ends.
+#
+# A setup failure is the worker's own fault. It costs the task no attempt, and
+# the task avoids that worker for the retry delay (30s), so the worker gets it
+# back once the delay has passed; further faults at the job inside those 30s
+# count as one failure, and a fault after them excludes the worker from the
+# job for the exclusion cooldown. That defaults to 10m, longer than the run, so
+# the scenario sets 1m: an excluded job is offered to its worker again (a
+# probe) after the space returns, and finishes.
+#
+# Each job submits every 20s and its tasks run 30s, so on each worker a task
+# starts every 20s and one ends 10s after each start; a task that ends frees
+# the session directory the next start needs. The fault comes at 1m15s, 5s
+# after an end and 5s before a start, so the start finds the volume full. 60
+# simulated workers carry the background load on render. The space returns at
+# 2m15s.
 #
 # The attempts that fail on a real worker inside the window must each name
 # their cause (reason matches "no space left on device", in any case), and no
@@ -24,6 +35,11 @@ description: chaos - leave the 2 real workers' session volume no free space or i
 duration: 3m
 warmup: 10s
 drain_timeout: 5m
+
+server:
+  config:
+    scheduler:
+      default_worker_failure_cooldown: 1m
 
 farm:
   queues: [{name: render}, {name: render-real-a, max_concurrent_tasks: 4}, {name: render-real-b, max_concurrent_tasks: 4}]

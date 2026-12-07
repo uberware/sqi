@@ -2245,15 +2245,23 @@ it cannot create, a run-as account it cannot log on, a program it cannot
 start, staging it cannot do. (A missing required path is not reported this
 way: it stops the worker asking for work, below.) The server closes the
 attempt, puts the task back to `ready` and charges nothing: no attempt is
-used, the job's failure count does not rise and the job is not parked. The
-task does not avoid the worker, so it may go straight back to it; what stops
-that is the fault counting toward the job's exclusion of that worker (below).
-A fault is reclassified only once a second worker reports one on the job
-(below), so where only one worker can run a job, a worker fault there (a
-mistyped executable, say) never is: the job excludes the worker and waits,
-probing it again after each cooldown as it doubles. Fix the executable or
-path, or set `worker_failure_limit: 0` on that queue to turn exclusion off
-there.
+used, the job's failure count does not rise and the job is not parked. Any
+other worker may take the task at once, but it avoids the worker that faulted
+for the retry delay (`scheduler.retry_delay`, default 30 seconds, as set for
+the job), or for the exclusion cooldown if that is shorter. On a farm where
+only that worker can run the task, it runs there again after that. The
+worker's further faults at the same job within that time count as one failure
+toward excluding it (below): a worker leases a batch of a job's tasks at once,
+so a disk full for a moment fails them all within milliseconds, and that is
+one strike, not one per task. The time runs from the strike, not the last
+fault, so a fault that lasts longer is counted again and a worker that keeps
+faulting is still excluded. With a retry delay of 0, or with exclusion turned
+off, the task avoids no one and every fault counts. A fault is reclassified only
+once a second worker reports one on the job (below), so where only one worker
+can run a job, a worker fault there (a mistyped executable, say) never is: the
+job excludes the worker and waits, probing it again after each cooldown as it
+doubles. Fix the executable or path, or set `worker_failure_limit: 0` on that
+queue to turn exclusion off there.
 
 **A worker can stop itself.** With `health.required_paths` set on the worker
 (see [`health`](worker-configuration.md#health--worker-health-checks)), the

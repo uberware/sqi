@@ -495,3 +495,66 @@ func TestListProbingJobs_SkipsFinishedJobs(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordWorkerJobFailure_OneFaultStrikePerWindow: worker faults that come
+// within the policy's FaultWindow of the row's last counted failure add to
+// WorkerFaults but not to Failures, so one momentary fault on a batch of the
+// job's tasks is one strike, not one per task. The window is anchored at the
+// last counted failure, not the last fault, so a worker that keeps faulting is
+// still excluded after Limit windows; a genuine failure is always counted.
+func TestRecordWorkerJobFailure_OneFaultStrikePerWindow(t *testing.T) {
+	p := exclusionPolicy
+	p.FaultWindow = 30 * time.Second
+	type step struct {
+		after    time.Duration
+		fault    bool
+		failures int
+		faults   int
+		excluded bool
+	}
+	cases := []struct {
+		name   string
+		policy store.ExclusionPolicy
+		steps  []step
+	}{
+		{"faults inside the window are one strike", p, []step{
+			{0, true, 1, 1, false},
+			{time.Second, true, 1, 2, false},
+			{10 * time.Second, true, 1, 3, false},
+			{31 * time.Second, true, 2, 4, true}, // 31s after the first counted fault
+		}},
+		{"a genuine failure always counts", p, []step{
+			{0, true, 1, 1, false},
+			{time.Second, false, 2, 1, true},
+		}},
+		{"a fault after a genuine failure counts", p, []step{
+			{0, false, 1, 0, false},
+			{time.Second, true, 2, 1, true},
+		}},
+		{"no window counts every fault", exclusionPolicy, []step{
+			{0, true, 1, 1, false},
+			{time.Second, true, 2, 2, true},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, st := range newStores(t) {
+				t.Run(name, func(t *testing.T) {
+					job, _ := seedExclusionJob(t, st, 1)
+					start := time.Now().UTC().Truncate(time.Second)
+					for i, s := range tc.steps {
+						up, err := st.RecordWorkerJobFailure(t.Context(), job, "w1", s.fault, tc.policy, start.Add(s.after))
+						if err != nil {
+							t.Fatalf("step %d: RecordWorkerJobFailure: %v", i, err)
+						}
+						r := up.Row
+						if r.Failures != s.failures || r.WorkerFaults != s.faults || (r.ExcludedUntil != nil) != s.excluded {
+							t.Fatalf("step %d (+%v): row = failures %d, faults %d, excluded %v; want %d, %d, %v",
+								i, s.after, r.Failures, r.WorkerFaults, r.ExcludedUntil != nil, s.failures, s.faults, s.excluded)
+						}
+					}
+				})
+			}
+		})
+	}
+}

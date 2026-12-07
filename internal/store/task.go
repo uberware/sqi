@@ -716,10 +716,16 @@ type TaskStore interface {
 	RequeueTaskForRetry(ctx context.Context, taskID, attemptID string, retryAfter, avoidUntil, now time.Time) (bool, error)
 
 	// RecordWorkerFault closes attemptID as failed with message, releases its
-	// claims and returns taskID to [TaskStatusReady] with no RetryAfter and no
-	// worker avoidance, all in one transaction. A failure the worker blames on
-	// itself is not the task's: neither the task's nor the job's FailedAttempts
-	// is incremented.
+	// claims and returns taskID to [TaskStatusReady] with no RetryAfter, all in
+	// one transaction. A failure the worker blames on itself is not the
+	// task's: neither the task's nor the job's FailedAttempts is incremented.
+	//
+	// A non-zero avoidUntil makes the task avoid the attempt's worker until
+	// then, so that worker cannot lease it straight back and fault on it
+	// again, unless the task already avoids a worker until later than
+	// avoidUntil, which it keeps: a worker fault never shortens the avoidance
+	// a job failure set. A zero avoidUntil leaves the task's avoidance as it
+	// is.
 	//
 	// firstClose reports that this call closed the attempt, so a redelivery
 	// reports false. requeued reports that the task was returned to ready,
@@ -735,7 +741,7 @@ type TaskStore interface {
 	// worker, as [ExclusionStore.RecordWorkerJobFailure] does under p, so the
 	// task is never ready again before the exclusion it earns is recorded.
 	// ex is that call's result, and the zero value when firstClose is false.
-	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p ExclusionPolicy, now time.Time) (requeued, firstClose bool, ex ExclusionUpdate, err error)
+	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p ExclusionPolicy, avoidUntil, now time.Time) (requeued, firstClose bool, ex ExclusionUpdate, err error)
 }
 
 // ListTasksOptions filters and orders [TaskStore.ListTasks] results.

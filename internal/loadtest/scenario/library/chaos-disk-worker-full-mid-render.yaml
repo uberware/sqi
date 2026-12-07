@@ -11,25 +11,40 @@ description: chaos - leave the 2 real workers' session volume 1 MiB free at 1m05
 # 5s before the pair submitted at 40s ends: the four running tasks hold about
 # 16 MiB and write about 1 MiB/s, and the fault leaves 1 MiB free, so they fill
 # the volume within seconds and a task's process exits with an error partway
-# through its render; while the fault lasts, each cycle's tasks need more than
-# the ends give back. The fault fills blocks, not inodes, so a task's
-# session directory is still created and the failure is always its process's.
+# through its render. The fault fills the volume once and does not top it up:
+# a failed task's session directory is removed, and the pair ending 5s into the
+# fault frees its 16 MiB, so the tasks after it mostly have room. About 3
+# tasks fail: two in the fault's first seconds and one later. The fault
+# fills blocks, not inodes, so a task's session directory is still created and
+# the failure is always its process's.
 # 60 simulated workers carry the background load on render. The space returns
 # at 2m05s.
 #
+# A failed task's retry avoids the worker that failed it for the retry delay
+# plus the exclusion cooldown, and each queue has only one worker, so the retry
+# waits that long. The cooldown defaults to 10m, longer than the run, so the
+# scenario sets 1m: each retry runs on its worker 1m30s after the failure.
+#
 # The attempts that fail on a real worker inside the window (the 60s plus the
 # check's 10s tail) must each name their cause (reason matches the worker's
-# "process exited with code"), and no more than 16 may fail. A failed task waits
-# retry_delay (30s) for its next attempt and has 3, so one whose first failure
+# "process exited with code"), and no more than 16 may fail. A failed task's
+# next attempt comes at least 30s later and it has 3, so one whose first failure
 # falls in the window's first 30s fails at most twice inside it, and one whose
 # first failure falls later at most once. The 4 tasks running when it starts
 # and the 2 started in its first 30s can fail twice (12), the 4 started later
-# once (4): 16. At least 4 must fail, so a run in which the fault made no task
-# fail does not pass: the 4 tasks running when it starts fill the volume within
-# seconds.
+# once (4): 16. At least 2 must fail: the 4 tasks running when the fault
+# starts fill the volume within seconds, and two of them fail before their
+# failures free room for the others. More is not required: how many fail later
+# depends on which tasks hit the full volume first and how much space their
+# failures free.
 duration: 3m
 warmup: 10s
 drain_timeout: 5m
+
+server:
+  config:
+    scheduler:
+      default_worker_failure_cooldown: 1m
 
 farm:
   queues: [{name: render}, {name: render-real-a, max_concurrent_tasks: 4}, {name: render-real-b, max_concurrent_tasks: 4}]
@@ -80,7 +95,7 @@ faults:
       volume: workers
       headroom_bytes: 1048576
       reason: 'process exited with code'
-      min_failed: 4
+      min_failed: 2
       max_failed: 16
     duration: 60s
 

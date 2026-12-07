@@ -518,6 +518,26 @@ SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
 WHERE id = ? AND status IN ('assigned', 'running')
   AND (` + sqlIsLatestAttempt + `)`
 
+	// sqlRequeueTaskForWorkerFaultAvoiding is sqlRequeueTaskForWorkerFault that
+	// also makes the task avoid the faulting worker until the bound instant,
+	// unless it already avoids a worker until later. Both columns test the
+	// row's old avoid_worker_until (SET reads values from before the update).
+	//
+	// Binds: updated_at, the new avoid_worker_until (for the id's test), the
+	// faulting attempt, the new avoid_worker_until twice (test and value), the
+	// task, then sqlIsLatestAttempt's attempt, task, task.
+	sqlRequeueTaskForWorkerFaultAvoiding = `
+UPDATE tasks
+SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
+    retry_after = NULL, updated_at = ?, failure_reason = '',
+    avoid_worker_id = CASE WHEN avoid_worker_until > ?
+        THEN avoid_worker_id
+        ELSE COALESCE((SELECT a.worker_id FROM task_attempts a WHERE a.id = ?), '') END,
+    avoid_worker_until = CASE WHEN avoid_worker_until > ?
+        THEN avoid_worker_until ELSE ? END
+WHERE id = ? AND status IN ('assigned', 'running')
+  AND (` + sqlIsLatestAttempt + `)`
+
 	// sqlRetryTasksPrefix revives the selected failed/canceled tasks, clearing
 	// the genuine-failure state a manual retry gives a clean slate:
 	// failed_attempts back to zero and any backoff stamp removed. A task whose
@@ -1484,18 +1504,19 @@ func (s *Store) RecordTaskFailure(
 // RecordWorkerFault implements [store.TaskStore]: the attempt close and claim
 // release of RecordTaskFailure without its counters, the exclusion count of
 // RecordWorkerJobFailure when this call closed the attempt, then the requeue of
-// RequeueTaskForRetry with no backoff and the task's avoidance left as it is,
-// in one transaction under the task's job-row anchor. The requeue guard runs
-// whether or not this call closed the attempt, so a crash-recovery redelivery
-// still requeues. now is the worker's reported time and stamps only the
-// attempt, as for RecordTaskFailure; everything else takes server time.
+// RequeueTaskForRetry with no backoff and the avoidance the interface
+// describes, in one transaction under the task's job-row anchor. The requeue
+// guard runs whether or not this call closed the attempt, so a crash-recovery
+// redelivery still requeues. now is the worker's reported time and stamps
+// only the attempt, as for RecordTaskFailure; everything else takes server
+// time.
 func (s *Store) RecordWorkerFault(
 	ctx context.Context,
 	attemptID, taskID string,
 	exitCode *int,
 	sessionID, message string,
 	p store.ExclusionPolicy,
-	now time.Time,
+	avoidUntil, now time.Time,
 ) (requeued, firstClose bool, ex store.ExclusionUpdate, err error) {
 	endedText := TimeText(now.UTC())
 	serverNow := time.Now().UTC()
@@ -1521,8 +1542,15 @@ func (s *Store) RecordWorkerFault(
 			}
 			out.firstClose = true
 		}
-		if out.requeued, err = execRequeueTx(ctx, tx, sqlRequeueTaskForWorkerFault,
-			serverText, taskID, attemptID, taskID, taskID); err != nil {
+		if avoidUntil.IsZero() {
+			out.requeued, err = execRequeueTx(ctx, tx, sqlRequeueTaskForWorkerFault,
+				serverText, taskID, attemptID, taskID, taskID)
+		} else {
+			until := TimeText(avoidUntil)
+			out.requeued, err = execRequeueTx(ctx, tx, sqlRequeueTaskForWorkerFaultAvoiding,
+				serverText, until, attemptID, until, until, taskID, attemptID, taskID, taskID)
+		}
+		if err != nil {
 			return result{}, txRollback, err
 		}
 		return out, txCommit, nil

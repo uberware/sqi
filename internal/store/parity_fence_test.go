@@ -953,7 +953,7 @@ var fenceMutators = map[string]fenceMutator{
 		task := g.Tasks["a"][0]
 		return func(ctx context.Context) error {
 			requeued, first, _, err := st.RecordWorkerFault(ctx, g.Attempts[task.ID].ID, task.ID, nil, "", "boom",
-				store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}, time.Now().UTC())
+				store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}, time.Now().UTC().Add(time.Minute), time.Now().UTC())
 			if err == nil && (!requeued || !first) {
 				return errors.New("RecordWorkerFault did not close and requeue")
 			}

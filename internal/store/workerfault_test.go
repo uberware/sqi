@@ -18,7 +18,7 @@ func TestRecordWorkerFault(t *testing.T) {
 			exit := 3
 			now := time.Now().UTC()
 
-			requeued, first, ex, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", exclusionPolicy, now)
+			requeued, first, ex, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", exclusionPolicy, time.Time{}, now)
 			if err != nil || !requeued || !first {
 				t.Fatalf("RecordWorkerFault = (requeued %v, first %v, %v), want both true", requeued, first, err)
 			}
@@ -51,7 +51,7 @@ func TestRecordWorkerFault(t *testing.T) {
 				t.Fatalf("exclusion rows = %+v, want w1's one worker fault", rows)
 			}
 			// A redelivery finds the attempt closed and the task ready.
-			requeued, first, ex, err = st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", exclusionPolicy, now)
+			requeued, first, ex, err = st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, &exit, "sess", "tool missing", exclusionPolicy, time.Time{}, now)
 			if err != nil || requeued || first {
 				t.Fatalf("redelivery = (requeued %v, first %v, %v), want both false", requeued, first, err)
 			}
@@ -75,7 +75,7 @@ func TestRecordWorkerFault_StaleAttemptLeavesNewLease(t *testing.T) {
 			}
 			fresh := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w2"})
 
-			requeued, first, _, err := st.RecordWorkerFault(t.Context(), old.ID, old.TaskID, nil, "", "late", exclusionPolicy, time.Now().UTC())
+			requeued, first, _, err := st.RecordWorkerFault(t.Context(), old.ID, old.TaskID, nil, "", "late", exclusionPolicy, time.Time{}, time.Now().UTC())
 			if err != nil || requeued || first {
 				t.Fatalf("stale RecordWorkerFault = (requeued %v, first %v, %v), want both false", requeued, first, err)
 			}
@@ -93,7 +93,7 @@ func TestRecordWorkerFault_StaleAttemptLeavesNewLease(t *testing.T) {
 func TestRecordWorkerFault_UnknownTask(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
-			if _, _, _, err := st.RecordWorkerFault(t.Context(), "nope", "nope", nil, "", "x", exclusionPolicy, time.Now().UTC()); err == nil {
+			if _, _, _, err := st.RecordWorkerFault(t.Context(), "nope", "nope", nil, "", "x", exclusionPolicy, time.Time{}, time.Now().UTC()); err == nil {
 				t.Fatal("RecordWorkerFault of an unknown task succeeded")
 			}
 		})
@@ -106,7 +106,7 @@ func TestRecordWorkerFault_ExcludesAtTheLimitBeforeReady(t *testing.T) {
 			job, tasks := seedExclusionJob(t, st, 2)
 			for i := range 2 {
 				a := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[i], WorkerID: "w1"})
-				_, first, ex, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, nil, "", "boom", exclusionPolicy, time.Now().UTC())
+				_, first, ex, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, nil, "", "boom", exclusionPolicy, time.Time{}, time.Now().UTC())
 				if err != nil || !first {
 					t.Fatalf("RecordWorkerFault = (first %v, %v)", first, err)
 				}
@@ -122,38 +122,46 @@ func TestRecordWorkerFault_ExcludesAtTheLimitBeforeReady(t *testing.T) {
 	}
 }
 
-// TestRecordWorkerFault_KeepsAnotherWorkersAvoidance: a task that failed on
-// w1 (a job failure, so it avoids w1) then draws a worker fault on w2. The
-// worker fault charges nothing and sets no avoidance of its own, and must not
-// clear the avoidance of w1 either.
-func TestRecordWorkerFault_KeepsAnotherWorkersAvoidance(t *testing.T) {
-	for name, st := range newStores(t) {
-		t.Run(name, func(t *testing.T) {
-			_, tasks := seedExclusionJob(t, st, 1)
-			now := time.Now().UTC().Truncate(time.Second)
-			until := now.Add(time.Hour)
-			first := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w1"})
-			if _, _, _, err := st.RecordTaskFailure(t.Context(), first.ID, first.TaskID, nil, "", "exit 1", now); err != nil {
-				t.Fatalf("RecordTaskFailure: %v", err)
-			}
-			if ok, err := st.RequeueTaskForRetry(t.Context(), first.TaskID, first.ID, now, until, now); err != nil || !ok {
-				t.Fatalf("RequeueTaskForRetry = (%v, %v)", ok, err)
-			}
-
-			second := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w2"})
-			requeued, _, _, err := st.RecordWorkerFault(t.Context(), second.ID, second.TaskID, nil, "", "disk full", exclusionPolicy, now)
-			if err != nil || !requeued {
-				t.Fatalf("RecordWorkerFault = (requeued %v, %v), want requeued", requeued, err)
-			}
-			task, err := st.GetTask(t.Context(), tasks[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if task.Status != store.TaskStatusReady {
-				t.Fatalf("task status = %s, want ready", task.Status)
-			}
-			if task.AvoidWorkerID != "w1" || task.AvoidWorkerUntil == nil || !task.AvoidWorkerUntil.Equal(until) {
-				t.Fatalf("avoidance = (%q, %v), want w1's kept: (w1, %v)", task.AvoidWorkerID, task.AvoidWorkerUntil, until)
+// TestRecordWorkerFault_Avoidance: a worker fault on w2 makes the task avoid
+// w2 until the given instant, unless the task already avoids a worker (w1,
+// after a job failure) until later; a zero instant leaves the avoidance as it
+// is.
+func TestRecordWorkerFault_Avoidance(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	cases := []struct {
+		name       string
+		prior      time.Time // w1's avoidance before the fault; zero for none
+		fault      time.Time // the fault's avoidUntil
+		wantWorker string
+		wantUntil  time.Time
+	}{
+		{"sets the faulting worker's", time.Time{}, now.Add(30 * time.Second), "w2", now.Add(30 * time.Second)},
+		{"none keeps another worker's", now.Add(time.Hour), time.Time{}, "w1", now.Add(time.Hour)},
+		{"keeps a longer one", now.Add(time.Hour), now.Add(30 * time.Second), "w1", now.Add(time.Hour)},
+		{"replaces a shorter one", now.Add(10 * time.Second), now.Add(30 * time.Second), "w2", now.Add(30 * time.Second)},
+		{"replaces an ended one", now.Add(-time.Minute), now.Add(30 * time.Second), "w2", now.Add(30 * time.Second)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, st := range newStores(t) {
+				t.Run(name, func(t *testing.T) {
+					_, tasks := seedExclusionJob(t, st, 1)
+					if !tc.prior.IsZero() {
+						avoidTask(t, st, tasks[0], "w1", now, tc.prior)
+					}
+					a := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w2"})
+					requeued, _, _, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, nil, "", "disk full", exclusionPolicy, tc.fault, now)
+					if err != nil || !requeued {
+						t.Fatalf("RecordWorkerFault = (requeued %v, %v), want requeued", requeued, err)
+					}
+					task := mustTask(t, st, tasks[0])
+					if task.Status != store.TaskStatusReady || task.RetryAfter != nil {
+						t.Fatalf("task = %s, retry_after %v, want ready with no backoff", task.Status, task.RetryAfter)
+					}
+					if task.AvoidWorkerID != tc.wantWorker || task.AvoidWorkerUntil == nil || !task.AvoidWorkerUntil.Equal(tc.wantUntil) {
+						t.Fatalf("avoidance = (%q, %v), want (%s, %v)", task.AvoidWorkerID, task.AvoidWorkerUntil, tc.wantWorker, tc.wantUntil)
+					}
+				})
 			}
 		})
 	}

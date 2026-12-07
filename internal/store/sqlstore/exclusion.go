@@ -21,15 +21,23 @@ first_failed_at, updated_at`
 	// sqlCountWorkerJobFailure counts one failure, and one worker fault when
 	// its worker-fault bind is 1, creating the row at the first with
 	// first_failed_at the failure's instant, which a later failure leaves
-	// alone, and returns the row. Binds: job ID, worker ID, worker faults (0
-	// or 1), first_failed_at, updated_at (both the failure's instant).
+	// alone, and returns the row. A worker fault on a row that already holds
+	// one and was last counted after the window start, while the window is on,
+	// counts as a worker fault only: failures and updated_at stay as they are
+	// (store.ExclusionPolicy.FaultWindow). Binds: job ID, worker ID, worker
+	// faults (0 or 1), first_failed_at, updated_at (both the failure's
+	// instant), then twice: window on (0 or 1), window start.
 	sqlCountWorkerJobFailure = `
 INSERT INTO job_worker_exclusions (job_id, worker_id, failures, worker_faults, cooldown_seconds, first_failed_at, updated_at)
 VALUES (?, ?, 1, ?, 0, ?, ?)
 ON CONFLICT (job_id, worker_id) DO UPDATE SET
-	failures      = job_worker_exclusions.failures + 1,
+	failures      = CASE WHEN ? > 0 AND excluded.worker_faults > 0 AND job_worker_exclusions.worker_faults > 0
+		AND job_worker_exclusions.updated_at > ?
+		THEN job_worker_exclusions.failures ELSE job_worker_exclusions.failures + 1 END,
 	worker_faults = job_worker_exclusions.worker_faults + excluded.worker_faults,
-	updated_at    = excluded.updated_at
+	updated_at    = CASE WHEN ? > 0 AND excluded.worker_faults > 0 AND job_worker_exclusions.worker_faults > 0
+		AND job_worker_exclusions.updated_at > ?
+		THEN job_worker_exclusions.updated_at ELSE excluded.updated_at END
 RETURNING ` + sqlExclusionCols
 
 	// sqlExcludeWorker writes an exclusion. Binds: excluded_until,
@@ -178,9 +186,14 @@ func recordWorkerJobFailureTx(
 	if workerFault {
 		faults = 1
 	}
+	window := 0
+	if p.FaultWindow > 0 {
+		window = 1
+	}
 	var raw exclusionRow
-	stamp := TimeText(now)
-	if err := tx.QueryRowContext(ctx, sqlCountWorkerJobFailure, jobID, workerID, faults, stamp, stamp).Scan(raw.dest()...); err != nil {
+	stamp, windowStart := TimeText(now), TimeText(now.Add(-p.FaultWindow))
+	if err := tx.QueryRowContext(ctx, sqlCountWorkerJobFailure, jobID, workerID, faults, stamp, stamp,
+		window, windowStart, window, windowStart).Scan(raw.dest()...); err != nil {
 		return store.ExclusionUpdate{}, fmt.Errorf("store: count failure of job %s on worker %s: %w", jobID, workerID, mapErr(err))
 	}
 	row, err := raw.decode()
