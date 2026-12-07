@@ -10,6 +10,72 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/) and
 > `docs/development.md`). It is refreshed during release prep and again by the
 > release workflow, which bundles it into the release archives.
 
+## [0.5.0] — 2026-12-07
+
+
+### Bug Fixes
+
+- Lease a multi-queue worker only its own queues' work ([#258](https://github.com/uberware/sqi/issues/258)) ([9f43baa](https://github.com/uberware/sqi/commit/9f43baaed86c974e571ec523704ad1bd354efffc))
+- Finish jobs that stalled on an undeliverable lease or an unfinalized cascade ([#259](https://github.com/uberware/sqi/issues/259)) ([ef2e1c0](https://github.com/uberware/sqi/commit/ef2e1c067150bce9223734ecc517dda155390bc2))
+- Scope a lease's ready list to the worker before the batch limit ([#260](https://github.com/uberware/sqi/issues/260)) ([988f03f](https://github.com/uberware/sqi/commit/988f03f1863d2b4541c443f40585fe5dc2cd9dfb))
+- **openjd:** Reject unknown keys at every template level, and fileFilters outside userInterface ([#261](https://github.com/uberware/sqi/issues/261)) ([ed176d7](https://github.com/uberware/sqi/commit/ed176d7d0babb2aef40afe6d483ae396b985fffc))
+- **submitter:** Install into the Documents folder Windows reports, so a redirected one works ([#262](https://github.com/uberware/sqi/issues/262)) ([8a2fa91](https://github.com/uberware/sqi/commit/8a2fa916a3e747f0fd9be5fa975f9825d12e09ec))
+- **scheduler:** Wake parked leases after a finished step's dependents are promoted ([#263](https://github.com/uberware/sqi/issues/263)) ([0ff0c53](https://github.com/uberware/sqi/commit/0ff0c53eaf0332ffc19987fd1df0ab47842c1905))
+- **scheduler:** Walk ready steps so a lease reaches work behind tasks it cannot take ([#265](https://github.com/uberware/sqi/issues/265)) ([42afe31](https://github.com/uberware/sqi/commit/42afe3153bd3710c02824b5ad7a89ac33d83f4c7))
+- **openjd:** Reject job-parameter keys that do not apply to the parameter's type ([#266](https://github.com/uberware/sqi/issues/266)) ([78daf7b](https://github.com/uberware/sqi/commit/78daf7bbb7f13119a7e27bc0220deae42b65fdd8))
+- **scheduler:** Hold a lease request from an unregistered worker for the refusal delay ([#278](https://github.com/uberware/sqi/issues/278)) ([c1a8079](https://github.com/uberware/sqi/commit/c1a8079120a50c619e0278ecfb3a79db976e6e3b))
+- **ws:** Evict idle replay rings and report replay gaps on subscribe ([#279](https://github.com/uberware/sqi/issues/279)) ([ad193a6](https://github.com/uberware/sqi/commit/ad193a6599947a1ca1344fbf1865aefaab06e310))
+- **loadtest:** Refuse a server that speaks another worker protocol version ([#282](https://github.com/uberware/sqi/issues/282)) ([d3a1b1d](https://github.com/uberware/sqi/commit/d3a1b1db5e00cedbae8154d1d86c108b0851b250))
+- **scheduler:** Hand off lease wakes one worker at a time ([#283](https://github.com/uberware/sqi/issues/283)) ([85179bf](https://github.com/uberware/sqi/commit/85179bf9b24f9baae4ef7a99830f91c44c6920f9))
+- **bus:** Drop acknowledged log chunks and cap SQI_LOGS below the JetStream store ([#284](https://github.com/uberware/sqi/issues/284)) ([0b4c130](https://github.com/uberware/sqi/commit/0b4c130db9862bffb5222a0dd3c392cdce673f6d))
+- **worker:** Report a task's exit during the output drain and run the stall tests on macOS ([#287](https://github.com/uberware/sqi/issues/287)) ([0cc28e3](https://github.com/uberware/sqi/commit/0cc28e3acc3c2f43e1f8b8ffd3fefb9de34fcfdc))
+- Drop a push to a WebSocket client that disconnects mid-fanout, and log worker staging and path-mapping setup failures ([#288](https://github.com/uberware/sqi/issues/288)) ([60ccc35](https://github.com/uberware/sqi/commit/60ccc3529782e58a706f62159a80479b40c2cc27))
+- **api:** Answer 503 instead of panicking when no scheduler is wired ([#292](https://github.com/uberware/sqi/issues/292)) ([10e4850](https://github.com/uberware/sqi/commit/10e4850234a01cac493db80a1637f4c0fc9efa73))
+- **discovery:** Move to libp2p/zeroconf to end the responder shutdown race ([#295](https://github.com/uberware/sqi/issues/295)) ([266b658](https://github.com/uberware/sqi/commit/266b658b21801c3415744862a0cb6fb51a6b8fc9))
+- **server:** Name the leader from a standby's first answer and harden the HA test harness ([#297](https://github.com/uberware/sqi/issues/297)) ([8169b99](https://github.com/uberware/sqi/commit/8169b992922d77b72ea4fa22e96bf650bec3a35f))
+- **worker:** Tell a refused worker why it gets no work ([#299](https://github.com/uberware/sqi/issues/299)) ([831494a](https://github.com/uberware/sqi/commit/831494a3302323f74def54c01d5ef778fad00a56))
+- **scheduler:** Hold a worker fault's task off its worker and count a burst of faults as one strike ([#300](https://github.com/uberware/sqi/issues/300)) ([72c6583](https://github.com/uberware/sqi/commit/72c6583c2c23738751806adffcf044a029fc57eb))
+
+
+### CI
+
+- Retry the Go module download in the Load nightly ([#275](https://github.com/uberware/sqi/issues/275)) ([8e0aa75](https://github.com/uberware/sqi/commit/8e0aa75bac2477cb1eb0f5b89435a6fb884b2572))
+
+
+### Documentation
+
+- Update the release runbook from the v0.4.0 release ([#256](https://github.com/uberware/sqi/issues/256)) ([d70e0e4](https://github.com/uberware/sqi/commit/d70e0e47215f4db4b624632de1b63d2fdb9cb09e))
+- Reword the roadmap to the Phase 5 release themes ([c31f0ee](https://github.com/uberware/sqi/commit/c31f0ee3315d3e02f6090ee70301c29c61fab938))
+
+
+### Features
+
+- Pause and resume queues from the queue list ([#264](https://github.com/uberware/sqi/issues/264)) ([ffe5091](https://github.com/uberware/sqi/commit/ffe5091a218e446c62adc8a4b964158ef4a5206f))
+- **openjd:** Default a job's priority to its queue's ([#267](https://github.com/uberware/sqi/issues/267)) ([3684f41](https://github.com/uberware/sqi/commit/3684f41d113b869161973783795d9eb7b2a0c0fb))
+- **web:** Filter and sort a job's tasks by status ([#269](https://github.com/uberware/sqi/issues/269)) ([d58102b](https://github.com/uberware/sqi/commit/d58102b11388573d9b54b3d5813dc00713cb4327))
+- Retry every task a worker failed, from the worker page and the SDK ([#270](https://github.com/uberware/sqi/issues/270)) ([141a382](https://github.com/uberware/sqi/commit/141a382bf4ddb06eb5e7f821535af1ac6065f50f))
+- An editable note on every job ([#271](https://github.com/uberware/sqi/issues/271)) ([e1c2c53](https://github.com/uberware/sqi/commit/e1c2c53842e8416b4ce0079b8b6429adfe8c0f3a))
+- Protect the farm from bad workers ([#277](https://github.com/uberware/sqi/issues/277)) ([bfce34f](https://github.com/uberware/sqi/commit/bfce34f841b82305cf8633cc82c6a3d725da06cf))
+- Kill a task that stalls with no CPU time or output ([#281](https://github.com/uberware/sqi/issues/281)) ([09b700b](https://github.com/uberware/sqi/commit/09b700b8304a83219c75b27783654f6a3288b691))
+- **proctree:** Read a task tree's CPU time on macOS ([#286](https://github.com/uberware/sqi/issues/286)) ([c5198ad](https://github.com/uberware/sqi/commit/c5198add25c54d7bbbcfb26de1c6a62a7053344e))
+- **ws:** Cap the subjects one WebSocket connection may hold ([#291](https://github.com/uberware/sqi/issues/291)) ([d158135](https://github.com/uberware/sqi/commit/d158135c82f9c4b229dff3934cae74afad88cc44))
+
+
+### Performance
+
+- **store:** Size the PostgreSQL read pool at 16 and export pool wait metrics ([#268](https://github.com/uberware/sqi/issues/268)) ([3548b0e](https://github.com/uberware/sqi/commit/3548b0e99b197b8dcc22629e4ba6c68dbb5cac86))
+- **store:** Lock usage pools only after a lease takes its task ([#290](https://github.com/uberware/sqi/issues/290)) ([52d49b4](https://github.com/uberware/sqi/commit/52d49b4a07eaea0436e4f604700a94c42924d321))
+- **scheduler:** Mark the tasks lease walks are leasing ([#293](https://github.com/uberware/sqi/issues/293)) ([2449498](https://github.com/uberware/sqi/commit/2449498c12585cca2e7d7bbf634725fa2923d5ee))
+
+
+### Testing
+
+- **natsclient:** Make the clock-skew give-up test deterministic ([#280](https://github.com/uberware/sqi/issues/280)) ([f4e9ebe](https://github.com/uberware/sqi/commit/f4e9ebe5fdc4e96a0d427d3e9f420aaf69a489d6))
+- Fix flaky CI tests and Windows-only test failures ([#285](https://github.com/uberware/sqi/issues/285)) ([8f2a6dd](https://github.com/uberware/sqi/commit/8f2a6dd24b44a132622419beb84676d8ce734305))
+- **scheduler:** Give the promotion fan-out scenario time for SQLite lease contention ([#289](https://github.com/uberware/sqi/issues/289)) ([33ae5ce](https://github.com/uberware/sqi/commit/33ae5cedb1706105ffd5a456a5e7616380c1ee97))
+- **executor:** Tick the silent-idle stall watch only after the task prints its PID ([#294](https://github.com/uberware/sqi/issues/294)) ([fd416e6](https://github.com/uberware/sqi/commit/fd416e682ed6fa2d26b44174969d7a0717f62279))
+- **scheduler:** Wait for the lease walk to defer the task before resolving its mark ([#298](https://github.com/uberware/sqi/issues/298)) ([ca9cc44](https://github.com/uberware/sqi/commit/ca9cc449034d88c5a5f8f44f38335573ac5631d8))
+
 ## [0.4.0] — 2026-11-24
 
 
