@@ -348,7 +348,11 @@ prints the wire protocol version it speaks as `protocol` (see [Version
 information](#version-information)). The server discards the messages of a
 worker whose wire protocol does not match its own, registration included,
 logging `scheduler: discarding worker message — wire protocol version
-mismatch`, and leases it nothing until the worker is upgraded. A worker that
+mismatch`, and leases it nothing until both run the same version. The worker is
+told why in the reply to its request for work, and logs `lease: the server
+speaks another wire protocol version and leases this worker no work` at Error
+with both versions, every 5 minutes. A server older than that message never
+sends it, so a worker on such a server stays silent. A worker that
 relies on mDNS connects only to a server that advertises its broker in a
 `nats_url` record, and skips an advertisement without one; a worker with an
 explicit `nats.url` does not use discovery, but is still subject to the

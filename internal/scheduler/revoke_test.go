@@ -41,7 +41,7 @@ func submitReadyTask(t *testing.T, st store.Store) string {
 // has parked waiting for work; the returned channel yields its reply.
 func parkLeaseRequest(t *testing.T, s *Scheduler, workerID string) <-chan []byte {
 	t.Helper()
-	req, err := json.Marshal(leaseRequest{WorkerID: workerID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: workerID})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestParkedLeaseOfARevokedWorkerGetsNoWork(t *testing.T) {
 
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal lease reply: %v", err)
 		}
@@ -213,7 +213,7 @@ func TestRegistrationWakesARevokedWorkersHeldRequest(t *testing.T) {
 	w, ids := seedLeaseFixture(t, st, []*int{&one})
 	s.NoteWorkerRevoked(w.ID)
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal lease request: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestRegistrationWakesARevokedWorkersHeldRequest(t *testing.T) {
 
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal lease reply: %v", err)
 		}

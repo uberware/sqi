@@ -45,7 +45,7 @@ func TestLease_HoldsAnUnhealthyWorker(t *testing.T) {
 		t.Fatalf("GetWorker = (%q, %v), want the reported reason stored", got.HealthReason, err)
 	}
 
-	req, err := json.Marshal(leaseRequest{WorkerID: w.ID})
+	req, err := json.Marshal(protocol.LeaseRequest{WorkerID: w.ID})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestLease_HoldsAnUnhealthyWorker(t *testing.T) {
 	healthBeat(t, s, w.ID, "")
 	select {
 	case raw := <-done:
-		var rep leaseReply
+		var rep protocol.LeaseReply
 		if err := json.Unmarshal(raw, &rep); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}

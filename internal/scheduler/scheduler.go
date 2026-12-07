@@ -1179,7 +1179,10 @@ func (s *Scheduler) routeWorkerMessage(msg jetstream.Msg) {
 // so nacking would wedge the consumer replaying one unreadable message. A
 // worker whose registration is discarded is absent from the store, and
 // [Scheduler.handleLeaseRequest] replies empty, after leaseRefusalDelay, for a
-// worker it cannot look up, so it is offered no work at all. A worker that
+// worker it cannot look up, so it is offered no work at all. That reply says
+// why: [protocol.LeaseRefusalProtocolMismatch] to a worker whose lease
+// request names its version, so the worker's own log names both versions,
+// and [protocol.LeaseRefusalNotRegistered] to one that predates that field. A worker that
 // registered before this server started, and whose heartbeats are now
 // discarded, goes stale and is retired by the heartbeat sweep, which reclaims
 // its in-flight tasks, so no explicit mark-offline path is needed here.
