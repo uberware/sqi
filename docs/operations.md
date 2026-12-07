@@ -3080,9 +3080,9 @@ sqi-server version
 ```
 
 ```text
-sqi-server v0.4.0
+sqi-server v0.5.0
   commit:   abc1234
-  built:    2026-11-24T12:00:00Z
+  built:    2026-12-08T12:00:00Z
   go:       go1.26.3
   protocol: 11
 ```
