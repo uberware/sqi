@@ -521,7 +521,7 @@ func TestRecordWorkerJobFailure_OneFaultStrikePerWindow(t *testing.T) {
 			{0, true, 1, 1, false},
 			{time.Second, true, 1, 2, false},
 			{10 * time.Second, true, 1, 3, false},
-			{31 * time.Second, true, 2, 4, true}, // the window runs from the first, not the last
+			{31 * time.Second, true, 2, 4, true}, // 31s after the first counted fault
 		}},
 		{"a genuine failure always counts", p, []step{
 			{0, true, 1, 1, false},

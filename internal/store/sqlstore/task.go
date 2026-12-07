@@ -1505,10 +1505,11 @@ func (s *Store) RecordTaskFailure(
 // release of RecordTaskFailure without its counters, the exclusion count of
 // RecordWorkerJobFailure when this call closed the attempt, then the requeue of
 // RequeueTaskForRetry with no backoff and the avoidance the interface
-// describes, in one transaction under the task's job-row anchor. The requeue guard runs
-// whether or not this call closed the attempt, so a crash-recovery redelivery
-// still requeues. now is the worker's reported time and stamps only the
-// attempt, as for RecordTaskFailure; everything else takes server time.
+// describes, in one transaction under the task's job-row anchor. The requeue
+// guard runs whether or not this call closed the attempt, so a crash-recovery
+// redelivery still requeues. now is the worker's reported time and stamps
+// only the attempt, as for RecordTaskFailure; everything else takes server
+// time.
 func (s *Store) RecordWorkerFault(
 	ctx context.Context,
 	attemptID, taskID string,

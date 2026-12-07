@@ -13,8 +13,8 @@ description: chaos - leave the 2 real workers' session volume 1 MiB free at 1m05
 # the volume within seconds and a task's process exits with an error partway
 # through its render. The fault fills the volume once and does not top it up:
 # a failed task's session directory is removed, and the pair ending 5s into the
-# fault frees its 16 MiB, so the tasks after it mostly have room. A run sees
-# about 3 failures: two in the fault's first seconds and one later. The fault
+# fault frees its 16 MiB, so the tasks after it mostly have room. About 3
+# tasks fail: two in the fault's first seconds and one later. The fault
 # fills blocks, not inodes, so a task's session directory is still created and
 # the failure is always its process's.
 # 60 simulated workers carry the background load on render. The space returns
