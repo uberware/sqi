@@ -51,8 +51,8 @@ A fully commented example file is at
 
 Duration values use Go syntax: `30s`, `1m30s`, `500ms`, `2h`, etc.
 
-A setting whose table has a **Since** row first appears in that release; the
-others are available in every release. The [quick reference
+A setting whose table has a **Since** row or column first appears in that
+release; the others are available in every release. The [quick reference
 table](#quick-reference-table) has the same column. Compare it with
 `sqi-worker version` before using the setting: v0.3.0 does not check for
 unknown keys and ignores a newer one without a warning.
@@ -1114,13 +1114,13 @@ path passes again, or when `fault_cooldown` has passed. The unhealthy reason is
 shown on the worker page. With defaults nothing is checked and only the
 worker-fault count is active.
 
-| Key | Type | Default | Range | Env var |
-|---|---|---|---|---|
-| `health.required_paths` | `[]string` | `[]` (off) | — | `SQI_WORKER_HEALTH_REQUIRED_PATHS` (comma-separated) |
-| `health.check_interval` | duration | `30s` | `5s`–`10m` | `SQI_WORKER_HEALTH_CHECK_INTERVAL` |
-| `health.check_timeout` | duration | `5s` | `1s`–`check_interval` | `SQI_WORKER_HEALTH_CHECK_TIMEOUT` |
-| `health.fault_limit` | `int` | `3` | `>= 0` (`0` = off) | `SQI_WORKER_HEALTH_FAULT_LIMIT` |
-| `health.fault_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_WORKER_HEALTH_FAULT_COOLDOWN` |
+| Key | Type | Default | Range | Env var | Since |
+|---|---|---|---|---|---|
+| `health.required_paths` | `[]string` | `[]` (off) | — | `SQI_WORKER_HEALTH_REQUIRED_PATHS` (comma-separated) | v0.5.0 |
+| `health.check_interval` | duration | `30s` | `5s`–`10m` | `SQI_WORKER_HEALTH_CHECK_INTERVAL` | v0.5.0 |
+| `health.check_timeout` | duration | `5s` | `1s`–`check_interval` | `SQI_WORKER_HEALTH_CHECK_TIMEOUT` | v0.5.0 |
+| `health.fault_limit` | `int` | `3` | `>= 0` (`0` = off) | `SQI_WORKER_HEALTH_FAULT_LIMIT` | v0.5.0 |
+| `health.fault_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_WORKER_HEALTH_FAULT_COOLDOWN` | v0.5.0 |
 
 ```yaml
 health:
@@ -2194,6 +2194,11 @@ log_streamer:
 | `worker.queue_ids` | []string | `[]` | `SQI_WORKER_QUEUE_IDS` | — | |
 | `worker.pull_idle_backoff` | duration | `2s` | `SQI_WORKER_PULL_IDLE_BACKOFF` | — (deprecated, no effect) | |
 | `worker.pull_nack_delay` | duration | `5s` | `SQI_WORKER_PULL_NACK_DELAY` | — (deprecated, no effect) | |
+| `health.required_paths` | []string | `[]` | `SQI_WORKER_HEALTH_REQUIRED_PATHS` | — | v0.5.0 |
+| `health.check_interval` | duration | `30s` | `SQI_WORKER_HEALTH_CHECK_INTERVAL` | — | v0.5.0 |
+| `health.check_timeout` | duration | `5s` | `SQI_WORKER_HEALTH_CHECK_TIMEOUT` | — | v0.5.0 |
+| `health.fault_limit` | int | `3` | `SQI_WORKER_HEALTH_FAULT_LIMIT` | — | v0.5.0 |
+| `health.fault_cooldown` | duration | `10m` | `SQI_WORKER_HEALTH_FAULT_COOLDOWN` | — | v0.5.0 |
 | `isolation.required` | bool | `false` | `SQI_WORKER_ISOLATION_REQUIRED` | — | |
 | `isolation.provider` | string | `logon_user` | `SQI_WORKER_ISOLATION_PROVIDER` | — | |
 | `isolation.env_passthrough` | []string | `[]` | `SQI_WORKER_ISOLATION_ENV_PASSTHROUGH` | — | |

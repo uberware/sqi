@@ -39,8 +39,8 @@ It omits the `auth` block and `http.cors_origins`; both are documented below.
 
 Duration values use Go syntax: `30s`, `1m30s`, `500ms`, `2h`, etc.
 
-A setting whose table has a **Since** row first appears in that release; the
-others are available in every release. Compare it with `sqi-server version`
+A setting whose table has a **Since** row or column first appears in that
+release; the others are available in every release. Compare it with `sqi-server version`
 before using the setting: v0.3.0 does not check for unknown keys and ignores a
 newer one without a warning. The embedded broker's keys moved under
 `nats.embedded` in v0.4.0: v0.3.0 reads `nats.addr`, `nats.data_dir` and
@@ -129,7 +129,7 @@ http:
 | **Default** | `64` |
 | **Env var** | `SQI_HTTP_WEBSOCKET_MAX_SUBSCRIPTIONS` |
 | **CLI flag** | *(none — set via config file or env var)* |
-| **Since** | v0.6.0 |
+| **Since** | v0.5.0 |
 
 The most subjects one WebSocket connection may hold at once. While a connection
 is subscribed to a subject, the server keeps that subject's replay buffer (its
@@ -1506,14 +1506,14 @@ scheduler:
 
 ### Worker-failure exclusion and quarantine
 
-| Key | Type | Default | Range | Env var |
-|---|---|---|---|---|
-| `scheduler.default_worker_failure_limit` | `int` | `2` | `>= 0` (`0` = off) | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT` |
-| `scheduler.default_worker_failure_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN` |
-| `scheduler.worker_failure_max_cooldown` | duration | `4h` | cooldown–`24h` | `SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN` |
-| `scheduler.worker_quarantine.jobs` | `int` | `3` | `>= 0` (`0` = off) | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` |
-| `scheduler.worker_quarantine.window` | duration | `30m` | `1m`–`24h` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` |
-| `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `(0, 1]` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` |
+| Key | Type | Default | Range | Env var | Since |
+|---|---|---|---|---|---|
+| `scheduler.default_worker_failure_limit` | `int` | `2` | `>= 0` (`0` = off) | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_LIMIT` | v0.5.0 |
+| `scheduler.default_worker_failure_cooldown` | duration | `10m` | `1m`–`24h` | `SQI_SCHEDULER_DEFAULT_WORKER_FAILURE_COOLDOWN` | v0.5.0 |
+| `scheduler.worker_failure_max_cooldown` | duration | `4h` | cooldown–`24h` | `SQI_SCHEDULER_WORKER_FAILURE_MAX_COOLDOWN` | v0.5.0 |
+| `scheduler.worker_quarantine.jobs` | `int` | `3` | `>= 0` (`0` = off) | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` | v0.5.0 |
+| `scheduler.worker_quarantine.window` | duration | `30m` | `1m`–`24h` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` | v0.5.0 |
+| `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `(0, 1]` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` | v0.5.0 |
 
 Exclusion is on by default. `default_worker_failure_limit` is how many tasks of
 one job a worker may fail before the job stops leasing to it;
@@ -2983,6 +2983,7 @@ for the detector schema reference.
 | `scheduler.worker_quarantine.jobs` | int | `3` | `SQI_SCHEDULER_WORKER_QUARANTINE_JOBS` | — |
 | `scheduler.worker_quarantine.window` | duration | `30m` | `SQI_SCHEDULER_WORKER_QUARANTINE_WINDOW` | — |
 | `scheduler.worker_quarantine.max_fraction` | float | `0.2` | `SQI_SCHEDULER_WORKER_QUARANTINE_MAX_FRACTION` | — |
+| `scheduler.default_stall_timeout` | duration | `15m` | `SQI_SCHEDULER_DEFAULT_STALL_TIMEOUT` | — |
 | `discovery.enabled` | bool | `true` | `SQI_DISCOVERY_ENABLED` | — |
 | `discovery.instance_name` | string | `sqi-server` | `SQI_DISCOVERY_INSTANCE_NAME` | — |
 | `openjd.enforce_limits` | bool | `true` | `SQI_OPENJD_ENFORCE_LIMITS` | `--openjd-enforce-limits` |

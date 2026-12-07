@@ -81,6 +81,7 @@ nav:
               - Task Chunking: openjd-extensions/task-chunking.md
               - Chunk Bounds: openjd-extensions/sqi-chunk-bounds.md
               - Log Checks: openjd-extensions/sqi-log-checks.md
+              - Log Progress: openjd-extensions/sqi-log-progress.md
               - Path Translation: openjd-extensions/path-translation.md
               - Redacted Env Vars: openjd-extensions/redacted-env-vars.md
       - Cross-Platform Validation: cross-platform-validation.md
