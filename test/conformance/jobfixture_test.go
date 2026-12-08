@@ -72,6 +72,23 @@ L: [2, 1.0e+20, "x"]
 	}
 }
 
+func TestSubmittedParameters_ListItemNotJSONIsError(t *testing.T) {
+	// yaml.v3 resolves each of these to !!int, !!float or !!bool, but none is
+	// JSON: submitting the text would make sqi refuse the list for the
+	// harness's reason, and an .invalid fixture would pass on it.
+	for _, item := range []string{"0x1F", "0o17", "1_000", "+5", ".inf", ".nan", "True", "TRUE"} {
+		t.Run(item, func(t *testing.T) {
+			var node yaml.Node
+			if err := yaml.Unmarshal([]byte("L: [1, "+item+"]\n"), &node); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := conformance.SubmittedParameters(&node); err == nil {
+				t.Errorf("SubmittedParameters = %#v, want an error for list item %s", got, item)
+			}
+		})
+	}
+}
+
 func TestLoadJobFixture_ExpectationsForOS(t *testing.T) {
 	root, rel := writeFixture(t, "1.1--os.test.yaml", minimalTemplate+`expected:
   output:

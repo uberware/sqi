@@ -262,6 +262,11 @@ func writeJSON(b *strings.Builder, n *yaml.Node) error {
 	case yaml.ScalarNode:
 		switch n.ShortTag() {
 		case "!!int", "!!float", "!!bool":
+			// YAML also reads 0x1F, 1_000, .inf and True as numbers and
+			// booleans; JSON does not, and sqi would refuse the list for that.
+			if !json.Valid([]byte(n.Value)) {
+				return fmt.Errorf("line %d: list item %s has no JSON spelling", n.Line, n.Value)
+			}
 			b.WriteString(n.Value)
 		case "!!null":
 			b.WriteString("null")

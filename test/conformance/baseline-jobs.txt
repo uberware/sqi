@@ -94,18 +94,13 @@ EXPR/jobs/expr1.3.2--scalar-string-coercion.test.yaml  # EXPR float value loses 
 EXPR/jobs/expr1.3.4--float-passthrough.test.yaml  # EXPR float value loses its source spelling
 EXPR/jobs/expr2.1.1--int64-float-large.test.yaml  # EXPR float value loses its source spelling
 
-# D51: range-list grammar (§3.4.1): sqi accepts an empty element (1,,3), a trailing comma, and duplicate or overlapping values.
-base/jobs/3.4.1--double-comma.invalid.test.yaml  # malformed or duplicate range list accepted
-base/jobs/3.4.1--duplicate-values.invalid.test.yaml  # malformed or duplicate range list accepted
-base/jobs/3.4.1--overlapping-ranges.invalid.test.yaml  # malformed or duplicate range list accepted
-base/jobs/3.4.1--trailing-comma.invalid.test.yaml  # malformed or duplicate range list accepted
+# D51: range-list grammar (§3.4.1): sqi accepts an empty element (1,,3) and a trailing comma.
+base/jobs/3.4.1--double-comma.invalid.test.yaml  # malformed range list accepted
+base/jobs/3.4.1--trailing-comma.invalid.test.yaml  # malformed range list accepted
 
-# D52: length and count limits sqi does not enforce: job name length (§1.1.1, also after substitution), a STRING range value over 1024 characters (§3.4.2), and the 1024-element cap on a range list after a LIST parameter or a flattened element fills it (§3.4, EXPR §1.3.2).
-EXPR/jobs/3.4--range-from-list-param-too-long.invalid.test.yaml  # a length or count limit is not enforced
-EXPR/jobs/expr1.3.2--int-range-list-flattened-past-element-limit.invalid.test.yaml  # a length or count limit is not enforced
-base/jobs/1.1.1--job-name-too-long-substitution.invalid.test.yaml  # a length or count limit is not enforced
-base/jobs/1.1.1--too-long.invalid.test.yaml  # a length or count limit is not enforced
-base/jobs/3.4.2--value-too-long.invalid.test.yaml  # a length or count limit is not enforced
+# D52: length limits sqi does not enforce: a job name over 128 characters once its format string is resolved (§1.1.1), and a STRING range value over 1024 characters (§3.4.2).
+base/jobs/1.1.1--job-name-too-long-substitution.invalid.test.yaml  # a length limit is not enforced
+base/jobs/3.4.2--value-too-long.invalid.test.yaml  # a length limit is not enforced
 
 # D53: a format string with an unopened brace (Hello Param.Name}}) is accepted and printed verbatim (§7.3).
 base/jobs/7.3--unopened-brace.invalid.test.yaml  # unopened '}}' accepted
@@ -146,3 +141,6 @@ EXPR/jobs/expr2.3.2--uri-param-explicit-values-posix.test.yaml  # unstaged-S3 gu
 EXPR/jobs/expr2.3.2--uri-param-implicit-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
 EXPR/jobs/expr2.3.2--uri-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
 EXPR/jobs/expr2.3.2--uri-source-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
+
+# D63: the submit-time re-check of the resolved parameter space caps a task parameter at 1024 values even when the range came from a RANGE_EXPR value, whose <IntRangeExpr> form §3.4.1.1.1 leaves unbounded (spec #172): the cap belongs to the literal <IntRangeList> form only.
+EXPR/jobs/3.4--range-expr-supplied-value-beyond-list-cap.test.yaml  # a supplied RANGE_EXPR of 1-1025 is refused at submission by the 1024-value cap

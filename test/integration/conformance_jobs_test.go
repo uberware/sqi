@@ -75,6 +75,14 @@ func newConformanceFarm(t *testing.T) conformanceFarm {
 	}
 
 	ts := startServerWith(t, func(cfg *server.Config) {
+		// Validate templates as a production server does: the shared test
+		// config leaves OpenJD's limit checks, expression limits and
+		// submission deadline at their zero values, which a deployed server
+		// never has.
+		defaults := server.DefaultConfig()
+		cfg.EnforceOpenJDLimits = defaults.EnforceOpenJDLimits
+		cfg.OpenJDExprLimits = defaults.OpenJDExprLimits
+		cfg.OpenJDExprSubmissionDeadline = defaults.OpenJDExprSubmissionDeadline
 		// A run-time failure ends the job at once instead of after retries
 		// 30 s apart: .invalid fixtures fail at run time on purpose.
 		cfg.Scheduler.DefaultMaxAttempts = 1

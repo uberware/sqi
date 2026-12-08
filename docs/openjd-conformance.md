@@ -345,11 +345,11 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (39 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 145 / 184 pass, 39 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 148 / 184 pass, 36 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which no harness runs yet; see Scope below |
 | `EXPR/job_templates` | 230 / 233 pass, 3 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 148 / 193 pass, 45 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 149 / 193 pass, 44 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
@@ -420,6 +420,13 @@ runner (`conformance-tests/run_openjd_cli_tests.py`):
   submission, a task flagged unschedulable, or a job that ends in any status
   other than `completed`.
 
+The server validates templates as a default server does: OpenJD's limit
+checks on, and the default expression limits and submission deadline. Its
+other settings suit a farm that runs hundreds of short jobs, many of them meant
+to fail: one attempt per task, no worker-failure limit or quarantine, no
+worker fault limit, a 2 s unschedulable grace and no request rate limit. None
+of these decides whether a template is accepted or what a task prints.
+
 A fixture's `pathMapping` rules become storage locations for the run. These
 fixtures run one at a time, after the others.
 
@@ -443,8 +450,11 @@ cause. Each group names the tracker item that will fix it. The main gaps:
   an `s3://` URI.
 - `swap_in_place` path delivery rewrites `RawParam` values.
 - Float values do not keep their source spelling.
-- Several range-list and length limits are not enforced.
+- A range list with an empty element or a trailing comma is accepted, and a
+  job name is not length-checked once its format string is resolved.
 - Negative range steps are refused.
+- A `RANGE_EXPR` value that expands to more than 1,024 values is refused,
+  though only the literal range-list form is capped.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are not yet

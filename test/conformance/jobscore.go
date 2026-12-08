@@ -11,7 +11,7 @@ import (
 type RunOutcome int
 
 const (
-	// RunRefused means POST /api/v1/jobs answered with a 4xx: the job was
+	// RunRefused means POST /api/v1/jobs answered 422: the job was
 	// never created.
 	RunRefused RunOutcome = iota
 	// RunUnschedulable means a task of the job was flagged unschedulable: no
