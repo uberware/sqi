@@ -269,6 +269,40 @@ func startTwoRealWorkers(t *testing.T, ts *testServer, farmID, queueID string, e
 	}
 }
 
+// startRealWorkersAnyOS starts n real workers with extraArgs and extraEnv,
+// with no Windows skip (see [startRealWorkerAnyOS]), waits until n distinct
+// workers in farmID are online, and returns their IDs.
+func startRealWorkersAnyOS(t *testing.T, ts *testServer, farmID, queueID string, n int, extraArgs, extraEnv []string) []string {
+	t.Helper()
+	for range n {
+		startRealWorkerNoWait(t, ts, farmID, queueID, extraArgs, extraEnv, true)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var resp struct {
+			Items []struct {
+				ID     string `json:"id"`
+				FarmID string `json:"farm_id"`
+				Status string `json:"status"`
+			} `json:"items"`
+		}
+		mustDoJSONClient(t, clientFor(ts), http.MethodGet, apiURL(ts, "/api/v1/workers"), nil, "", http.StatusOK, &resp)
+		var online []string
+		for _, w := range resp.Items {
+			if w.FarmID == farmID && w.Status == "online" {
+				online = append(online, w.ID)
+			}
+		}
+		if len(online) >= n {
+			return online
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("startRealWorkersAnyOS: %d of %d workers online in farm %s after 30s", len(online), n, farmID)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // startRealWorkerAnyOS is [startRealWorker] for callers whose job commands are
 // cross-platform, so the Windows skip below does not apply to them.
 //

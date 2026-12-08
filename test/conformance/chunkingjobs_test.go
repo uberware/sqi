@@ -5,7 +5,6 @@
 package conformance_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,8 +88,8 @@ const argStringLineFeed = "a multi-line <ArgString> in a template without EXPR, 
 
 // chunkingJob is one jobs/*.test.yaml fixture.
 type chunkingJob struct {
-	Template   yaml.Node      `yaml:"template"`
-	Parameters map[string]any `yaml:"parameters"`
+	Template   yaml.Node `yaml:"template"`
+	Parameters yaml.Node `yaml:"parameters"`
 	Expected   struct {
 		Output    []string `yaml:"output"`
 		Forbidden []string `yaml:"forbidden"`
@@ -154,7 +153,11 @@ func chunkingJobOutput(t *testing.T, fx chunkingJob) ([]string, error) {
 	if err != nil {
 		t.Fatalf("re-serialize template: %v", err)
 	}
-	snap, err := presettest.Capture(t.Context(), string(raw), presettest.Options{Params: submittedParameters(t, fx.Parameters)})
+	params, err := conformance.SubmittedParameters(&fx.Parameters)
+	if err != nil {
+		t.Fatalf("parameters: %v", err)
+	}
+	snap, err := presettest.Capture(t.Context(), string(raw), presettest.Options{Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("create job: %w", err)
 	}
@@ -165,28 +168,6 @@ func chunkingJobOutput(t *testing.T, fx chunkingJob) ([]string, error) {
 		}
 	}
 	return lines, nil
-}
-
-// submittedParameters writes the fixture's job parameter values the way a
-// client submits them: a scalar as its text, a list as JSON.
-func submittedParameters(t *testing.T, in map[string]any) map[string]string {
-	t.Helper()
-	out := make(map[string]string, len(in))
-	for name, v := range in {
-		switch v := v.(type) {
-		case string:
-			out[name] = v
-		case []any:
-			b, err := json.Marshal(v)
-			if err != nil {
-				t.Fatalf("encode parameter %s: %v", name, err)
-			}
-			out[name] = string(b)
-		default:
-			out[name] = fmt.Sprint(v)
-		}
-	}
-	return out
 }
 
 func containsLine(lines []string, s string) bool {

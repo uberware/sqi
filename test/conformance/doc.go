@@ -15,4 +15,11 @@
 // tree, carry the `conformance` build tag, because only they need the
 // submodule present. Everything else is untagged, so the harness's own unit
 // tests run under `make test` and count toward coverage.
+//
+// The job-execution fixtures in base/jobs and EXPR/jobs need a real server
+// and real workers, so the test that runs them, TestConformance_JobFixtures,
+// lives in test/integration (conformance_jobs_test.go, build tags
+// `integration` and `conformance`) and runs with `make test-conformance-jobs`.
+// What it decodes and scores with is here, untagged: jobfixture.go,
+// jobscore.go and jobbaseline.go, with baseline-jobs.txt.
 package conformance

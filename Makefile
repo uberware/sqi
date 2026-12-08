@@ -233,6 +233,10 @@ test-integration: ## Run integration tests (tagged 'integration')
 test-conformance: ## Run the official OpenJD conformance suite (needs the pinned submodule)
 	go test $(TEST_FLAGS) -tags conformance -v ./test/conformance/
 
+.PHONY: test-conformance-jobs
+test-conformance-jobs: ## Run the OpenJD job fixtures through a real server and workers (needs the submodule and python)
+	go test $(TEST_FLAGS) -count=1 -tags 'integration conformance' -run '^(TestConformance_JobFixtures|TestSettleLogs_WaitsForQuietAfterTerminal|TestIsTemplateRefusal_OnlyUnprocessableEntity)$$' -v -timeout 20m ./test/integration/
+
 # The OpenJD expression-language reference implementation, pinned. It ships as
 # the openjd.expr namespace of openjd-model, which is a thin re-export layer
 # over a compiled Rust crate. Pinned because it is Beta (0.x, breaking changes
