@@ -2237,8 +2237,6 @@ jobs:
       - name: Assert the fixtures actually ran
         run: |
           grep -q -- '--- PASS: TestConformance_JobFixtures' /tmp/conformance-jobs.log
-          grep -q -- '--- PASS: TestSettleLogs_WaitsForQuietAfterTerminal' /tmp/conformance-jobs.log
-          grep -q -- '--- PASS: TestIsTemplateRefusal_OnlyUnprocessableEntity' /tmp/conformance-jobs.log
 
   # ── ffmpeg reference presets: execute them ───────────────────────────────────
   # Runs the shipped ffmpeg presets (presets/sqi/ffmpeg-*.yaml) through a real

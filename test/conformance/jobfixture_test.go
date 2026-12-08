@@ -160,6 +160,10 @@ func TestJobFixture_NotApplicable(t *testing.T) {
 			if got := fx.NotApplicable(tt.goos); got != tt.want {
 				t.Errorf("NotApplicable(%q) = %q, want %q", tt.goos, got, tt.want)
 			}
+			wantRunOn := strings.HasPrefix(tt.want, "runOn excludes")
+			if got := fx.ExcludedByRunOn(tt.goos); got != wantRunOn {
+				t.Errorf("ExcludedByRunOn(%q) = %v, want %v", tt.goos, got, wantRunOn)
+			}
 		})
 	}
 }

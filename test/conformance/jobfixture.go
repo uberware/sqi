@@ -25,7 +25,7 @@ type ExpectedLine struct {
 // TaskFailure is a job fixture's expected.taskFailure: the run must fail, and
 // when ExitCode is set the failing action must have exited with it.
 type TaskFailure struct {
-	ExitCode *int
+	ExitCode *int `yaml:"exitCode"`
 }
 
 // PathMappingRule is one entry of a job fixture's pathMapping, the rules the
@@ -71,18 +71,20 @@ func (f JobFixture) NotApplicable(goos string) string {
 	if f.HasEnvironments {
 		return "standalone environment templates are not supported"
 	}
-	if f.RunOn != nil {
-		key := OSKey(goos)
-		if !slices.Contains(f.RunOn, key) {
-			return "runOn excludes " + key
-		}
+	if f.ExcludedByRunOn(goos) {
+		return "runOn excludes " + osKey(goos)
 	}
 	return ""
 }
 
-// OSKey is the spec runner's name for goos: "windows" on Windows, "posix"
+// ExcludedByRunOn reports whether the fixture's runOn list leaves out goos.
+func (f JobFixture) ExcludedByRunOn(goos string) bool {
+	return f.RunOn != nil && !slices.Contains(f.RunOn, osKey(goos))
+}
+
+// osKey is the spec runner's name for goos: "windows" on Windows, "posix"
 // everywhere else. It selects output_<os>, forbidden_<os> and runOn entries.
-func OSKey(goos string) string {
+func osKey(goos string) string {
 	if goos == "windows" {
 		return "windows"
 	}
@@ -101,15 +103,13 @@ type rawJobFixture struct {
 
 // rawExpected is expected: as the spec's runner reads it.
 type rawExpected struct {
-	Output         []yaml.Node `yaml:"output"`
-	OutputPosix    []yaml.Node `yaml:"output_posix"`
-	OutputWindows  []yaml.Node `yaml:"output_windows"`
-	Forbidden      []string    `yaml:"forbidden"`
-	ForbiddenPosix []string    `yaml:"forbidden_posix"`
-	ForbiddenWin   []string    `yaml:"forbidden_windows"`
-	TaskFailure    *struct {
-		ExitCode *int `yaml:"exitCode"`
-	} `yaml:"taskFailure"`
+	Output         []yaml.Node  `yaml:"output"`
+	OutputPosix    []yaml.Node  `yaml:"output_posix"`
+	OutputWindows  []yaml.Node  `yaml:"output_windows"`
+	Forbidden      []string     `yaml:"forbidden"`
+	ForbiddenPosix []string     `yaml:"forbidden_posix"`
+	ForbiddenWin   []string     `yaml:"forbidden_windows"`
+	TaskFailure    *TaskFailure `yaml:"taskFailure"`
 }
 
 // expectedKeys are the keys the spec's runner reads under expected:. Any other
@@ -173,7 +173,7 @@ func decodeExpected(node *yaml.Node, goos string, fx *JobFixture) error {
 		return err
 	}
 	osOutput, osForbidden := exp.OutputPosix, exp.ForbiddenPosix
-	if OSKey(goos) == "windows" {
+	if osKey(goos) == "windows" {
 		osOutput, osForbidden = exp.OutputWindows, exp.ForbiddenWin
 	}
 	for _, n := range slices.Concat(exp.Output, osOutput) {
@@ -184,9 +184,7 @@ func decodeExpected(node *yaml.Node, goos string, fx *JobFixture) error {
 		fx.Output = append(fx.Output, line)
 	}
 	fx.Forbidden = slices.Concat(exp.Forbidden, osForbidden)
-	if exp.TaskFailure != nil {
-		fx.TaskFailure = &TaskFailure{ExitCode: exp.TaskFailure.ExitCode}
-	}
+	fx.TaskFailure = exp.TaskFailure
 	return nil
 }
 

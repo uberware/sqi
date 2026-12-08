@@ -95,6 +95,17 @@ func ScoreJob(fx JobFixture, run JobRun) Result {
 	return withOutput(r, run)
 }
 
+// OutputComplete reports whether out already holds every line fx expects,
+// so that reading more of the job's log cannot change its score: fx is valid,
+// expects at least one line and forbids none (a forbidden line could still
+// arrive), and out has them all.
+func (fx JobFixture) OutputComplete(out string) bool {
+	if fx.Case.Invalid || len(fx.Forbidden) > 0 || len(fx.Output) == 0 {
+		return false
+	}
+	return len(outputMisses(fx, out)) == 0
+}
+
 // outputMisses checks output against fx's expected and forbidden lines.
 func outputMisses(fx JobFixture, output string) []string {
 	var misses []string
@@ -118,14 +129,11 @@ func outputMisses(fx JobFixture, output string) []string {
 }
 
 func taskFailureMisses(tf TaskFailure, run JobRun) []string {
-	switch run.Outcome {
-	case RunSucceeded:
+	if run.Outcome == RunSucceeded {
 		return []string{"expected a task failure, but the run succeeded"}
-	case RunFailed:
-	default:
-		return nil // already reported as refused or unschedulable
 	}
-	if tf.ExitCode == nil {
+	// A refused or unschedulable run is already reported by ScoreJob.
+	if run.Outcome != RunFailed || tf.ExitCode == nil {
 		return nil
 	}
 	if run.ExitCode == nil {

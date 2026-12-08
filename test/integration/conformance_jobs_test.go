@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -36,7 +35,7 @@ import (
 // waiting and log collection.
 //
 // Run it with `make test-conformance-jobs`. It needs the spec submodule and a
-// python (or python3) on PATH; SQI_REQUIRE_PYTHON=1 turns a missing Python
+// Python 3 on PATH; SQI_REQUIRE_PYTHON=1 turns a missing Python
 // into a failure instead of a skip.
 
 // jobSuiteRoot is the conformance suite root, relative to this package.
@@ -46,17 +45,6 @@ const jobSuiteRoot = "../../third_party/openjd-specifications/conformance-tests/
 const jobBaselinePath = "../conformance/baseline-jobs.txt"
 
 const (
-	// logPollInterval is how often settleLogs and the job wait re-read.
-	logPollInterval = 250 * time.Millisecond
-	// logQuiet is how long a job's log must stay unchanged before it counts
-	// as fully stored: status and logs reach the server through separate
-	// consumers, so a job can be terminal before its last chunk is stored.
-	logQuiet = 2 * time.Second
-	// logMinAfterTerminal is the least time settleLogs waits after the job
-	// went terminal, unless every expected line is already present.
-	logMinAfterTerminal = 3 * time.Second
-	// logMaxWait caps the wait for a log that keeps changing.
-	logMaxWait = 20 * time.Second
 	// fixtureJobTimeout bounds one fixture's wait for a terminal or
 	// unschedulable job. It includes time queued behind other fixtures' tasks:
 	// a few fixtures expand to 1,024 tasks and hold both workers for tens of
@@ -66,134 +54,10 @@ const (
 	fixtureParallelism = 8
 )
 
-// fakeClock is a clock whose sleep advances it, so settleLogs runs instantly.
-type fakeClock struct{ now time.Time }
-
-func (c *fakeClock) Now() time.Time                  { return c.now }
-func (c *fakeClock) Sleep(d time.Duration)           { c.now = c.now.Add(d) }
-func (c *fakeClock) Since(t time.Time) time.Duration { return c.now.Sub(t) }
-
-func TestSettleLogs_WaitsForQuietAfterTerminal(t *testing.T) {
-	t.Run("returns at once when every expected line is present", func(t *testing.T) {
-		clk := &fakeClock{now: time.Unix(1000, 0)}
-		terminal := clk.now
-		reads := 0
-		got := settleLogs(func() string { reads++; return "ALL" }, terminal,
-			func(s string) bool { return s == "ALL" }, clk.Now, clk.Sleep)
-		if got != "ALL" || reads != 1 || clk.Since(terminal) != 0 {
-			t.Fatalf("got %q after %d reads and %s; want ALL after one read at once", got, reads, clk.Since(terminal))
-		}
-	})
-	t.Run("waits for quiet and the minimum after terminal", func(t *testing.T) {
-		clk := &fakeClock{now: time.Unix(1000, 0)}
-		terminal := clk.now
-		logs := []string{"a", "ab", "abc"}
-		reads := 0
-		read := func() string {
-			reads++
-			if reads <= len(logs) {
-				return logs[reads-1]
-			}
-			return "abc"
-		}
-		got := settleLogs(read, terminal, func(string) bool { return false }, clk.Now, clk.Sleep)
-		if got != "abc" {
-			t.Fatalf("got %q, want the settled log %q", got, "abc")
-		}
-		waited := clk.Since(terminal)
-		if waited < logMinAfterTerminal {
-			t.Errorf("returned %s after terminal, want at least %s", waited, logMinAfterTerminal)
-		}
-		// The last change was the third read; quiet must have lasted logQuiet.
-		lastChange := terminal.Add(2 * logPollInterval)
-		if quiet := clk.now.Sub(lastChange); quiet < logQuiet {
-			t.Errorf("returned after %s of quiet, want at least %s", quiet, logQuiet)
-		}
-		if waited >= logMaxWait {
-			t.Errorf("returned at the %s cap; want it to settle earlier", logMaxWait)
-		}
-	})
-	t.Run("gives up at the cap", func(t *testing.T) {
-		clk := &fakeClock{now: time.Unix(1000, 0)}
-		terminal := clk.now
-		n := 0
-		read := func() string { n++; return string(rune('a' + n%26)) }
-		got := settleLogs(read, terminal, func(string) bool { return false }, clk.Now, clk.Sleep)
-		if waited := clk.Since(terminal); waited < logMaxWait || waited > logMaxWait+logPollInterval {
-			t.Errorf("returned after %s, want the %s cap", waited, logMaxWait)
-		}
-		if got == "" {
-			t.Error("want the last read returned")
-		}
-	})
-}
-
-// settleLogs reads a finished job's log until it is complete enough to score.
-// It returns at once when want reports the log has every expected line;
-// otherwise it returns once the log has been unchanged for logQuiet and at
-// least logMinAfterTerminal has passed since terminalAt, or at logMaxWait
-// after terminalAt with the last read. now and sleep are injected so the rule
-// can be tested without waiting.
-func settleLogs(read func() string, terminalAt time.Time, want func(string) bool, now func() time.Time, sleep func(time.Duration)) string {
-	last := read()
-	lastChange := now()
-	for {
-		if want(last) {
-			return last
-		}
-		t := now()
-		if t.Sub(lastChange) >= logQuiet && t.Sub(terminalAt) >= logMinAfterTerminal {
-			return last
-		}
-		if t.Sub(terminalAt) >= logMaxWait {
-			return last
-		}
-		sleep(logPollInterval)
-		if cur := read(); cur != last {
-			last, lastChange = cur, now()
-		}
-	}
-}
-
 // conformanceFarm is one server and two real workers that run every fixture.
 type conformanceFarm struct {
 	ts              *testServer
 	farmID, queueID string
-}
-
-// findPython returns the absolute path of the host's python, or of python3
-// when there is no python, or "".
-func TestIsTemplateRefusal_OnlyUnprocessableEntity(t *testing.T) {
-	tests := []struct {
-		code int
-		want bool
-	}{
-		{http.StatusUnprocessableEntity, true},
-		{http.StatusBadRequest, false},
-		{http.StatusUnauthorized, false},
-		{http.StatusNotFound, false},
-		{http.StatusRequestEntityTooLarge, false},
-		{http.StatusRequestURITooLong, false},
-		{http.StatusTooManyRequests, false},
-	}
-	for _, tc := range tests {
-		t.Run(http.StatusText(tc.code), func(t *testing.T) {
-			if got := isTemplateRefusal(tc.code); got != tc.want {
-				t.Errorf("isTemplateRefusal(%d) = %v, want %v", tc.code, got, tc.want)
-			}
-		})
-	}
-}
-
-func findPython() string {
-	for _, name := range []string{"python", "python3"} {
-		if p, err := exec.LookPath(name); err == nil {
-			if abs, err := filepath.Abs(p); err == nil {
-				return abs
-			}
-		}
-	}
-	return ""
 }
 
 // newConformanceFarm starts the server and two workers. The settings below
@@ -202,12 +66,12 @@ func findPython() string {
 // unchanged.
 func newConformanceFarm(t *testing.T) conformanceFarm {
 	t.Helper()
-	python := findPython()
+	python := findPython3(t)
 	if python == "" {
 		if os.Getenv("SQI_REQUIRE_PYTHON") == "1" {
-			t.Fatal("no python or python3 on PATH, and SQI_REQUIRE_PYTHON=1")
+			t.Fatal("no working Python 3 on PATH, and SQI_REQUIRE_PYTHON=1")
 		}
-		t.Skip("no python or python3 on PATH; set SQI_REQUIRE_PYTHON=1 to fail instead")
+		t.Skip("no working Python 3 on PATH; set SQI_REQUIRE_PYTHON=1 to fail instead")
 	}
 
 	ts := startServerWith(t, func(cfg *server.Config) {
@@ -257,12 +121,12 @@ func newConformanceFarm(t *testing.T) conformanceFarm {
 // conformanceComputeLocation is the compute location both workers register.
 const conformanceComputeLocation = "conformance"
 
-// conformanceTask is the part of a task the scoring loop reads.
-type conformanceTask struct {
-	ID                  string `json:"id"`
-	Status              string `json:"status"`
-	UnschedulableReason string `json:"unschedulable_reason"`
-	FailureReason       string `json:"failure_reason"`
+// conformanceJob is the part of a job the wait loop reads.
+type conformanceJob struct {
+	Status     string `json:"status"`
+	TaskCounts struct {
+		Unschedulable int `json:"unschedulable"`
+	} `json:"task_counts"`
 }
 
 // run submits fx and waits for sqi's answer: a refusal, an unschedulable
@@ -274,32 +138,30 @@ func (f conformanceFarm) run(t *testing.T, fx conformance.JobFixture) conformanc
 		return conformance.JobRun{Outcome: conformance.RunRefused, Detail: refusal}
 	}
 
-	var (
-		status     string
-		tasks      []conformanceTask
-		terminalAt time.Time
-	)
 	deadline := time.Now().Add(fixtureJobTimeout)
+	var job conformanceJob
 	for {
-		status = f.jobStatus(t, jobID)
-		tasks = f.tasks(t, jobID)
-		if status == "completed" || status == "failed" || status == "canceled" {
-			terminalAt = time.Now()
+		job = f.job(t, jobID)
+		if job.Status == "completed" || job.Status == "failed" || job.Status == "canceled" {
 			break
 		}
-		for _, task := range tasks {
-			if task.UnschedulableReason != "" {
-				return conformance.JobRun{Outcome: conformance.RunUnschedulable, Detail: task.UnschedulableReason}
+		if job.TaskCounts.Unschedulable > 0 {
+			for _, task := range capacityJobTasks(t, f.ts, jobID) {
+				if task.UnschedulableReason != "" {
+					return conformance.JobRun{Outcome: conformance.RunUnschedulable, Detail: task.UnschedulableReason}
+				}
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("job %s is still %q after %s, and no task is flagged unschedulable", jobID, status, fixtureJobTimeout)
+			t.Fatalf("job %s is still %q after %s, and no task is flagged unschedulable", jobID, job.Status, fixtureJobTimeout)
 		}
-		time.Sleep(logPollInterval)
+		time.Sleep(conformance.LogPollInterval)
 	}
+	terminalAt := time.Now()
+	tasks := capacityJobTasks(t, f.ts, jobID)
 
-	run := conformance.JobRun{Outcome: conformance.RunFailed, Detail: status}
-	if status == "completed" {
+	run := conformance.JobRun{Outcome: conformance.RunFailed, Detail: job.Status}
+	if job.Status == "completed" {
 		run.Outcome = conformance.RunSucceeded
 	}
 	// A task that fails before it prints anything (its action did not
@@ -310,12 +172,6 @@ func (f conformanceFarm) run(t *testing.T, fx conformance.JobFixture) conformanc
 			break
 		}
 	}
-	want := func(out string) bool {
-		if fx.Case.Invalid || len(fx.Forbidden) > 0 || len(fx.Output) == 0 {
-			return false
-		}
-		return conformance.ScoreJob(fx, conformance.JobRun{Outcome: conformance.RunSucceeded, Output: out}).Passed
-	}
 	read := func() string {
 		var sb strings.Builder
 		for _, task := range tasks {
@@ -323,20 +179,12 @@ func (f conformanceFarm) run(t *testing.T, fx conformance.JobFixture) conformanc
 		}
 		return sb.String()
 	}
-	run.Output = settleLogs(read, terminalAt, want, time.Now, time.Sleep)
+	run.Output = conformance.SettleLogs(read, terminalAt, fx.OutputComplete, time.Now, time.Sleep)
 	if run.Outcome == conformance.RunFailed {
 		run.ExitCode = f.failedExitCode(t, tasks)
 	}
 	t.Logf("job %s: %s (%s)", jobID, run.Outcome, run.Detail)
 	return run
-}
-
-// isTemplateRefusal reports whether a submission status means the server
-// refused the template or its parameters. Only 422 does: every other 4xx is
-// about the request the harness built (a missing farm, a URL too long), and
-// counting it would pass an .invalid fixture for a reason that is not sqi's.
-func isTemplateRefusal(code int) bool {
-	return code == http.StatusUnprocessableEntity
 }
 
 // submit posts fx's template with its parameters. It returns the job ID, or
@@ -373,7 +221,7 @@ func (f conformanceFarm) submit(t *testing.T, fx conformance.JobFixture) (jobID,
 			t.Fatalf("submit: 201 with no job ID: %s", body)
 		}
 		return job.ID, ""
-	case isTemplateRefusal(resp.StatusCode):
+	case conformance.IsTemplateRefusal(resp.StatusCode):
 		return "", fmt.Sprintf("%d %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	default:
 		t.Fatalf("submit: unexpected %d: %s", resp.StatusCode, body)
@@ -381,52 +229,24 @@ func (f conformanceFarm) submit(t *testing.T, fx conformance.JobFixture) (jobID,
 	}
 }
 
-func (f conformanceFarm) jobStatus(t *testing.T, jobID string) string {
+func (f conformanceFarm) job(t *testing.T, jobID string) conformanceJob {
 	t.Helper()
-	var job jobResp
+	var job conformanceJob
 	mustDoJSONClient(t, clientFor(f.ts), http.MethodGet, apiURL(f.ts, "/api/v1/jobs/"+jobID), nil, "", http.StatusOK, &job)
-	return job.Status
-}
-
-// tasks returns every task of jobID, reading as many pages as it takes: a
-// page holds at most 1,000 tasks and some fixtures expand to more.
-func (f conformanceFarm) tasks(t *testing.T, jobID string) []conformanceTask {
-	t.Helper()
-	var all []conformanceTask
-	for {
-		var page struct {
-			Items []conformanceTask `json:"items"`
-			Total int               `json:"total"`
-		}
-		mustDoJSONClient(t, clientFor(f.ts), http.MethodGet,
-			apiURL(f.ts, fmt.Sprintf("/api/v1/jobs/%s/tasks?limit=1000&offset=%d", jobID, len(all))),
-			nil, "", http.StatusOK, &page)
-		all = append(all, page.Items...)
-		if len(page.Items) == 0 || len(all) >= page.Total {
-			return all
-		}
-	}
+	return job
 }
 
 // failedExitCode is the exit code of the latest attempt of the first failed
 // task, or nil.
-func (f conformanceFarm) failedExitCode(t *testing.T, tasks []conformanceTask) *int {
+func (f conformanceFarm) failedExitCode(t *testing.T, tasks []capacityTask) *int {
 	t.Helper()
 	for _, task := range tasks {
 		if task.Status != "failed" {
 			continue
 		}
-		var resp struct {
-			Items []struct {
-				AttemptNumber int  `json:"attempt_number"`
-				ExitCode      *int `json:"exit_code"`
-			} `json:"items"`
-		}
-		mustDoJSONClient(t, clientFor(f.ts), http.MethodGet, apiURL(f.ts, "/api/v1/tasks/"+task.ID+"/attempts"),
-			nil, "", http.StatusOK, &resp)
 		var latest *int
 		best := 0
-		for _, a := range resp.Items {
+		for _, a := range taskAttempts(t, f.ts, task.ID) {
 			if a.AttemptNumber > best {
 				best, latest = a.AttemptNumber, a.ExitCode
 			}
@@ -473,7 +293,7 @@ func TestConformance_JobFixtures(t *testing.T) {
 	var (
 		mu           sync.Mutex
 		results      []conformance.Result
-		runOnSkipped = map[string]bool{}
+		runOnSkipped = map[string]struct{}{}
 	)
 	record := func(r conformance.Result) {
 		mu.Lock()
@@ -488,8 +308,8 @@ func TestConformance_JobFixtures(t *testing.T) {
 			t.Fatal(err)
 		}
 		if reason := fx.NotApplicable(runtime.GOOS); reason != "" {
-			if fx.RunOn != nil && !fx.HasEnvironments {
-				runOnSkipped[rel] = true
+			if !fx.HasEnvironments && fx.ExcludedByRunOn(runtime.GOOS) {
+				runOnSkipped[rel] = struct{}{}
 			}
 			record(conformance.NotApplicableResult(fx, reason))
 			continue
@@ -604,7 +424,7 @@ func (f conformanceFarm) storageLocationIDs(t *testing.T) []string {
 }
 
 // judgeJobResults logs the rollup and fails on any baseline drift.
-func judgeJobResults(t *testing.T, results []conformance.Result, baseline map[string]string, runOnSkipped map[string]bool) {
+func judgeJobResults(t *testing.T, results []conformance.Result, baseline map[string]string, runOnSkipped map[string]struct{}) {
 	t.Helper()
 	slices.SortFunc(results, func(a, b conformance.Result) int { return strings.Compare(a.ID(), b.ID()) })
 	set := conformance.BaselineSet(baseline)

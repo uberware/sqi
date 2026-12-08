@@ -113,3 +113,32 @@ func TestNotApplicableResult(t *testing.T) {
 		t.Fatalf("NotApplicableResult = %+v", r)
 	}
 }
+
+func TestJobFixture_OutputComplete(t *testing.T) {
+	valid := jobFixture("base/jobs/1.1--ok.test.yaml")
+	valid.Output = []conformance.ExpectedLine{{Text: "A"}, {AnyOf: []string{"B1", "B2"}}}
+	forbids := valid
+	forbids.Forbidden = []string{"BAD"}
+	invalid := jobFixture("base/jobs/1.1--bad.invalid.test.yaml")
+	invalid.Output = valid.Output
+	empty := jobFixture("base/jobs/1.1--empty.test.yaml")
+	tests := []struct {
+		name string
+		fx   conformance.JobFixture
+		out  string
+		want bool
+	}{
+		{"every line present", valid, "A\nB2\n", true},
+		{"a line missing", valid, "A\n", false},
+		{"forbidden lines could still arrive", forbids, "A\nB1\n", false},
+		{".invalid never settles early", invalid, "A\nB1\n", false},
+		{"nothing expected", empty, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.fx.OutputComplete(tt.out); got != tt.want {
+				t.Errorf("OutputComplete(%q) = %v, want %v", tt.out, got, tt.want)
+			}
+		})
+	}
+}

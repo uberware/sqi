@@ -20,6 +20,6 @@
 // and real workers, so the test that runs them, TestConformance_JobFixtures,
 // lives in test/integration (conformance_jobs_test.go, build tags
 // `integration` and `conformance`) and runs with `make test-conformance-jobs`.
-// What it decodes and scores with is here, untagged: jobfixture.go,
-// jobscore.go and jobbaseline.go, with baseline-jobs.txt.
+// What it decodes, waits on and scores with is here, untagged: jobfixture.go,
+// jobrun.go, jobscore.go and jobbaseline.go, with baseline-jobs.txt.
 package conformance

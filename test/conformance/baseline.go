@@ -16,30 +16,45 @@ import (
 // Blank lines are ignored, and everything from a '#' to end of line is a
 // comment. A missing file yields an empty baseline, not an error.
 func LoadBaseline(path string) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	err := scanBaseline(path, func(_ int, entry, _ string) error {
+		out[entry] = struct{}{}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// scanBaseline calls fn for each entry line of the baseline at path, with
+// the line number, the entry and its comment, both trimmed. Blank and
+// comment-only lines are skipped, and a missing file has no lines.
+func scanBaseline(path string, fn func(n int, entry, comment string) error) error {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]struct{}{}, nil
+		return nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open baseline: %w", err)
+		return fmt.Errorf("open baseline: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	out := map[string]struct{}{}
 	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
+	for n := 1; scanner.Scan(); n++ {
+		entry, comment, _ := strings.Cut(scanner.Text(), "#")
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
 		}
-		if line = strings.TrimSpace(line); line != "" {
-			out[line] = struct{}{}
+		if err := fn(n, entry, strings.TrimSpace(comment)); err != nil {
+			return err
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read baseline: %w", err)
+		return fmt.Errorf("read baseline: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 // DiffBaseline compares results against the baseline in three directions.

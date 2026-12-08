@@ -203,15 +203,24 @@ func waitCapacityMember(t *testing.T, ts *testServer, groupID, workerID string, 
 	}
 }
 
-// capacityJobTasks returns every task of jobID.
+// capacityJobTasks returns every task of jobID, reading as many pages as it
+// takes: a page holds at most 1,000 tasks.
 func capacityJobTasks(t *testing.T, ts *testServer, jobID string) []capacityTask {
 	t.Helper()
-	var resp struct {
-		Items []capacityTask `json:"items"`
+	var all []capacityTask
+	for {
+		var page struct {
+			Items []capacityTask `json:"items"`
+			Total int            `json:"total"`
+		}
+		mustDoJSONClient(t, clientFor(ts), http.MethodGet,
+			apiURL(ts, fmt.Sprintf("/api/v1/jobs/%s/tasks?limit=1000&offset=%d", jobID, len(all))),
+			nil, "", http.StatusOK, &page)
+		all = append(all, page.Items...)
+		if len(page.Items) == 0 || len(all) >= page.Total {
+			return all
+		}
 	}
-	mustDoJSONClient(t, clientFor(ts), http.MethodGet, apiURL(ts, "/api/v1/jobs/"+jobID+"/tasks?limit=1000"),
-		nil, "", http.StatusOK, &resp)
-	return resp.Items
 }
 
 // workerStatusCode returns the HTTP status of GET /workers/{id}.

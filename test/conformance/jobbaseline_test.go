@@ -82,7 +82,7 @@ func TestDiffJobBaseline_RunOnSkipIsNeitherStaleNorOrphan(t *testing.T) {
 		fail.Case.Path: "known",
 	}
 	regressions, stale, orphaned := conformance.DiffJobBaseline(results, baseline,
-		map[string]bool{win.Case.Path: true})
+		map[string]struct{}{win.Case.Path: {}})
 	if len(regressions) != 0 || len(stale) != 0 {
 		t.Errorf("regressions %q, stale %q; want none", regressions, stale)
 	}
