@@ -106,6 +106,9 @@ is a known gap:
 - **Standalone `environment-2023-09` templates** — see [Spec version](#spec-version)
   above.
 
+The job-execution fixtures show more gaps, listed under
+[Job-execution fixtures](#job-execution-fixtures).
+
 **Unimplemented extensions are rejected.** A template declares the extensions
 it needs so that an implementation lacking one can refuse it. Accepting a
 template whose syntax `sqi` cannot interpret would produce a job that submits
@@ -342,15 +345,16 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (39 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
+| `base/jobs` | 148 / 184 pass, 36 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
-| `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are out of scope; see Scope below |
+| `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 230 / 233 pass, 3 baselined — see [EXPR](#expr) |
+| `EXPR/jobs` | 149 / 193 pass, 44 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
 | `WRAP_ACTIONS/env_templates` | not applicable — extension not registered (9 tests) |
 
-`TASK_CHUNKING/jobs` is the one job-execution suite `sqi` scores.
 `TestConformance_TaskChunkingJobOutputs` runs each fixture through the
 production pipeline (`presettest.Capture`: submission, the scheduler's
 assignment, the worker's resolution) and matches the output the fixture expects
@@ -370,9 +374,9 @@ extension they declare.
 804 template fixtures collected in total: 701 live passes, 3 baselined
 failures, 100 not applicable.
 
-**Scope.** Template-validation tests run for every directory, and
-job-execution tests for `TASK_CHUNKING` only. The other job-execution suites
-require a live session runtime and are not run.
+**Scope.** Template-validation tests run for every directory. Job-execution
+tests run for `TASK_CHUNKING`, `base` and `EXPR`. The `REDACTED_ENV_VARS` and
+`FEATURE_BUNDLE_1` job-execution suites are not run.
 
 `env_templates`: `sqi` does not implement standalone `environment-2023-09`
 templates at all — every fixture under any `env_templates/` directory,
@@ -392,10 +396,72 @@ about the rule the fixture tests:
 
 They are reported separately and never counted as passes.
 
-Known template failures are listed in `test/conformance/baseline.txt`, and the
+Known template failures are listed in `test/conformance/baseline.txt`, the
 two `TASK_CHUNKING/jobs` divergences in `chunkingJobDivergences`
-(`test/conformance/chunkingjobs_test.go`). CI fails both when an unlisted test
-breaks and when a listed test starts passing.
+(`test/conformance/chunkingjobs_test.go`), and the `base/jobs` and `EXPR/jobs`
+failures in `test/conformance/baseline-jobs.txt`. CI fails all three when an
+unlisted test breaks and when a listed test starts passing.
+
+### Job-execution fixtures
+
+`TestConformance_JobFixtures` (`test/integration/conformance_jobs_test.go`, run
+by `make test-conformance-jobs`) runs every `base/jobs` and `EXPR/jobs` fixture
+through a real `sqi-server` and two real `sqi-worker` processes on one farm.
+It submits the fixture's template with its parameters over the REST API, waits
+for the job to finish, and scores the tasks' logs by the rules of the spec's own
+runner (`conformance-tests/run_openjd_cli_tests.py`):
+
+- a valid fixture passes when every `output` line (and every `output_posix` or
+  `output_windows` line for the worker's OS) appears in the logs, no
+  `forbidden` line does, and a `taskFailure` exit code matches when the
+  fixture gives one, whatever the job's final status, as in the spec's runner.
+  A job refused at submission or flagged unschedulable fails;
+- an `.invalid` fixture passes when the run fails for any reason: a `422` at
+  submission, a task flagged unschedulable, or a job that ends in any status
+  other than `completed`.
+
+The server validates templates as a default server does: OpenJD's limit
+checks on, and the default expression limits and submission deadline. Its
+other settings suit a farm that runs hundreds of short jobs, many of them meant
+to fail: one attempt per task, no worker-failure limit or quarantine, no
+worker fault limit, a 2 s unschedulable grace and no request rate limit. None
+of these decides whether a template is accepted or what a task prints.
+
+A fixture's `pathMapping` rules become storage locations for the run. These
+fixtures run one at a time, after the others.
+
+Not applicable:
+
+- fixtures with top-level `environments:`, which are standalone environment
+  templates;
+- fixtures whose `runOn` excludes the worker's OS.
+
+Every other fixture is scored. A job `sqi` will never run counts as a
+failure, for example one whose host requirements name a capability no worker
+can advertise.
+
+The failures are listed in `test/conformance/baseline-jobs.txt`, grouped by
+cause. The main gaps:
+
+- PATH parameter defaults and values are not joined with a base directory
+  (§2.2, §2.12).
+- Environment `onEnter`/`onExit` output does not reach the task log.
+- The worker's unstaged-S3 check fails a task whose command line only prints
+  an `s3://` URI.
+- `swap_in_place` path delivery rewrites `RawParam` values.
+- Float values do not keep their source spelling.
+- A range list with an empty element or a trailing comma is accepted, and a
+  job name is not length-checked once its format string is resolved.
+- Negative range steps are refused.
+- A `RANGE_EXPR` value that expands to more than 1,024 values is refused,
+  though the specification caps only the literal range-list form.
+- Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
+  capabilities are never met.
+- Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
+  the unstaged-S3 check fails those tasks first.
+
+CI runs the suite on Linux. The results above are for a POSIX worker; there
+are no Windows results.
 
 ## Checking documentation examples against the parser
 

@@ -2199,6 +2199,45 @@ jobs:
           grep -q -- '--- PASS: TestConformance_LetBindingFixtures' /tmp/conformance.log
           grep -q -- '--- PASS: TestConformance_TaskChunkingJobOutputs' /tmp/conformance.log
 
+  # Runs the OpenJD job-execution fixtures in base/jobs and EXPR/jobs (the
+  # pinned submodule) through a real sqi-server and two real sqi-worker
+  # processes, scoring each by the spec runner's rules against
+  # test/conformance/baseline-jobs.txt. The fixtures run `command: python`,
+  # and SQI_REQUIRE_PYTHON=1 makes a missing Python fail rather than skip.
+  #
+  # The assertion step requires the PASS lines by name, so a run that skipped
+  # or collected nothing cannot look green.
+  conformance-jobs:
+    name: OpenJD job fixtures
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - name: Check out the repository and the conformance suite
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Run the OpenJD job fixtures
+        shell: bash
+        env:
+          SQI_REQUIRE_PYTHON: "1"
+        run: make test-conformance-jobs 2>&1 | tee /tmp/conformance-jobs.log
+
+      - name: Assert the fixtures actually ran
+        run: |
+          grep -q -- '--- PASS: TestConformance_JobFixtures' /tmp/conformance-jobs.log
+
   # ── ffmpeg reference presets: execute them ───────────────────────────────────
   # Runs the shipped ffmpeg presets (presets/sqi/ffmpeg-*.yaml) through a real
   # server and worker and probes the video they produce. Schema validation

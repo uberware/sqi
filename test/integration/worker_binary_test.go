@@ -245,25 +245,45 @@ func startRealWorkerWithOptions(t *testing.T, ts *testServer, farmID, queueID st
 // that expects such a task to end failed needs two workers.
 func startTwoRealWorkers(t *testing.T, ts *testServer, farmID, queueID string, extraArgs []string) {
 	t.Helper()
-	first := startRealWorkerCore(t, ts, farmID, queueID, extraArgs, nil, false)
+	startRealWorkerCore(t, ts, farmID, queueID, extraArgs, nil, false)
 	startRealWorkerNoWait(t, ts, farmID, queueID, extraArgs, nil, false)
+	waitForOnlineWorkers(t, ts, farmID, 2)
+}
+
+// startRealWorkersAnyOS starts n real workers with extraArgs and extraEnv,
+// with no Windows skip (see [startRealWorkerAnyOS]), and waits until n
+// workers in farmID are online.
+func startRealWorkersAnyOS(t *testing.T, ts *testServer, farmID, queueID string, n int, extraArgs, extraEnv []string) {
+	t.Helper()
+	for range n {
+		startRealWorkerNoWait(t, ts, farmID, queueID, extraArgs, extraEnv, true)
+	}
+	waitForOnlineWorkers(t, ts, farmID, n)
+}
+
+// waitForOnlineWorkers waits up to 30s for n workers in farmID to be online.
+func waitForOnlineWorkers(t *testing.T, ts *testServer, farmID string, n int) {
+	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var resp struct {
 			Items []struct {
-				ID     string `json:"id"`
 				FarmID string `json:"farm_id"`
 				Status string `json:"status"`
 			} `json:"items"`
 		}
 		mustDoJSONClient(t, clientFor(ts), http.MethodGet, apiURL(ts, "/api/v1/workers"), nil, "", http.StatusOK, &resp)
+		online := 0
 		for _, w := range resp.Items {
-			if w.FarmID == farmID && w.Status == "online" && w.ID != first {
-				return
+			if w.FarmID == farmID && w.Status == "online" {
+				online++
 			}
 		}
+		if online >= n {
+			return
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("second worker not online in farm %s after 30s", farmID)
+			t.Fatalf("%d of %d workers online in farm %s after 30s", online, n, farmID)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

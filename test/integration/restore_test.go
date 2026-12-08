@@ -713,6 +713,7 @@ type attemptSummary struct {
 	WorkerID      string     `json:"worker_id"`
 	Message       string     `json:"message"`
 	EndedAt       *time.Time `json:"ended_at"`
+	ExitCode      *int       `json:"exit_code"`
 }
 
 // taskAttempts returns every attempt of taskID.
