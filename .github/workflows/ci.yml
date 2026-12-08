@@ -2390,8 +2390,30 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The Chocolatey community feed sometimes answers 503, and choco then
+      # exits 0 having installed nothing, so the missing ffmpeg surfaced only
+      # in the test step as "ffmpeg: command not found". Judge the install by
+      # whether ffmpeg is on PATH, not by choco's exit code; retry, and fail
+      # here, naming the cause, when it never arrives.
       - name: Install ffmpeg
-        run: choco install ffmpeg --yes --no-progress
+        shell: pwsh
+        run: |
+          $attempts = 4
+          for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+            choco install ffmpeg --yes --no-progress
+            $chocoExit = $LASTEXITCODE
+            if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+              ffmpeg -version | Select-Object -First 1
+              exit 0
+            }
+            if ($attempt -lt $attempts) {
+              $delay = 30 * $attempt
+              Write-Host "::warning::ffmpeg is not on PATH after attempt $attempt of $attempts (choco exit $chocoExit); retrying in $delay s"
+              Start-Sleep -Seconds $delay
+            }
+          }
+          Write-Host "::error::ffmpeg is not on PATH after $attempts Chocolatey installs; the community feed may be down"
+          exit 1
 
       # Installed explicitly, like ffmpeg: python-sequence's tier2 case
       # (TestPresetPythonSequence_LauncherContract) is required on windows,
