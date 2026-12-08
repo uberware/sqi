@@ -61,9 +61,8 @@ type conformanceFarm struct {
 }
 
 // newConformanceFarm starts the server and two workers. The settings below
-// are operator configuration chosen for a farm that runs hundreds of
-// one-task jobs, many of them meant to fail; production code paths run
-// unchanged.
+// are operator configuration chosen for a farm that runs hundreds of short
+// jobs, many of them meant to fail; production code paths run unchanged.
 func newConformanceFarm(t *testing.T) conformanceFarm {
 	t.Helper()
 	python := findPython3(t)

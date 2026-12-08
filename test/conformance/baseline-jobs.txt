@@ -6,13 +6,12 @@
 # runner (conformance-tests/run_openjd_cli_tests.py).
 #
 # Each line is a fixture path relative to the 2023-09 suite root, then '#' and
-# the reason. An entry with no reason is a load error. Reasons are grouped
-# under a section comment per cause, and each section names the tracker row
-# where the fix is planned.
+# the reason. An entry with no reason is a load error. Entries are grouped
+# under a section comment per cause, each starting with an ID (Dnn or Unn).
 #
-# This is a burn-down list, not an ignore-list. The test fails in three
-# directions: a fixture that fails without being listed here, a listed fixture
-# that passes (remove it), and a listed path that matches no scored fixture.
+# The test fails in three directions: a fixture that fails without being
+# listed here, a listed fixture that passes (remove it), and a listed path
+# that matches no scored fixture.
 # A listed fixture whose runOn excludes the OS the test runs on is not scored
 # there, and is neither stale nor orphaned on that OS.
 #
@@ -23,7 +22,7 @@
 EXPR/jobs/3.6--let-in-host-requirements.test.yaml  # the template declares FEATURE_BUNDLE_1, which sqi does not register
 EXPR/jobs/3.6--let-simple-action-binding.test.yaml  # the template declares FEATURE_BUNDLE_1, which sqi does not register
 
-# D30: a FLOAT (or LIST[FLOAT] item) given as a YAML number prints as sqi decoded it, not as Python's repr (spec #214): sqi carries parameter values as text.
+# D30: a FLOAT (or LIST[FLOAT] item) given as a YAML number prints as sqi decoded it, not as Python's repr (openjd-specifications#214): sqi carries parameter values as text.
 EXPR/jobs/2.14--list-float-param-runtime.test.yaml  # a YAML-number FLOAT value prints without Python's repr (2 for 2.0, 1e+15 for 1000000000000000.0)
 EXPR/jobs/expr1.3.4--float-number-default.test.yaml  # a YAML-number FLOAT value prints without Python's repr (2 for 2.0, 1e+15 for 1000000000000000.0)
 EXPR/jobs/expr1.3.4--float-number-supplied-value.test.yaml  # a YAML-number FLOAT value prints without Python's repr (2 for 2.0, 1e+15 for 1000000000000000.0)
@@ -31,14 +30,14 @@ EXPR/jobs/expr1.3.4--list-float-default-number-items.test.yaml  # a YAML-number 
 base/jobs/2.4--float-number-default.test.yaml  # a YAML-number FLOAT value prints without Python's repr (2 for 2.0, 1e+15 for 1000000000000000.0)
 base/jobs/3.4--float-parameter.test.yaml  # a YAML-number FLOAT value prints without Python's repr (2 for 2.0, 1e+15 for 1000000000000000.0)
 
-# D38: a multi-line <ArgString> in a template without EXPR: sqi rejects the U+000A that Template Schemas §5.2 forbids (Cc); the fixtures assume the EXPR relaxation. Upstream-report candidate, as for the TASK_CHUNKING pair.
+# D38: a multi-line <ArgString> in a template without EXPR: sqi rejects the U+000A that Template Schemas §5.2 forbids (Cc); the fixtures assume the EXPR relaxation.
 base/jobs/1.1--validation-valid-path-default-walkup-within-template-dir.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/1.1--validation-valid-path-default-within-template-dir.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/2.2--path-uri-without-expr.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/2.2--path-value-relative-joined-with-cwd.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/2.2--path-value-walkup-allowed.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 
-# U7: round(x, ndigits) is typed float | int, so a known ndigits cannot be used where an int is required (spec #218).
+# U7: round(x, ndigits) is typed float | int, so a known ndigits cannot be used where an int is required (openjd-specifications#218).
 EXPR/jobs/expr2.2.2--round-ndigits-int-use.test.yaml  # round(x, ndigits) with a known ndigits is not typed int
 
 # D45: environment onEnter/onExit output never reaches the task log (the worker writes it only to its debug log), so output a fixture expects from an environment action is missing.
@@ -105,10 +104,10 @@ base/jobs/3.4.2--value-too-long.invalid.test.yaml  # a length limit is not enfor
 # D53: a format string with an unopened brace (Hello Param.Name}}) is accepted and printed verbatim (§7.3).
 base/jobs/7.3--unopened-brace.invalid.test.yaml  # unopened '}}' accepted
 
-# D54: a negative range step is refused: internal/openjd deliberately requires a positive step and start <= end (CLAUDE.md), where §3.4.1 defines both. Needs a ruling.
-base/jobs/3.4.1--adv-negative-range-negative-step.test.yaml  # negative range step refused (deliberate, needs a ruling)
-base/jobs/3.4.1--descending-range-negative-step.test.yaml  # negative range step refused (deliberate, needs a ruling)
-base/jobs/3.4.1--range-with-negative-step.test.yaml  # negative range step refused (deliberate, needs a ruling)
+# D54: a negative range step is refused: internal/openjd requires a positive step and start <= end by design (intrange.Policy{PositiveStepOnly, AscendingOnly}), where §3.4.1 defines both.
+base/jobs/3.4.1--adv-negative-range-negative-step.test.yaml  # negative range step refused (by design)
+base/jobs/3.4.1--descending-range-negative-step.test.yaml  # negative range step refused (by design)
+base/jobs/3.4.1--range-with-negative-step.test.yaml  # negative range step refused (by design)
 
 # D55: the int64 minimum literal -9223372036854775808 is refused: sqi reads 9223372036854775808 before negating it (EXPR §2.1.1).
 EXPR/jobs/expr2.1.1--int64-bounds.test.yaml  # int64 minimum literal refused
@@ -122,10 +121,10 @@ base/jobs/4--openjd-redacted-env.test.yaml  # redacted value printed as <redacte
 # D58: Job.Name in an EXPR expression is the template's unresolved name, not the job's name after substitution (§7.3.1).
 EXPR/jobs/7.3.1--job-name-step-name.test.yaml  # Job.Name resolves to the unsubstituted template name
 
-# D59: sqi's default openjd.expr_operation_limit is 10,000, where §1.3.10's limit is 10,000,000, so a template within the spec's limit is refused at submission. Needs a ruling.
+# D59: sqi's default openjd.expr_operation_limit is 10,000, where §1.3.10's default is 10,000,000, so a template within the spec's default is refused at submission.
 EXPR/jobs/expr1.3.10--string-path-operation-counting.test.yaml  # over sqi's 10,000-operation default, under the spec's 10,000,000
 
-# D60: comprehension typing (§1.3.7, spec #201): a comprehension over a value validation cannot know is not typed list[T | nulltype], and a failing filter or element expression is a submission error rather than a run-time one.
+# D60: comprehension typing (§1.3.7, openjd-specifications#201): a comprehension over a value validation cannot know is not typed list[T | nulltype], and a failing filter or element expression is a submission error rather than a run-time one.
 EXPR/jobs/expr1.3.7--comprehension-result-type.test.yaml  # comprehension over an unresolved value refused at submission
 
 # D61: host requirements on capabilities a farm defines (amount.custom.*, attr.custom.*): sqi workers advertise custom capabilities only as attr.worker.tag.*, so no worker matches and the job is flagged unschedulable; `openjd run` ignores host requirements.
@@ -136,11 +135,11 @@ base/jobs/3.3.2--format-string-attribute-name-resolved.test.yaml  # no sqi worke
 base/jobs/3.3.2--format-string-attribute-name-resolves-max-length.test.yaml  # no sqi worker can advertise the custom capability, so the job never runs
 base/jobs/3.3.2--partial-format-string-attribute-name-resolved.test.yaml  # no sqi worker can advertise the custom capability, so the job never runs
 
-# D62: path-mapping rules with a URI source (s3://, https://). The harness records each rule as a storage location, which labels a URI root POSIX (scheduler detectPathFormat); whether the worker then maps a URI path is not measured, because the D47 guard fails these tasks first. When D47 is fixed, re-check these before moving them.
-EXPR/jobs/expr2.3.2--uri-param-explicit-values-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
-EXPR/jobs/expr2.3.2--uri-param-implicit-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
-EXPR/jobs/expr2.3.2--uri-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
-EXPR/jobs/expr2.3.2--uri-source-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping not yet measured
+# D62: path-mapping rules with a URI source (s3://, https://). The harness records each rule as a storage location, which labels a URI root POSIX (scheduler detectPathFormat); whether the worker then maps a URI path is untested, because the D47 guard fails these tasks first. Re-check these when the D47 entries pass.
+EXPR/jobs/expr2.3.2--uri-param-explicit-values-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
+EXPR/jobs/expr2.3.2--uri-param-implicit-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
+EXPR/jobs/expr2.3.2--uri-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
+EXPR/jobs/expr2.3.2--uri-source-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
 
-# D63: the submit-time re-check of the resolved parameter space caps a task parameter at 1024 values even when the range came from a RANGE_EXPR value, whose <IntRangeExpr> form §3.4.1.1.1 leaves unbounded (spec #172): the cap belongs to the literal <IntRangeList> form only.
+# D63: the submit-time re-check of the resolved parameter space caps a task parameter at 1024 values even when the range came from a RANGE_EXPR value, whose <IntRangeExpr> form §3.4.1.1.1 leaves unbounded (openjd-specifications#172): the cap belongs to the literal <IntRangeList> form only.
 EXPR/jobs/3.4--range-expr-supplied-value-beyond-list-cap.test.yaml  # a supplied RANGE_EXPR of 1-1025 is refused at submission by the 1024-value cap

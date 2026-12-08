@@ -347,7 +347,7 @@ results:
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
 | `base/jobs` | 148 / 184 pass, 36 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
-| `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which no harness runs yet; see Scope below |
+| `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 230 / 233 pass, 3 baselined — see [EXPR](#expr) |
 | `EXPR/jobs` | 149 / 193 pass, 44 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
@@ -441,7 +441,7 @@ failure, for example one whose host requirements name a capability no worker
 can advertise.
 
 The failures are listed in `test/conformance/baseline-jobs.txt`, grouped by
-cause. Each group names the tracker item that will fix it. The main gaps:
+cause. The main gaps:
 
 - PATH parameter defaults and values are not joined with a base directory
   (§2.2, §2.12).
@@ -454,14 +454,14 @@ cause. Each group names the tracker item that will fix it. The main gaps:
   job name is not length-checked once its format string is resolved.
 - Negative range steps are refused.
 - A `RANGE_EXPR` value that expands to more than 1,024 values is refused,
-  though only the literal range-list form is capped.
+  though the specification caps only the literal range-list form.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
-- Path-mapping rules with a URI source (`s3://`, `https://`) are not yet
-  measured: the unstaged-S3 check fails those tasks first.
+- Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
+  the unstaged-S3 check fails those tasks first.
 
-CI runs the suite on Linux. The results above are for a POSIX worker; Windows
-has not been scored.
+CI runs the suite on Linux. The results above are for a POSIX worker; there
+are no Windows results.
 
 ## Checking documentation examples against the parser
 
