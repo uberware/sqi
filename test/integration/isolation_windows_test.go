@@ -991,10 +991,30 @@ func TestIsolationWindowsSystem_EnvironmentActionStartsSuspendedAsTargetUser(t *
 // account on a CI runner, it has shown over a second with no CPU time in its
 // job object and no output, so a one-second timeout killed it before it
 // printed its PID.
+//
+// The sample interval keeps a sample's busy threshold (one percent of the
+// interval) above one Windows clock tick, about 15.6 ms, the unit in which a
+// job object's CPU time grows. At a 100 ms interval the threshold was 1 ms, so
+// any one tick of PowerShell's background work restarted the quiet run; the
+// stall took 28 to 54 s to fire instead of 10, and once more than the minute
+// the test then waited.
+//
+// The wait allows for that background work several times over. A watch that
+// cannot read the job object's accounting still never fires, so it still
+// fails here. The worker's logs, DEBUG included, are printed on failure: a
+// watch that cannot read the CPU time says so there.
 func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 	requireHarness(t)
 	user := os.Getenv("SQI_TEST_ISOLATION_USER_A")
-	logger := slog.New(slog.DiscardHandler)
+	logs := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	// Registered before the drain below, so it runs after it and sees every
+	// line the task's goroutine wrote.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("worker logs:\n%s", logs.String())
+		}
+	})
 
 	provider, err := isolation.NewProvider(isolation.Config{Provider: "logon_user", CredentialStore: harnessStore(t)})
 	if err != nil {
@@ -1006,9 +1026,12 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 	lines := &lineRecorder{}
 	ex := executor.New(status.New(statuses, status.Config{WorkerID: "w-isolation"}, logger),
 		mgr, metrics.New(), lines,
-		executor.Config{KillGracePeriod: time.Second, StallSampleInterval: 100 * time.Millisecond}, logger)
+		executor.Config{KillGracePeriod: time.Second, StallSampleInterval: 2 * time.Second}, logger)
 
-	const stallTimeout = 10 * time.Second
+	const (
+		stallTimeout = 10 * time.Second
+		stallWait    = 3 * time.Minute
+	)
 	msg := &protocol.AssignMsg{
 		Version:   protocol.ProtocolVersion,
 		Type:      protocol.TypeAssign,
@@ -1029,7 +1052,7 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 	// the terminal status, so wait for the task goroutine before the test's
 	// temporary directories are removed.
 	t.Cleanup(func() { ex.DrainAndShutdown(30 * time.Second) })
-	got := statuses.waitTerminalStatus(t, time.Minute)
+	got := statuses.waitTerminalStatus(t, stallWait)
 	if want := protocol.StallReason(stallTimeout); got.Status != "failed" || got.Message != want || !got.Stalled {
 		t.Fatalf("task ended %q %q (stalled %v), want failed %q stalled; output: %q",
 			got.Status, got.Message, got.Stalled, want, lines.all())
