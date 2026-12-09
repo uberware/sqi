@@ -288,7 +288,8 @@ class SqiEventStream:
             subject: The subscription subject (``jobs``, ``jobs/{id}``,
                 ``jobs/{id}/tasks``, ``tasks/{id}/logs``, or ``workers``).
             since_seq: Replay buffered events with ``seq`` greater than this
-                before streaming live ones (default 0 — live only).
+                before streaming live ones (default 0 replays every event the
+                server still buffers for the subject).
         """
         self._subscriptions[subject] = since_seq
         if self._conn is not None:

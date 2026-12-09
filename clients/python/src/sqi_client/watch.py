@@ -9,6 +9,14 @@ acknowledged (so a job that ended before the subscription is seen at once), then
 yields each status change the server pushes. After every reconnect it reads the
 job again, since pushes sent while disconnected may be lost.
 
+Every subscription replays what the server still buffers for its subject, and
+those pushes arrive after the REST read. A push timestamped no later than the
+job state already known is therefore history and is dropped: a job push is
+compared with the last REST read or yielded status, a task push with the last
+REST read (task and job pushes travel on different subjects, so their order
+relative to each other is not guaranteed). Task pushes from between the job's
+last change and the read can still be replayed.
+
 Like :mod:`sqi_client.events`, this module imports without ``websockets``;
 iterating :func:`watch_job` without it raises :class:`ImportError`.
 """
@@ -195,6 +203,11 @@ def _follow(
     idle_interval: float,
 ) -> Iterator[JobWatchEvent]:
     """Yield pushes and post-reconnect reads until the job ends."""
+    # The server time of the job state last read over REST, and of the last
+    # job state known (read or pushed). Pushes not later than these are
+    # replayed history (see the module docstring).
+    read_at = current.at
+    job_known_at = current.at
     job_id = current.job_id
     job_subject = f"jobs/{job_id}"
     tasks_subject = f"jobs/{job_id}/tasks"
@@ -212,6 +225,8 @@ def _follow(
         except _Reconnected:
             # Pushes sent while disconnected may be lost; the job's state is not.
             refetched = _job_event(client.get_job(job_id))
+            read_at = max(read_at, refetched.at)
+            job_known_at = max(job_known_at, refetched.at)
             if refetched.status != current.status:
                 current = refetched
                 yield current
@@ -229,11 +244,13 @@ def _follow(
 
         out: JobWatchEvent | None = None
         if event.subject == job_subject:
-            out = _job_push_event(event, current)
+            out = _job_push_event(event, current, job_known_at)
             if out is not None:
                 current = out
+                job_known_at = max(job_known_at, out.at)
         elif event.subject == tasks_subject:
-            out = _task_event(event.payload, job_id)
+            task = _task_event(event.payload, job_id)
+            out = task if task.at > read_at else None
         if out is None:
             continue
         yield out
@@ -242,12 +259,14 @@ def _follow(
             return
 
 
-def _job_push_event(event: Event, current: JobStatusEvent) -> JobStatusEvent | None:
+def _job_push_event(
+    event: Event, current: JobStatusEvent, known_at: datetime
+) -> JobStatusEvent | None:
     """Turn a ``jobs/{id}`` push into the event to yield, or ``None`` to skip it.
 
-    An estimate or note change is not a transition, and a push repeating the
-    status already yielded (the first REST read can include a change whose push
-    arrives after it) is dropped.
+    An estimate or note change is not a transition; a push timestamped no later
+    than ``known_at`` (the job state already known) is replayed history; and a
+    push repeating the status already yielded is dropped.
 
     Raises:
         NotFoundError: The push says the job was deleted.
@@ -260,11 +279,14 @@ def _job_push_event(event: Event, current: JobStatusEvent) -> JobStatusEvent | N
         )
     if _str(payload.get("change")) or not status or status == current.status:
         return None
+    at = _at(payload.get("updated_at"))
+    if at <= known_at:
+        return None
     return JobStatusEvent(
         job_id=current.job_id,
         name=_str(payload.get("name")) or current.name,
         status=status,
-        at=_at(payload.get("updated_at")),
+        at=at,
     )
 
 

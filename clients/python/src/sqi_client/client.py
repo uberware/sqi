@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 from ._version import __version__
 from .errors import (
+    SqiAuthError,
     SqiConnectionError,
     SqiError,
     SqiSubscriptionError,
@@ -2039,10 +2040,10 @@ class SqiClient:
         ``failed``, or ``canceled``). With the ``ws`` extra installed it waits
         on the live event stream (:meth:`watch_job`), so it returns as soon as
         the server reports the end and ``poll_interval`` is unused. Without the
-        extra, or when the event stream cannot be used (the upgrade is refused
-        by something other than an authentication failure, the first connection
-        fails, or the server refuses the subscription), it polls :meth:`get_job`
-        every ``poll_interval`` seconds for whatever is left of ``timeout``.
+        extra, or when the event stream cannot be used (the upgrade is refused,
+        the first connection fails, or the server refuses the subscription), it
+        polls :meth:`get_job` every ``poll_interval`` seconds for whatever is
+        left of ``timeout``, so the REST response decides any error.
 
         ``paused`` is not terminal: waiting on a paused job that is
         never resumed blocks until ``timeout`` (or forever when ``timeout`` is
@@ -2062,14 +2063,17 @@ class SqiClient:
             SqiTimeoutError: ``timeout`` elapsed before the job finished.
             NotFoundError: No job with that ID exists (HTTP 404), or it was
                 deleted while waiting.
-            SqiAuthError: The server refused the credential.
+            SqiAuthError: The server refused the credential over REST.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
         if _websockets_available():
             try:
                 for _ in self.watch_job(job_id, timeout=timeout):
                     pass
-            except (SqiConnectionError, SqiSubscriptionError) as exc:
+            except (SqiConnectionError, SqiSubscriptionError, SqiAuthError) as exc:
+                # The WebSocket path is unusable here (a proxy that refuses the
+                # upgrade, a refused subscription): polling decides, and a
+                # credential REST refuses too fails there exactly as before.
                 logger.debug("waiting on job %s by polling: %s", job_id, exc)
             except SqiError as exc:
                 # A protocol error frame from the server: poll instead.
