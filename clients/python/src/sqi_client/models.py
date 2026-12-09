@@ -367,6 +367,8 @@ class Step:
     created_at: datetime
     updated_at: datetime
     depends_on: list[str] = field(default_factory=list)
+    task_counts: TaskCounts | None = None
+    progress_percent: float | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Step:
@@ -376,6 +378,7 @@ class Step:
         type-appropriate defaults; see the module docstring for the full
         tolerant-parsing contract.
         """
+        raw_counts = data.get("task_counts")
         return cls(
             id=_as_str(data.get("id")),
             name=_as_str(data.get("name")),
@@ -384,6 +387,10 @@ class Step:
             created_at=_as_datetime(data.get("created_at")),
             updated_at=_as_datetime(data.get("updated_at")),
             depends_on=_str_list(data.get("depends_on")),
+            task_counts=(
+                TaskCounts.from_dict(raw_counts) if isinstance(raw_counts, dict) else None
+            ),
+            progress_percent=_opt_float(data.get("progress_percent")),
         )
 
 

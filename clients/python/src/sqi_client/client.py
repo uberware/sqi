@@ -929,6 +929,8 @@ class SqiClient:
         task_id: str,
         limit: int = 100,
         after_nats_seq: int = 0,
+        *,
+        last: int | None = None,
     ) -> LogPage:
         """Fetch one page of a task's log chunks.
 
@@ -937,16 +939,24 @@ class SqiClient:
             limit: Maximum chunks per page, 1-1000 (default 100).
             after_nats_seq: Return only chunks with ``nats_seq`` greater than
                 this cursor (default 0 — from the beginning).
+            last: When set (1-1000), return the last N chunks of the latest
+                attempt in ascending order; ``limit`` and ``after_nats_seq``
+                are then not sent.
 
         Returns:
             A :class:`LogPage` whose ``after_nats_seq`` is the cursor to pass on
             the next call to fetch newer chunks. When a task has no attempt yet
             the page is empty rather than a 404, so pollers need no special case.
         """
+        params: dict[str, int] = (
+            {"last": last}
+            if last is not None
+            else {"limit": limit, "after_nats_seq": after_nats_seq}
+        )
         data = self._request_json(
             "GET",
             f"/tasks/{quote(task_id, safe='')}/logs",
-            params={"limit": limit, "after_nats_seq": after_nats_seq},
+            params=params,
         )
         return LogPage.from_dict(data)
 
