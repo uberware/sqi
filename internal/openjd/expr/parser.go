@@ -3,6 +3,7 @@
 package expr
 
 import (
+	"math"
 	"sort"
 	"strings"
 )
@@ -47,8 +48,8 @@ func Parse(src string) (*Expression, error) {
 	if tok := p.peek(); tok.kind != tokEOF {
 		return nil, p.errorAtTok(tok, "unexpected %s after expression", tok.kind)
 	}
-	if err := p.checkUnnegated(); err != nil {
-		return nil, err
+	if p.unnegated != nil {
+		return nil, p.unnegatedError()
 	}
 	return &Expression{src: src, root: root}, nil
 }
@@ -243,10 +244,13 @@ type parser struct {
 	// depth is how many grammar-descent frames are currently on the stack, so
 	// that unbounded nesting is reported instead of overflowing it. See enter.
 	depth int
-	// unnegated holds each 2**63 literal (token.minMagnitude) that no unary
-	// minus has claimed yet. parseUnary removes the one it folds; Parse reports
-	// any left over as out of range.
-	unnegated map[*IntLit]token
+	// unnegated is the last 2**63 literal (the one tokInt whose i is
+	// math.MinInt64) that no unary minus has claimed yet. Only the minus
+	// directly before it can claim it, which parseUnary does as soon as the
+	// literal is its whole operand, so a second such literal reached while one
+	// is pending means the first is out of range. Parse reports one left over
+	// at the end the same way.
+	unnegated *token
 }
 
 // enter accounts for one level of recursive descent and returns the matching
@@ -556,30 +560,18 @@ func (p *parser) parseUnary() (Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if lit, ok := x.(*IntLit); ok && op == OpNeg {
-		if _, big := p.unnegated[lit]; big {
-			// "-9223372036854775808": the minus claims the 2**63 literal,
-			// which evalUnary reads as the int64 minimum.
-			delete(p.unnegated, lit)
-			lit.MinMagnitude = true
-		}
+	if lit, ok := x.(*IntLit); ok && op == OpNeg && lit.Val == math.MinInt64 {
+		// "-9223372036854775808": the minus claims the pending 2**63
+		// literal, which evalUnary reads as the int64 minimum.
+		p.unnegated = nil
 	}
 	return &Unary{Offset: tok.offset, Op: op, X: x}, nil
 }
 
-// checkUnnegated reports the first 2**63 literal that is not the direct
-// operand of a unary minus, which is out of range for int64.
-func (p *parser) checkUnnegated() error {
-	var first *token
-	for _, tok := range p.unnegated {
-		if first == nil || tok.offset < first.offset {
-			first = &tok
-		}
-	}
-	if first == nil {
-		return nil
-	}
-	return errorAt(p.src, first.offset, "integer literal %s is out of range for int64", first.text)
+// unnegatedError reports the pending 2**63 literal, which is out of range for
+// int64 because no unary minus claimed it.
+func (p *parser) unnegatedError() error {
+	return errorAt(p.src, p.unnegated.offset, "integer literal %s is out of range for int64", p.unnegated.text)
 }
 
 // parsePower implements <PowerExpr> ::= <PostfixExpr> ("**" <UnaryExpr>)?.
@@ -754,14 +746,13 @@ func (p *parser) parsePrimary() (Node, error) {
 	switch tok.kind {
 	case tokInt:
 		p.advance()
-		lit := &IntLit{Offset: tok.offset, Val: tok.i}
-		if tok.minMagnitude {
-			if p.unnegated == nil {
-				p.unnegated = make(map[*IntLit]token)
+		if tok.i == math.MinInt64 {
+			if p.unnegated != nil {
+				return nil, p.unnegatedError()
 			}
-			p.unnegated[lit] = tok
+			p.unnegated = &tok
 		}
-		return lit, nil
+		return &IntLit{Offset: tok.offset, Val: tok.i}, nil
 	case tokFloat:
 		p.advance()
 		return &FloatLit{Offset: tok.offset, Val: tok.f}, nil

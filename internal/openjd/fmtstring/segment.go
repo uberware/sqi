@@ -21,7 +21,8 @@ type Segment struct {
 
 // Segments splits input into literal runs and reference bodies, in order.
 //
-// It returns a *MalformedError on an unclosed or empty reference, sharing the
+// It returns a *MalformedError on an unclosed or empty reference, or on a
+// "}}" with no opening "{{", sharing the
 // underlying scanner with Resolve and References (parse and parseRaw both
 // call scan), so all three agree on where a reference starts and ends. They
 // differ on whether a given body is well-formed: Segments reports a body like

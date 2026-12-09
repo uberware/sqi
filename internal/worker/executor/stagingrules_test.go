@@ -24,9 +24,6 @@ func TestExecutor_StagingRulesSetHasPathMappingRules(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX shell commands")
 	}
-	sh := func(script string) *protocol.Action {
-		return &protocol.Action{Command: "/bin/sh", Args: []string{"-c", script}}
-	}
 	out := t.TempDir()
 	input := filepath.Join(t.TempDir(), "in", "scene.ma")
 	if err := os.MkdirAll(filepath.Dir(input), 0o755); err != nil {
@@ -36,15 +33,15 @@ func TestExecutor_StagingRulesSetHasPathMappingRules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg := faultAssign(sh(
-		"echo {{Session.HasPathMappingRules}} > " + filepath.Join(out, "task-has.txt") +
-			" && cp {{Session.PathMappingRulesFile}} " + filepath.Join(out, "rules.json"),
+	msg := faultAssign(script(
+		"echo {{Session.HasPathMappingRules}} > "+filepath.Join(out, "task-has.txt")+
+			" && cp {{Session.PathMappingRulesFile}} "+filepath.Join(out, "rules.json"), "",
 	))
 	msg.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}
 	msg.Staging = []protocol.StageEntry{{Path: input, Direction: "IN"}}
 	msg.Environments = []protocol.AssignEnvironment{{
 		Name:   "env",
-		OnExit: sh("echo {{Session.HasPathMappingRules}} > " + filepath.Join(out, "exit-has.txt")),
+		OnExit: script("echo {{Session.HasPathMappingRules}} > "+filepath.Join(out, "exit-has.txt"), ""),
 	}}
 
 	e, rec := faultTestExecutor(t, Config{StagingDefaults: true, StagingScratchDir: t.TempDir()}, DiscardOutput{})
@@ -58,8 +55,11 @@ func TestExecutor_StagingRulesSetHasPathMappingRules(t *testing.T) {
 	// onExit runs when the session is cleaned up, after the terminal report.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, err := os.Stat(filepath.Join(out, "exit-has.txt")); err == nil || time.Now().After(deadline) {
+		if _, err := os.Stat(filepath.Join(out, "exit-has.txt")); err == nil {
 			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("onExit did not run within 10s")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

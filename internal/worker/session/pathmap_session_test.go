@@ -179,8 +179,8 @@ func TestCreate_NoPathMapWritesEmptyRulesFile(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("unmarshal path-mapping file: %v — raw: %s", err, data)
 	}
-	if doc.Version != "pathmapping-1.0" {
-		t.Errorf("version = %q; want %q", doc.Version, "pathmapping-1.0")
+	if doc.Version != pathmap.PathMappingVersion {
+		t.Errorf("version = %q; want %q", doc.Version, pathmap.PathMappingVersion)
 	}
 	if doc.PathMappingRules == nil || len(doc.PathMappingRules) != 0 {
 		t.Errorf("path_mapping_rules = %s; want an empty list", data)
@@ -249,5 +249,55 @@ func TestCreate_PathMappingRulesFileReferenceFailsWithoutFile(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Session.PathMappingRulesFile") {
 		t.Errorf("error = %q; want it to name %q", err.Error(), "Session.PathMappingRulesFile")
+	}
+}
+
+// TestReplacePathMappingRules pins the session as the gate for rewriting the
+// rules file: it rewrites the file and sets HasPathMappingRules only when the
+// session has a rules file, which it has only while the translation-file
+// delivery is on.
+func TestReplacePathMappingRules(t *testing.T) {
+	staged := []protocol.PathMapRule{{SourcePathFormat: "POSIX", SourcePath: "/projects", DestinationPath: "/scratch/projects"}}
+	tests := []struct {
+		name       string
+		deliveries []protocol.PathDelivery
+		wantFile   bool
+	}{
+		{"translation file on", []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}, true},
+		{"translation file off", []protocol.PathDelivery{{Kind: "stage_locally"}}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+			sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
+				JobID: "job1", TaskID: "task1", PathDeliveries: tc.deliveries,
+				OnRun: &protocol.Action{Command: "true"},
+			})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if sess.HasPathMappingRules() {
+				t.Fatal("HasPathMappingRules = true before any rules were added")
+			}
+			if err := sess.ReplacePathMappingRules(staged); err != nil {
+				t.Fatalf("ReplacePathMappingRules: %v", err)
+			}
+			if got := sess.HasPathMappingRules(); got != tc.wantFile {
+				t.Errorf("HasPathMappingRules = %v; want %v", got, tc.wantFile)
+			}
+			data, err := os.ReadFile(filepath.Join(sess.WorkDir, pathmap.PathMappingFileName))
+			if !tc.wantFile {
+				if err == nil {
+					t.Errorf("rules file written with the translation file off: %s", data)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("read rules file: %v", err)
+			}
+			if !strings.Contains(string(data), `"/scratch/projects"`) {
+				t.Errorf("rules file does not hold the staging rule: %s", data)
+			}
+		})
 	}
 }

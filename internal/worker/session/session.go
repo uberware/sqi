@@ -124,9 +124,9 @@ type Session struct {
 	pathMapFile string
 	// hasPathMap reports whether the rules file holds any path-mapping rules,
 	// exposed to format strings as Session.HasPathMappingRules. Set at
-	// creation from the assignment's rules, and by [Session.MarkPathMappingRules]
-	// when the executor rewrites the file with staging rules, which happens
-	// while the session is live, hence atomic.
+	// creation from the assignment's rules, and by
+	// [Session.ReplacePathMappingRules] when the executor adds staging rules,
+	// which happens while the session is live, hence atomic.
 	hasPathMap atomic.Bool
 
 	// msg is the assignment that created this session, and the only task
@@ -260,15 +260,26 @@ func (s *Session) PathMappingRulesFile() string { return s.pathMapFile }
 
 // HasPathMappingRules reports whether the session's rules file holds any
 // path-mapping rules: the assignment's own, or staging rules the executor added
-// (see [Session.MarkPathMappingRules]). Exposed to format strings as
+// (see [Session.ReplacePathMappingRules]). Exposed to format strings as
 // Session.HasPathMappingRules.
 func (s *Session) HasPathMappingRules() bool { return s.hasPathMap.Load() }
 
-// MarkPathMappingRules records that the session's rules file now holds
-// path-mapping rules. The executor calls it after rewriting the file with local
-// staging rules, so actions resolved afterwards (the task, and the
-// environments' onExit) see Session.HasPathMappingRules as true.
-func (s *Session) MarkPathMappingRules() { s.hasPathMap.Store(true) }
+// ReplacePathMappingRules rewrites the session's rules file with rules and
+// sets Session.HasPathMappingRules to match. The executor calls it with the
+// assignment's rules plus local staging rules, so actions resolved afterwards
+// (the task, and the environments' onExit) see them. It does nothing when the
+// session has no rules file (its path deliveries leave out the translation
+// file).
+func (s *Session) ReplacePathMappingRules(rules []protocol.PathMapRule) error {
+	if s.pathMapFile == "" {
+		return nil
+	}
+	if err := pathmap.WritePathMappingFile(s.WorkDir, rules); err != nil {
+		return err
+	}
+	s.hasPathMap.Store(len(rules) > 0)
+	return nil
+}
 
 // ExprBudget returns this assignment's shared [fmtres.AssignmentBudget] (see
 // the exprBudget field). Callers resolving this session's task action

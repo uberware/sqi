@@ -109,6 +109,8 @@ func TestLanguage(t *testing.T) {
 		{name: "2**63 under a binary minus", src: "2 - 9223372036854775808", wantErr: "out of range for int64"},
 		{name: "2**63 as a power's base", src: "-9223372036854775808 ** 1", wantErr: "out of range for int64"},
 		{name: "2**63 under unary plus", src: "-+9223372036854775808", wantErr: "out of range for int64"},
+		{name: "2**63 before a claimed one", src: "[9223372036854775808, -9223372036854775808]", wantErr: "out of range for int64"},
+		{name: "two claimed 2**63 literals", src: "-9223372036854775808 + -9223372036854775808", wantErr: "integer overflow"},
 		{name: "negating the int64 minimum", src: "--9223372036854775808", wantErr: "integer overflow"},
 		{name: "one below the int64 minimum", src: "-9223372036854775809", wantErr: "out of range for int64"},
 		{name: "infinity is an error", src: "1e300 * 1e300", wantErr: "infinite"},

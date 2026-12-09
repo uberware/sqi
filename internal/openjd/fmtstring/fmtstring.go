@@ -160,16 +160,16 @@ func scan(input string, validate func(string) bool) (refs []ref, trailing string
 	rest := input
 	for {
 		open := strings.Index(rest, openDelim)
-		if open < 0 {
-			// No more references; everything left is literal.
-			if err := checkLiteral(rest); err != nil {
-				return nil, "", err
-			}
-			return refs, rest, nil
+		literal := rest
+		if open >= 0 {
+			literal = rest[:open]
 		}
-		literal := rest[:open]
 		if err := checkLiteral(literal); err != nil {
 			return nil, "", err
+		}
+		if open < 0 {
+			// No more references; everything left is literal.
+			return refs, rest, nil
 		}
 		afterOpen := rest[open+len(openDelim):]
 

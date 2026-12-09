@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/uberware/sqi/internal/openjd/expr"
-	"github.com/uberware/sqi/internal/openjd/fmtstring"
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -300,21 +299,13 @@ func checkResolvedJobName(tmpl *JobTemplate, params map[string]string, lim ExprL
 	if !strings.Contains(tmpl.Name, "{{") {
 		return nil
 	}
-	var (
-		name string
-		err  error
-	)
-	if tmpl.hasExtension("EXPR") {
-		syms := symbolsFor(tmpl, nil, nil, ScopeJob, params)
-		name, err = resolveFormatStringExpr(tmpl.Name, syms, expr.TString, lim.orDefaults().evalOptions()...)
-	} else {
-		scope := make(fmtstring.MapScope, len(params)*2)
-		for k, v := range params {
-			scope["Param."+k] = v
-			scope["RawParam."+k] = v
-		}
-		name, err = fmtstring.Resolve(tmpl.Name, scope)
+	exprEnabled := tmpl.hasExtension("EXPR")
+	var syms expr.MapSymbols
+	if exprEnabled {
+		syms = symbolsFor(tmpl, nil, nil, ScopeJob, params)
 	}
+	// Resolved as a STRING range-list entry is: a string-valued format string.
+	name, err := resolveRangeListEntry(exprEnabled, tmpl.Name, TaskParamTypeString, syms, paramScope(params), lim.orDefaults())
 	if err != nil {
 		// Phase 2 has already evaluated the name, so this is a wall-clock
 		// deadline or a defect, not a template error.

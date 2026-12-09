@@ -1,29 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-package openjd
+package openjd_test
 
-// Submit-time limit checks, run with EnforceLimits on (the production
-// default) against values that are only known once job parameters are bound.
+// Submit-time limit checks, run with the default submitter (limits enforced)
+// against values that are only known once job parameters are bound.
 
 import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/uberware/sqi/internal/store"
-	"github.com/uberware/sqi/internal/store/fake"
 )
 
-// submitWithLimits submits tmpl with params on a fresh store, with
-// EnforceLimits on, and returns Submit's error.
+// submitWithLimits submits tmpl with params through the default submitter,
+// which enforces limits, and returns Submit's error.
 func submitWithLimits(t *testing.T, tmpl string, params map[string]string) error {
 	t.Helper()
-	st := fake.New()
-	farmID, queueID := seedJobCapPrereqs(t, st)
-	sub := NewSubmitterWithOptions(st, SubmitterOptions{EnforceLimits: true})
-	_, err := sub.Submit(t.Context(), tmpl, store.TemplateFormatYAML, SubmitOptions{
-		FarmID: farmID, QueueID: queueID, Parameters: params,
-	})
+	_, err := submitChunks(t, tmpl, params)
 	return err
 }
 

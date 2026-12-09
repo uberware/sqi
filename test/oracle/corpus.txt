@@ -111,6 +111,8 @@ int	9223372036854775808
 int	2 - 9223372036854775808
 int	--9223372036854775808
 int	-9223372036854775808 ** 1
+list[int]	[9223372036854775808, -9223372036854775808]
+int	-9223372036854775808 + -9223372036854775808
 
 # Float rendering: Go's formatFloat reproduces Python's repr on purpose, so
 # these compare the two renderings directly. 1e16 and 1e-5 sit outside the
@@ -374,6 +376,10 @@ float | string	float("2")
 range_expr | string	range_expr("1-3")
 range_expr | string	range_expr("1,3,5-7")
 range_expr | string	range_expr("1-10:2")
+# The <IntRangeExpr> grammar has no empty element and no empty step.
+range_expr | string	range_expr("1,,3")
+range_expr | string	range_expr("1,3,")
+range_expr | string	range_expr("1-5:")
 range_expr | list[int]	range_expr([1, 2, 3])
 range_expr | list[int]	range_expr([1, 3, 5])
 range_expr | list[int]	range_expr([5, 1, 2])

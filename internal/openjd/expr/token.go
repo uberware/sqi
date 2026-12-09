@@ -84,11 +84,6 @@ type token struct {
 	i      int64
 	f      float64
 	s      string
-	// minMagnitude marks a tokInt whose text is 2**63, one past the int64
-	// maximum. Its i holds math.MinInt64: the literal is legal only as the
-	// operand of a unary minus, which the parser folds into the int64 minimum
-	// (EXPR section 2.1.1).
-	minMagnitude bool
 }
 
 // operators is the punctuation table, ordered longest-first so that maximal
