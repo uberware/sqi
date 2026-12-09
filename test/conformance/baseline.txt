@@ -22,7 +22,7 @@
 # The three FEATURE_BUNDLE_1 entries fail for the same underlying reason, and it
 # is not EXPR's: each declares FEATURE_BUNDLE_1, a separate official OpenJD
 # extension (RFC 0004) that sqi does not register, so validateExtensions rejects
-# the template on the extension name alone. Each also USES that extension's
+# the template on the extension name alone. Each also uses that extension's
 # `bash:` SimpleAction in place of `script:` — the element FEATURE_BUNDLE_1
 # defines and sqi does not model — so the same fixtures additionally report a
 # missing required `script`.
@@ -60,7 +60,7 @@ EXPR/job_templates/3.6--let-host-context-symbols.yaml
 EXPR/job_templates/7.3.1--job-step-name-in-step-let.yaml
 
 # U6: spec #225 leaves a literal path unresolved in a host-context check,
-# because the worker's path format is not known until the task runs. sqi still
+# because the worker's path format is not known until the task runs. sqi
 # evaluates path("C:\\a\\5") as a POSIX path at submission, so int(...name)
 # and parts[2] fail and the template is refused.
 EXPR/job_templates/expr1.2.1--path-literal-host-context-windows-format.yaml
