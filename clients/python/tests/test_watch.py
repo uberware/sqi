@@ -526,10 +526,13 @@ def test_watch_job_ignores_replayed_pushes_older_than_rest_read() -> None:
     live = [_job_push("completed", 3, at="2026-12-09T14:05:00Z")]
     handler = _serve(_replay_then(live))
     with run_ws_server(handler) as base, respx.mock() as router, _client(base) as client:
-        _rest(router, base, _ok("running"))
+        route = _rest(router, base, _ok("running"))
         events = list(client.watch_job("j1", timeout=5.0))
 
     assert _statuses(events) == ["running", "completed"]
+    # The replayed running repeats the known status (no read); the replayed
+    # failed is older than the read, so REST is asked, and says running.
+    assert route.call_count == 2
 
 
 def test_wait_for_job_ignores_replayed_terminal_push() -> None:
@@ -540,7 +543,8 @@ def test_wait_for_job_ignores_replayed_terminal_push() -> None:
         with pytest.raises(SqiTimeoutError):
             client.wait_for_job("j1", poll_interval=0.01, timeout=0.5)
 
-    assert route.call_count == 1
+    # The read after subscribing, and the one confirming the replayed failure.
+    assert route.call_count == 2
 
 
 def test_watch_job_ignores_replayed_task_pushes_older_than_rest_read() -> None:
@@ -606,7 +610,80 @@ def test_watch_job_ignores_replayed_pushes_older_than_refetch() -> None:
         events = list(client.watch_job("j1", timeout=10.0))
 
     assert _statuses(events) == ["running", "completed"]
+    # First read, refetch after the reconnect, and the confirming read for the
+    # replayed failure (which REST shows as still running).
+    assert route.call_count == 3
+
+
+# ── Out-of-order live pushes ────────────────────────────────────────
+#
+# The server can stamp a push with a time taken before a later-committed write
+# (a cancel takes its time before it locks the job), so a live status change
+# can look older than the state already known. It is confirmed over REST, never
+# dropped.
+
+
+def test_watch_job_confirms_backdated_push_after_a_later_push() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("running", 1, at="2026-12-09T14:03:00Z"))
+        ws.send(_job_push("canceled", 2, at="2026-12-09T14:02:30Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("pending"), _ok("canceled"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["pending", "running", "canceled"]
     assert route.call_count == 2
+
+
+def test_wait_for_job_returns_backdated_cancel() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("running", 1, at="2026-12-09T14:03:00Z"))
+        ws.send(_job_push("canceled", 2, at="2026-12-09T14:02:30Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("pending"), _ok("canceled"))
+        job = client.wait_for_job("j1", poll_interval=60.0, timeout=5.0)
+
+    assert job.status is JobStatus.CANCELED
+    # First read, confirming read, final read.
+    assert route.call_count == 3
+
+
+def test_watch_job_confirms_push_older_than_rest_read() -> None:
+    def after(ws: ServerConnection) -> None:
+        # Stamped before a task failure that bumped the row the read saw.
+        ws.send(_job_push("canceled", 1, at="2026-12-09T14:02:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("canceled"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "canceled"]
+    assert route.call_count == 2
+
+
+def test_watch_job_confirming_read_404_raises_not_found() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("canceled", 1, at="2026-12-09T14:02:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"), problem_response(404, detail="job not found"))
+        with pytest.raises(NotFoundError):
+            list(client.watch_job("j1", timeout=5.0))
+
+
+def test_watch_job_backdated_estimate_change_costs_no_read() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("paused", 1, change="estimate", at="2026-12-09T14:00:00Z"))
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:05:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 1
 
 
 @respx.mock
