@@ -59,12 +59,6 @@ EXPR/job_templates/3.6--let-host-context-symbols.yaml
 # and <StepScript>.let, is accepted; only the SimpleAction half is unreachable.
 EXPR/job_templates/7.3.1--job-step-name-in-step-let.yaml
 
-# U6: spec #225 leaves a literal path unresolved in a host-context check,
-# because the worker's path format is not known until the task runs. sqi
-# evaluates path("C:\\a\\5") as a POSIX path at submission, so int(...name)
-# and parts[2] fail and the template is refused.
-EXPR/job_templates/expr1.2.1--path-literal-host-context-windows-format.yaml
-
 # D64: spec #241: Task.RawParam.<name> of a PATH task parameter is a string,
 # so the path property `name` does not exist on it. sqi types Task.RawParam
 # like Task.Param (bindTaskParamSymbols, internal/openjd/exprcheck.go), so it

@@ -122,18 +122,12 @@ scope-checked, expression-checked at submission with concrete parameters, and
 resolved on the worker at run time. `EXPR/job_templates` is scored by
 `TestConformance_Templates` through the same `openjd.Parse` +
 `openjd.ValidateWithOptions` path as every other live directory. It scores
-231 / 236 pass, 5 baselined.
+232 / 236 pass, 4 baselined.
 
-Two of the baselined fixtures are EXPR gaps:
-
-- `expr1.2.1--path-literal-host-context-windows-format.yaml` is valid, and
-  `sqi` rejects it. In a host-context field the spec leaves a literal path
-  unresolved until the task runs, because the worker's path format is not
-  known before then. `sqi` evaluates `path("C:\\a\\5")` as a POSIX path at
-  submission instead.
-- `7.3--task-rawparam-path-property.invalid.yaml` is invalid, and `sqi`
-  accepts it. `Task.RawParam.<name>` of a `PATH` task parameter is a string,
-  but `sqi` types it as a path, so it allows the path property `name` on it.
+One of the baselined fixtures is an EXPR gap.
+`7.3--task-rawparam-path-property.invalid.yaml` is invalid, and `sqi` accepts
+it. `Task.RawParam.<name>` of a `PATH` task parameter is a string, but `sqi`
+types it as a path, so it allows the path property `name` on it.
 
 The other three are not EXPR failures. All three are valid
 templates that `sqi` rejects for the same reason:
@@ -198,15 +192,12 @@ by re-running the pipeline on the side.
 [rfc0004]: https://github.com/OpenJobDescription/openjd-specifications/blob/mainline/rfcs/0004-enhanced-limits-and-capabilities.md
 
 This is why the portability claim in `README.md` and `ROADMAP.md` carries a
-caveat. The gaps fall into three classes:
+caveat. The gaps fall into two classes:
 
 - **Unimplemented extensions**, rejected by name at submission time, as
   described above. A template hits this only by opting in explicitly. This is
-  what three of the five baselined `EXPR/job_templates` fixtures are: valid
+  what three of the four baselined `EXPR/job_templates` fixtures are: valid
   templates turned away because they also declare `FEATURE_BUNDLE_1`.
-- **Under-permissiveness** in an implemented extension: one valid template,
-  `expr1.2.1--path-literal-host-context-windows-format.yaml`, is refused (see
-  [EXPR](#expr)).
 - **Over-permissiveness**: templates the spec says are invalid that `sqi`
   accepts. One template-validation fixture,
   `7.3--task-rawparam-path-property.invalid.yaml`, is accepted (see
@@ -363,7 +354,7 @@ results:
 | `base/jobs` | 155 / 184 pass, 29 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
-| `EXPR/job_templates` | 231 / 236 pass, 5 baselined — see [EXPR](#expr) |
+| `EXPR/job_templates` | 232 / 236 pass, 4 baselined — see [EXPR](#expr) |
 | `EXPR/jobs` | 179 / 242 pass, 63 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
@@ -388,7 +379,7 @@ The six `EXPR/env_templates` fixtures are `environment-2023-09` documents, a
 top-level format `sqi` does not implement, so they are not applicable whichever
 extension they declare.
 
-1,071 template fixtures collected in total: 702 live passes, 5 baselined
+1,071 template fixtures collected in total: 703 live passes, 4 baselined
 failures, 364 not applicable.
 
 **Scope.** Template-validation tests run for every directory. Job-execution
@@ -477,8 +468,8 @@ cause. The main gaps:
   aliases.
 - `re_sub` accepts a control character in its replacement, and `repr_sh`
   accepts a NUL character.
-- The two EXPR gaps described under [EXPR](#expr): literal paths in
-  host-context fields, and `Task.RawParam` of a `PATH` task parameter.
+- `Task.RawParam` of a `PATH` task parameter is typed as a path, not a
+  string (see [EXPR](#expr)).
 - A host-requirement `allOf` of format strings is checked before the items
   that resolve to null are dropped.
 

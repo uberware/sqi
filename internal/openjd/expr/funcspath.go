@@ -74,6 +74,9 @@ var pathFuncs = map[string][]Shape{
 	// path(list[nulltype])"), a registration difference, not a Cost question.
 	"path": {
 		{Params: []Type{TString}, Ret: TPath, Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
+			if ec.hostPathFormatUnknown {
+				return Unresolved(TPath), nil
+			}
 			return boundedPath(args[0].AsStr(), ec.pathFormat)
 		}},
 		// The list row is what makes the specification's stated roundtrip
@@ -82,6 +85,9 @@ var pathFuncs = map[string][]Shape{
 		// parsePath itself produces, so String() — the one formula that
 		// already knows how a root joins its components — renders it.
 		{Params: []Type{ListOf(TString)}, Ret: TPath, Cost: Cost{ResultBytes: true}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
+			if ec.hostPathFormatUnknown {
+				return Unresolved(TPath), nil
+			}
 			elems := args[0].AsList()
 			parts := make([]string, len(elems))
 			for i, e := range elems {
@@ -90,6 +96,9 @@ var pathFuncs = map[string][]Shape{
 			return boundedPath(pathFromParts(parts, ec.pathFormat).String(), ec.pathFormat)
 		}},
 		{Params: []Type{ListOf(TNull)}, Ret: TPath, FnCtx: func(ec evalCtx, _ []Value) (Value, error) {
+			if ec.hostPathFormatUnknown {
+				return Unresolved(TPath), nil
+			}
 			return boundedPath("", ec.pathFormat)
 		}},
 	},
@@ -239,7 +248,10 @@ var pathFuncs = map[string][]Shape{
 			}
 			return withName(p, newName)
 		}},
-		{Params: []Type{TString, TInt}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
+		{Params: []Type{TString, TInt}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
+			if ec.hostPathFormatUnknown {
+				return Unresolved(TString), nil
+			}
 			result, err := withNumber(args[0].AsStr(), args[1].AsInt())
 			if err != nil {
 				return Value{}, err

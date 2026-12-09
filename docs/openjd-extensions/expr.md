@@ -47,9 +47,9 @@ jobs are dispatched to workers and executed, and `test/integration` and
 asserting on a value the worker resolves at phase 3.
 
 Conformance against the vendored fixtures, on the same template path that
-scores every other suite: `EXPR/job_templates` 231/236 with 5 baselined,
+scores every other suite: `EXPR/job_templates` 232/236 with 4 baselined,
 alongside `base/job_templates` 459/459 and `TASK_CHUNKING/job_templates`
-12/12. Two of the five are EXPR gaps and three are not; see
+12/12. One of the four is an EXPR gap and three are not; see
 [Known gaps](#known-gaps) and [OpenJD conformance](../openjd-conformance.md).
 
 The extension is implemented and tested as follows:
@@ -504,7 +504,16 @@ Three differences between the two phases are intended:
 2. **`PathPOSIX` at phase 2, `PathNative` at phase 3.** Expression-Language
    §1.2.1: "In TEMPLATE scope contexts, POSIX semantics are used for
    consistency. In host contexts (SESSION and TASK scopes), the semantics
-   match the host's operating system." Phase 3 is the host context.
+   match the host's operating system." Phase 3 is the host context. Before
+   it, at phases 1 and 2, a host-context position does not know its path
+   format, so it is checked with `expr.WithHostPathFormatUnknown`: `path()`
+   of any argument is `unresolved[path]`, `with_number()` on a string is
+   `unresolved[string]`, and a path value a step's `let:` computed is
+   `unresolved[path]` when the step's script or step environments read it
+   (Expression Language, "Path Format"). So `int(path("C:\\a\\5").name)` in a
+   step's arguments is accepted and runs on a Windows worker, and
+   `bool(path("/tmp"))` there fails the task rather than the submission.
+   Type errors, such as `path("/a").startswith("/")`, are still reported.
 3. **Path mapping is applied to `Param.<PATH>`/`Task.Param.<PATH>` only at
    phase 3.** §1.2.2 requires `Param.<name>` to carry the value "with path
    mapping rules applied"; phase 2 has no session, and therefore no rules, to
@@ -779,12 +788,6 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   `TestConformance_JobFixtures` (`make test-conformance-jobs`) runs them
   through a real server and workers on Linux. The ones that fail are listed,
   each with its reason, in `test/conformance/baseline-jobs.txt`.
-- **A literal path in a host-context field is checked as a POSIX path at
-  submission.** The spec leaves it unresolved until the task runs, because
-  only then is the worker's path format known. So `int(path("C:\\a\\5").name)`
-  in a step's arguments is refused, though a Windows worker would run it, and
-  `bool(path("/tmp"))` is refused at submission where the spec fails the task
-  instead.
 - **`Task.RawParam.<name>` of a `PATH` task parameter is typed as a path.**
   The spec makes it a string, so `sqi` accepts path properties on it, such as
   `Task.RawParam.Out.name`, that the spec rejects.
@@ -843,7 +846,7 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   server never learns the task finished, so it is reclaimed and retried. That
   message carries the outcome, and writing a misread outcome to a task is
   worse than a re-run. `LogChunkMsg` and `DeregisterMsg` are not checked.
-- **Three of the five baselined `EXPR/job_templates` fixtures are not EXPR
+- **Three of the four baselined `EXPR/job_templates` fixtures are not EXPR
   shortfalls.** `3.6--let-bindings.yaml`,
   `3.6--let-host-context-symbols.yaml` and
   `7.3.1--job-step-name-in-step-let.yaml` are valid templates that sqi
