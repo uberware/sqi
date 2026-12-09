@@ -49,10 +49,7 @@ asserting on a value the worker resolves at phase 3.
 Conformance against the vendored fixtures, on the same template path that
 scores every other suite: `EXPR/job_templates` 231/236 with 5 baselined,
 alongside `base/job_templates` 459/459 and `TASK_CHUNKING/job_templates`
-12/12. Two of the five are EXPR gaps: a literal path in a host-context field
-is evaluated as POSIX at submission, and `Task.RawParam` of a `PATH` task
-parameter is typed as a path, not a string. The other three are not EXPR
-shortfalls; see
+12/12. Two of the five are EXPR gaps and three are not; see
 [Known gaps](#known-gaps) and [OpenJD conformance](../openjd-conformance.md).
 
 The extension is implemented and tested as follows:

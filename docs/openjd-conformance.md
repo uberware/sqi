@@ -198,18 +198,23 @@ by re-running the pipeline on the side.
 [rfc0004]: https://github.com/OpenJobDescription/openjd-specifications/blob/mainline/rfcs/0004-enhanced-limits-and-capabilities.md
 
 This is why the portability claim in `README.md` and `ROADMAP.md` carries a
-caveat. The gaps fall into two classes:
+caveat. The gaps fall into three classes:
 
 - **Unimplemented extensions**, rejected by name at submission time, as
-  described above. A template hits this only by opting in explicitly. This is what the
-  three baselined `EXPR/job_templates` fixtures are: valid templates turned away
-  because they also declare `FEATURE_BUNDLE_1`.
+  described above. A template hits this only by opting in explicitly. This is
+  what three of the five baselined `EXPR/job_templates` fixtures are: valid
+  templates turned away because they also declare `FEATURE_BUNDLE_1`.
+- **Under-permissiveness** in an implemented extension: one valid template,
+  `expr1.2.1--path-literal-host-context-windows-format.yaml`, is refused (see
+  [EXPR](#expr)).
 - **Over-permissiveness**: templates the spec says are invalid that `sqi`
-  accepts. There are none: every `.invalid` template-validation
-  fixture in the suite is rejected.
-  `test/conformance/baseline.txt` holds only the three under-permissive cases
-  above. CI fails if an entry is added for a test that does not fail, or is
-  left after its test starts passing or matches nothing.
+  accepts. One template-validation fixture,
+  `7.3--task-rawparam-path-property.invalid.yaml`, is accepted (see
+  [EXPR](#expr)).
+
+`test/conformance/baseline.txt` lists every failing template fixture. CI fails
+if an entry is added for a test that does not fail, or is left after its test
+starts passing or matches nothing.
 
 ### Extended parameter types (RFC 0007)
 
@@ -241,9 +246,8 @@ types:
   expressions in YAML literal block scalars". `<CommandString>` is a separate
   type and is not amended, so a command keeps the base-spec rule.
 
-None of the three baselined `EXPR` fixtures is an RFC 0007 failure; each is
-blocked by the unregistered `FEATURE_BUNDLE_1` extension and an unmodeled
-`bash:` action type (see [EXPR](#expr)).
+None of the baselined `EXPR` fixtures is an RFC 0007 failure (see
+[EXPR](#expr)).
 
 The runtime half (submitted-value validation, element-wise `loc://`
 resolution, and per-element staging and path mapping for `LIST[PATH]`) is
@@ -388,9 +392,7 @@ extension they declare.
 failures, 364 not applicable.
 
 **Scope.** Template-validation tests run for every directory. Job-execution
-tests run for `TASK_CHUNKING`, `base` and `EXPR`. The `REDACTED_ENV_VARS`,
-`FEATURE_BUNDLE_1`, `WRAP_ACTIONS` and `ENV_PARAMS` job-execution suites are
-not run.
+tests run only for `TASK_CHUNKING`, `base` and `EXPR`.
 
 `env_templates`: `sqi` does not implement standalone `environment-2023-09`
 templates at all — every fixture under any `env_templates/` directory,
@@ -475,9 +477,8 @@ cause. The main gaps:
   aliases.
 - `re_sub` accepts a control character in its replacement, and `repr_sh`
   accepts a NUL character.
-- A literal path in a host-context field is checked at submission, so an
-  error the spec reports when the task runs is a `422` instead.
-- `Task.RawParam` of a `PATH` task parameter is typed as a path, not a string.
+- The two EXPR gaps described under [EXPR](#expr): literal paths in
+  host-context fields, and `Task.RawParam` of a `PATH` task parameter.
 - A host-requirement `allOf` of format strings is checked before the items
   that resolve to null are dropped.
 
@@ -487,7 +488,10 @@ are no Windows results.
 Two `EXPR/jobs` fixtures, `expr1.1.5--string-escape-surrogate-U.invalid` and
 `expr1.1.5--string-escape-surrogate-u.invalid`, have names that differ only
 in case. A checkout on a case-insensitive file system (Windows, and macOS by
-default) holds one file for the pair, so a run there scores one fixture fewer.
+default) holds one file for the pair, under one name with either file's
+content, so a run there scores one fixture fewer, and the submodule reports
+that file as modified. To hide that on such a checkout, run
+`git config submodule.third_party/openjd-specifications.ignore dirty`.
 
 ## Checking documentation examples against the parser
 
