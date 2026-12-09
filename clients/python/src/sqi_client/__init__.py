@@ -26,6 +26,7 @@ from .errors import (
     SqiAuthError,
     SqiConnectionError,
     SqiError,
+    SqiSubscriptionError,
     SqiTimeoutError,
     ValidationError,
 )
@@ -101,6 +102,7 @@ __all__ = [
     "SqiClient",
     "SqiConnectionError",
     "SqiError",
+    "SqiSubscriptionError",
     "SqiTimeoutError",
     "Step",
     "StorageLocation",

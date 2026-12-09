@@ -26,6 +26,7 @@ __all__ = [
     "SqiAuthError",
     "SqiConnectionError",
     "SqiError",
+    "SqiSubscriptionError",
     "SqiTimeoutError",
     "ValidationError",
 ]
@@ -41,6 +42,23 @@ class SqiConnectionError(SqiError):
     Wraps the underlying :class:`httpx.TransportError`, available via
     ``__cause__``.
     """
+
+
+class SqiSubscriptionError(SqiError):
+    """The server refused a WebSocket subscription.
+
+    Raised when a subscribe ``ack`` carries an ``error``, for example because
+    the subject names a job the caller may not see.
+
+    Attributes:
+        subject: The subject whose subscription was refused.
+        reason: The server's reason, the ack's ``error`` text verbatim.
+    """
+
+    def __init__(self, subject: str, reason: str) -> None:
+        self.subject = subject
+        self.reason = reason
+        super().__init__(f"subscription failed: {reason} (subject {subject!r})")
 
 
 class SqiTimeoutError(SqiError):
