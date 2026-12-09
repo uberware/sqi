@@ -9,6 +9,7 @@ running server.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -91,3 +92,11 @@ def make_client() -> Iterator[ClientFactory]:
 def problem() -> ProblemFactory:
     """Expose :func:`problem_response` as a fixture."""
     return problem_response
+
+
+@pytest.fixture
+def no_websockets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``import websockets`` fail, simulating the ``ws`` extra being absent."""
+    for name in list(sys.modules):
+        if name == "websockets" or name.startswith("websockets."):
+            monkeypatch.setitem(sys.modules, name, None)

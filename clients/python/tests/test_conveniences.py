@@ -40,6 +40,11 @@ def _job(status: str, job_id: str = "j1", **overrides: Any) -> dict[str, Any]:
     return data
 
 
+@pytest.fixture(autouse=True)
+def _poll_path(no_websockets: None) -> None:
+    """Keep these tests on the polling path (``tests/test_watch.py`` covers events)."""
+
+
 @pytest.fixture
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace the client's clock so poll loops advance without real waiting."""

@@ -1,0 +1,496 @@
+# SPDX-FileCopyrightText: 2026 Uberware Inc. <https://uberware.net>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tests for ``SqiClient.watch_job`` and the event-based ``wait_for_job``.
+
+REST is mocked with ``respx``; the WebSocket side is an in-process
+``websockets`` server (``run_ws_server`` from ``test_events``) whose handler
+acknowledges subscriptions and pushes what each test needs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from websockets.http11 import Request, Response
+from websockets.sync.server import ServerConnection
+
+from sqi_client import JobStatusEvent, TaskStatusEvent
+from sqi_client.client import SqiClient
+from sqi_client.errors import (
+    NotFoundError,
+    SqiAuthError,
+    SqiConnectionError,
+    SqiSubscriptionError,
+    SqiTimeoutError,
+)
+from sqi_client.models import JobStatus
+from sqi_client.watch import REMOVED, TERMINAL_JOB_STATUSES
+from tests.conftest import BASE_URL, ClientFactory, problem_response
+from tests.test_events import Handler, _ack, _push, run_ws_server
+
+_UPDATED = "2026-12-09T14:02:11Z"
+
+
+def _job(status: str, job_id: str = "j1") -> dict[str, Any]:
+    return {
+        "id": job_id,
+        "farm_id": "farm-1",
+        "queue_id": "queue-1",
+        "name": "My Job",
+        "owner": "alice",
+        "submitter": "",
+        "priority": 50,
+        "status": status,
+        "template_format": "yaml",
+        "created_at": "2026-12-09T14:00:00Z",
+        "updated_at": _UPDATED,
+    }
+
+
+def _job_push(status: str, seq: int, change: str = "", job_id: str = "j1") -> str:
+    payload: dict[str, Any] = {
+        "job_id": job_id,
+        "name": "My Job",
+        "owner": "alice",
+        "queue_id": "queue-1",
+        "status": status,
+        "updated_at": "2026-12-09T14:05:00Z",
+    }
+    if change:
+        payload["change"] = change
+    return _push(f"jobs/{job_id}", seq, **payload)
+
+
+def _serve(
+    after_subscribed: Callable[[ServerConnection], None] | None = None,
+    *,
+    subscriptions: int = 1,
+    refuse: str = "",
+    seen: list[str] | None = None,
+) -> Handler:
+    """A handler that acks each subscribe, then runs ``after_subscribed`` once.
+
+    ``refuse`` makes every ack carry that error instead. The connection stays
+    open until the client closes it.
+    """
+
+    def handler(ws: ServerConnection) -> None:
+        acked = 0
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] != "subscribe":
+                continue
+            if seen is not None:
+                seen.append(frame["subject"])
+            ws.send(_ack(frame["seq"], refuse))
+            acked += 1
+            if acked == subscriptions and after_subscribed is not None:
+                after_subscribed(ws)
+
+    return handler
+
+
+@contextlib.contextmanager
+def _client(base: str) -> Iterator[SqiClient]:
+    client = SqiClient(base, max_attempts=1, retry_backoff=0.0, retry_jitter=False)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def _rest(router: respx.MockRouter, base: str, *responses: httpx.Response) -> respx.Route:
+    """Mock ``GET /jobs/j1`` to return ``responses`` in turn (the last repeats)."""
+    queue = list(responses)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    return router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
+
+
+def _ok(status: str) -> httpx.Response:
+    return httpx.Response(200, json=_job(status))
+
+
+def _closed_port_base() -> str:
+    """An http base URL on a localhost port nothing listens on."""
+    with socket.socket() as sock:
+        sock.bind(("localhost", 0))
+        port = sock.getsockname()[1]
+    return f"http://localhost:{port}"
+
+
+def _statuses(events: list[Any]) -> list[str]:
+    return [e.status for e in events]
+
+
+# ── watch_job ───────────────────────────────────────────────────────
+
+
+def test_terminal_constants() -> None:
+    assert frozenset({"completed", "failed", "canceled"}) == TERMINAL_JOB_STATUSES
+    assert REMOVED == "removed"
+
+
+def test_watch_job_already_terminal_returns_at_once() -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("failed"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert events == [
+        JobStatusEvent(
+            job_id="j1",
+            name="My Job",
+            status="failed",
+            at=datetime(2026, 12, 9, 14, 2, 11, tzinfo=timezone.utc),
+        )
+    ]
+    assert route.call_count == 1
+
+
+def test_watch_job_terminal_via_push() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("completed", 1))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert all(isinstance(e, JobStatusEvent) for e in events)
+    assert events[-1].at == datetime(2026, 12, 9, 14, 5, tzinfo=timezone.utc)
+
+
+def test_watch_job_skips_estimate_and_note_changes() -> None:
+    def after(ws: ServerConnection) -> None:
+        # Not transitions: the status they carry must not be yielded.
+        ws.send(_job_push("paused", 1, change="estimate"))
+        ws.send(_job_push("paused", 2, change="note"))
+        ws.send(_job_push("completed", 3))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+
+
+def test_watch_job_refetches_after_reconnect() -> None:
+    connections = {"n": 0}
+    lock = threading.Lock()
+
+    def handler(ws: ServerConnection) -> None:
+        with lock:
+            connections["n"] += 1
+            n = connections["n"]
+        if n == 1:
+            # Ack, then drop the connection: the terminal push is never sent.
+            for raw in ws:
+                frame = json.loads(raw)
+                if frame["type"] == "subscribe":
+                    ws.send(_ack(frame["seq"]))
+                    return
+        _serve()(ws)
+
+    with run_ws_server(handler) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("completed"))
+        events = list(client.watch_job("j1", timeout=10.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 2
+    assert connections["n"] == 2
+
+
+def test_watch_job_reconnect_with_unchanged_status_yields_nothing_new() -> None:
+    connections = {"n": 0}
+    lock = threading.Lock()
+
+    def handler(ws: ServerConnection) -> None:
+        with lock:
+            connections["n"] += 1
+            n = connections["n"]
+        if n == 1:
+            for raw in ws:
+                frame = json.loads(raw)
+                if frame["type"] == "subscribe":
+                    ws.send(_ack(frame["seq"]))
+                    return
+
+        def after(conn: ServerConnection) -> None:
+            conn.send(_job_push("completed", 1))
+
+        _serve(after)(ws)
+
+    with run_ws_server(handler) as base, respx.mock() as router, _client(base) as client:
+        # Still running when refetched after the reconnect: nothing to yield.
+        route = _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=10.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 2
+
+
+def test_watch_job_removed_raises_not_found() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push(REMOVED, 1))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        events: list[Any] = []
+        with pytest.raises(NotFoundError) as info:
+            events.extend(client.watch_job("j1", timeout=5.0))
+
+    assert info.value.status == 404
+    assert _statuses(events) == ["running"]
+
+
+def test_watch_job_404_raises_not_found() -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, problem_response(404, detail="job not found"))
+        with pytest.raises(NotFoundError):
+            list(client.watch_job("j1", timeout=5.0))
+
+
+def test_watch_job_timeout_raises() -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        started = time.monotonic()
+        with pytest.raises(SqiTimeoutError):
+            list(client.watch_job("j1", timeout=0.3))
+        elapsed = time.monotonic() - started
+
+    assert 0.25 <= elapsed < 3.0
+
+
+def test_watch_job_tasks_yields_task_events() -> None:
+    seen: list[str] = []
+
+    def after(ws: ServerConnection) -> None:
+        tasks = "jobs/j1/tasks"
+        ws.send(
+            _push(
+                tasks,
+                1,
+                job_id="j1",
+                task_id="t1",
+                name="Render[Frame=1]",
+                status="running",
+                worker_id="w1",
+                progress=40,
+                updated_at="2026-12-09T14:02:12Z",
+            )
+        )
+        ws.send(
+            _push(
+                tasks,
+                2,
+                job_id="j1",
+                task_id="t1",
+                name="Render[Frame=1]",
+                status="succeeded",
+                updated_at="2026-12-09T14:02:40Z",
+            )
+        )
+        ws.send(_job_push("completed", 1))
+
+    handler = _serve(after, subscriptions=2, seen=seen)
+    with run_ws_server(handler) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", tasks=True, timeout=5.0))
+
+    assert seen == ["jobs/j1", "jobs/j1/tasks"]
+    assert [type(e) for e in events] == [
+        JobStatusEvent,
+        TaskStatusEvent,
+        TaskStatusEvent,
+        JobStatusEvent,
+    ]
+    assert events[1] == TaskStatusEvent(
+        job_id="j1",
+        task_id="t1",
+        name="Render[Frame=1]",
+        status="running",
+        worker_id="w1",
+        progress=40,
+        at=datetime(2026, 12, 9, 14, 2, 12, tzinfo=timezone.utc),
+    )
+    assert events[2] == TaskStatusEvent(
+        job_id="j1",
+        task_id="t1",
+        name="Render[Frame=1]",
+        status="succeeded",
+        worker_id=None,
+        progress=None,
+        at=datetime(2026, 12, 9, 14, 2, 40, tzinfo=timezone.utc),
+    )
+    assert events[3].status == "completed"
+
+
+def test_watch_job_without_tasks_subscribes_to_job_only() -> None:
+    seen: list[str] = []
+    with run_ws_server(_serve(seen=seen)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("completed"))
+        list(client.watch_job("j1", timeout=5.0))
+
+    assert seen == ["jobs/j1"]
+
+
+def test_watch_job_on_idle_called_when_quiet() -> None:
+    calls: list[float] = []
+
+    def after(ws: ServerConnection) -> None:
+        time.sleep(0.35)
+        ws.send(_job_push("completed", 1))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        events = list(
+            client.watch_job(
+                "j1",
+                timeout=5.0,
+                idle_interval=0.1,
+                on_idle=lambda: calls.append(time.monotonic()),
+            )
+        )
+
+    assert _statuses(events) == ["running", "completed"]
+    assert len(calls) >= 2
+
+
+def test_watch_job_refused_subscription_raises() -> None:
+    handler = _serve(refuse="forbidden: not your job")
+    with (
+        run_ws_server(handler) as base,
+        respx.mock(assert_all_called=False) as router,
+        _client(base) as client,
+    ):
+        route = _rest(router, base, _ok("running"))
+        with pytest.raises(SqiSubscriptionError) as info:
+            list(client.watch_job("j1", timeout=5.0))
+
+    assert info.value.reason == "forbidden: not your job"
+    assert route.call_count == 0
+
+
+def test_watch_job_first_connection_failure_raises_connection_error() -> None:
+    with _client(_closed_port_base()) as client, pytest.raises(SqiConnectionError):
+        list(client.watch_job("j1", timeout=5.0))
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_watch_job_upgrade_refused_raises_auth_error(status: int) -> None:
+    def process_request(ws: ServerConnection, request: Request) -> Response | None:
+        return ws.respond(status, "credential refused\n")
+
+    server = run_ws_server(_serve(), process_request)
+    with server as base, _client(base) as client, pytest.raises(SqiAuthError) as info:
+        list(client.watch_job("j1", timeout=5.0))
+
+    assert info.value.status == status
+
+
+# ── wait_for_job ────────────────────────────────────────────────────
+
+
+def test_wait_for_job_uses_events_when_available() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("completed", 1))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("completed"))
+        # A long poll interval: a polling wait would take 60 s to see the end.
+        job = client.wait_for_job("j1", poll_interval=60.0, timeout=10.0)
+
+    assert job.status is JobStatus.COMPLETED
+    # The read after subscribing, and the final one: no polling.
+    assert route.call_count == 2
+
+
+def test_wait_for_job_falls_back_to_polling_when_ws_refused() -> None:
+    def process_request(ws: ServerConnection, request: Request) -> Response | None:
+        return ws.respond(502, "no upgrade here\n")
+
+    server = run_ws_server(_serve(), process_request)
+    with server as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("completed"))
+        job = client.wait_for_job("j1", poll_interval=0.01, timeout=10.0)
+
+    assert job.status is JobStatus.COMPLETED
+    assert route.call_count == 2
+
+
+def test_wait_for_job_falls_back_to_polling_when_first_connection_fails() -> None:
+    base = _closed_port_base()
+    with respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("completed"))
+        job = client.wait_for_job("j1", poll_interval=0.01, timeout=10.0)
+
+    assert job.status is JobStatus.COMPLETED
+
+
+def test_wait_for_job_falls_back_to_polling_when_subscription_refused() -> None:
+    # REST decides the outcome, exactly as a polling wait would.
+    handler = _serve(refuse="forbidden: not your job")
+    with run_ws_server(handler) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, problem_response(404, detail="job not found"))
+        with pytest.raises(NotFoundError):
+            client.wait_for_job("j1", poll_interval=0.01, timeout=10.0)
+
+
+def test_wait_for_job_upgrade_401_raises_auth_error() -> None:
+    def process_request(ws: ServerConnection, request: Request) -> Response | None:
+        return ws.respond(401, "credential refused\n")
+
+    server = run_ws_server(_serve(), process_request)
+    with server as base, respx.mock(assert_all_called=False) as router, _client(base) as client:
+        route = _rest(router, base, _ok("completed"))
+        with pytest.raises(SqiAuthError):
+            client.wait_for_job("j1", poll_interval=0.01, timeout=10.0)
+
+    assert route.call_count == 0
+
+
+def test_wait_for_job_removed_raises_not_found() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push(REMOVED, 1))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"))
+        with pytest.raises(NotFoundError):
+            client.wait_for_job("j1", timeout=5.0)
+
+
+def test_wait_for_job_times_out_on_events() -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"))
+        with pytest.raises(SqiTimeoutError):
+            client.wait_for_job("j1", poll_interval=0.01, timeout=0.3)
+
+    # Waited on events, not polls.
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_wait_for_job_without_websockets_polls(
+    make_client: ClientFactory, no_websockets: None
+) -> None:
+    responses = iter([_ok("running"), _ok("completed")])
+    route = respx.get(f"{BASE_URL}/api/v1/jobs/j1").mock(
+        side_effect=lambda request: next(responses)
+    )
+
+    job = make_client().wait_for_job("j1", poll_interval=0.01)
+
+    assert job.status is JobStatus.COMPLETED
+    assert route.call_count == 2

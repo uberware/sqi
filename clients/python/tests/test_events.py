@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import sys
 import threading
 import time
 import types
@@ -81,14 +80,6 @@ def _ack(client_seq: int, error: str = "") -> str:
 
 
 # ── Lazy import behavior ────────────────────────────────────────────
-
-
-@pytest.fixture
-def no_websockets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make ``import websockets`` fail, simulating the ``ws`` extra being absent."""
-    for name in list(sys.modules):
-        if name == "websockets" or name.startswith("websockets."):
-            monkeypatch.setitem(sys.modules, name, None)
 
 
 def test_core_client_constructs_without_websockets(no_websockets: None) -> None:
