@@ -1,3 +1,4 @@
 [submodule "third_party/openjd-specifications"]
 	path = third_party/openjd-specifications
 	url = https://github.com/OpenJobDescription/openjd-specifications
+	ignore = dirty

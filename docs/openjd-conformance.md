@@ -360,7 +360,7 @@ results:
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 231 / 236 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 149 / 193 pass, 44 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 176 / 242 pass, 66 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
@@ -469,9 +469,25 @@ cause. The main gaps:
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
   the unstaged-S3 check fails those tasks first.
+- String literals: several escapes (bell, backspace, form feed, vertical tab,
+  octal, line continuation) are kept verbatim, CR and CRLF are not read as a
+  line feed, and `\N{name}` does not know Hangul syllable names or name
+  aliases.
+- `re_sub` accepts a control character in its replacement, and `repr_sh`
+  accepts a NUL character.
+- A literal path in a host-context field is checked at submission, so an
+  error the spec reports when the task runs is a `422` instead.
+- `Task.RawParam` of a `PATH` task parameter is typed as a path, not a string.
+- A host-requirement `allOf` of format strings is checked before the items
+  that resolve to null are dropped.
 
 CI runs the suite on Linux. The results above are for a POSIX worker; there
 are no Windows results.
+
+Two `EXPR/jobs` fixtures, `expr1.1.5--string-escape-surrogate-U.invalid` and
+`expr1.1.5--string-escape-surrogate-u.invalid`, have names that differ only
+in case. A checkout on a case-insensitive file system (Windows, and macOS by
+default) holds one file for the pair, so a run there scores one fixture fewer.
 
 ## Checking documentation examples against the parser
 
