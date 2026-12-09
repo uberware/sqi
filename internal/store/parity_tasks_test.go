@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -432,6 +433,111 @@ func TestParity_RunningProgressByJobs(t *testing.T) {
 				if m, err := st.RunningProgressByJobs(ctx, in); err != nil || m == nil || len(m) != 0 {
 					t.Fatalf("empty input = (%v, %v), want empty non-nil map", m, err)
 				}
+			}
+		})
+	}
+}
+
+// seedTwoStepProgress seeds a job whose step "a" holds two succeeded tasks and
+// one running task reporting 40 percent, and whose step "b" holds a ready and
+// a canceled task.
+func seedTwoStepProgress(t *testing.T, st store.Store) jobGraph {
+	t.Helper()
+	g := seedGraph(
+		t, st, graphOpts{jobStatus: store.JobStatusRunning},
+		stepSpec{
+			name: "a", status: store.StepStatusReady,
+			tasks: []store.TaskStatus{store.TaskStatusSucceeded, store.TaskStatusSucceeded, store.TaskStatusRunning},
+		},
+		stepSpec{
+			name: "b", status: store.StepStatusReady,
+			tasks: []store.TaskStatus{store.TaskStatusReady, store.TaskStatusCanceled},
+		},
+	)
+	for _, task := range g.Tasks["a"] {
+		if a, ok := g.Attempts[task.ID]; ok {
+			recordProgress(t, st, a, 40, "", time.Now().UTC())
+		}
+	}
+	return g
+}
+
+func TestParity_CountTasksByJobSteps(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			g := seedTwoStepProgress(t, st)
+			seedStepA(t, st, graphOpts{jobStatus: store.JobStatusRunning}, store.TaskStatusReady)
+
+			got, err := st.CountTasksByJobSteps(ctx, g.Job.ID)
+			if err != nil {
+				t.Fatalf("CountTasksByJobSteps: %v", err)
+			}
+			want := map[string]map[store.TaskStatus]int{
+				g.Steps["a"].ID: {store.TaskStatusSucceeded: 2, store.TaskStatusRunning: 1},
+				g.Steps["b"].ID: {store.TaskStatusReady: 1, store.TaskStatusCanceled: 1},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("CountTasksByJobSteps = %v, want %v", got, want)
+			}
+
+			jobWide, err := st.CountTasksByJob(ctx, g.Job.ID)
+			if err != nil {
+				t.Fatalf("CountTasksByJob: %v", err)
+			}
+			sum := map[store.TaskStatus]int{}
+			for _, m := range got {
+				for status, n := range m {
+					sum[status] += n
+				}
+			}
+			if !reflect.DeepEqual(sum, jobWide) {
+				t.Fatalf("sum over steps = %v, CountTasksByJob = %v", sum, jobWide)
+			}
+
+			if m, err := st.CountTasksByJobSteps(ctx, uuid.NewString()); err != nil || m == nil || len(m) != 0 {
+				t.Fatalf("unknown job = (%v, %v), want empty non-nil map", m, err)
+			}
+		})
+	}
+}
+
+func TestParity_RunningProgressByJobSteps(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			g := seedTwoStepProgress(t, st)
+			other := seedStepA(t, st, graphOpts{jobStatus: store.JobStatusRunning}, store.TaskStatusRunning)
+			recordProgress(t, st, other.Attempts[other.Tasks["a"][0].ID], 90, "", time.Now().UTC())
+
+			got, err := st.RunningProgressByJobSteps(ctx, g.Job.ID)
+			if err != nil {
+				t.Fatalf("RunningProgressByJobSteps: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %v, want only step a", got)
+			}
+			if v := got[g.Steps["a"].ID]; math.Abs(v-0.40) > 1e-9 {
+				t.Fatalf("step a = %v, want 0.40", v)
+			}
+			if _, ok := got[g.Steps["b"].ID]; ok {
+				t.Fatalf("step b present: %v", got)
+			}
+
+			jobWide, err := st.RunningProgressByJob(ctx, g.Job.ID)
+			if err != nil {
+				t.Fatalf("RunningProgressByJob: %v", err)
+			}
+			var sum float64
+			for _, v := range got {
+				sum += v
+			}
+			if math.Abs(sum-jobWide) > 1e-9 {
+				t.Fatalf("sum over steps = %v, RunningProgressByJob = %v", sum, jobWide)
+			}
+
+			if m, err := st.RunningProgressByJobSteps(ctx, uuid.NewString()); err != nil || m == nil || len(m) != 0 {
+				t.Fatalf("unknown job = (%v, %v), want empty non-nil map", m, err)
 			}
 		})
 	}

@@ -1345,6 +1345,36 @@ func (s *Store) CountTasksByJob(ctx context.Context, jobID string) (map[store.Ta
 	return counts, rows.Err()
 }
 
+const sqlCountTasksByJobSteps = `
+SELECT step_id, status, COUNT(*)
+FROM   tasks
+WHERE  job_id = ?
+GROUP BY step_id, status`
+
+// CountTasksByJobSteps implements [store.TaskStore].
+func (s *Store) CountTasksByJobSteps(ctx context.Context, jobID string) (map[string]map[store.TaskStatus]int, error) {
+	rows, err := s.r.QueryContext(ctx, sqlCountTasksByJobSteps, jobID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]map[store.TaskStatus]int)
+	for rows.Next() {
+		var stepID string
+		var status store.TaskStatus
+		var n int
+		if err := rows.Scan(&stepID, &status, &n); err != nil {
+			return nil, mapErr(err)
+		}
+		if counts[stepID] == nil {
+			counts[stepID] = make(map[store.TaskStatus]int)
+		}
+		counts[stepID][status] = n
+	}
+	return counts, mapErr(rows.Err())
+}
+
 // CountUnschedulableTasksByJob implements [store.TaskStore].
 // Returns the number of ready tasks for the given job that carry a non-empty
 // unschedulable reason.
