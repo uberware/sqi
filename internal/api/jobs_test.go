@@ -2082,6 +2082,108 @@ func TestGetJob_ProgressPercent(t *testing.T) {
 	}
 }
 
+func TestGetJob_StepProgress(t *testing.T) {
+	st := fake.New()
+	farm, queue := seedFarmQueue(t, st)
+	sub := store.JobSubmission{Job: store.Job{
+		ID: uuid.NewString(), FarmID: farm.ID, QueueID: queue.ID, Name: "steps", Owner: "alice",
+		Priority: 50, Status: store.JobStatusRunning, TemplateFormat: store.TemplateFormatJSON,
+	}}
+	stepIDs := map[string]string{}
+	for _, name := range []string{"A", "B", "C"} {
+		step := store.Step{ID: uuid.NewString(), JobID: sub.Job.ID, Name: name, Status: store.StepStatusRunning}
+		stepIDs[name] = step.ID
+		sub.Steps = append(sub.Steps, step)
+	}
+	addTask := func(step string, status store.TaskStatus) {
+		sub.Tasks = append(sub.Tasks, store.Task{
+			ID: uuid.NewString(), JobID: sub.Job.ID, StepID: stepIDs[step], Name: "t", Status: status,
+		})
+	}
+	addTask("A", store.TaskStatusSucceeded)
+	addTask("A", store.TaskStatusSucceeded)
+	addTask("A", store.TaskStatusRunning)
+	addTask("B", store.TaskStatusReady)
+	addTask("B", store.TaskStatusCanceled)
+	out, _ := storetest.SubmitLeasing(t, st, sub, storetest.LeaseTo("worker-1"))
+	for _, task := range out.Tasks {
+		if task.StepID == stepIDs["A"] && task.Status == store.TaskStatusRunning {
+			recordProgress(t, st, task.ID, 40, "", time.Now().UTC())
+		}
+	}
+
+	rr := httptest.NewRecorder()
+	newJobRouter(st, &fakeScheduler{}).ServeHTTP(rr, newUnscopedJobsReq(t, "/api/v1/jobs/"+out.Job.ID))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	var resp struct {
+		Steps []struct {
+			Name            string          `json:"name"`
+			TaskCounts      json.RawMessage `json:"task_counts"`
+			ProgressPercent json.RawMessage `json:"progress_percent"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct{ counts, progress string }{
+		"A": {`{"total":3,"pending":0,"ready":0,"assigned":0,"running":1,"succeeded":2,"failed":0,"canceled":0}`, "80"},
+		"B": {`{"total":2,"pending":0,"ready":1,"assigned":0,"running":0,"succeeded":0,"failed":0,"canceled":1}`, "0"},
+		"C": {`{"total":0,"pending":0,"ready":0,"assigned":0,"running":0,"succeeded":0,"failed":0,"canceled":0}`, "null"},
+	}
+	if len(resp.Steps) != 3 {
+		t.Fatalf("steps = %d, want 3: %s", len(resp.Steps), rr.Body)
+	}
+	for _, s := range resp.Steps {
+		w := want[s.Name]
+		if string(s.TaskCounts) != w.counts {
+			t.Errorf("step %s task_counts = %s, want %q", s.Name, s.TaskCounts, w.counts)
+		}
+		if string(s.ProgressPercent) != w.progress {
+			t.Errorf("step %s progress_percent = %s, want %s", s.Name, s.ProgressPercent, w.progress)
+		}
+	}
+}
+
+func TestGetJob_StepProgressErrorDegrades(t *testing.T) {
+	base := fake.New()
+	j, _ := seedJobTasks(t, base, store.JobStatusRunning, store.Task{Name: "a", Status: store.TaskStatusSucceeded})
+	st := &stepStatsFailStore{Store: base}
+
+	rr := httptest.NewRecorder()
+	newJobRouter(st, &fakeScheduler{}).ServeHTTP(rr, newUnscopedJobsReq(t, "/api/v1/jobs/"+j.ID))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	if steps := stepsJSON(t, rr.Body.Bytes()); strings.Contains(steps, "task_counts") || strings.Contains(steps, "progress_percent") {
+		t.Fatalf("steps carry step fields despite store errors: %s", steps)
+	}
+}
+
+// stepsJSON returns the raw steps array of a job detail body.
+func stepsJSON(t *testing.T, body []byte) string {
+	t.Helper()
+	var d struct {
+		Steps json.RawMessage `json:"steps"`
+	}
+	if err := json.Unmarshal(body, &d); err != nil {
+		t.Fatal(err)
+	}
+	return string(d.Steps)
+}
+
+// stepStatsFailStore fails both per-step lookups.
+type stepStatsFailStore struct{ store.Store }
+
+func (*stepStatsFailStore) CountTasksByJobSteps(context.Context, string) (map[string]map[store.TaskStatus]int, error) {
+	return nil, errors.New("read pool unavailable")
+}
+
+func (*stepStatsFailStore) RunningProgressByJobSteps(context.Context, string) (map[string]float64, error) {
+	return nil, errors.New("read pool unavailable")
+}
+
 // progressCallStore counts progress lookups and can fail the batched one.
 type progressCallStore struct {
 	store.Store

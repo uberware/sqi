@@ -172,7 +172,14 @@ export interface Step {
   depends_on?: string[]
   created_at: string
   updated_at: string
+  /** This step's tasks by status. Job detail only. */
+  task_counts?: StepTaskCounts
+  /** This step's completion, 0-100, or null with no non-canceled tasks. Job detail only. */
+  progress_percent?: number | null
 }
+
+/** Per-status task counts of one step (job detail has no per-step `unschedulable`). */
+export type StepTaskCounts = Omit<TaskCounts, 'unschedulable'>
 
 // ── Task ──────────────────────────────────────────────────────────────────────
 

@@ -439,6 +439,28 @@ components:
         updated_at:
           type: string
           format: date-time
+        task_counts:
+          type: object
+          description: >-
+            This step's tasks by status. Present in job detail only, and
+            omitted if the counts could not be read.
+          required: [total, pending, ready, assigned, running, succeeded, failed, canceled]
+          properties:
+            total: {type: integer}
+            pending: {type: integer}
+            ready: {type: integer}
+            assigned: {type: integer}
+            running: {type: integer}
+            succeeded: {type: integer}
+            failed: {type: integer}
+            canceled: {type: integer}
+        progress_percent:
+          type: number
+          nullable: true
+          description: >-
+            This step's completion, 0-100, counting running tasks by their
+            reported progress; null when it has no non-canceled tasks. Present
+            in job detail only, and omitted if progress could not be read.
 
     TaskCounts:
       type: object

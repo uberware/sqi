@@ -370,6 +370,11 @@ queue list and get responses carry `unfinished_jobs`, `work_remaining_seconds`,
 non-empty unschedulable reason — a subset of `ready`, not an additional status,
 so it is not included in `total` a second time.
 
+Each entry in `steps` also carries `task_counts` (the same counts, without
+`unschedulable`) and `progress_percent` (0-100, counting running tasks by their
+reported progress; `null` when the step has no non-canceled tasks). Both are
+omitted if the server could not read them.
+
 ```sh
 JOB_ID=018f1a2b-3c4d-7e5f-a6b7-c8d9e0f12345
 

@@ -144,6 +144,23 @@ type stepResponse struct {
 	DependsOn []string  `json:"depends_on,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// TaskCounts and ProgressPercent are set by job detail only. A nil
+	// *ProgressPercent (non-nil outer pointer) renders as null: the step has no
+	// non-canceled tasks.
+	TaskCounts      *stepTaskCountsResponse `json:"task_counts,omitempty"`
+	ProgressPercent **float64               `json:"progress_percent,omitempty"`
+}
+
+// stepTaskCountsResponse is a step's per-status task counts.
+type stepTaskCountsResponse struct {
+	Total     int `json:"total"`
+	Pending   int `json:"pending"`
+	Ready     int `json:"ready"`
+	Assigned  int `json:"assigned"`
+	Running   int `json:"running"`
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Canceled  int `json:"canceled"`
 }
 
 // taskCountsResponse is the per-status task count summary included in job detail.
@@ -689,6 +706,32 @@ func (h *jobHandler) runningProgress(ctx context.Context, jobID string, counts m
 	return h.store.RunningProgressByJob(ctx, jobID)
 }
 
+// addStepProgress fills each step's task_counts and progress_percent. A store
+// failure on either lookup leaves the steps without the two fields rather than
+// failing the detail.
+func (h *jobHandler) addStepProgress(ctx context.Context, jobID string, steps []stepResponse) {
+	counts, err := h.store.CountTasksByJobSteps(ctx, jobID)
+	if err != nil {
+		h.logger.WarnContext(ctx, "jobs: step task counts failed", slog.String("id", jobID), slog.Any("error", err))
+		return
+	}
+	running, err := h.store.RunningProgressByJobSteps(ctx, jobID)
+	if err != nil {
+		h.logger.WarnContext(ctx, "jobs: step running progress failed", slog.String("id", jobID), slog.Any("error", err))
+		return
+	}
+	for i := range steps {
+		c := counts[steps[i].ID]
+		tc := toTaskCountsResponse(c, 0)
+		steps[i].TaskCounts = &stepTaskCountsResponse{
+			Total: tc.Total, Pending: tc.Pending, Ready: tc.Ready, Assigned: tc.Assigned,
+			Running: tc.Running, Succeeded: tc.Succeeded, Failed: tc.Failed, Canceled: tc.Canceled,
+		}
+		pct := eta.ProgressPercent(c, running[steps[i].ID])
+		steps[i].ProgressPercent = &pct
+	}
+}
+
 // ── GET /api/v1/jobs/{id} ─────────────────────────────────────────────────────
 
 // getJob returns the job with its steps and aggregate task counts by status.
@@ -740,6 +783,7 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 	for i, s := range steps {
 		stepResps[i] = toStepResponse(s)
 	}
+	h.addStepProgress(ctx, id, stepResps)
 
 	jr := toJobResponse(job)
 	queue, queueErr := h.store.GetQueue(ctx, job.QueueID)
