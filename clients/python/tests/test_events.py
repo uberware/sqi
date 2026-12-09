@@ -25,7 +25,7 @@ from websockets.sync.server import ServerConnection, serve
 
 from sqi_client import events as events_module
 from sqi_client.client import SqiClient
-from sqi_client.errors import SqiConnectionError, SqiError, SqiSubscriptionError
+from sqi_client.errors import SqiAuthError, SqiConnectionError, SqiError, SqiSubscriptionError
 from sqi_client.events import Event, SqiEventStream
 
 # ── In-process fake WebSocket server ──────────────────────────────────────────
@@ -601,24 +601,29 @@ def test_next_event_timeout_bounds_reconnect_wait() -> None:
 
 
 def test_on_reconnect_called_after_resubscribe() -> None:
-    order: list[str] = []
-    since_seqs: list[int] = []
+    server_log: list[str] = []
+    seen_by_callback: list[list[str]] = []
 
     def handler(ws: ServerConnection) -> None:
         for raw in ws:
             frame = json.loads(raw)
             if frame["type"] == "subscribe":
                 since = frame["payload"]["since_seq"]
-                since_seqs.append(since)
+                server_log.append(f"subscribe since {since}")
+                if since > 0:
+                    # Delay the resubscribe's ack, so a callback fired before
+                    # the ack arrives would see no "ack" entry.
+                    time.sleep(0.2)
+                server_log.append(f"ack since {since}")
                 ws.send(_ack(frame["seq"]))
                 ws.send(_push(frame["subject"], since + 1))
                 if since == 0:
                     return  # drop the first connection
 
     def on_reconnect() -> None:
-        # The resubscribe has already been sent when the callback runs.
-        order.append(f"reconnect after {len(since_seqs)} subscribes")
+        seen_by_callback.append(list(server_log))
 
+    events: list[int] = []
     with connected_stream(
         handler, reconnect_backoff=0.0, ping_interval=None, on_reconnect=on_reconnect
     ) as stream:
@@ -626,9 +631,133 @@ def test_on_reconnect_called_after_resubscribe() -> None:
         for _ in range(2):
             event = stream.next_event(5.0)
             assert event is not None
-            order.append(f"event {event.seq}")
+            events.append(event.seq)
+            if event.seq == 1:
+                assert seen_by_callback == []
 
-    assert since_seqs == [0, 1]
-    assert order[0] == "event 1"
-    assert order[1].startswith("reconnect after")
-    assert order[2] == "event 2"
+    # The callback ran once, after the server received the resubscribe and
+    # acknowledged it, and before the push that followed the ack was returned.
+    assert seen_by_callback == [
+        ["subscribe since 0", "ack since 0", "subscribe since 1", "ack since 1"]
+    ]
+    assert events == [1, 2]
+
+
+def test_unacknowledged_resubscribe_is_a_failed_reconnect() -> None:
+    connections = {"n": 0}
+    reconnects: list[int] = []
+
+    def handler(ws: ServerConnection) -> None:
+        connections["n"] += 1
+        n = connections["n"]
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] != "subscribe":
+                continue
+            if n == 2:
+                continue  # never acknowledge on the second connection
+            ws.send(_ack(frame["seq"]))
+            ws.send(_push(frame["subject"], n))
+            if n == 1:
+                return
+
+    with connected_stream(
+        handler,
+        reconnect_backoff=0.0,
+        ping_interval=None,
+        open_timeout=0.3,
+        on_reconnect=lambda: reconnects.append(connections["n"]),
+    ) as stream:
+        stream.subscribe("jobs/j1")
+        first = stream.next_event(5.0)
+        second = stream.next_event(5.0)
+
+    assert first is not None and first.seq == 1
+    assert second is not None and second.seq == 3
+    # The connection whose resubscribe went unacknowledged was abandoned and
+    # did not count as a reconnect.
+    assert reconnects == [3]
+
+
+def test_refused_resubscribe_raises_subscription_error() -> None:
+    connections = {"n": 0}
+    reconnects: list[int] = []
+
+    def handler(ws: ServerConnection) -> None:
+        connections["n"] += 1
+        n = connections["n"]
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] == "subscribe":
+                if n == 1:
+                    ws.send(_ack(frame["seq"]))
+                    return
+                ws.send(_ack(frame["seq"], error="forbidden: not your job"))
+
+    with connected_stream(
+        handler,
+        reconnect_backoff=0.0,
+        ping_interval=None,
+        on_reconnect=lambda: reconnects.append(1),
+    ) as stream:
+        stream.subscribe("jobs/j1")
+        with pytest.raises(SqiSubscriptionError) as info:
+            stream.next_event(5.0)
+
+    assert info.value.reason == "forbidden: not your job"
+    assert reconnects == []
+
+
+def _refuse_with(status: int, from_attempt: int) -> tuple[ProcessRequest, dict[str, int]]:
+    attempts = {"n": 0}
+    lock = threading.Lock()
+
+    def process_request(ws: ServerConnection, request: Request) -> Response | None:
+        with lock:
+            attempts["n"] += 1
+            n = attempts["n"]
+        return ws.respond(status, "credential refused\n") if n >= from_attempt else None
+
+    return process_request, attempts
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_upgrade_refused_on_first_connect_raises_auth_error(status: int) -> None:
+    process_request, attempts = _refuse_with(status, from_attempt=1)
+    with run_ws_server(_hold_open, process_request) as base:
+        stream = SqiEventStream(_ws_url(base))
+        with pytest.raises(SqiAuthError) as info:
+            stream.connect()
+
+    assert info.value.status == status
+    assert attempts["n"] == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_upgrade_401_on_reconnect_raises_auth_error(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps = _fake_sleep_module(monkeypatch)
+    process_request, attempts = _refuse_with(status, from_attempt=2)
+
+    def handler(ws: ServerConnection) -> None:
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] == "subscribe":
+                ws.send(_ack(frame["seq"]))
+                return
+
+    with run_ws_server(handler, process_request) as base:
+        stream = SqiEventStream(
+            _ws_url(base), reconnect_attempts=None, reconnect_backoff=0.0, ping_interval=None
+        )
+        stream.connect()
+        stream.subscribe("jobs/j1")
+        with pytest.raises(SqiAuthError) as info:
+            stream.next_event(None)
+        stream.close()
+
+    # Not retried: the one refused reconnect attempt is final.
+    assert info.value.status == status
+    assert attempts["n"] == 2
+    assert sleeps == []

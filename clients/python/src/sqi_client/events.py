@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Any
 
-from .errors import SqiConnectionError, SqiError, SqiSubscriptionError
+from .errors import SqiAuthError, SqiConnectionError, SqiError, SqiSubscriptionError
 
 __all__ = ["Event", "SqiEventStream"]
 
@@ -82,6 +82,27 @@ _TIMEOUT = object()
 
 class _StreamClosed(Exception):
     """The connection closed and ``reconnect`` is off."""
+
+
+def _auth_error(response: Any) -> SqiAuthError | None:
+    """Map a 401/403 upgrade refusal to :class:`SqiAuthError`, else ``None``.
+
+    A refused credential is not something retrying can fix, so it ends the
+    stream rather than starting a reconnect loop.
+    """
+    status = getattr(response, "status_code", None)
+    if status not in (401, 403):
+        return None
+    headers = getattr(response, "headers", None)
+    request_id = headers.get("X-Request-Id") if headers is not None else None
+    body = getattr(response, "body", b"") or b""
+    detail = body.decode("utf-8", "replace").strip() if isinstance(body, bytes) else ""
+    return SqiAuthError(
+        status=status,
+        title=getattr(response, "reason_phrase", None) or None,
+        detail=detail or None,
+        request_id=request_id or None,
+    )
 
 
 class SqiEventStream:
@@ -136,8 +157,9 @@ class SqiEventStream:
         ping_interval: Send a protocol ``ping`` whenever this many seconds pass
             without the client sending a frame, while a read is waiting
             (default 60); ``None`` sends none.
-        on_reconnect: Called with no arguments after each successful reconnect
-            and resubscribe, before any further event is returned.
+        on_reconnect: Called with no arguments after each successful reconnect,
+            once the server has acknowledged every resubscribe, and before any
+            further event is returned.
     """
 
     def __init__(
@@ -187,6 +209,8 @@ class SqiEventStream:
         self._reconnect_failures = 0
         self._reconnect_wait = 0.0
         self._failure_backoff = reconnect_backoff
+        # When a reconnect gives up waiting for its resubscribe acks.
+        self._ack_deadline = 0.0
         # Grows when connections close almost immediately (a flapping server or
         # proxy), to throttle a reconnect storm; resets after a healthy run.
         self._storm_delay = 0.0
@@ -214,9 +238,10 @@ class SqiEventStream:
 
         Raises:
             ImportError: The ``ws`` extra (``websockets``) is not installed.
+            SqiAuthError: The server refused the upgrade with HTTP 401 or 403.
         """
         connect_fn = _load_ws_connect()
-        from websockets.exceptions import ConnectionClosed, WebSocketException
+        from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
         self._closed_excs = (ConnectionClosed,)
         self._ws_base_exc = WebSocketException
@@ -229,7 +254,13 @@ class SqiEventStream:
         if user_agent:
             kwargs["user_agent_header"] = user_agent
 
-        self._conn = connect_fn(self._ws_url, additional_headers=extra or None, **kwargs)
+        try:
+            self._conn = connect_fn(self._ws_url, additional_headers=extra or None, **kwargs)
+        except InvalidStatus as exc:
+            auth_error = _auth_error(exc.response)
+            if auth_error is None:
+                raise
+            raise auth_error from exc
         self._connected_at = self._last_send = time.monotonic()
         self._unacked.clear()
 
@@ -288,22 +319,34 @@ class SqiEventStream:
         client_seq = self._send_subscribe(subject, since_seq)
         deadline = time.monotonic() + timeout
         try:
-            # _handle drops a client_seq from _unacked when its ack arrives (and
-            # raises if the ack refused it), so leaving the set means accepted.
-            while client_seq in self._unacked:
-                message = self._recv_frame(deadline)
-                if message is _TIMEOUT:
-                    raise SqiConnectionError(
-                        f"server did not acknowledge the subscription to {subject!r} "
-                        f"within {timeout:g}s"
-                    )
-                event = self._handle(message)
-                if event is not None:
-                    self._pending.append(event)
+            acked = self._read_until_acked(lambda: client_seq not in self._unacked, deadline)
         except self._closed_excs as exc:
             raise SqiConnectionError(
                 f"event stream closed before the subscription to {subject!r} was acknowledged"
             ) from exc
+        if not acked:
+            raise SqiConnectionError(
+                f"server did not acknowledge the subscription to {subject!r} within {timeout:g}s"
+            )
+
+    def _read_until_acked(self, done: Callable[[], bool], deadline: float) -> bool:
+        """Read frames until ``done()``, queuing pushes for later reads.
+
+        ``_handle`` drops a client_seq from ``_unacked`` when its ack arrives
+        (and raises if the ack refused it), so ``done`` tests that set.
+
+        Returns:
+            ``True`` once ``done()`` holds, ``False`` if ``deadline`` passes
+            first.
+        """
+        while not done():
+            message = self._recv_frame(deadline)
+            if message is _TIMEOUT:
+                return False
+            event = self._handle(message)
+            if event is not None:
+                self._pending.append(event)
+        return True
 
     def unsubscribe(self, subject: str) -> None:
         """Cancel a subscription and stop receiving its events."""
@@ -359,6 +402,8 @@ class SqiEventStream:
         Raises:
             SqiConnectionError: The connection closed and ``reconnect`` is off,
                 or reconnecting used up ``reconnect_attempts``.
+            SqiAuthError: A reconnect was refused with HTTP 401 or 403, which
+                retrying cannot fix.
             SqiSubscriptionError: The server refused a subscription.
             SqiError: The stream is not connected, or the server sent an
                 ``error`` frame.
@@ -374,14 +419,16 @@ class SqiEventStream:
         """Read the next event; raise :class:`_StreamClosed` on a final close."""
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            if self._pending:
-                return self._pending.popleft()
+            # Checked before the queue: pushes queued while a reconnect waits
+            # for its resubscribe acks are returned after on_reconnect runs.
             if self._reconnecting:
                 if not self._continue_reconnect(deadline):
                     return None
                 if self._on_reconnect is not None:
                     self._on_reconnect()
                 continue
+            if self._pending:
+                return self._pending.popleft()
             if self._conn is None:
                 raise SqiError(
                     "event stream is not connected; use it as a context manager "
@@ -497,14 +544,42 @@ class SqiEventStream:
         self._failure_backoff = self._reconnect_backoff
 
     def _continue_reconnect(self, deadline: float | None) -> bool:
-        """Try to reconnect until connected (``True``) or ``deadline`` passes.
+        """Reconnect until resubscribed (``True``) or ``deadline`` passes.
+
+        A reconnect succeeds only once the server has acknowledged every
+        resubscribe, so a caller refetching state in ``on_reconnect`` cannot
+        miss an event published before the server registered the subscription.
+        A resubscribe left unacknowledged for ``open_timeout`` seconds, or a
+        close while waiting, counts as a failed attempt.
 
         Raises:
-            SqiConnectionError: ``reconnect_attempts`` connection attempts in a
-                row failed.
+            SqiConnectionError: ``reconnect_attempts`` attempts in a row failed.
+            SqiAuthError: The server refused the upgrade with HTTP 401 or 403.
+            SqiSubscriptionError: The server refused a resubscribe.
         """
         excs = (OSError, self._ws_base_exc)
         while True:
+            if self._conn is not None:
+                # Connected; waiting for the resubscribe acks.
+                limit = (
+                    self._ack_deadline if deadline is None else min(deadline, self._ack_deadline)
+                )
+                try:
+                    acked = self._read_until_acked(lambda: not self._unacked, limit)
+                except self._closed_excs as exc:
+                    self._reconnect_failed(exc)
+                else:
+                    if acked:
+                        self._reconnecting = False
+                        return True
+                    if time.monotonic() < self._ack_deadline:
+                        return False  # the read's own deadline passed
+                    self._reconnect_failed(
+                        SqiConnectionError("server did not acknowledge the resubscribe")
+                    )
+                if deadline is not None and time.monotonic() >= deadline:
+                    return False
+                continue
             if self._reconnect_wait > 0:
                 if deadline is not None:
                     remaining = deadline - time.monotonic()
@@ -519,24 +594,34 @@ class SqiEventStream:
                 self._reconnect_wait = 0.0
             try:
                 self.connect()
+            except SqiAuthError:
+                self._reconnecting = False
+                raise
             except excs as exc:
-                self._close_conn()
-                self._reconnect_failures += 1
-                if (
-                    self._reconnect_attempts is not None
-                    and self._reconnect_failures >= self._reconnect_attempts
-                ):
-                    self._reconnecting = False
-                    raise SqiConnectionError(
-                        f"failed to reconnect event stream to {self._ws_url}: {exc}"
-                    ) from exc
-                self._reconnect_wait = min(self._failure_backoff, self._reconnect_backoff_max)
-                self._failure_backoff *= 2
+                self._reconnect_failed(exc)
                 if deadline is not None and time.monotonic() >= deadline:
                     return False
                 continue
+            self._ack_deadline = time.monotonic() + self._open_timeout
+
+    def _reconnect_failed(self, exc: BaseException) -> None:
+        """Record a failed reconnect attempt and schedule the next one.
+
+        Raises:
+            SqiConnectionError: That was the last of ``reconnect_attempts``.
+        """
+        self._close_conn()
+        self._reconnect_failures += 1
+        if (
+            self._reconnect_attempts is not None
+            and self._reconnect_failures >= self._reconnect_attempts
+        ):
             self._reconnecting = False
-            return True
+            raise SqiConnectionError(
+                f"failed to reconnect event stream to {self._ws_url}: {exc}"
+            ) from exc
+        self._reconnect_wait = min(self._failure_backoff, self._reconnect_backoff_max)
+        self._failure_backoff *= 2
 
     def _close_conn(self) -> None:
         if self._conn is not None:
