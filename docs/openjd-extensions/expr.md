@@ -47,9 +47,12 @@ jobs are dispatched to workers and executed, and `test/integration` and
 asserting on a value the worker resolves at phase 3.
 
 Conformance against the vendored fixtures, on the same template path that
-scores every other suite: `EXPR/job_templates` 230/233 with 3 baselined,
+scores every other suite: `EXPR/job_templates` 231/236 with 5 baselined,
 alongside `base/job_templates` 459/459 and `TASK_CHUNKING/job_templates`
-12/12. The three `EXPR` shortfalls are not EXPR shortfalls; see
+12/12. Two of the five are EXPR gaps: a literal path in a host-context field
+is evaluated as POSIX at submission, and `Task.RawParam` of a `PATH` task
+parameter is typed as a path, not a string. The other three are not EXPR
+shortfalls; see
 [Known gaps](#known-gaps) and [OpenJD conformance](../openjd-conformance.md).
 
 The extension is implemented and tested as follows:
@@ -775,11 +778,19 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   the worker's own session directory. Submitted list-parameter values are
   covered by `test/integration/expr_paramtypes_test.go`, which calls
   `openjd.Parse`/`openjd.BindJobParameters` directly.
-- **The `EXPR/jobs/` conformance fixtures are not scored.**
-  `test/conformance/suite_test.go` walks only `job_templates` and
-  `env_templates`, and returns early for a job test, so the runtime half of
-  the extension (submitted parameter values, `Param.<name>[i]`,
-  `list(Param.FrameRange)`) is covered only by sqi's own tests.
+- **Some `EXPR/jobs/` conformance fixtures fail.**
+  `TestConformance_JobFixtures` (`make test-conformance-jobs`) runs them
+  through a real server and workers on Linux. The ones that fail are listed,
+  each with its reason, in `test/conformance/baseline-jobs.txt`.
+- **A literal path in a host-context field is checked as a POSIX path at
+  submission.** The spec leaves it unresolved until the task runs, because
+  only then is the worker's path format known. So `int(path("C:\\a\\5").name)`
+  in a step's arguments is refused, though a Windows worker would run it, and
+  `bool(path("/tmp"))` is refused at submission where the spec fails the task
+  instead.
+- **`Task.RawParam.<name>` of a `PATH` task parameter is typed as a path.**
+  The spec makes it a string, so `sqi` accepts path properties on it, such as
+  `Task.RawParam.Out.name`, that the spec rejects.
 - **The worker cannot report an over-cap `let:` block.** It has no
   `validateLetElementCounts` equivalent; it truncates at 50 bindings without
   reporting it, relying on phase 2 having rejected the template.

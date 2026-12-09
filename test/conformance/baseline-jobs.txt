@@ -98,6 +98,7 @@ base/jobs/3.4.1--range-with-negative-step.test.yaml  # negative range step refus
 base/jobs/4--openjd-redacted-env.test.yaml  # redacted value printed as <redacted>, not ********
 
 # D58: Job.Name in an EXPR expression is the template's unresolved name, not the job's name after substitution (§7.3.1).
+EXPR/jobs/7.3.1--job-name-in-job-environment.test.yaml  # Job.Name resolves to the unsubstituted template name in a job environment's variables (its onEnter/onExit output is also D45)
 EXPR/jobs/7.3.1--job-name-step-name.test.yaml  # Job.Name resolves to the unsubstituted template name
 
 # D59: sqi's default openjd.expr_operation_limit is 10,000, where §1.3.10's default is 10,000,000, so a template within the spec's default is refused at submission.
@@ -119,3 +120,39 @@ EXPR/jobs/expr2.3.2--uri-param-explicit-values-posix.test.yaml  # unstaged-S3 gu
 EXPR/jobs/expr2.3.2--uri-param-implicit-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
 EXPR/jobs/expr2.3.2--uri-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
 EXPR/jobs/expr2.3.2--uri-source-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
+
+
+# D64: Task.RawParam.<name> of a PATH task parameter is a string (openjd-specifications#241); sqi types it as a path, so a string function on it is refused at submission.
+EXPR/jobs/7.3--task-rawparam-path-is-string.test.yaml  # Task.RawParam of a PATH task parameter is typed path, so upper() and split() refuse it
+
+# D65: with EXPR an allOf/anyOf item that resolves to null is skipped (§1.3.2), so a host-requirement attribute list of format strings is checked after resolution (§3.3.2.1); sqi checks the unresolved list and refuses the job.
+EXPR/jobs/3.3.2.1--allof-format-strings-resolve-to-one.test.yaml  # allOf of format strings checked before resolution
+
+# U2: string escapes and line breaks (openjd-specifications#219): \a \b \f \v, octal escapes and line continuation are kept verbatim, CR and CRLF inside a literal are not read as LF, and a line break in a short string is accepted.
+EXPR/jobs/expr1.1.5--string-escape-line-continuation-crlf.test.yaml  # line continuation and CRLF in a string literal
+EXPR/jobs/expr1.1.5--string-escapes.test.yaml  # \a \b \f \v, octal escapes and line continuation kept verbatim
+EXPR/jobs/expr1.1.5--string-literal-line-break-short.invalid.test.yaml  # a line break in a short string literal is accepted
+EXPR/jobs/expr1.1.5--string-literal-line-breaks.test.yaml  # CR and CRLF inside a triple-quoted literal not read as LF
+
+# U3: re_sub refuses control characters in its replacement (openjd-specifications#219); sqi accepts them, and reads '\12' as a group reference.
+EXPR/jobs/expr2.2.5--re-sub-control-character-c1-first.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-control-character-c1-last.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-control-character-form-feed.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-control-character-from-parameter.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-control-character-next-line.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-control-character-no-match.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-control-character-vertical-tab.invalid.test.yaml  # re_sub accepts a control character in its replacement
+EXPR/jobs/expr2.2.5--re-sub-tab-newline.test.yaml  # '\12' in a replacement is refused as a group reference
+
+# U4: repr_sh errors on a NUL character (openjd-specifications#221).
+EXPR/jobs/expr2.2.6--repr-sh-nul-list.invalid.test.yaml  # repr_sh accepts NUL
+EXPR/jobs/expr2.2.6--repr-sh-nul-string.invalid.test.yaml  # repr_sh accepts NUL
+
+# U5: \N{name} accepts Hangul syllable names, Unicode name aliases and any case (openjd-specifications#222).
+EXPR/jobs/expr1.1.5--string-escape-name-case.test.yaml  # \N{name} refuses a Hangul syllable name or an alias
+EXPR/jobs/expr1.1.5--string-escape-names.test.yaml  # \N{name} refuses a Hangul syllable name or an alias
+
+# U6: a literal path in a host-context field is unresolved until the task runs (openjd-specifications#225), so a value error on it fails the task; sqi evaluates it as a POSIX path at submission and refuses the job.
+EXPR/jobs/expr2.2.1--bool-from-path.test.yaml  # bool(path) refused at submission, not at run time
+EXPR/jobs/expr2.2.6--relative-to-not-relative.test.yaml  # relative_to refused at submission, not at run time
+EXPR/jobs/expr2.3.2--with-number-padding-too-wide.test.yaml  # with_number padding refused at submission, not at run time
