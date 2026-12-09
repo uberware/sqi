@@ -56,7 +56,7 @@ ws = ["websockets"]
 # fails fast instead of hanging CI.
 dev = ["ruff", "mypy<2", "pytest", "pytest-cov", "pytest-timeout", "respx", "websockets"]
 
-# The `sqi` command (`sqi job wait`). It follows jobs over the WebSocket event
+# The `sqi` command (`sqi job wait`, `sqi job watch`). It follows jobs over the WebSocket event
 # stream, so it needs the `ws` extra; without it, it exits 6 with the install hint.
 [project.scripts]
 sqi = "sqi_client.cli:main"

@@ -4,8 +4,10 @@
 
 ``sqi job wait <id>`` blocks until a job ends and exits with a code naming the
 outcome, so a person, script or agent wakes on the event instead of polling.
-It follows the job over the WebSocket event stream, so it needs the ``ws``
-extra (``pip install "sqi-sdk[ws]"``).
+``sqi job watch <id>`` prints one line per job status change, task status
+change and step progress milestone until the job ends, then exits the same
+way. Both follow the job over the WebSocket event stream, so they need the
+``ws`` extra (``pip install "sqi-sdk[ws]"``).
 
 The server is ``--server``, else ``$SQI_SERVER_URL``, else ``server_url`` in
 the submitter settings file (``~/.sqi/submitter.json``, or the path in
@@ -69,6 +71,22 @@ job, a summary of its failed tasks follows, with the end of the first one's
 log. Prints nothing while waiting.
 """
 
+_WATCH_HELP = """\
+Print one line per event until a job ends, then exit like 'sqi job wait'.
+Each line starts with the event's UTC time:
+
+  2026-12-09T14:02:11Z job running
+  2026-12-09T14:02:12Z task Render[Frame=1] running on <worker>
+  2026-12-09T14:02:40Z progress Render 10%
+  2026-12-09T14:05:02Z task Render[Frame=1] failed on <worker>: exit status 1
+  2026-12-09T14:09:58Z job failed
+
+A progress line is printed when a step's progress reaches a new high multiple
+of --progress-every. For a failed job, the failure summary follows the last
+line. With --json, each line is a JSON object whose "kind" is "job", "task",
+"progress" or "failure_report".
+"""
+
 _SETTINGS_HELP = """\
 The server is --server, else $SQI_SERVER_URL, else server_url in
 ~/.sqi/submitter.json ($SQI_SUBMITTER_SETTINGS overrides the path), else
@@ -87,6 +105,19 @@ def main(argv: list[str] | None = None, *, environ: Mapping[str, str] | None = N
             ``None`` uses :data:`os.environ`.
     """
     env = os.environ if environ is None else environ
+    try:
+        code = _main(argv, env)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Stdout's reader went away (``sqi job watch … | head``): stop quietly.
+        from .wait import silence_stdout
+
+        silence_stdout()
+        return ExitCode.COMPLETED
+    return code
+
+
+def _main(argv: list[str] | None, env: Mapping[str, str]) -> int:
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)
@@ -153,6 +184,25 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     wait.add_argument("job_id", help="the job to wait for")
     wait.set_defaults(run=_run_wait)
+
+    watch = job_commands.add_parser(
+        "watch",
+        parents=[common],
+        help="print a job's events until it ends; the exit code is the outcome",
+        description=_WATCH_HELP,
+        epilog=_EXIT_CODES_HELP + "\n" + _SETTINGS_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    watch.add_argument(
+        "--progress-every",
+        type=_progress_every,
+        default=10,
+        metavar="PERCENT",
+        help="print a step's progress at each multiple of PERCENT, 1 to 50; 0 prints none "
+        "(default: 10)",
+    )
+    watch.add_argument("job_id", help="the job to watch")
+    watch.set_defaults(run=_run_watch)
     return parser
 
 
@@ -166,6 +216,16 @@ def _positive_seconds(text: str) -> float:
     return value
 
 
+def _progress_every(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if not 0 <= value <= 50:
+        raise argparse.ArgumentTypeError(f"must be 0 or 1 to 50: {text!r}")
+    return value
+
+
 def _run_wait(client: SqiClient, args: argparse.Namespace, server: str) -> ExitCode:
     # Imported here: wait.py imports ExitCode from this module.
     from .wait import run_wait
@@ -175,6 +235,20 @@ def _run_wait(client: SqiClient, args: argparse.Namespace, server: str) -> ExitC
         args.job_id,
         timeout=args.timeout,
         as_json=args.as_json,
+        out=sys.stdout,
+        server=server,
+    )
+
+
+def _run_watch(client: SqiClient, args: argparse.Namespace, server: str) -> ExitCode:
+    from .watch import run_watch
+
+    return run_watch(
+        client,
+        args.job_id,
+        timeout=args.timeout,
+        as_json=args.as_json,
+        progress_every=args.progress_every,
         out=sys.stdout,
         server=server,
     )
