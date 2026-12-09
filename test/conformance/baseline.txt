@@ -16,11 +16,11 @@
 # env_templates/ directory is StateNotApplicable (see classify.go) and is
 # never scored — it cannot regress or go stale, so it has no baseline entry.
 #
-# The three EXPR/job_templates entries below are scored by
-# TestConformance_Templates like every other live directory: 230/233 pass,
-# 3 baselined.
+# The EXPR/job_templates entries below are scored by TestConformance_Templates
+# like every other live directory: 231/236 pass, 5 baselined. The last two each
+# name the tracker item that fixes them.
 #
-# All three fail for the same underlying reason, and it is not EXPR's: each
+# The first three fail for the same underlying reason, and it is not EXPR's: each
 # declares FEATURE_BUNDLE_1, a separate official OpenJD extension (RFC 0004)
 # that sqi does not register, so validateExtensions rejects the template on the
 # extension name alone. Each also USES that extension's `bash:` SimpleAction in
@@ -58,3 +58,15 @@ EXPR/job_templates/3.6--let-host-context-symbols.yaml
 # first step, which references Job.Name and Step.Name from <StepTemplate>.let
 # and <StepScript>.let, is accepted; only the SimpleAction half is unreachable.
 EXPR/job_templates/7.3.1--job-step-name-in-step-let.yaml
+
+# U6 (phase-5 tracker). Spec #225 leaves a literal path unresolved in a
+# host-context check, because the worker's path format is not known until the
+# task runs. sqi still evaluates path("C:\a\5") as a POSIX path at
+# submission, so int(...name) and parts[2] fail and the template is refused.
+EXPR/job_templates/expr1.2.1--path-literal-host-context-windows-format.yaml
+
+# D64 (phase-5 tracker). Spec #241: Task.RawParam.<name> of a PATH task
+# parameter is a string, so the path property `name` does not exist on it.
+# sqi types Task.RawParam like Task.Param (bindTaskParamSymbols,
+# internal/openjd/exprcheck.go), so it accepts the expression.
+EXPR/job_templates/7.3--task-rawparam-path-property.invalid.yaml

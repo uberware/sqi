@@ -217,9 +217,9 @@ func TestConformance_ConversionAndMathFixtures(t *testing.T) {
 	protected := map[string]string{
 		// bool(): rejects path and list outright, and rejects a string that is
 		// not one of RFC 0006's accepted spellings.
-		"EXPR/job_templates/expr2.2.1--bool-from-list.invalid.yaml":           "bool() rejects a list",
-		"EXPR/job_templates/expr2.2.1--bool-from-path.invalid.yaml":           "bool() rejects a path",
-		"EXPR/job_templates/expr2.2.1--bool-from-string-invalid.invalid.yaml": "bool() rejects an unrecognized string",
+		"EXPR/job_templates/expr2.2.1--bool-from-list.invalid.yaml":                "bool() rejects a list",
+		"EXPR/job_templates/expr2.2.1--bool-from-path-template-scope.invalid.yaml": "bool() rejects a path",
+		"EXPR/job_templates/expr2.2.1--bool-from-string-invalid.invalid.yaml":      "bool() rejects an unrecognized string",
 		// float(): no infinity, no NaN, and a string must parse.
 		"EXPR/job_templates/expr2.2.1--float-from-complex.invalid.yaml":        "float() rejects a complex literal",
 		"EXPR/job_templates/expr2.2.1--float-from-empty-string.invalid.yaml":   "float() rejects an empty string",
@@ -418,16 +418,16 @@ func TestConformance_PathFunctionFixtures(t *testing.T) {
 	protected := map[string]string{
 		// errNotRelative: the same call with a relative other path evaluates
 		// cleanly, so nothing else rejects this input.
-		"EXPR/job_templates/expr2.2.6--relative-to-not-relative.invalid.yaml": "relative_to rejects a path that is not relative to the other path",
+		"EXPR/job_templates/expr2.2.6--relative-to-not-relative-template-scope.invalid.yaml": "relative_to rejects a path that is not relative to the other path",
 		// errPaddingTooWide: the same call with %09d instead of %099d
 		// evaluates cleanly, so nothing else rejects this one either.
-		"EXPR/job_templates/expr2.3.2--with-number-padding-too-wide.invalid.yaml": "with_number rejects a padding width beyond the maximum",
+		"EXPR/job_templates/expr2.3.2--with-number-padding-too-wide-template-scope.invalid.yaml": "with_number rejects a padding width beyond the maximum",
 		// Rejected by section 1.2.4's receiver restriction, not by the path
 		// functions. See the doc comment above.
 		"EXPR/job_templates/expr1.2.4--method-no-receiver-coercion.invalid.yaml": "section 1.2.4 forbids coercing a path receiver to string for a string method",
 		// Rejected by bool()'s path row, not by the path functions, and also
 		// listed in TestConformance_ConversionAndMathFixtures.
-		"EXPR/job_templates/expr2.2.1--bool-from-path.invalid.yaml": "bool() rejects a path",
+		"EXPR/job_templates/expr2.2.1--bool-from-path-template-scope.invalid.yaml": "bool() rejects a path",
 	}
 
 	results := protectedFixtureResults(t, protected)
