@@ -1059,10 +1059,38 @@ func (h *jobHandler) applyStatusChange(
 		return job, err
 	}
 	if action == "resume" {
+		// Announced before the reconcile, which announces any release or
+		// cancel of its own after it.
+		h.notifyJobStatus(job, resumedStatus(job))
 		return h.resumedJob(r.Context(), job), nil
 	}
 	job.Status = newStatus
+	h.notifyJobStatus(job, newStatus)
 	return job, nil
+}
+
+// resumedStatus is the status [store.JobStore.ResumeJob] moves job to:
+// blocked while it holds its cross-job dependencies, else pending.
+func resumedStatus(job store.Job) store.JobStatus {
+	if job.DependencyHold {
+		return store.JobStatusBlocked
+	}
+	return store.JobStatusPending
+}
+
+// notifyJobStatus announces that the handler moved job to status.
+func (h *jobHandler) notifyJobStatus(job store.Job, status store.JobStatus) {
+	if h.notifier == nil {
+		return
+	}
+	h.notifier.NotifyJob(ws.JobEvent{
+		JobID:     job.ID,
+		Name:      job.Name,
+		Owner:     job.Owner,
+		QueueID:   job.QueueID,
+		Status:    string(status),
+		UpdatedAt: time.Now().UTC(),
+	})
 }
 
 // resumedJob reconciles a just-resumed job and returns it as stored. A job
@@ -1084,10 +1112,7 @@ func (h *jobHandler) resumedJob(ctx context.Context, job store.Job) store.Job {
 	got, err := h.store.GetJob(ctx, job.ID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "jobs: re-read after resume failed", slog.String("id", job.ID), slog.Any("error", err))
-		job.Status = store.JobStatusPending
-		if job.DependencyHold {
-			job.Status = store.JobStatusBlocked
-		}
+		job.Status = resumedStatus(job)
 		return job
 	}
 	if got.Status == store.JobStatusPending && h.sched != nil {
