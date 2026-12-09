@@ -40,6 +40,7 @@ func TestParse_SpecTable(t *testing.T) {
 		{"1-10:4", []int{1, 5, 9}},
 		{"7", []int{7}},
 		{"1,5,10", []int{1, 5, 10}},
+		{" 1 , 2 ", []int{1, 2}},
 		{"10-2:-3", []int{10, 7, 4}},
 		{"1-10:-2", []int{1}},
 	}
@@ -59,7 +60,13 @@ func TestParse_SpecTable(t *testing.T) {
 }
 
 func TestParse_Errors(t *testing.T) {
-	tests := []string{"", "   ", "bad-", "1-x", "1-10:0", "1-10:x", "7:2"}
+	tests := []string{
+		"", "   ", "bad-", "1-x", "1-10:0", "1-10:x", "7:2",
+		// Section 3.4.1's grammar has no empty <Element>.
+		"1,,3", "1,2,", ",1", "1, ,2", ",", ",,",
+		// Nor a <SkipRange> without its <Skip>.
+		"1-2:", "1-2: ", "7:",
+	}
 	for _, expr := range tests {
 		t.Run(expr, func(t *testing.T) {
 			if _, err := intrange.Parse(expr); err == nil {

@@ -496,8 +496,10 @@ budget](#template-wide-expression-budget).
 Three differences between the two phases are intended:
 
 1. **`Session.PathMappingRulesFile` is bound conditionally at phase 3.** It
-   appears only when the session has rules (`hasPathMap`), matching the
-   base-spec `addPathMappingKeys` rule, so a reference to it with no rules
+   appears only when the worker wrote the rules file, which it does for every
+   session (with an empty rule list when there are no rules) unless the
+   assignment's path deliveries leave out the translation file. This matches
+   the base-spec `addPathMappingKeys` rule, so a reference to it with no file
    fails as an unknown symbol rather than resolving to an empty path.
 2. **`PathPOSIX` at phase 2, `PathNative` at phase 3.** Expression-Language
    §1.2.1: "In TEMPLATE scope contexts, POSIX semantics are used for

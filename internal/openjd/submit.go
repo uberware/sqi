@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -280,8 +281,43 @@ func (s *Submitter) prepareTemplate(
 		return nil, nil, nil, nil, err
 	}
 
+	if s.enforceLimits {
+		if err := checkResolvedJobName(tmpl, boundParams, phase2Limits); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
+
 	resolverBudget = newTemplateBudget(phase2Limits)
 	return tmpl, boundParams, resolverBudget, locCache, nil
+}
+
+// checkResolvedJobName enforces maxJobNameLen on the job name once its format
+// string is resolved with the bound parameters (§1.1.1 measures the name after
+// resolution). validateLimits checks a name with no reference; a name with a
+// reference is checked only here.
+func checkResolvedJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits) error {
+	if !strings.Contains(tmpl.Name, "{{") {
+		return nil
+	}
+	exprEnabled := tmpl.hasExtension("EXPR")
+	var syms expr.MapSymbols
+	if exprEnabled {
+		syms = symbolsFor(tmpl, nil, nil, ScopeJob, params)
+	}
+	// The name resolves the way a STRING range-list entry does, as a
+	// string-valued format string.
+	name, err := resolveRangeListEntry(exprEnabled, tmpl.Name, TaskParamTypeString, syms, paramScope(params), lim.orDefaults())
+	if err != nil {
+		// Phase 2 has already evaluated the name, so this is a wall-clock
+		// deadline or a defect, not a template error.
+		return fmt.Errorf("openjd: submit: resolve job name: %w", err)
+	}
+	if n := utf8.RuneCountInString(name); n > maxJobNameLen {
+		return &SubmitValidationError{Cause: fmt.Errorf(
+			"openjd: submit: /name: name must be at most %d characters once resolved (got %d)", maxJobNameLen, n,
+		)}
+	}
+	return nil
 }
 
 // ── Submit ────────────────────────────────────────────────────────────────────
@@ -666,7 +702,7 @@ func (s *Submitter) expandStepTaskParams(
 	// enforceLimits to match validation.
 	if s.enforceLimits && resolvedPS != nil {
 		stepPrefix := fmt.Sprintf("/steps/%d", stepIdx)
-		if errs := validateParameterSpaceLimits(*resolvedPS, stepPrefix+"/parameterSpace"); len(errs) > 0 {
+		if errs := validateParameterSpaceLimits(*resolvedPS, stepPrefix+"/parameterSpace", true); len(errs) > 0 {
 			return nil, &SubmitValidationError{
 				Cause: fmt.Errorf("openjd: submit: step %q resolved parameter space: %w", stepTmpl.Name, errs),
 			}

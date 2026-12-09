@@ -447,3 +447,20 @@ func TestManagerCreate_CredentialResolutionFailureNeverFallsBackToDaemon(t *test
 		t.Errorf("Create must return nil session on credential-resolution failure; got %+v", s)
 	}
 }
+
+// TestSessionBaseEnvSetsWorkingDir pins How-Jobs-Are-Run's
+// OPENJD_SESSION_WORKING_DIR: every action in a session sees the session's
+// working directory in it, isolated or not.
+func TestSessionBaseEnvSetsWorkingDir(t *testing.T) {
+	for name, sess := range map[string]*Session{
+		"isolated":     newTestSessionWithCredential(t, &recordingApplier{}),
+		"not isolated": newTestSessionWithoutCredential(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := envSliceToMap(sess.buildActionEnv(nil, nil))
+			if got := env["OPENJD_SESSION_WORKING_DIR"]; got != sess.WorkDir {
+				t.Errorf("OPENJD_SESSION_WORKING_DIR = %q; want %q", got, sess.WorkDir)
+			}
+		})
+	}
+}

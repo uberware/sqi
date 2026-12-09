@@ -161,16 +161,22 @@ func newStepScope(
 		sc.syms = rangeScopeSymbols(tmpl, stepLet, jobParams)
 	}
 
-	// Each job-param name → value, exposed as both "Param.<name>" and
-	// "RawParam.<name>". Built unconditionally: every RangeList entry, and
-	// every RangeExpr that is not a whole-field expression (EXPR-declared or
-	// not), resolves through it.
-	sc.scope = make(fmtstring.MapScope, len(jobParams)*2)
-	for name, value := range jobParams {
-		sc.scope["Param."+name] = value
-		sc.scope["RawParam."+name] = value
-	}
+	// Built unconditionally: every RangeList entry, and every RangeExpr that
+	// is not a whole-field expression (EXPR-declared or not), resolves through
+	// it.
+	sc.scope = paramScope(jobParams)
 	return sc, errs
+}
+
+// paramScope is the base-spec format-string scope of a job's bound
+// parameters: each name exposed as both "Param.<name>" and "RawParam.<name>".
+func paramScope(jobParams map[string]string) fmtstring.MapScope {
+	scope := make(fmtstring.MapScope, len(jobParams)*2)
+	for name, value := range jobParams {
+		scope["Param."+name] = value
+		scope["RawParam."+name] = value
+	}
+	return scope
 }
 
 // resolveParameterSpace is ResolveParameterSpaceParams' body for a step whose
@@ -244,7 +250,7 @@ func resolveTaskParamDefinition(
 		if exprEnabled && !b.chargePositions(1, ptr) {
 			return newDef, nil
 		}
-		newRangeExpr, newRangeList, rerr := resolveRangeExprField(exprEnabled, *def.RangeExpr, def.Type, syms, scope, b.limits)
+		field, rerr := resolveRangeExprField(exprEnabled, *def.RangeExpr, def.Type, syms, scope, b.limits)
 		if rerr != nil {
 			if b.recordDeadline(rerr) {
 				// A wall-clock stop, not a verdict on this definition. It is
@@ -259,8 +265,7 @@ func resolveTaskParamDefinition(
 			// pass (unless the budget stops it).
 			return newDef, ValidationErrors{{Pointer: ptr, Message: rerr.Error()}}
 		}
-		newDef.RangeExpr = newRangeExpr
-		newDef.RangeList = newRangeList
+		newDef.RangeExpr, newDef.RangeList, newDef.rangeExprList = field.text, field.list, field.fromRangeExpr
 		return newDef, nil
 	}
 
@@ -394,11 +399,21 @@ func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, 
 	return []string{v.String()}, nil
 }
 
+// rangeField is a resolved range field: range text (text) or range-list
+// entries (list), never both. fromRangeExpr reports that list holds the values
+// of a range_expr, which stay uncapped by maxTaskParamValues (see
+// TaskParamDefinition.rangeExprList).
+type rangeField struct {
+	text          *string
+	list          []string
+	fromRangeExpr bool
+}
+
 // resolveRangeExprField resolves one task-parameter definition's whole-field
 // range value (TaskParamDefinition.RangeExpr) for a definition of type typ.
 //
 // When exprEnabled is false, this is the base-spec substitution:
-// fmtstring.Resolve run over raw, with the result returned as rangeExpr.
+// fmtstring.Resolve run over raw, with the result returned as range text.
 // TestResolveParameterSpaceParams_BaseSpecUnchanged (resolve_test.go) covers
 // that branch with a range body that is valid EXPR syntax but not a valid
 // base-spec dotted-identifier reference, so routing a non-EXPR template to
@@ -419,7 +434,7 @@ func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, 
 // dotted identifier, so range: "1-{{ Param.End * 2 }}" would pass the checker
 // and then fail here.
 //
-// That branch's result is text, assigned to rangeExpr as in the base-spec
+// That branch's result is range text, as in the base-spec
 // branch. An embedded reference can evaluate to a range_expr value, and
 // Value.String() renders it in canonical form (Template Schemas §3.4.1.1.1):
 // "{{ range_expr(\"10-15:2,1-5\") }},7" resolves to RangeExpr "1-5,10-14:2,7"
@@ -438,9 +453,9 @@ func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, 
 // changes how embedded references are evaluated and what a lone whole-field
 // expression means, not how range text is parsed.
 //
-// It returns exactly one of rangeExpr (non-nil) or rangeList (non-nil) on
-// success. The caller assigns both onto the new definition, so a list result
-// comes with a nil rangeExpr, which clears the old one and sends
+// It returns exactly one of text or list (see [rangeField]) on success. The
+// caller assigns both onto the new definition, so a list result comes with a
+// nil RangeExpr, which clears the old one and sends
 // expandTaskParam (expand.go) down the list branch.
 //
 // lim is the walk's operator-configured [ExprLimits], from the caller's
@@ -448,26 +463,24 @@ func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, 
 // checkParameterSpaceExpressions call for the same field is.
 func resolveRangeExprField(
 	exprEnabled bool, raw string, typ TaskParamType, syms expr.MapSymbols, scope fmtstring.Scope, lim ExprLimits,
-) (rangeExpr *string, rangeList []string, err error) {
+) (rangeField, error) {
 	if exprEnabled {
 		if body, ok := fmtstring.LoneRef(raw); ok {
-			// evalRangeExprField returns this function's two-result shape:
-			// exactly one of the two is non-nil.
 			return evalRangeExprField(body, typ, syms, lim)
 		}
 
 		resolved, err := resolveFormatStringExpr(raw, syms, expr.TAny, lim.evalOptions()...)
 		if err != nil {
-			return nil, nil, err
+			return rangeField{}, err
 		}
-		return &resolved, nil, nil
+		return rangeField{text: &resolved}, nil
 	}
 
 	resolved, err := fmtstring.Resolve(raw, scope)
 	if err != nil {
-		return nil, nil, err
+		return rangeField{}, err
 	}
-	return &resolved, nil, nil
+	return rangeField{text: &resolved}, nil
 }
 
 // resolveRangeListEntry resolves one RangeList entry (a single FLOAT, STRING
@@ -579,10 +592,9 @@ func errUnresolvedRangeValue(v expr.Value) error {
 }
 
 // evalRangeExprField evaluates body, the inner source of a lone whole-field
-// {{...}} range expression, against syms and returns either range text
-// (rangeText non-nil) or range-list entries (rangeList non-nil), never both,
-// per section 1.3.12's extended-range table. This is
-// resolveRangeExprField's (rangeExpr, rangeList) return shape:
+// {{...}} range expression, against syms and returns either range text or
+// range-list entries (see [rangeField]), per section 1.3.12's extended-range
+// table:
 //
 //	INT / CHUNK[INT]   int | string | range_expr | list[int]
 //	FLOAT              list[float]
@@ -620,9 +632,9 @@ func errUnresolvedRangeValue(v expr.Value) error {
 //
 // expr.Coerce (coerce.go) implements range_expr -> list[int] as one of
 // section 1.2.3's list rules, on the value, so the range_expr arm uses the
-// same conversion as the language's list(range_expr). A range_expr result and
-// a list[int] result (e.g. from range(), funcslist.go) are indistinguishable
-// to this function's caller.
+// same conversion as the language's list(range_expr). The result's
+// fromRangeExpr tells a range_expr result from a list[int] one (e.g. from
+// range(), funcslist.go): only the list form is capped at maxTaskParamValues.
 //
 // Every element is rendered with Value.String(), the same conversion
 // coerceScalar's CodeString case performs and the rendering the worker uses
@@ -637,10 +649,10 @@ func errUnresolvedRangeValue(v expr.Value) error {
 // Scale+0.5 -> "3.0".
 func evalRangeExprField(
 	body string, typ TaskParamType, syms expr.MapSymbols, lim ExprLimits,
-) (rangeText *string, rangeList []string, err error) {
+) (rangeField, error) {
 	v, err := expr.Eval(body, syms, rangeExprFieldType(typ), lim.evalOptions()...)
 	if err != nil {
-		return nil, nil, err
+		return rangeField{}, err
 	}
 	if v.IsUnresolved() {
 		// Not expected in production: Submit binds job parameters
@@ -649,7 +661,7 @@ func evalRangeExprField(
 		// placeholder. Reported as an error rather than producing an empty
 		// list, so an unresolved value never reaches output unnoticed (see
 		// expr/value.go's mustBe doc comment).
-		return nil, nil, fmt.Errorf("range expression %q produced an unresolved value", body)
+		return rangeField{}, fmt.Errorf("range expression %q produced an unresolved value", body)
 	}
 
 	// Order matters; see the doc comment. The switch also guards AsList(),
@@ -658,16 +670,16 @@ func evalRangeExprField(
 	// here.
 	switch v.Type.Code {
 	case expr.CodeList:
-		return nil, listValueTexts(v), nil
+		return rangeField{list: listValueTexts(v)}, nil
 	case expr.CodeRangeExpr:
 		lv, cerr := expr.Coerce(v, expr.ListOf(expr.TInt))
 		if cerr != nil {
-			return nil, nil, cerr
+			return rangeField{}, cerr
 		}
-		return nil, listValueTexts(lv), nil
+		return rangeField{list: listValueTexts(lv), fromRangeExpr: true}, nil
 	default:
 		text := v.String()
-		return &text, nil, nil
+		return rangeField{text: &text}, nil
 	}
 }
 

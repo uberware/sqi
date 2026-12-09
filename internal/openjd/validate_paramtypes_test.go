@@ -207,38 +207,22 @@ func TestValidateRangeExprParamConstraints_UsesTheSpecPolicy(t *testing.T) {
 	}
 }
 
-// TestValidateRangeExprParamConstraints_EmptyElementsAreTolerated records a
-// leniency of the shared parser.
-//
-// The <IntRangeExpr> grammar has no empty element and no empty step, so
-// "1,,2" and "1-2:" are both invalid, but the shared parser tolerates
-// each: intrange.ParseWithPolicy skips empty comma-separated parts (intrange.go:
-// `if part == "" { continue }`) and reads a trailing colon as "no step given",
-// yielding [1 2] and [1-2] respectively, for both the base-spec range path
-// and the expression language.
-//
-// RANGE_EXPR validation does not tighten it. The leniency is in the shared
-// leaf package, so rejecting "1,,2" for a RANGE_EXPR parameter while a task
-// parameter's range: "1,,2" is accepted would be inconsistent, and tightening
-// both would reject templates the parser accepts.
-func TestValidateRangeExprParamConstraints_EmptyElementsAreTolerated(t *testing.T) {
-	for _, d := range []string{"1,,2", "1-2:"} {
+// TestValidateRangeExprParamConstraints_EmptyElementsAreRefused pins that a
+// RANGE_EXPR default with an empty element or an empty step is refused, as the
+// <IntRangeExpr> grammar (section 3.4.1) has neither. The check is in the
+// shared intrange parser, so the base-spec range policy refuses them too.
+func TestValidateRangeExprParamConstraints_EmptyElementsAreRefused(t *testing.T) {
+	for _, d := range []string{"1,,2", "1,2,", "1-2:"} {
 		t.Run(d, func(t *testing.T) {
 			def := d
 			errs := validateRangeExprParamConstraints(
 				JobParameter{Name: "R", Type: JobParamTypeRangeExpr, Default: &def}, "/p",
 			)
-			if len(errs) != 0 {
-				t.Fatalf("%q rejected: %v\nIf this is rejected, the shared intrange "+
-					"leniency changed — check that the base-spec range path changed with "+
-					"it, because that is a base-spec acceptance change.", d, errs)
+			if len(errs) == 0 {
+				t.Fatalf("RANGE_EXPR default %q accepted; want it refused", d)
 			}
-
-			// Also tolerated by the strict base-spec policy: the leniency is in
-			// the shared parser, not in either policy.
-			if _, err := intrange.ParseWithPolicy(d, openjdRangePolicy); err != nil {
-				t.Errorf("openjdRangePolicy rejected %q (%v), so the leniency is NOT "+
-					"shared and this test's premise is wrong", d, err)
+			if _, err := intrange.ParseWithPolicy(d, openjdRangePolicy); err == nil {
+				t.Errorf("openjdRangePolicy accepted %q; want it refused", d)
 			}
 		})
 	}

@@ -59,6 +59,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,11 +118,16 @@ type Session struct {
 
 	// pathMapFile is the absolute path to the OpenJD path-mapping file written
 	// into WorkDir at session creation, exposed to format strings as
-	// Session.PathMappingRulesFile. Empty when the assignment carried no rules.
+	// Session.PathMappingRulesFile. The file holds an empty rule list when the
+	// assignment carried no rules. Empty when the assignment's path deliveries
+	// leave out the translation file, so no file is written.
 	pathMapFile string
-	// hasPathMap reports whether the assignment carried any path-mapping rules,
-	// exposed to format strings as Session.HasPathMappingRules.
-	hasPathMap bool
+	// hasPathMap reports whether the rules file holds any path-mapping rules,
+	// exposed to format strings as Session.HasPathMappingRules. Set at
+	// creation from the assignment's rules, and by
+	// [Session.ReplacePathMappingRules] when the executor adds staging rules,
+	// which happens while the session is live, hence atomic.
+	hasPathMap atomic.Bool
 
 	// msg is the assignment that created this session, and the only task
 	// dispatched into it (see the package comment). resolveEnvParts reads
@@ -129,7 +135,7 @@ type Session struct {
 	// path and the phase-3 fmtres.EnvSymbols/ResolveActionExpr path, and reads
 	// msg.PathMap for the EXPR path's metering and path-mapping options. Never
 	// mutated after Create, so it is read without the mu lock, like
-	// jobParams/pathMapFile/hasPathMap above.
+	// jobParams/pathMapFile above.
 	//
 	// Non-nil for every Session: Manager.Create dereferences msg before it
 	// builds one.
@@ -247,14 +253,33 @@ func (s *Session) ResolveAction(a *protocol.Action) *protocol.Action {
 }
 
 // PathMappingRulesFile returns the absolute path to the OpenJD path-mapping
-// file written into the session working directory, or "" when the assignment
-// carried no path-mapping rules. Exposed to format strings as
-// Session.PathMappingRulesFile.
+// file written into the session working directory, or "" when the
+// assignment's path deliveries leave out the translation file. Exposed to
+// format strings as Session.PathMappingRulesFile.
 func (s *Session) PathMappingRulesFile() string { return s.pathMapFile }
 
-// HasPathMappingRules reports whether the assignment carried any path-mapping
-// rules. Exposed to format strings as Session.HasPathMappingRules.
-func (s *Session) HasPathMappingRules() bool { return s.hasPathMap }
+// HasPathMappingRules reports whether the session's rules file holds any
+// path-mapping rules: the assignment's own, or staging rules the executor added
+// (see [Session.ReplacePathMappingRules]). Exposed to format strings as
+// Session.HasPathMappingRules.
+func (s *Session) HasPathMappingRules() bool { return s.hasPathMap.Load() }
+
+// ReplacePathMappingRules rewrites the session's rules file with rules and
+// sets Session.HasPathMappingRules to match. The executor calls it with the
+// assignment's rules plus local staging rules, so actions resolved afterwards
+// (the task, and the environments' onExit) see them. It does nothing when the
+// session has no rules file (its path deliveries leave out the translation
+// file).
+func (s *Session) ReplacePathMappingRules(rules []protocol.PathMapRule) error {
+	if s.pathMapFile == "" {
+		return nil
+	}
+	if err := pathmap.WritePathMappingFile(s.WorkDir, rules); err != nil {
+		return err
+	}
+	s.hasPathMap.Store(len(rules) > 0)
+	return nil
+}
 
 // ExprBudget returns this assignment's shared [fmtres.AssignmentBudget] (see
 // the exprBudget field). Callers resolving this session's task action
@@ -663,6 +688,9 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 		Allowlist: m.isolationCfg.EnvPassthrough,
 	}
 	baseEnv := envutil.BaseEnv(envPolicy)
+	// How-Jobs-Are-Run defines OPENJD_SESSION_WORKING_DIR for every action in
+	// a session.
+	baseEnv["OPENJD_SESSION_WORKING_DIR"] = workDir
 	if cred != nil {
 		// Point HOME/USERPROFILE at the target user; the daemon's own is
 		// unwritable to them, and DCCs write configs wherever these point.
@@ -700,11 +728,13 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 	// Write the OpenJD path-mapping file once, at session creation, so that
 	// both environment actions (entered below) and the task action (run later
 	// by the executor) find a real file at Session.PathMappingRulesFile. It is
-	// written only when the translation_file delivery is enabled; an
-	// assignment with no deliveries set gets it whenever it carries rules.
-	hasPathMap := len(msg.PathMap) > 0 && translationFileEnabled(msg.PathDeliveries)
+	// written whenever the translation_file delivery is enabled (as it is for
+	// an assignment with no deliveries set), holding an empty rule list when
+	// the assignment carries no rules.
+	writeFile := translationFileEnabled(msg.PathDeliveries)
+	hasPathMap := len(msg.PathMap) > 0 && writeFile
 	var pathMapFile string
-	if hasPathMap {
+	if writeFile {
 		pathMapFile = filepath.Join(workDir, pathmap.PathMappingFileName)
 		if err := pathmap.WritePathMappingFile(workDir, msg.PathMap); err != nil {
 			closeCredential(ctx, cred, sessionID, m.logger)
@@ -727,7 +757,6 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 		CreatedAt:      time.Now(),
 		jobParams:      msg.JobParameters,
 		pathMapFile:    pathMapFile,
-		hasPathMap:     hasPathMap,
 		msg:            msg,
 		dynamicEnv:     make(map[string]string),
 		dynamicUnset:   make(map[string]bool),
@@ -744,6 +773,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 		// exprBudget field.
 		exprBudget: fmtres.NewAssignmentBudget(m.exprLimits),
 	}
+	s.hasPathMap.Store(hasPathMap)
 
 	// Enter environments in declaration order.
 	if err := s.enterEnvironments(ctx, msg.Environments, m.logger); err != nil {
@@ -907,7 +937,7 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 // It returns an error naming the offending file when an embedded filename is
 // invalid.
 func (s *Session) envScope(files []protocol.EmbeddedFile) (fmtstring.MapScope, error) {
-	scope := fmtres.EnvScope(s.jobParams, s.WorkDir, s.pathMapFile, s.hasPathMap)
+	scope := fmtres.EnvScope(s.jobParams, s.WorkDir, s.pathMapFile, s.hasPathMap.Load())
 	if err := fmtres.AddFileVars(scope, "Env.File", files, s.WorkDir); err != nil {
 		return nil, err
 	}
@@ -997,7 +1027,7 @@ func (s *Session) resolveEnvParts(
 	// comment. This function does not apply that block itself. Without the
 	// fold, an onExit action referencing a step-template binding is an
 	// unknown symbol.
-	syms, err := fmtres.EnvSymbols(s.msg, &env, s.WorkDir, s.pathMapFile, s.hasPathMap, budget())
+	syms, err := fmtres.EnvSymbols(s.msg, &env, s.WorkDir, s.pathMapFile, s.hasPathMap.Load(), budget())
 	if err != nil {
 		return nil, nil, nil, err
 	}

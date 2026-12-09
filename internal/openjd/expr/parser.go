@@ -3,6 +3,7 @@
 package expr
 
 import (
+	"math"
 	"sort"
 	"strings"
 )
@@ -46,6 +47,9 @@ func Parse(src string) (*Expression, error) {
 	}
 	if tok := p.peek(); tok.kind != tokEOF {
 		return nil, p.errorAtTok(tok, "unexpected %s after expression", tok.kind)
+	}
+	if p.unnegated != nil {
+		return nil, p.unnegatedError()
 	}
 	return &Expression{src: src, root: root}, nil
 }
@@ -240,6 +244,13 @@ type parser struct {
 	// depth is how many grammar-descent frames are currently on the stack, so
 	// that unbounded nesting is reported instead of overflowing it. See enter.
 	depth int
+	// unnegated is the last 2**63 literal (the one tokInt whose i is
+	// math.MinInt64) that no unary minus has claimed yet. Only the minus
+	// directly before it can claim it, which parseUnary does as soon as the
+	// literal is its whole operand, so a second such literal reached while one
+	// is pending means the first is out of range. Parse reports one left over
+	// at the end the same way.
+	unnegated *token
 }
 
 // enter accounts for one level of recursive descent and returns the matching
@@ -549,7 +560,18 @@ func (p *parser) parseUnary() (Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	if lit, ok := x.(*IntLit); ok && op == OpNeg && lit.Val == math.MinInt64 {
+		// "-9223372036854775808": the minus claims the pending 2**63
+		// literal, which evalUnary reads as the int64 minimum.
+		p.unnegated = nil
+	}
 	return &Unary{Offset: tok.offset, Op: op, X: x}, nil
+}
+
+// unnegatedError reports the pending 2**63 literal, which is out of range for
+// int64 because no unary minus claimed it.
+func (p *parser) unnegatedError() error {
+	return errorAt(p.src, p.unnegated.offset, "integer literal %s is out of range for int64", p.unnegated.text)
 }
 
 // parsePower implements <PowerExpr> ::= <PostfixExpr> ("**" <UnaryExpr>)?.
@@ -724,6 +746,12 @@ func (p *parser) parsePrimary() (Node, error) {
 	switch tok.kind {
 	case tokInt:
 		p.advance()
+		if tok.i == math.MinInt64 {
+			if p.unnegated != nil {
+				return nil, p.unnegatedError()
+			}
+			p.unnegated = &tok
+		}
 		return &IntLit{Offset: tok.offset, Val: tok.i}, nil
 	case tokFloat:
 		p.advance()

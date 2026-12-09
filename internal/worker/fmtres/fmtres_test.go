@@ -272,11 +272,25 @@ func TestScopes_ExposePathMappingVariables(t *testing.T) {
 			wantHas: "false", wantPresnt: false,
 		},
 		{
+			name: "TaskScope with an empty rules file",
+			build: func() interface{ Lookup(string) (string, bool) } {
+				return fmtres.TaskScope(nil, nil, "/sess", file, false)
+			},
+			wantHas: "false", wantFile: file, wantPresnt: true,
+		},
+		{
 			name: "EnvScope with rules",
 			build: func() interface{ Lookup(string) (string, bool) } {
 				return fmtres.EnvScope(nil, "/sess", file, true)
 			},
 			wantHas: "true", wantFile: file, wantPresnt: true,
+		},
+		{
+			name: "EnvScope with an empty rules file",
+			build: func() interface{ Lookup(string) (string, bool) } {
+				return fmtres.EnvScope(nil, "/sess", file, false)
+			},
+			wantHas: "false", wantFile: file, wantPresnt: true,
 		},
 		{
 			name: "EnvScope without rules",

@@ -109,14 +109,14 @@ func TestResolve(t *testing.T) {
 			want:  "/work/rules.json",
 		},
 		{
-			name:  "lone closing braces are literal",
-			input: "echo }} done",
-			want:  "echo }} done",
+			name:  "single closing brace is literal",
+			input: "echo } done {{Param.FrameStart}}}",
+			want:  "echo } done 1}",
 		},
 		{
-			name:  "closing braces before a reference",
-			input: "}}{{Param.FrameStart}}",
-			want:  "}}1",
+			name:  "single braces either side of a reference",
+			input: "{ {{Param.FrameStart}} }",
+			want:  "{ 1 }",
 		},
 		{
 			name:  "empty string scope value",
@@ -204,6 +204,12 @@ func TestResolveMalformed(t *testing.T) {
 		{name: "leading dot", input: "{{ .Param }}"},
 		{name: "empty middle segment", input: "{{ Task..Frame }}"},
 		{name: "space inside name", input: "{{ Param.Foo Bar }}"},
+		{name: "unopened closing braces", input: "Hello Param.X}}"},
+		{name: "unopened closing braces with no reference", input: "echo }} done"},
+		{name: "unopened closing braces before a reference", input: "}}{{Param.X}}"},
+		{name: "unopened closing braces after a reference", input: "{{Param.X}} then }}"},
+		{name: "unopened closing braces between references", input: "{{Param.X}} }} {{Param.X}}"},
+		{name: "nested dict literal", input: "d = {'a': {'b': 1}}"},
 	}
 
 	for _, tc := range tests {
@@ -245,6 +251,45 @@ func TestResolveMalformedPrecedence(t *testing.T) {
 	}
 	if malformed.Ref != "{{Param.1bad}}" {
 		t.Errorf("Ref = %q, want %q", malformed.Ref, "{{Param.1bad}}")
+	}
+}
+
+// TestResolveUnopenedClosingBraces pins how a "}}" with no "{{" before it is
+// reported: the reason names the missing "{{", Ref ends at the stray "}}" and
+// carries a bounded run of the text before it, and a stray "}}" earlier in the
+// input is reported before a later malformed reference.
+func TestResolveUnopenedClosingBraces(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		wantRef string
+	}{
+		{name: "short prefix", input: "Hello Param.X}}", wantRef: "Hello Param.X}}"},
+		{name: "after a reference", input: "{{Param.X}} then }} more", wantRef: " then }}"},
+		{
+			name:    "long prefix is cut",
+			input:   strings.Repeat("a", 100) + "}}",
+			wantRef: strings.Repeat("a", 30) + "}}",
+		},
+		{name: "before a later unclosed reference", input: "x }} {{Param.X", wantRef: "x }}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := fmtstring.Resolve(tc.input, fmtstring.MapScope{"Param.X": "1"})
+			malformed, ok := errors.AsType[*fmtstring.MalformedError](err)
+			if !ok {
+				t.Fatalf("Resolve(%q) error = %v (%T), want *MalformedError", tc.input, err, err)
+			}
+			if malformed.Reason != `no opening "{{"` {
+				t.Errorf("Reason = %q, want %q", malformed.Reason, `no opening "{{"`)
+			}
+			if malformed.Ref != tc.wantRef {
+				t.Errorf("Ref = %q, want %q", malformed.Ref, tc.wantRef)
+			}
+		})
 	}
 }
 
@@ -301,8 +346,8 @@ func TestReferences(t *testing.T) {
 			want:  []string{"Param.A", "Param.B"},
 		},
 		{
-			name:  "literal closing braces ignored",
-			input: "}} {{Param.A}} }}",
+			name:  "single closing braces ignored",
+			input: "} {{Param.A}}}",
 			want:  []string{"Param.A"},
 		},
 	}
@@ -324,7 +369,7 @@ func TestReferences(t *testing.T) {
 func TestReferencesMalformed(t *testing.T) {
 	t.Parallel()
 
-	for _, input := range []string{"{{ Param.X", "{{}}", "{{ bad! }}"} {
+	for _, input := range []string{"{{ Param.X", "{{}}", "{{ bad! }}", "a }} b", "{{Param.X}} }}"} {
 		_, err := fmtstring.References(input)
 		if err == nil {
 			t.Errorf("References(%q) returned no error", input)

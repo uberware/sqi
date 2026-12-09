@@ -480,13 +480,18 @@ double-brace syntax to reference values:
 | `{{Task.RawParam.Name}}` | The same task-level parameter, without path mapping applied |
 | `{{Task.File.Name}}` | Path of an embedded file materialized for the task (step script scope only) |
 | `{{Session.WorkingDirectory}}` | The session's working directory on the worker |
-| `{{Session.PathMappingRulesFile}}` | Path of the OpenJD `pathmapping-1.0` rules file, when the session has rules |
+| `{{Session.PathMappingRulesFile}}` | Path of the OpenJD `pathmapping-1.0` rules file (an empty rule list when the session has no rules). Undefined when the job's [`SQI_PATH_TRANSLATION`](openjd-extensions/path-translation.md) deliveries leave out `translation_file` |
 | `{{Session.HasPathMappingRules}}` | Whether the session has any path-mapping rules |
 
 `Session.*` is unavailable in job-level positions (the job `name`, a step's
 `hostRequirements` and its `parameterSpace`), which are evaluated at
 submission before any session exists. `Task.*` is available only inside a
 step's `script`.
+
+A `}}` with no opening `{{` is an error, as is a `{{` with no closing `}}`.
+Embedded file `data` is a format string too. Text that needs a literal `}}`,
+such as JSON or a Python dict, can come from a parameter value: a value is
+substituted as it is and is never read as a format string.
 
 ---
 

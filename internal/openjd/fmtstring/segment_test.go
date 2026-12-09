@@ -51,6 +51,16 @@ func TestSegments_UnclosedIsAnError(t *testing.T) {
 	}
 }
 
+// TestSegments_UnopenedClosingBracesIsAnError pins that a "}}" with no "{{"
+// before it is malformed wherever it appears, as parse reports it.
+func TestSegments_UnopenedClosingBracesIsAnError(t *testing.T) {
+	for _, in := range []string{"a }} b", "}}{{ Param.X }}", "{{ Param.X }} }}"} {
+		if _, err := Segments(in); err == nil {
+			t.Errorf("Segments(%q) accepted a stray \"}}\"; want a MalformedError", in)
+		}
+	}
+}
+
 func TestLoneRef(t *testing.T) {
 	tests := []struct {
 		in       string

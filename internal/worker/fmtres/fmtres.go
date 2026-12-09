@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/uberware/sqi/internal/openjd/fmtstring"
@@ -43,11 +44,11 @@ import (
 // Task.Param.<n> and Task.RawParam.<n>); workDir is the session working
 // directory (exposed as Session.WorkingDirectory).
 //
-// pathMapFile is the absolute path to the written OpenJD path-mapping file and
-// hasPathMap reports whether the assignment carries any path-mapping rules;
-// they populate Session.HasPathMappingRules ("true"/"false") and, when
-// hasPathMap is true, Session.PathMappingRulesFile (otherwise that key is
-// absent).
+// pathMapFile is the absolute path to the written OpenJD path-mapping file
+// ("" when none was written) and hasPathMap reports whether that file holds
+// any path-mapping rules; they populate Session.HasPathMappingRules
+// ("true"/"false") and, when pathMapFile is set, Session.PathMappingRulesFile
+// (otherwise that key is absent).
 //
 // Param.<n> and RawParam.<n> map to the same value; Param values are not
 // path-mapped here. The caller may add keys to the returned map before
@@ -88,15 +89,13 @@ func EnvScope(jobParams map[string]string, workDir, pathMapFile string, hasPathM
 // Session.PathMappingRulesFile format-string variables.
 //
 // Session.HasPathMappingRules is always set to "true" or "false".
-// Session.PathMappingRulesFile is set to pathMapFile only when hasPathMap is
-// true; when there are no rules the key is absent, so a reference to it fails
-// instead of resolving to an empty path.
+// Session.PathMappingRulesFile is set to pathMapFile when a file was written
+// (with or without rules); otherwise the key is absent, so a reference to it
+// fails instead of resolving to an empty path.
 func addPathMappingKeys(m fmtstring.MapScope, pathMapFile string, hasPathMap bool) {
-	if hasPathMap {
-		m["Session.HasPathMappingRules"] = "true"
+	m["Session.HasPathMappingRules"] = strconv.FormatBool(hasPathMap)
+	if pathMapFile != "" {
 		m["Session.PathMappingRulesFile"] = pathMapFile
-	} else {
-		m["Session.HasPathMappingRules"] = "false"
 	}
 }
 

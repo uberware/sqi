@@ -214,7 +214,10 @@ func TestLexNumber_Rejected(t *testing.T) {
 	}{
 		{"leading zero decimal", "007", "leading zeros"},
 		{"leading zero decimal longer", "0123", "leading zeros"},
-		{"int64 overflow", "9223372036854775808", "out of range"},
+		// 2**63 itself lexes (the parser accepts it only under a unary minus;
+		// see TestLanguage), so the lexer's first overflow is 2**63 + 1.
+		{"int64 overflow", "9223372036854775809", "out of range"},
+		{"int64 overflow in hex", "0x8000000000000001", "out of range"},
 		{"double underscore", "1__0", "invalid"},
 		{"trailing underscore", "1_", "invalid"},
 		{"bare base prefix", "0x", "invalid"},

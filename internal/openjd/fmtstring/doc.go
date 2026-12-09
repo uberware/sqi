@@ -7,7 +7,7 @@
 // whitespace inside the braces is trimmed, so the two forms are equivalent).
 // Text outside the braces is literal and copied verbatim. There is no
 // backslash escape in OpenJD: every "{{" begins a reference, and a "}}" with
-// no preceding "{{" is literal text.
+// no preceding "{{" is malformed. A single "{" or "}" is literal text.
 //
 // A reference names a dotted OpenJD identifier such as Param.Foo,
 // RawParam.Foo, Task.Param.Frame, Task.RawParam.Frame, Task.File.script,

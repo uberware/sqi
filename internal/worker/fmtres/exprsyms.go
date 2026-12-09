@@ -94,16 +94,15 @@ const pathFlavor = expr.PathNative
 //     materialized on-disk location under workDir (via AddFileVars, the
 //     computation the non-EXPR path uses, so the two cannot diverge).
 //   - Session.WorkingDirectory, Session.PathMappingRulesFile (only when
-//     hasPathMap), Session.HasPathMappingRules.
+//     pathMapFile is set), Session.HasPathMappingRules.
 //   - Job.Name, Step.Name, from msg.JobName/msg.StepName.
 //
 // It does not expose Env.File.* (see EnvSymbols for that family, and
 // TestTaskSymbols_ExcludesEnvFile).
 //
 // workDir is the absolute session working directory; pathMapFile is the
-// absolute path to the written OpenJD path-mapping JSON file (meaningful
-// only when hasPathMap is true). The caller supplies these host facts, as for
-// [TaskScope].
+// absolute path to the written OpenJD path-mapping JSON file, or "" when none
+// was written. The caller supplies these host facts, as for [TaskScope].
 //
 // An error is returned only when an embedded file's Name/Filename is invalid
 // (see [EmbeddedFileName]) or when a PATH parameter's value cannot be mapped.
@@ -146,7 +145,7 @@ func TaskSymbols(
 //     each with its own files; internal/openjd's symbolsFor takes the
 //     specific *Environment for the same reason).
 //   - Session.WorkingDirectory, Session.PathMappingRulesFile (only when
-//     hasPathMap), Session.HasPathMappingRules.
+//     pathMapFile is set), Session.HasPathMappingRules.
 //   - Job.Name, from msg.JobName.
 //   - Step.Name, from msg.StepName, only when env.StepEnvironment is true
 //     (see below).
@@ -398,13 +397,13 @@ func openjdDecodeList(raw string) ([]any, error) {
 // bindSessionSymbols binds the three fixed Session.* symbols shared by
 // TaskSymbols and EnvSymbols. It follows [addPathMappingKeys]'s non-EXPR
 // rule for the path-mapping pair: Session.PathMappingRulesFile is
-// bound only when hasPathMap is true, so a reference to it with no rules
-// present fails as an unknown symbol rather than resolving to an empty
+// bound only when pathMapFile is set, so a reference to it with no file
+// written fails as an unknown symbol rather than resolving to an empty
 // path.
 func bindSessionSymbols(syms expr.MapSymbols, workDir, pathMapFile string, hasPathMap bool) {
 	syms["Session.WorkingDirectory"] = expr.Path(workDir, pathFlavor)
 	syms["Session.HasPathMappingRules"] = expr.Bool(hasPathMap)
-	if hasPathMap {
+	if pathMapFile != "" {
 		syms["Session.PathMappingRulesFile"] = expr.Path(pathMapFile, pathFlavor)
 	}
 }

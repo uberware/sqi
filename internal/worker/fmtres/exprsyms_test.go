@@ -403,11 +403,20 @@ func TestTaskSymbols_SessionSymbols_NoPathMapping(t *testing.T) {
 		t.Errorf("Session.HasPathMappingRules = %+v, want concrete bool false", has)
 	}
 
-	// With no rules the key is absent, so a reference to it fails instead of
-	// resolving to an empty path, as addPathMappingKeys does for non-EXPR
-	// templates.
+	// With no file written the key is absent, so a reference to it fails
+	// instead of resolving to an empty path, as addPathMappingKeys does for
+	// non-EXPR templates.
 	if _, ok := syms.Lookup("Session.PathMappingRulesFile"); ok {
-		t.Error("Session.PathMappingRulesFile present with hasPathMap=false, want absent")
+		t.Error("Session.PathMappingRulesFile present with no file, want absent")
+	}
+
+	// A rules file holding an empty list is bound like any other.
+	syms, err = fmtres.TaskSymbols(&protocol.AssignMsg{}, "/work/session1", "/work/session1/path_mapping.json", false, nil)
+	if err != nil {
+		t.Fatalf("TaskSymbols: %v", err)
+	}
+	if f, ok := syms.Lookup("Session.PathMappingRulesFile"); !ok || !f.Type.Equal(expr.TPath) {
+		t.Errorf("Session.PathMappingRulesFile = %+v, want a path when the file exists without rules", f)
 	}
 }
 
@@ -812,9 +821,9 @@ func TestPhase2Phase3Agreement(t *testing.T) {
 // TestPhase2Phase3Agreement_NoPathMappingOmitsRulesFile pins the one expected
 // key-set difference between phase 2 and phase 3. Phase 2 always binds
 // Session.PathMappingRulesFile as a placeholder, because at submission it
-// cannot know whether rules will exist. The worker binds it only when
-// hasPathMap is true, so with no rules a reference fails as an unknown symbol
-// instead of resolving to an empty path, as addPathMappingKeys does.
+// cannot know whether a file will be written. The worker binds it only when it
+// wrote one, so with no file a reference fails as an unknown symbol instead of
+// resolving to an empty path, as addPathMappingKeys does.
 func TestPhase2Phase3Agreement_NoPathMappingOmitsRulesFile(t *testing.T) {
 	tmpl, err := openjd.Parse([]byte(exprAgreementYAML), openjd.FormatYAML)
 	if err != nil {
@@ -839,7 +848,7 @@ func TestPhase2Phase3Agreement_NoPathMappingOmitsRulesFile(t *testing.T) {
 	missing := keyDiff(phase2, phase3)
 	want := []string{"Session.PathMappingRulesFile"}
 	if !slices.Equal(missing, want) {
-		t.Errorf("phase-2 minus phase-3 (hasPathMap=false) = %v, want exactly %v", missing, want)
+		t.Errorf("phase-2 minus phase-3 (no rules file) = %v, want exactly %v", missing, want)
 	}
 	if extra := keyDiff(phase3, phase2); len(extra) > 0 {
 		t.Errorf("phase-3 exposes %v beyond phase-2, want none", extra)
