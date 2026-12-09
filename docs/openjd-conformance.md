@@ -360,11 +360,11 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (39 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 155 / 184 pass, 29 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 155 / 184 pass, 29 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 231 / 236 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 176 / 242 pass, 66 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 179 / 242 pass, 63 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
