@@ -491,7 +491,9 @@ in case. A checkout on a case-insensitive file system (Windows, and macOS by
 default) holds one file for the pair, under one name with either file's
 content, so a run there scores one fixture fewer, and the submodule reports
 that file as modified. To hide that on such a checkout, run
-`git config submodule.third_party/openjd-specifications.ignore dirty`.
+`git config submodule.third_party/openjd-specifications.ignore dirty`. It
+hides any other local edit to the fixtures as well, which is why it is a
+per-clone setting and not in `.gitmodules`.
 
 ## Checking documentation examples against the parser
 
