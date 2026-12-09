@@ -166,7 +166,7 @@ func (e *Executor) runTask(
 	// branches above and execProcess do. The server's state machine needs a
 	// running→terminal transition for every attempt; the running status does
 	// not mean a process exists.
-	lookup, scratchDir, ok := e.buildEffectiveLookup(ctx, msg, sess.ID, sess.WorkDir, sess.Credential(), &failed)
+	lookup, scratchDir, ok := e.buildEffectiveLookup(ctx, msg, sess, &failed)
 	defer e.stager.Cleanup(scratchDir)
 	if !ok {
 		return
@@ -1394,7 +1394,7 @@ func s3Token(s string) (string, bool) {
 // It stages inputs if the stage_locally delivery is enabled, builds the
 // combined (staging-rules-prepended) lookup so staging paths take precedence,
 // and rewrites path_mapping.json when staging rules are added alongside
-// translation_file.
+// translation_file, marking the session as having path-mapping rules.
 //
 // On any failure it calls failPathSetup; if staging was not yet active it returns
 // (nil, "", false), otherwise it returns (nil, scratchDir, false) so the caller's
@@ -1404,10 +1404,10 @@ func s3Token(s string) (string, bool) {
 func (e *Executor) buildEffectiveLookup(
 	ctx context.Context,
 	msg *protocol.AssignMsg,
-	sessID, workDir string,
-	cred *isolation.Credential,
+	sess *session.Session,
 	failed *bool,
 ) (*pathmap.Lookup, string, bool) {
+	sessID := sess.ID
 	var scratchDir string
 	var stagingRules []protocol.PathMapRule
 
@@ -1417,7 +1417,7 @@ func (e *Executor) buildEffectiveLookup(
 			return nil, "", false
 		}
 		var stErr error
-		stagingRules, scratchDir, stErr = e.stager.StageIn(ctx, msg.JobID, msg.AttemptID, msg.Staging, cred)
+		stagingRules, scratchDir, stErr = e.stager.StageIn(ctx, msg.JobID, msg.AttemptID, msg.Staging, sess.Credential())
 		if stErr != nil {
 			e.failPathSetup(ctx, msg, sessID, failed, fault.Worker(stErr))
 			return nil, "", false
@@ -1432,10 +1432,11 @@ func (e *Executor) buildEffectiveLookup(
 	}
 
 	if len(stagingRules) > 0 && hasDelivery(msg.PathDeliveries, "translation_file") {
-		if werr := pathmap.WritePathMappingFile(workDir, effectiveRules); werr != nil {
+		if werr := pathmap.WritePathMappingFile(sess.WorkDir, effectiveRules); werr != nil {
 			e.failPathSetup(ctx, msg, sessID, failed, fault.Worker(werr))
 			return nil, scratchDir, false
 		}
+		sess.MarkPathMappingRules()
 	}
 
 	return lookup, scratchDir, true

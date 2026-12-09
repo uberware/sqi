@@ -95,6 +95,22 @@ func TestLanguage(t *testing.T) {
 		// Errors — section 1.3.11.
 		{name: "division by zero", src: "1 / 0", wantErr: "division by zero"},
 		{name: "int64 overflow", src: "9223372036854775807 + 1", wantErr: "integer overflow"},
+
+		// The int64 minimum is written as negation applied to 2**63 (EXPR
+		// section 2.1.1), which is legal only when that negation is applied to
+		// the literal directly, as in the reference implementation.
+		{name: "int64 minimum literal", src: "-9223372036854775808", wantCode: expr.CodeInt, want: "-9223372036854775808"},
+		{name: "int64 minimum literal, space after the minus", src: "- 9223372036854775808", wantCode: expr.CodeInt, want: "-9223372036854775808"},
+		{name: "int64 minimum literal in parentheses", src: "-(9223372036854775808)", wantCode: expr.CodeInt, want: "-9223372036854775808"},
+		{name: "int64 minimum literal in hex", src: "-0x8000000000000000", wantCode: expr.CodeInt, want: "-9223372036854775808"},
+		{name: "int64 minimum literal in a list", src: "[-9223372036854775808][0]", wantCode: expr.CodeInt, want: "-9223372036854775808"},
+		{name: "int64 minimum plus maximum", src: "-9223372036854775808 + 9223372036854775807", wantCode: expr.CodeInt, want: "-1"},
+		{name: "2**63 without a minus", src: "9223372036854775808", wantErr: "out of range for int64"},
+		{name: "2**63 under a binary minus", src: "2 - 9223372036854775808", wantErr: "out of range for int64"},
+		{name: "2**63 as a power's base", src: "-9223372036854775808 ** 1", wantErr: "out of range for int64"},
+		{name: "2**63 under unary plus", src: "-+9223372036854775808", wantErr: "out of range for int64"},
+		{name: "negating the int64 minimum", src: "--9223372036854775808", wantErr: "integer overflow"},
+		{name: "one below the int64 minimum", src: "-9223372036854775809", wantErr: "out of range for int64"},
 		{name: "infinity is an error", src: "1e300 * 1e300", wantErr: "infinite"},
 		{name: "zero to a negative power", src: "0 ** -1", wantErr: "negative power"},
 		{name: "a conditional condition must be a bool", src: "1 if 1 else 2", wantErr: "must be a bool"},

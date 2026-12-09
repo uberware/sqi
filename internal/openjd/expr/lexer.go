@@ -5,6 +5,7 @@ package expr
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -142,6 +143,12 @@ func (l *lexer) lexNumber() (token, error) {
 	i, err := strconv.ParseInt(text, 0, 64)
 	if err != nil {
 		if errors.Is(err, strconv.ErrRange) {
+			// 2**63 is the magnitude of the int64 minimum, written
+			// "-9223372036854775808". The parser accepts it only under a
+			// unary minus.
+			if u, uerr := strconv.ParseUint(text, 0, 64); uerr == nil && u == 1<<63 {
+				return token{kind: tokInt, text: text, offset: start, i: math.MinInt64, minMagnitude: true}, nil
+			}
 			return token{}, errorAt(l.src, start, "integer literal %s is out of range for int64", text)
 		}
 		return token{}, errorAt(l.src, start, "invalid integer literal %s", text)

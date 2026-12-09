@@ -424,6 +424,14 @@ func evalName(n *Name, ec evalCtx) (Value, error) {
 }
 
 func evalUnary(n *Unary, ec evalCtx, depth int) (Value, error) {
+	if lit, ok := n.X.(*IntLit); ok && lit.MinMagnitude {
+		// -(2**63): the result is the int64 minimum, which lit.Val already
+		// holds. The negation is still one operation (section 1.3.10 rule 1).
+		if err := ec.m.charge(1); err != nil {
+			return Value{}, err
+		}
+		return Int(lit.Val), nil
+	}
 	x, err := evalNode(n.X, ec, TAny, depth)
 	if err != nil {
 		return Value{}, err

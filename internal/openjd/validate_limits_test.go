@@ -117,6 +117,14 @@ func TestValidate_Limits_Gated(t *testing.T) {
 			mutate:  func(t *openjd.JobTemplate) { t.Name = strings.Repeat("a", 129) },
 			wantPtr: "/name",
 		},
+		{
+			// §1.1.1 measures the name once resolved, which happens at submit.
+			name: "job name with a reference over 128 checked at submit",
+			mutate: func(t *openjd.JobTemplate) {
+				t.ParameterDefinitions = []openjd.JobParameter{{Name: "N", Type: openjd.JobParamTypeString}}
+				t.Name = strings.Repeat("a", 120) + "{{Param.N}}"
+			},
+		},
 
 		// ── step name length: <= 64 ──
 		{
@@ -377,6 +385,50 @@ func TestValidate_Limits_Gated(t *testing.T) {
 				t.Steps[0].ParameterSpace = &openjd.StepParameterSpace{
 					TaskParameterDefinitions: []openjd.TaskParamDefinition{
 						{Name: "F", Type: openjd.TaskParamTypeInt, RangeExpr: new("1-5,6-10")},
+					},
+				}
+			},
+		},
+		// ── STRING and PATH range values: <= 1024 characters (§3.4.2) ──
+		{
+			name: "string range value 1024 ok",
+			mutate: func(t *openjd.JobTemplate) {
+				t.Steps[0].ParameterSpace = &openjd.StepParameterSpace{
+					TaskParameterDefinitions: []openjd.TaskParamDefinition{
+						{Name: "S", Type: openjd.TaskParamTypeString, RangeList: []string{"a", strings.Repeat("é", 1024)}},
+					},
+				}
+			},
+		},
+		{
+			name: "string range value 1025 error",
+			mutate: func(t *openjd.JobTemplate) {
+				t.Steps[0].ParameterSpace = &openjd.StepParameterSpace{
+					TaskParameterDefinitions: []openjd.TaskParamDefinition{
+						{Name: "S", Type: openjd.TaskParamTypeString, RangeList: []string{"a", strings.Repeat("a", 1025)}},
+					},
+				}
+			},
+			wantPtr: "/steps/0/parameterSpace/taskParameterDefinitions/0/range/1",
+		},
+		{
+			name: "path range value 1025 error",
+			mutate: func(t *openjd.JobTemplate) {
+				t.Steps[0].ParameterSpace = &openjd.StepParameterSpace{
+					TaskParameterDefinitions: []openjd.TaskParamDefinition{
+						{Name: "P", Type: openjd.TaskParamTypePath, RangeList: []string{"/" + strings.Repeat("a", 1024)}},
+					},
+				}
+			},
+			wantPtr: "/steps/0/parameterSpace/taskParameterDefinitions/0/range/0",
+		},
+		{
+			name: "string range value with a reference checked at submit",
+			mutate: func(t *openjd.JobTemplate) {
+				t.ParameterDefinitions = []openjd.JobParameter{{Name: "N", Type: openjd.JobParamTypeString}}
+				t.Steps[0].ParameterSpace = &openjd.StepParameterSpace{
+					TaskParameterDefinitions: []openjd.TaskParamDefinition{
+						{Name: "S", Type: openjd.TaskParamTypeString, RangeList: []string{strings.Repeat("a", 1100) + "{{Param.N}}"}},
 					},
 				}
 			},

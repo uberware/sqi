@@ -944,6 +944,9 @@ const (
 	maxTaskParamValues = 1024
 	// maxJobNameLen caps the job name length.
 	maxJobNameLen = 128
+	// maxRangeValueLen caps each STRING or PATH task parameter range value
+	// (§3.4.2 <TaskParameterStringValue>: at most 1024 characters).
+	maxRangeValueLen = 1024
 	// maxStepNameLen caps each step name length.
 	maxStepNameLen = 64
 	// maxEnvNameLen caps each environment (job- and step-level) name length.
@@ -984,8 +987,10 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 	var errs ValidationErrors
 
 	// Job name length (in characters/runes, not bytes — the spec limits and the
-	// error message are expressed in characters).
-	if n := utf8.RuneCountInString(t.Name); n > maxJobNameLen {
+	// error message are expressed in characters). §1.1.1 measures the name
+	// after its format string is resolved, so a name with a reference is
+	// checked at submit instead (checkResolvedJobName).
+	if n := utf8.RuneCountInString(t.Name); n > maxJobNameLen && !strings.Contains(t.Name, "{{") {
 		errs = append(errs, ValidationError{
 			Pointer: "/name",
 			Message: fmt.Sprintf("name must be at most %d characters (got %d)", maxJobNameLen, n),
@@ -1031,7 +1036,7 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 
 		// Parameter space limits.
 		if s.ParameterSpace != nil {
-			errs = append(errs, validateParameterSpaceLimits(*s.ParameterSpace, base+"/parameterSpace")...)
+			errs = append(errs, validateParameterSpaceLimits(*s.ParameterSpace, base+"/parameterSpace", false)...)
 		}
 
 		// Host requirement limits.
@@ -1103,8 +1108,12 @@ func parameterSpaceOverCaps(t *JobTemplate) bool {
 }
 
 // validateParameterSpaceLimits checks the gated count and value-count limits for
-// a step's parameter space, including INT range overlap detection.
-func validateParameterSpaceLimits(ps StepParameterSpace, base string) ValidationErrors {
+// a step's parameter space, including INT range overlap detection and the
+// length of STRING and PATH range values. resolved says the space's format
+// strings have been resolved (the submit-time re-check), so a range value is
+// measured even if its resolved text contains "{{"; before resolution a value
+// with a reference is skipped, since its length is not yet known.
+func validateParameterSpaceLimits(ps StepParameterSpace, base string, resolved bool) ValidationErrors {
 	var errs ValidationErrors
 
 	if len(ps.TaskParameterDefinitions) > maxTaskParameterDefinitions {
@@ -1124,6 +1133,7 @@ func validateParameterSpaceLimits(ps StepParameterSpace, base string) Validation
 				Message: fmt.Sprintf("at most %d values are allowed per task parameter (got %d)", maxTaskParamValues, n),
 			})
 		}
+		errs = append(errs, validateRangeValueLengths(tp, ptr, resolved)...)
 
 		// INT/CHUNK[INT] range expressions must not contain overlapping
 		// sub-ranges (skipped for unresolved {{...}} expressions).
@@ -1140,17 +1150,42 @@ func validateParameterSpaceLimits(ps StepParameterSpace, base string) Validation
 	return errs
 }
 
+// validateRangeValueLengths checks that each STRING or PATH range value is at
+// most maxRangeValueLen characters (§3.4.2 <TaskParameterStringValue>, measured
+// after its format string is resolved). See validateParameterSpaceLimits for
+// resolved.
+func validateRangeValueLengths(tp TaskParamDefinition, ptr string, resolved bool) ValidationErrors {
+	if tp.Type != TaskParamTypeString && tp.Type != TaskParamTypePath {
+		return nil
+	}
+	var errs ValidationErrors
+	for i, v := range tp.RangeList {
+		if !resolved && strings.Contains(v, "{{") {
+			continue
+		}
+		if n := utf8.RuneCountInString(v); n > maxRangeValueLen {
+			errs = append(errs, ValidationError{
+				Pointer: fmt.Sprintf("%s/%d", ptr, i),
+				Message: fmt.Sprintf("range value must be at most %d characters (got %d)", maxRangeValueLen, n),
+			})
+		}
+	}
+	return errs
+}
+
 // listFormValueCount returns the number of values an <IntRangeList> (the list
 // form of a task parameter's range) holds, the count maxTaskParamValues caps.
-// counted is false for an <IntRangeExpr>: §3.4 does not limit the number of
-// values that form expands to (the 1024 maximum of §3.4.1.1 does not apply to
-// it, since it exists to express long frame ranges), so a step's size is
+// counted is false for an <IntRangeExpr>, and for the resolved values of a
+// range field that evaluated to a range_expr (rangeExprList): §3.4 does not
+// limit the number of values that form expands to (the 1024 maximum of
+// §3.4.1.1 does not apply to it, since it exists to express long frame
+// ranges), so a step's size is
 // bounded by maxTasksPerStep and maxTasksPerJob instead. Leaving the
 // expression uncounted adds no cost to the EXPR walk parameterSpaceOverCaps
 // guards: an expression is one format-string position however many values it
 // names, while each list element is a position of its own.
 func listFormValueCount(tp TaskParamDefinition) (count int, counted bool) {
-	if tp.RangeExpr != nil {
+	if tp.RangeExpr != nil || tp.rangeExprList {
 		return 0, false
 	}
 	return len(tp.RangeList), true

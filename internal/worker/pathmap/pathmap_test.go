@@ -449,14 +449,24 @@ func TestWritePathMappingFile(t *testing.T) {
 		}
 	})
 
-	t.Run("empty rules produces no file", func(t *testing.T) {
+	t.Run("empty rules writes an empty list", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := pathmap.WritePathMappingFile(dir, nil); err != nil {
 			t.Fatalf("WritePathMappingFile(nil): %v", err)
 		}
-		path := filepath.Join(dir, pathmap.PathMappingFileName)
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Error("expected no file to be written for empty rules; file exists")
+		data, err := os.ReadFile(filepath.Join(dir, pathmap.PathMappingFileName))
+		if err != nil {
+			t.Fatalf("read path-mapping file: %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("unmarshal: %v — raw: %s", err, data)
+		}
+		if doc["version"] != pathmap.PathMappingVersion {
+			t.Errorf("version = %v; want %q", doc["version"], pathmap.PathMappingVersion)
+		}
+		if rules, ok := doc["path_mapping_rules"].([]any); !ok || len(rules) != 0 {
+			t.Errorf("path_mapping_rules = %v; want an empty list — raw: %s", doc["path_mapping_rules"], data)
 		}
 	})
 

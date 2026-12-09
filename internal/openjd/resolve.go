@@ -244,7 +244,7 @@ func resolveTaskParamDefinition(
 		if exprEnabled && !b.chargePositions(1, ptr) {
 			return newDef, nil
 		}
-		newRangeExpr, newRangeList, rerr := resolveRangeExprField(exprEnabled, *def.RangeExpr, def.Type, syms, scope, b.limits)
+		newRangeExpr, newRangeList, fromRangeExpr, rerr := resolveRangeExprField(exprEnabled, *def.RangeExpr, def.Type, syms, scope, b.limits)
 		if rerr != nil {
 			if b.recordDeadline(rerr) {
 				// A wall-clock stop, not a verdict on this definition. It is
@@ -261,6 +261,7 @@ func resolveTaskParamDefinition(
 		}
 		newDef.RangeExpr = newRangeExpr
 		newDef.RangeList = newRangeList
+		newDef.rangeExprList = fromRangeExpr
 		return newDef, nil
 	}
 
@@ -446,28 +447,31 @@ func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, 
 // lim is the walk's operator-configured [ExprLimits], from the caller's
 // [templateBudget], so this position is metered as the checker's
 // checkParameterSpaceExpressions call for the same field is.
+//
+// fromRangeExpr reports that rangeList holds the values of a range_expr, which
+// stays uncapped by maxTaskParamValues (see TaskParamDefinition.rangeExprList).
 func resolveRangeExprField(
 	exprEnabled bool, raw string, typ TaskParamType, syms expr.MapSymbols, scope fmtstring.Scope, lim ExprLimits,
-) (rangeExpr *string, rangeList []string, err error) {
+) (rangeExpr *string, rangeList []string, fromRangeExpr bool, err error) {
 	if exprEnabled {
 		if body, ok := fmtstring.LoneRef(raw); ok {
-			// evalRangeExprField returns this function's two-result shape:
-			// exactly one of the two is non-nil.
+			// evalRangeExprField returns this function's result shape:
+			// exactly one of rangeExpr and rangeList is non-nil.
 			return evalRangeExprField(body, typ, syms, lim)
 		}
 
 		resolved, err := resolveFormatStringExpr(raw, syms, expr.TAny, lim.evalOptions()...)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		return &resolved, nil, nil
+		return &resolved, nil, false, nil
 	}
 
 	resolved, err := fmtstring.Resolve(raw, scope)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return &resolved, nil, nil
+	return &resolved, nil, false, nil
 }
 
 // resolveRangeListEntry resolves one RangeList entry (a single FLOAT, STRING
@@ -637,10 +641,10 @@ func errUnresolvedRangeValue(v expr.Value) error {
 // Scale+0.5 -> "3.0".
 func evalRangeExprField(
 	body string, typ TaskParamType, syms expr.MapSymbols, lim ExprLimits,
-) (rangeText *string, rangeList []string, err error) {
+) (rangeText *string, rangeList []string, fromRangeExpr bool, err error) {
 	v, err := expr.Eval(body, syms, rangeExprFieldType(typ), lim.evalOptions()...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if v.IsUnresolved() {
 		// Not expected in production: Submit binds job parameters
@@ -649,7 +653,7 @@ func evalRangeExprField(
 		// placeholder. Reported as an error rather than producing an empty
 		// list, so an unresolved value never reaches output unnoticed (see
 		// expr/value.go's mustBe doc comment).
-		return nil, nil, fmt.Errorf("range expression %q produced an unresolved value", body)
+		return nil, nil, false, fmt.Errorf("range expression %q produced an unresolved value", body)
 	}
 
 	// Order matters; see the doc comment. The switch also guards AsList(),
@@ -658,16 +662,16 @@ func evalRangeExprField(
 	// here.
 	switch v.Type.Code {
 	case expr.CodeList:
-		return nil, listValueTexts(v), nil
+		return nil, listValueTexts(v), false, nil
 	case expr.CodeRangeExpr:
 		lv, cerr := expr.Coerce(v, expr.ListOf(expr.TInt))
 		if cerr != nil {
-			return nil, nil, cerr
+			return nil, nil, false, cerr
 		}
-		return nil, listValueTexts(lv), nil
+		return nil, listValueTexts(lv), true, nil
 	default:
 		text := v.String()
-		return &text, nil, nil
+		return &text, nil, false, nil
 	}
 }
 

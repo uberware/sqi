@@ -158,16 +158,14 @@ func ParseWithPolicy(s string, p Policy) ([]Range, error) {
 	for part := range strings.SplitSeq(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			continue
+			// Section 3.4.1's grammar has no empty <Element>.
+			return nil, errors.New("empty element (two commas in a row, or a comma at the start or end)")
 		}
 		r, err := parseElement(part, p)
 		if err != nil {
 			return nil, err
 		}
 		ranges = append(ranges, r)
-	}
-	if len(ranges) == 0 {
-		return nil, errors.New("range expression is empty")
 	}
 	return ranges, nil
 }
@@ -179,6 +177,10 @@ func parseElement(s string, p Policy) (Range, error) {
 	if idx := strings.LastIndex(s, ":"); idx >= 0 {
 		stepText = s[idx+1:]
 		s = s[:idx]
+		if strings.TrimSpace(stepText) == "" {
+			// <SkipRange> requires a <Skip> after the colon.
+			return Range{}, errors.New(`empty step after ":"`)
+		}
 	}
 	start, end, isRange, err := splitRange(s)
 	if err != nil {

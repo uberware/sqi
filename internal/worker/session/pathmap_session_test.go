@@ -111,11 +111,12 @@ func TestCreate_WritesPathMappingFileAndExposesSessionVars(t *testing.T) {
 	}
 }
 
-// TestCreate_NoPathMapExposesFalseAndNoFile verifies that when an assignment
+// TestCreate_NoPathMapWritesEmptyRulesFile verifies that when an assignment
 // carries no path-mapping rules, {{Session.HasPathMappingRules}} resolves to
-// "false", no file is written, and Session.PathMappingRulesFile is absent (so a
-// reference to it would fail, here exercised only indirectly via the accessors).
-func TestCreate_NoPathMapExposesFalseAndNoFile(t *testing.T) {
+// "false" and {{Session.PathMappingRulesFile}} still names a written file
+// holding an empty rule list, since §7.3 defines the variable for every
+// session.
+func TestCreate_NoPathMapWritesEmptyRulesFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
@@ -130,7 +131,10 @@ func TestCreate_NoPathMapExposesFalseAndNoFile(t *testing.T) {
 				Name: "env-a",
 				OnEnter: &protocol.Action{
 					Command: "sh",
-					Args:    []string{"-c", "echo {{Session.HasPathMappingRules}} > has.txt"},
+					Args: []string{
+						"-c",
+						"echo {{Session.HasPathMappingRules}} > has.txt; echo {{Session.PathMappingRulesFile}} > file.txt",
+					},
 				},
 			},
 		},
@@ -148,17 +152,38 @@ func TestCreate_NoPathMapExposesFalseAndNoFile(t *testing.T) {
 	if strings.TrimSpace(string(has)) != "false" {
 		t.Errorf("Session.HasPathMappingRules resolved to %q; want %q", strings.TrimSpace(string(has)), "false")
 	}
-
 	if s.HasPathMappingRules() {
 		t.Error("HasPathMappingRules() = true; want false")
 	}
-	if s.PathMappingRulesFile() != "" {
-		t.Errorf("PathMappingRulesFile() = %q; want empty", s.PathMappingRulesFile())
+
+	wantPath := filepath.Join(s.WorkDir, pathmap.PathMappingFileName)
+	file, err := os.ReadFile(filepath.Join(s.WorkDir, "file.txt"))
+	if err != nil {
+		t.Fatalf("read file.txt: %v", err)
+	}
+	if got := strings.TrimSpace(string(file)); got != wantPath {
+		t.Errorf("Session.PathMappingRulesFile resolved to %q; want %q", got, wantPath)
+	}
+	if s.PathMappingRulesFile() != wantPath {
+		t.Errorf("PathMappingRulesFile() = %q; want %q", s.PathMappingRulesFile(), wantPath)
 	}
 
-	// No path-mapping file must have been written.
-	if _, err := os.Stat(filepath.Join(s.WorkDir, pathmap.PathMappingFileName)); !os.IsNotExist(err) {
-		t.Errorf("expected no path-mapping file when there are no rules; stat err = %v", err)
+	data, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read path-mapping file: %v", err)
+	}
+	var doc struct {
+		Version          string            `json:"version"`
+		PathMappingRules []json.RawMessage `json:"path_mapping_rules"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("unmarshal path-mapping file: %v — raw: %s", err, data)
+	}
+	if doc.Version != "pathmapping-1.0" {
+		t.Errorf("version = %q; want %q", doc.Version, "pathmapping-1.0")
+	}
+	if doc.PathMappingRules == nil || len(doc.PathMappingRules) != 0 {
+		t.Errorf("path_mapping_rules = %s; want an empty list", data)
 	}
 }
 
@@ -191,16 +216,19 @@ func TestCreate_NoTranslationFileWhenDeliveryDisabled(t *testing.T) {
 	}
 }
 
-// TestCreate_PathMappingRulesFileReferenceFailsWithoutRules verifies that when
-// there are no rules, an env action referencing {{Session.PathMappingRulesFile}}
-// fails session creation cleanly (the variable is intentionally absent so the
-// reference does not silently resolve to an empty path).
-func TestCreate_PathMappingRulesFileReferenceFailsWithoutRules(t *testing.T) {
+// TestCreate_PathMappingRulesFileReferenceFailsWithoutFile verifies that when
+// the assignment's path deliveries leave out the translation file, an env
+// action referencing {{Session.PathMappingRulesFile}} fails session creation
+// cleanly (no file is written, so the variable is absent rather than
+// resolving to an empty path).
+func TestCreate_PathMappingRulesFileReferenceFailsWithoutFile(t *testing.T) {
 	dataDir := t.TempDir()
 	mgr := NewManager(filepath.Join(dataDir, "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
 
 	msg := &protocol.AssignMsg{
-		JobID: "j",
+		JobID:          "j",
+		PathMap:        []protocol.PathMapRule{{SourcePathFormat: "POSIX", SourcePath: "/a", DestinationPath: "/b"}},
+		PathDeliveries: []protocol.PathDelivery{{Kind: "swap_in_place"}},
 		Environments: []protocol.AssignEnvironment{
 			{
 				Name: "env-a",
@@ -214,7 +242,7 @@ func TestCreate_PathMappingRulesFileReferenceFailsWithoutRules(t *testing.T) {
 
 	s, err := mgr.Create(context.Background(), msg)
 	if err == nil {
-		t.Fatal("Create: want error for PathMappingRulesFile reference without rules; got nil")
+		t.Fatal("Create: want error for PathMappingRulesFile reference without a file; got nil")
 	}
 	if s != nil {
 		t.Errorf("Create must return nil session on error; got %+v", s)

@@ -82,6 +82,10 @@ type Node interface {
 type IntLit struct {
 	Offset int
 	Val    int64
+	// MinMagnitude marks the literal 2**63 as the operand of a unary minus,
+	// the only place the parser accepts it. Val is then math.MinInt64, and
+	// evalUnary returns it as the negation's result (EXPR section 2.1.1).
+	MinMagnitude bool
 }
 
 // FloatLit is a floating-point literal.

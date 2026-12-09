@@ -345,11 +345,11 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (39 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 148 / 184 pass, 36 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 155 / 184 pass, 29 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 230 / 233 pass, 3 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 149 / 193 pass, 44 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 152 / 193 pass, 41 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
@@ -450,11 +450,7 @@ cause. The main gaps:
   an `s3://` URI.
 - `swap_in_place` path delivery rewrites `RawParam` values.
 - Float values do not keep their source spelling.
-- A range list with an empty element or a trailing comma is accepted, and a
-  job name is not length-checked once its format string is resolved.
 - Negative range steps are refused.
-- A `RANGE_EXPR` value that expands to more than 1,024 values is refused,
-  though the specification caps only the literal range-list form.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are untested:

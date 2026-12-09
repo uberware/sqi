@@ -2,7 +2,10 @@
 
 package fmtstring
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 const (
 	openDelim  = "{{"
@@ -109,24 +112,43 @@ func parseRaw(input string) (refs []ref, trailing string, err error) {
 	return scan(input, nil)
 }
 
-// hasRef reports whether input can contain a reference at all, which is the
-// precondition for scan producing either a reference or an error.
+// hasRef reports whether scan could produce a reference or an error for
+// input. A string with neither "{{" nor "}}" is one literal run with no
+// reference and nothing malformed, so the entry points answer it without
+// scanning: scan would return (nil, input, nil) for it, for parse and
+// parseRaw alike.
 //
-// It is sound in both directions because of scan's shape: scan's loop body
-// (every ref it appends, and each of its three *MalformedError returns) sits
-// behind "strings.Index(rest, openDelim) >= 0". With no openDelim in input,
-// the first Index answers -1 and scan returns (nil, input, nil), the same
-// answer for parse and parseRaw since validate is consulted only on a
-// reference body. So a string with no "{{" is reference-free and error-free,
-// and the three entry points can say so without scanning.
-//
-// The check belongs at the entry points, not at the top of scan: scan's own
-// first Index already performs this same search, so a guard there would buy
-// nothing. What it saves is what each caller does with the empty result --
+// What the check saves is what each caller does with the empty result --
 // Resolve's Builder and its copy of the whole string, References's seen map,
 // Segments's []Segment -- and in a real template most positions are plain
-// literals ("blender", "1", a step name) that pay all of that to find nothing.
-func hasRef(input string) bool { return strings.Contains(input, openDelim) }
+// literals ("blender", "1", a step name).
+func hasRef(input string) bool {
+	return strings.Contains(input, openDelim) || strings.Contains(input, closeDelim)
+}
+
+// strayContext is how many bytes of literal text before a stray "}}" a
+// *MalformedError carries in Ref, so the error locates it without quoting a
+// whole embedded file.
+const strayContext = 30
+
+// checkLiteral returns a *MalformedError for the first "}}" in literal, a run
+// of text outside any reference, or nil if it has none. A "}}" with no "{{"
+// before it is malformed, as in the reference implementation; a single "}" is
+// literal text.
+func checkLiteral(literal string) error {
+	i := strings.Index(literal, closeDelim)
+	if i < 0 {
+		return nil
+	}
+	start := max(0, i-strayContext)
+	for start > 0 && !utf8.RuneStart(literal[start]) {
+		start++
+	}
+	return &MalformedError{
+		Ref:    literal[start : i+len(closeDelim)],
+		Reason: `no opening "{{"`,
+	}
+}
 
 // scan is the single scanner shared by parse and parseRaw. It walks input
 // left to right, and when validate is non-nil, checks each reference body
@@ -140,9 +162,15 @@ func scan(input string, validate func(string) bool) (refs []ref, trailing string
 		open := strings.Index(rest, openDelim)
 		if open < 0 {
 			// No more references; everything left is literal.
+			if err := checkLiteral(rest); err != nil {
+				return nil, "", err
+			}
 			return refs, rest, nil
 		}
 		literal := rest[:open]
+		if err := checkLiteral(literal); err != nil {
+			return nil, "", err
+		}
 		afterOpen := rest[open+len(openDelim):]
 
 		closeIdx := strings.Index(afterOpen, closeDelim)

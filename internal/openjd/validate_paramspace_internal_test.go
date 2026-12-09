@@ -61,7 +61,7 @@ func TestParameterSpaceOverCaps_DoesNotRunOverlapScan(t *testing.T) {
 	overCapAlloc := after.TotalAlloc - before.TotalAlloc
 
 	runtime.ReadMemStats(&before)
-	errs := validateParameterSpaceLimits(ps, "/steps/0/parameterSpace")
+	errs := validateParameterSpaceLimits(ps, "/steps/0/parameterSpace", false)
 	runtime.ReadMemStats(&after)
 	fullAlloc := after.TotalAlloc - before.TotalAlloc
 

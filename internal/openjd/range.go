@@ -75,10 +75,6 @@ func parseIntRangeExpr(expr string) ([]int, error) {
 			}
 		}
 	}
-
-	if len(result) == 0 {
-		return nil, fmt.Errorf("openjd: range expression %q produced no values", expr)
-	}
 	return result, nil
 }
 
@@ -101,8 +97,8 @@ func sumRangeCounts(ranges []intRange) (total int, ok bool) {
 }
 
 // validateIntRangeExpr reports the first error an INT/CHUNK[INT] range
-// expression would raise during expansion — a parse error, the
-// resource-exhaustion guard, or an expression that yields no values — without
+// expression would raise during expansion — a parse error or the
+// resource-exhaustion guard — without
 // materializing the value slice. It mirrors the errors of [parseIntRangeExpr]
 // so submit-time validation can run cheaply even for large in-bounds ranges.
 func validateIntRangeExpr(expr string) error {
@@ -110,12 +106,8 @@ func validateIntRangeExpr(expr string) error {
 	if err != nil {
 		return err
 	}
-	total, ok := sumRangeCounts(ranges)
-	if !ok {
+	if _, ok := sumRangeCounts(ranges); !ok {
 		return fmt.Errorf("openjd: range expression %q: %w (limit %d)", expr, errRangeTooLarge, maxRangeValues)
-	}
-	if total == 0 {
-		return fmt.Errorf("openjd: range expression %q produced no values", expr)
 	}
 	return nil
 }
@@ -149,26 +141,19 @@ func intRangeHasOverlap(expr string) (overlap bool, err error) {
 }
 
 // parseIntRangeElements parses an INT range expression into its sub-ranges
-// without materializing the integers, applying openjdRangePolicy. Empty
-// comma-separated parts are skipped.
+// without materializing the integers, applying openjdRangePolicy. It returns at
+// least one sub-range, each holding at least one value, or an error.
 //
-// Two special cases keep this package's error strings, which
-// TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged pins: a wholly empty
-// (or whitespace-only) expression reports "range expression is empty"
-// directly, and an expression that is non-empty but whose parts are all empty
-// (e.g. ",,") reports no error here. intrange.ParseWithPolicy reports both as
-// "range expression is empty", but this package's callers
-// (parseIntRangeExpr, validateIntRangeExpr) report "produced no values" for
-// the latter.
+// A wholly empty (or whitespace-only) expression reports "openjd: range
+// expression is empty" without quoting it, the string
+// TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged pins; every other
+// error quotes the expression.
 func parseIntRangeElements(expr string) ([]intRange, error) {
 	if strings.TrimSpace(expr) == "" {
 		return nil, errors.New("openjd: range expression is empty")
 	}
 	ranges, err := intrange.ParseWithPolicy(expr, openjdRangePolicy)
 	if err != nil {
-		if err.Error() == "range expression is empty" {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("openjd: range expression %q: %w", expr, err)
 	}
 	return ranges, nil

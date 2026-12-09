@@ -100,6 +100,17 @@ int	0 ** 0
 int	9007199254740993 + 0
 bool	9007199254740993 == 9007199254740992
 int	9223372036854775807 - 1
+# The int64 minimum is negation applied to 2^63, legal only when the minus
+# applies to the literal directly.
+int	-9223372036854775808
+int	- 9223372036854775808
+int	-(9223372036854775808)
+int	-0x8000000000000000
+int	-9223372036854775808 + 9223372036854775807
+int	9223372036854775808
+int	2 - 9223372036854775808
+int	--9223372036854775808
+int	-9223372036854775808 ** 1
 
 # Float rendering: Go's formatFloat reproduces Python's repr on purpose, so
 # these compare the two renderings directly. 1e16 and 1e-5 sit outside the

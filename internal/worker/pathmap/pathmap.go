@@ -236,9 +236,9 @@ type pathMappingDoc struct {
 // "destination_path" keys.  Applications with native OpenJD support read this
 // file to translate internally referenced paths without additional integration.
 //
-// If rules is empty, no file is written (an empty path map carries no
-// mapping information and applications should treat a missing file as
-// equivalent to an empty map).
+// If rules is empty the file holds an empty "path_mapping_rules" array: OpenJD
+// defines Session.PathMappingRulesFile for every session, so the file exists
+// whether or not there are rules.
 //
 // The file is written with mode 0644 (world-readable). An existing file at
 // the path (including one this function wrote earlier in the session: see
@@ -252,10 +252,6 @@ type pathMappingDoc struct {
 // put there by this call, on every platform; see its per-OS doc comment for
 // the mechanism.
 func WritePathMappingFile(workDir string, rules []protocol.PathMapRule) error {
-	if len(rules) == 0 {
-		return nil
-	}
-
 	entries := make([]pathMappingEntry, len(rules))
 	for i, r := range rules {
 		entries[i] = pathMappingEntry{

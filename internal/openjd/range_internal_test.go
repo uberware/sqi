@@ -83,7 +83,7 @@ func TestValidateIntRangeExpr_MatchesParse(t *testing.T) {
 		"-2-2",         // negatives
 		"bad-",         // parse error
 		"5-1",          // start > end parse error
-		",,",           // all-empty elements -> "produced no values"
+		",,",           // empty elements -> parse error
 		"",             // empty expression
 		"1-2000000000", // too large -> errRangeTooLarge (guarded before allocation)
 	}
@@ -144,7 +144,7 @@ func TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged(t *testing.T) {
 		want string
 	}{
 		{"", `openjd: range expression is empty`},
-		{",,", `openjd: range expression ",," produced no values`},
+		{",,", `openjd: range expression ",,": empty element (two commas in a row, or a comma at the start or end)`},
 		{"bad-", `openjd: range expression "bad-": invalid range start "bad"`},
 		{"5-1", `openjd: range expression "5-1": range start (5) must be ≤ end (1)`},
 		{"1-10:0", `openjd: range expression "1-10:0": invalid step "0": must be a positive integer`},

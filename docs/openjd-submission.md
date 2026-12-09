@@ -480,7 +480,7 @@ double-brace syntax to reference values:
 | `{{Task.RawParam.Name}}` | The same task-level parameter, without path mapping applied |
 | `{{Task.File.Name}}` | Path of an embedded file materialized for the task (step script scope only) |
 | `{{Session.WorkingDirectory}}` | The session's working directory on the worker |
-| `{{Session.PathMappingRulesFile}}` | Path of the OpenJD `pathmapping-1.0` rules file, when the session has rules |
+| `{{Session.PathMappingRulesFile}}` | Path of the OpenJD `pathmapping-1.0` rules file (an empty rule list when the session has no rules) |
 | `{{Session.HasPathMappingRules}}` | Whether the session has any path-mapping rules |
 
 `Session.*` is unavailable in job-level positions (the job `name`, a step's

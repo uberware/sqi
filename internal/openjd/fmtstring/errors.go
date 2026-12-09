@@ -8,12 +8,14 @@ import (
 )
 
 // MalformedError is returned when an input contains a syntactically invalid
-// format-string reference: an unclosed "{{", an empty or whitespace-only name,
-// or a name that is not a valid dotted OpenJD identifier.
+// format-string reference: an unclosed "{{", a "}}" with no "{{" before it,
+// an empty or whitespace-only name, or a name that is not a valid dotted
+// OpenJD identifier.
 type MalformedError struct {
 	// Ref is the offending reference text, including the surrounding braces
 	// when they are present (for an unclosed reference it is the text from
-	// "{{" to the end of the input).
+	// "{{" to the end of the input; for a stray "}}" it is up to 30 bytes of
+	// the literal text before it, and the "}}").
 	Ref string
 	// Reason describes why the reference is malformed.
 	Reason string

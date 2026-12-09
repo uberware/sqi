@@ -188,7 +188,7 @@ func TestExecutor_FailureFault(t *testing.T) {
 				m := faultAssign(sh("true"))
 				m.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}
 				m.Staging = []protocol.StageEntry{{Path: filepath.Join(os.TempDir(), "sqi-fault-test-out", "frame.exr"), Direction: "OUT"}}
-				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: sh("mkdir -p path_mapping.json/x")}}
+				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: sh("rm -f path_mapping.json && mkdir -p path_mapping.json/x")}}
 				return m
 			},
 			wantStatus: "failed", wantFault: protocol.FaultWorker, wantMsg: "path_mapping.json",
@@ -398,7 +398,7 @@ func TestExecutor_PathSetupFailureIsLogged(t *testing.T) {
 				m := faultAssign(sh("true"))
 				m.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}
 				m.Staging = []protocol.StageEntry{{Path: filepath.Join(t.TempDir(), "out", "frame.exr"), Direction: "OUT"}}
-				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: sh("mkdir -p path_mapping.json/x")}}
+				m.Environments = []protocol.AssignEnvironment{{Name: "env", OnEnter: sh("rm -f path_mapping.json && mkdir -p path_mapping.json/x")}}
 				return m
 			},
 		},

@@ -517,6 +517,12 @@ type TaskParamDefinition struct {
 	RangeList []string
 	// Chunks is non-nil only for CHUNK[INT] parameters.
 	Chunks *TaskChunks
+
+	// rangeExprList is set by parameter-space resolution when RangeList holds
+	// the values of a range field that evaluated to a range_expr. That is the
+	// <IntRangeExpr> form, whose value count §3.4.1.1.1 leaves unbounded, so
+	// listFormValueCount does not count it against maxTaskParamValues.
+	rangeExprList bool
 }
 
 // TaskChunks configures chunked task grouping for a CHUNK[INT] parameter.
