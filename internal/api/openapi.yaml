@@ -3767,6 +3767,18 @@ paths:
             type: boolean
             default: false
           description: When true, stream chunks using newline-delimited JSON.
+        - name: last
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+          description: |
+            Return only the last N chunks of the latest attempt, in ascending
+            `nats_seq` order. `after_nats_seq` and `limit` are ignored, and
+            `after_nats_seq` in the response is the last chunk's `nats_seq`
+            (the request's value when there are none). A value outside 1-1000,
+            or combined with `tail=true`, is rejected with 400.
       responses:
         "200":
           description: |

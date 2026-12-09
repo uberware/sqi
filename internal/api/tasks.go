@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -256,6 +257,8 @@ func applyTaskProgress(r *taskResponse, p store.TaskProgress) {
 // Query parameters:
 //   - after_nats_seq — return chunks with NATSSeq > this value (default: 0)
 //   - limit          — maximum chunks per page, 1–1000 (default: 100)
+//   - last           — return only the last N chunks (1–1000), ascending;
+//     after_nats_seq and limit are ignored; not allowed with tail=true
 //   - tail           — when "true", stream new chunks as they arrive using
 //     chunked transfer encoding until the task reaches a terminal state.
 //     The response is a series of newline-delimited JSON log chunk objects.
@@ -286,6 +289,11 @@ func (h *taskHandler) getTaskLogs(w http.ResponseWriter, r *http.Request) {
 	limit := max(1, min(parseIntQuery(q.Get("limit"), 100), 1000))
 	tail := q.Get("tail") == "true"
 
+	last, hasLast, ok := parseLastParam(w, r, tail)
+	if !ok {
+		return
+	}
+
 	// Resolve the latest attempt for this task. If none exists, return empty.
 	attempt, err := h.store.LatestTaskAttempt(ctx, id)
 	if err != nil {
@@ -293,6 +301,9 @@ func (h *taskHandler) getTaskLogs(w http.ResponseWriter, r *http.Request) {
 			if tail {
 				h.streamTaskLogs(w, r, id, afterNATSSeq, limit)
 				return
+			}
+			if hasLast {
+				limit = last
 			}
 			writeJSON(w, http.StatusOK, taskLogsResponse{
 				Items:        []taskLogResponse{},
@@ -311,7 +322,14 @@ func (h *taskHandler) getTaskLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logs, err := h.store.ListTaskLogs(ctx, attempt.ID, afterNATSSeq, limit)
+	var logs []store.TaskLog
+	if hasLast {
+		// last overrides the forward cursor and page size.
+		limit = last
+		logs, err = h.store.ListTaskLogsTail(ctx, attempt.ID, last)
+	} else {
+		logs, err = h.store.ListTaskLogs(ctx, attempt.ID, afterNATSSeq, limit)
+	}
 	if err != nil {
 		h.logger.ErrorContext(ctx, "tasks: list logs failed", slog.String("task_id", id), slog.Any("error", err))
 		writeProblem(w, r, http.StatusInternalServerError, "failed to retrieve task logs")
@@ -337,6 +355,26 @@ func (h *taskHandler) getTaskLogs(w http.ResponseWriter, r *http.Request) {
 		AfterNATSSeq: nextAfter,
 		Limit:        limit,
 	})
+}
+
+// parseLastParam reads the optional last query parameter: an integer 1–1000.
+// It writes a 400 and returns ok=false for a malformed or out-of-range value,
+// or when last is combined with tail=true.
+func parseLastParam(w http.ResponseWriter, r *http.Request, tail bool) (last int, present, ok bool) {
+	vals, has := r.URL.Query()["last"]
+	if !has {
+		return 0, false, true
+	}
+	n, err := strconv.Atoi(vals[0])
+	if err != nil || n < 1 || n > 1000 {
+		writeProblem(w, r, http.StatusBadRequest, "last must be an integer from 1 to 1000")
+		return 0, false, false
+	}
+	if tail {
+		writeProblem(w, r, http.StatusBadRequest, "last cannot be combined with tail=true")
+		return 0, false, false
+	}
+	return n, true, true
 }
 
 // getTaskAttempts returns the attempt history for a task, ordered by

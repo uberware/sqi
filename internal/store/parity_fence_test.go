@@ -510,7 +510,7 @@ var fenceReadOnly = []string{
 	"ListAPIKeysForUser", "ListActiveWorkerCredentials", "ListBlockedJobs", "ListComputeLocations",
 	"ListDependents", "ListFarms", "ListJobDependencyIDs", "ListJobIDsWithAllStepsTerminal", "ListJobIDsWithPendingSteps", "ListJobs",
 	"LatestAttemptProgress", "ListOpenAttempts", "ListParkedJobsFailedOnWorker", "ListProducts", "ListQueues", "ListReadyTasks", "ListStaleWorkers", "ListSteps",
-	"ListStorageLocations", "ListStuckSteps", "ListTaskAttempts", "ListTaskLogs", "ListTasks", "ListTasksFailedOnWorker",
+	"ListStorageLocations", "ListStuckSteps", "ListTaskAttempts", "ListTaskLogs", "ListTaskLogsTail", "ListTasks", "ListTasksFailedOnWorker",
 	"ListUsagePoolUtilization", "ListUsagePools", "ListUsers", "ListWorkers",
 	"RunningProgressByJob",
 	"RunningProgressByJobs", "RunningProgressByJobSteps",

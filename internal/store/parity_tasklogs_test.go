@@ -99,6 +99,50 @@ func TestParity_ListTaskLogs(t *testing.T) {
 	}
 }
 
+func TestParity_ListTaskLogsTail(t *testing.T) {
+	cases := []struct {
+		name string
+		n    int
+		want []int64
+	}{
+		{"the last two", 2, []int64{4, 5}},
+		{"more than exist", 10, []int64{1, 2, 3, 4, 5}},
+		{"exactly all", 5, []int64{1, 2, 3, 4, 5}},
+	}
+	for name, st := range newStores(t) {
+		g := seedStepA(t, st, graphOpts{}, store.TaskStatusReady, store.TaskStatusReady)
+		a := storetest.Running(t, st, leaseReq(g.Tasks["a"][0]))
+		b := storetest.Running(t, st, leaseReq(g.Tasks["a"][1]))
+		// Inserted out of order; b's chunk has the highest sequence overall.
+		for _, seq := range []int64{3, 1, 5, 2, 4} {
+			if _, err := st.CreateTaskLog(t.Context(), mkTaskLog(a, seq, "a")); err != nil {
+				t.Fatalf("CreateTaskLog: %v", err)
+			}
+		}
+		if _, err := st.CreateTaskLog(t.Context(), mkTaskLog(b, 6, "b")); err != nil {
+			t.Fatalf("CreateTaskLog: %v", err)
+		}
+		for _, tc := range cases {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				got, err := st.ListTaskLogsTail(t.Context(), a.ID, tc.n)
+				if err != nil || !slices.Equal(natsSeqs(got), tc.want) {
+					t.Fatalf("ListTaskLogsTail(%d) = (%v, %v), want %v", tc.n, natsSeqs(got), err, tc.want)
+				}
+				for _, l := range got {
+					if l.AttemptID != a.ID {
+						t.Fatalf("chunk %+v belongs to another attempt", l)
+					}
+				}
+			})
+		}
+		t.Run(name+"/unknown attempt", func(t *testing.T) {
+			if got, err := st.ListTaskLogsTail(t.Context(), uuid.NewString(), 10); err != nil || len(got) != 0 {
+				t.Fatalf("unknown attempt = (%v, %v), want none", natsSeqs(got), err)
+			}
+		})
+	}
+}
+
 func TestParity_CreateTaskLog_DuplicateChunkIsAConflict(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {

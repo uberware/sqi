@@ -599,6 +599,7 @@ full read (`after_nats_seq=0`) shows them (see
 |---|---|---|
 | `limit` | 100 | Chunks per page (1–1000) |
 | `after_nats_seq` | 0 | Return only chunks with NATS sequence > this value |
+| `last` | none | Return only the last N chunks (1–1000) in ascending order, ignoring `after_nats_seq` and `limit`; `after_nats_seq` in the response is the last chunk's value. Out-of-range values and `last` with `tail=true` are 400. |
 | `tail` | `false` | When `true`, stream chunks live as newline-delimited JSON (`Content-Type: application/x-ndjson`) instead of returning a page. Streaming stops when the task reaches a terminal state and all buffered chunks have been delivered, or when the client disconnects. |
 
 ```sh

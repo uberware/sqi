@@ -489,6 +489,72 @@ func TestGetTaskLogs(t *testing.T) {
 	})
 }
 
+func TestGetTaskLogs_Last(t *testing.T) {
+	seed := func(t *testing.T, withAttempt bool) (http.Handler, string) {
+		t.Helper()
+		st := fake.New()
+		r := newTaskRouter(st)
+		if !withAttempt {
+			_, tk, _ := seedTaskWith(t, st, seedTaskSpec{status: store.TaskStatusReady})
+			return r, tk.ID
+		}
+		_, tk, attempt := seedTaskWith(t, st, seedTaskSpec{status: store.TaskStatusRunning})
+		now := time.Now()
+		for _, seq := range []int64{5, 9, 12, 20} {
+			if _, err := st.CreateTaskLog(t.Context(), store.TaskLog{
+				ID: uuid.NewString(), TaskID: tk.ID, AttemptID: attempt.ID, SeqNum: seq, NATSSeq: seq,
+				Stream: store.LogStreamStdout, Data: "x", At: now, ReceivedAt: now,
+			}); err != nil {
+				t.Fatalf("CreateTaskLog: %v", err)
+			}
+		}
+		return r, tk.ID
+	}
+
+	t.Run("returns the last chunks ascending", func(t *testing.T) {
+		r, id := seed(t, true)
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/tasks/"+id+"/logs?last=2&after_nats_seq=99&limit=1", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rr.Code, rr.Body)
+		}
+		var resp taskLogsResponse
+		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Items) != 2 || resp.Items[0].NATSSeq != 12 || resp.Items[1].NATSSeq != 20 || resp.AfterNATSSeq != 20 {
+			t.Fatalf("resp = %+v, want chunks 12,20 and after_nats_seq 20", resp)
+		}
+	})
+
+	t.Run("no attempt yet is empty", func(t *testing.T) {
+		r, id := seed(t, false)
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/tasks/"+id+"/logs?last=5", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rr.Code, rr.Body)
+		}
+		var resp taskLogsResponse
+		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Items) != 0 {
+			t.Fatalf("items = %+v, want none", resp.Items)
+		}
+	})
+
+	for _, q := range []string{"last=0", "last=1001", "last=-1", "last=x", "last=", "last=2&tail=true"} {
+		t.Run("rejects "+q, func(t *testing.T) {
+			r, id := seed(t, true)
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, newReq(t, http.MethodGet, "/api/v1/tasks/"+id+"/logs?"+q, nil))
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body %s", rr.Code, rr.Body)
+			}
+		})
+	}
+}
+
 // ── GET /api/v1/tasks/{id}/attempts ───────────────────────────────────────────
 
 func TestGetTaskAttempts(t *testing.T) {
