@@ -304,7 +304,8 @@ func checkResolvedJobName(tmpl *JobTemplate, params map[string]string, lim ExprL
 	if exprEnabled {
 		syms = symbolsFor(tmpl, nil, nil, ScopeJob, params)
 	}
-	// Resolved as a STRING range-list entry is: a string-valued format string.
+	// The name resolves the way a STRING range-list entry does, as a
+	// string-valued format string.
 	name, err := resolveRangeListEntry(exprEnabled, tmpl.Name, TaskParamTypeString, syms, paramScope(params), lim.orDefaults())
 	if err != nil {
 		// Phase 2 has already evaluated the name, so this is a wall-clock

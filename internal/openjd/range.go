@@ -97,10 +97,10 @@ func sumRangeCounts(ranges []intRange) (total int, ok bool) {
 }
 
 // validateIntRangeExpr reports the first error an INT/CHUNK[INT] range
-// expression would raise during expansion — a parse error or the
-// resource-exhaustion guard — without
-// materializing the value slice. It mirrors the errors of [parseIntRangeExpr]
-// so submit-time validation can run cheaply even for large in-bounds ranges.
+// expression would raise during expansion (a parse error or the
+// resource-exhaustion guard) without materializing the value slice. It
+// mirrors the errors of [parseIntRangeExpr] so submit-time validation can run
+// cheaply even for large in-bounds ranges.
 func validateIntRangeExpr(expr string) error {
 	ranges, err := parseIntRangeElements(expr)
 	if err != nil {

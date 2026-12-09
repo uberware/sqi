@@ -403,15 +403,14 @@ func TestTaskSymbols_SessionSymbols_NoPathMapping(t *testing.T) {
 		t.Errorf("Session.HasPathMappingRules = %+v, want concrete bool false", has)
 	}
 
-	// With no rules the key is absent, so a reference to it fails instead of
-	// resolving to an empty path, as addPathMappingKeys does for non-EXPR
-	// templates.
+	// With no file written the key is absent, so a reference to it fails
+	// instead of resolving to an empty path, as addPathMappingKeys does for
+	// non-EXPR templates.
 	if _, ok := syms.Lookup("Session.PathMappingRulesFile"); ok {
 		t.Error("Session.PathMappingRulesFile present with no file, want absent")
 	}
 
-	// A session with no rules still has a rules file (holding an empty list),
-	// and binds it.
+	// A rules file holding an empty list is bound like any other.
 	syms, err = fmtres.TaskSymbols(&protocol.AssignMsg{}, "/work/session1", "/work/session1/path_mapping.json", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)

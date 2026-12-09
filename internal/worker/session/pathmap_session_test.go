@@ -113,9 +113,8 @@ func TestCreate_WritesPathMappingFileAndExposesSessionVars(t *testing.T) {
 
 // TestCreate_NoPathMapWritesEmptyRulesFile verifies that when an assignment
 // carries no path-mapping rules, {{Session.HasPathMappingRules}} resolves to
-// "false" and {{Session.PathMappingRulesFile}} still names a written file
-// holding an empty rule list, since §7.3 defines the variable for every
-// session.
+// "false" and {{Session.PathMappingRulesFile}} names a written file holding an
+// empty rule list, since §7.3 defines the variable for every session.
 func TestCreate_NoPathMapWritesEmptyRulesFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")

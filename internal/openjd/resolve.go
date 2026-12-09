@@ -461,7 +461,6 @@ type rangeField struct {
 // lim is the walk's operator-configured [ExprLimits], from the caller's
 // [templateBudget], so this position is metered as the checker's
 // checkParameterSpaceExpressions call for the same field is.
-
 func resolveRangeExprField(
 	exprEnabled bool, raw string, typ TaskParamType, syms expr.MapSymbols, scope fmtstring.Scope, lim ExprLimits,
 ) (rangeField, error) {

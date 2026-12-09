@@ -45,8 +45,8 @@ import (
 // directory (exposed as Session.WorkingDirectory).
 //
 // pathMapFile is the absolute path to the written OpenJD path-mapping file
-// ("" when none was written) and hasPathMap reports whether the assignment
-// carries any path-mapping rules; they populate Session.HasPathMappingRules
+// ("" when none was written) and hasPathMap reports whether that file holds
+// any path-mapping rules; they populate Session.HasPathMappingRules
 // ("true"/"false") and, when pathMapFile is set, Session.PathMappingRulesFile
 // (otherwise that key is absent).
 //

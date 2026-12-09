@@ -1179,11 +1179,11 @@ func validateRangeValueLengths(tp TaskParamDefinition, ptr string, resolved bool
 // range field that evaluated to a range_expr (rangeExprList): §3.4 does not
 // limit the number of values that form expands to (the 1024 maximum of
 // §3.4.1.1 does not apply to it, since it exists to express long frame
-// ranges), so a step's size is
-// bounded by maxTasksPerStep and maxTasksPerJob instead. Leaving the
-// expression uncounted adds no cost to the EXPR walk parameterSpaceOverCaps
-// guards: an expression is one format-string position however many values it
-// names, while each list element is a position of its own.
+// ranges), so a step's size is bounded by maxTasksPerStep and maxTasksPerJob
+// instead. Leaving the expression uncounted adds no cost to the EXPR walk
+// parameterSpaceOverCaps guards: an expression is one format-string position
+// however many values it names, while each list element is a position of its
+// own.
 func listFormValueCount(tp TaskParamDefinition) (count int, counted bool) {
 	if tp.RangeExpr != nil || tp.rangeExprList {
 		return 0, false
