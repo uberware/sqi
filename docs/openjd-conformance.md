@@ -122,9 +122,20 @@ scope-checked, expression-checked at submission with concrete parameters, and
 resolved on the worker at run time. `EXPR/job_templates` is scored by
 `TestConformance_Templates` through the same `openjd.Parse` +
 `openjd.ValidateWithOptions` path as every other live directory. It scores
-230 / 233 pass, 3 baselined.
+231 / 236 pass, 5 baselined.
 
-The three baselined fixtures are not EXPR failures. All three are valid
+Two of the baselined fixtures are EXPR gaps:
+
+- `expr1.2.1--path-literal-host-context-windows-format.yaml` is valid, and
+  `sqi` rejects it. In a host-context field the spec leaves a literal path
+  unresolved until the task runs, because the worker's path format is not
+  known before then. `sqi` evaluates `path("C:\\a\\5")` as a POSIX path at
+  submission instead.
+- `7.3--task-rawparam-path-property.invalid.yaml` is invalid, and `sqi`
+  accepts it. `Task.RawParam.<name>` of a `PATH` task parameter is a string,
+  but `sqi` types it as a path, so it allows the path property `name` on it.
+
+The other three are not EXPR failures. All three are valid
 templates that `sqi` rejects for the same reason:
 they declare `FEATURE_BUNDLE_1` — a separate official OpenJD extension
 ([RFC 0004][rfc0004]) `sqi` does not register — and use that extension's `bash:`
@@ -187,18 +198,23 @@ by re-running the pipeline on the side.
 [rfc0004]: https://github.com/OpenJobDescription/openjd-specifications/blob/mainline/rfcs/0004-enhanced-limits-and-capabilities.md
 
 This is why the portability claim in `README.md` and `ROADMAP.md` carries a
-caveat. The gaps fall into two classes:
+caveat. The gaps fall into three classes:
 
 - **Unimplemented extensions**, rejected by name at submission time, as
-  described above. A template hits this only by opting in explicitly. This is what the
-  three baselined `EXPR/job_templates` fixtures are: valid templates turned away
-  because they also declare `FEATURE_BUNDLE_1`.
+  described above. A template hits this only by opting in explicitly. This is
+  what three of the five baselined `EXPR/job_templates` fixtures are: valid
+  templates turned away because they also declare `FEATURE_BUNDLE_1`.
+- **Under-permissiveness** in an implemented extension: one valid template,
+  `expr1.2.1--path-literal-host-context-windows-format.yaml`, is refused (see
+  [EXPR](#expr)).
 - **Over-permissiveness**: templates the spec says are invalid that `sqi`
-  accepts. There are none: every `.invalid` template-validation
-  fixture in the suite is rejected.
-  `test/conformance/baseline.txt` holds only the three under-permissive cases
-  above. CI fails if an entry is added for a test that does not fail, or is
-  left after its test starts passing or matches nothing.
+  accepts. One template-validation fixture,
+  `7.3--task-rawparam-path-property.invalid.yaml`, is accepted (see
+  [EXPR](#expr)).
+
+`test/conformance/baseline.txt` lists every failing template fixture. CI fails
+if an entry is added for a test that does not fail, or is left after its test
+starts passing or matches nothing.
 
 ### Extended parameter types (RFC 0007)
 
@@ -230,9 +246,8 @@ types:
   expressions in YAML literal block scalars". `<CommandString>` is a separate
   type and is not amended, so a command keeps the base-spec rule.
 
-None of the three baselined `EXPR` fixtures is an RFC 0007 failure; each is
-blocked by the unregistered `FEATURE_BUNDLE_1` extension and an unmodeled
-`bash:` action type (see [EXPR](#expr)).
+None of the baselined `EXPR` fixtures is an RFC 0007 failure (see
+[EXPR](#expr)).
 
 The runtime half (submitted-value validation, element-wise `loc://`
 resolution, and per-element staging and path mapping for `LIST[PATH]`) is
@@ -337,7 +352,7 @@ one of `onEnter` and `onExit`).
 
 `sqi` runs the official [OpenJD conformance test
 suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests)
-on every CI build, from a pinned submodule (commit `3e4a2c3d4160`). These are the
+on every CI build, from a pinned submodule (commit `c8e579a43227`). These are the
 results:
 
 | Suite | Result |
@@ -345,15 +360,17 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (39 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 155 / 184 pass, 29 baselined, 26 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 155 / 184 pass, 29 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
-| `EXPR/job_templates` | 230 / 233 pass, 3 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 152 / 193 pass, 41 baselined, 10 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/job_templates` | 231 / 236 pass, 5 baselined — see [EXPR](#expr) |
+| `EXPR/jobs` | 179 / 242 pass, 63 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
 | `WRAP_ACTIONS/env_templates` | not applicable — extension not registered (9 tests) |
+| `ENV_PARAMS/job_templates` | not applicable — extension not registered (214 tests) |
+| `ENV_PARAMS/env_templates` | not applicable — extension not registered (50 tests) |
 
 `TestConformance_TaskChunkingJobOutputs` runs each fixture through the
 production pipeline (`presettest.Capture`: submission, the scheduler's
@@ -371,12 +388,11 @@ The six `EXPR/env_templates` fixtures are `environment-2023-09` documents, a
 top-level format `sqi` does not implement, so they are not applicable whichever
 extension they declare.
 
-804 template fixtures collected in total: 701 live passes, 3 baselined
-failures, 100 not applicable.
+1,071 template fixtures collected in total: 702 live passes, 5 baselined
+failures, 364 not applicable.
 
 **Scope.** Template-validation tests run for every directory. Job-execution
-tests run for `TASK_CHUNKING`, `base` and `EXPR`. The `REDACTED_ENV_VARS` and
-`FEATURE_BUNDLE_1` job-execution suites are not run.
+tests run only for `TASK_CHUNKING`, `base` and `EXPR`.
 
 `env_templates`: `sqi` does not implement standalone `environment-2023-09`
 templates at all — every fixture under any `env_templates/` directory,
@@ -455,9 +471,29 @@ cause. The main gaps:
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
   the unstaged-S3 check fails those tasks first.
+- String literals: several escapes (bell, backspace, form feed, vertical tab,
+  octal, line continuation) are kept verbatim, CR and CRLF are not read as a
+  line feed, and `\N{name}` does not know Hangul syllable names or name
+  aliases.
+- `re_sub` accepts a control character in its replacement, and `repr_sh`
+  accepts a NUL character.
+- The two EXPR gaps described under [EXPR](#expr): literal paths in
+  host-context fields, and `Task.RawParam` of a `PATH` task parameter.
+- A host-requirement `allOf` of format strings is checked before the items
+  that resolve to null are dropped.
 
 CI runs the suite on Linux. The results above are for a POSIX worker; there
 are no Windows results.
+
+Two `EXPR/jobs` fixtures, `expr1.1.5--string-escape-surrogate-U.invalid` and
+`expr1.1.5--string-escape-surrogate-u.invalid`, have names that differ only
+in case. A checkout on a case-insensitive file system (Windows, and macOS by
+default) holds one file for the pair, under one name with either file's
+content, so a run there scores one fixture fewer, and the submodule reports
+that file as modified. To hide that on such a checkout, run
+`git config submodule.third_party/openjd-specifications.ignore dirty`. It
+hides any other local edit to the fixtures as well, which is why it is a
+per-clone setting and not in `.gitmodules`.
 
 ## Checking documentation examples against the parser
 
