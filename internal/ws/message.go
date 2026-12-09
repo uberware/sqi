@@ -75,6 +75,10 @@ const (
 	// SubjectJobs streams aggregate job-summary events for all jobs.
 	SubjectJobs = "jobs"
 
+	// SubjectJobFmt streams one job's own summary events.
+	// Format: "jobs/{job_id}".
+	SubjectJobFmt = "jobs/%s"
+
 	// SubjectJobTasksFmt streams task-level events for a specific job.
 	// Format: "jobs/{job_id}/tasks".
 	SubjectJobTasksFmt = "jobs/%s/tasks"

@@ -1120,6 +1120,7 @@ refetch the current state over REST.
 | Subject | Description | `push` payload fields |
 |---|---|---|
 | `jobs` | Aggregate job summary changes | `job_id, task_id, name, owner, queue_id, status, updated_at` |
+| `jobs/{job-id}` | One job's own summary changes (same payload as `jobs`); authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
 | `jobs/{job-id}/tasks` | Task-level state transitions for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, updated_at` |
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
 | `workers` | Worker registration and heartbeat events | `worker_id, name, hostname, farm_id, status` |

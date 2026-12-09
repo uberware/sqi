@@ -536,6 +536,9 @@ func parseJobScopedSubject(subject string) (jobID, taskID string, ok bool) {
 		if id, found := strings.CutSuffix(rest, "/tasks"); found && id != "" {
 			return id, "", true
 		}
+		if rest != "" && !strings.Contains(rest, "/") {
+			return rest, "", true
+		}
 	}
 	if rest, found := strings.CutPrefix(subject, "tasks/"); found {
 		if id, found := strings.CutSuffix(rest, "/logs"); found && id != "" {
