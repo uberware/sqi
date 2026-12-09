@@ -585,6 +585,9 @@ func callShape(ec evalCtx, s Shape, b bindings, args []Value) (Value, error) {
 	if err := chargeArgs(ec, s.Cost, args); err != nil {
 		return Value{}, err
 	}
+	if s.HostPathFormat && ec.hostPathFormatUnknown {
+		return unresolvedResult(s, b), nil
+	}
 	var (
 		out Value
 		err error

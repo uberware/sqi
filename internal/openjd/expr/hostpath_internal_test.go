@@ -8,15 +8,16 @@ import (
 )
 
 // TestHostPathFormatUnknown pins the Expression Language's "Path Format" rule
-// for a check made before the worker host is known: path() of any argument is
-// unresolved[path], with_number() on a string is unresolved[string], and
-// everything computed from them stays unresolved, so a literal path's
-// properties are not checked.
+// for a check made before the worker host is known: path() and
+// apply_path_mapping() of any argument are unresolved[path], with_number() on
+// a string is unresolved[string], and everything computed from them stays
+// unresolved, so a literal path's properties are not checked.
 func TestHostPathFormatUnknown(t *testing.T) {
 	tests := []struct{ name, src, wantType string }{
 		{"path of a string", `path("C:\\a\\5")`, "unresolved[path]"},
 		{"path of a list", `path(["C:", "a"])`, "unresolved[path]"},
 		{"path of an empty list", `path([])`, "unresolved[path]"},
+		{"apply_path_mapping of a string", `apply_path_mapping("C:\\a\\5")`, "unresolved[path]"},
 		{"property of a literal path", `int(path("C:\\a\\5").name)`, "unresolved[int]"},
 		{"index past a POSIX path's parts", `path("C:\\a\\b").parts[2]`, "unresolved[string]"},
 		{"relative_to of unrelated paths", `path("/a/b").relative_to(path("/x/y"))`, "unresolved[path]"},

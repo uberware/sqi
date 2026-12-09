@@ -670,7 +670,10 @@ type templateBudget struct {
 	// options are applied to a fresh evalCtx per evaluation and the slice is
 	// never appended to.
 	evalOpts []expr.Option
-	err      *ValidationError
+	// hostEvalOpts is evalOpts plus [expr.WithHostPathFormatUnknown], built
+	// with it, for host-context positions; see [templateBudget.evalOptionsFor].
+	hostEvalOpts []expr.Option
+	err          *ValidationError
 	// deadlineErr holds the first [expr.ErrDeadlineExceeded] any evaluation in
 	// this walk returned. It is an error, not a *ValidationError; see
 	// [templateBudget.recordDeadline].
@@ -682,7 +685,12 @@ type templateBudget struct {
 // newTemplateBudget(ExprLimits{}) is exactly the default allowance.
 func newTemplateBudget(lim ExprLimits) *templateBudget {
 	lim = lim.orDefaults()
-	return &templateBudget{limits: lim, evalOpts: lim.evalOptions()}
+	opts := lim.evalOptions()
+	return &templateBudget{
+		limits:       lim,
+		evalOpts:     opts,
+		hostEvalOpts: append(slices.Clip(opts), expr.WithHostPathFormatUnknown()),
+	}
 }
 
 // templateBudgetOrFresh returns budget[0] when the caller supplied one (e.g.
@@ -776,29 +784,35 @@ func (b *templateBudget) evalOptions() []expr.Option {
 // [expr.WithHostPathFormatUnknown]: the worker host, and so its path format,
 // is not known before the task runs, so a literal path's properties are left
 // for the worker to check (Expression Language, "Path Format").
-//
-// The returned slice is a copy when the option is added, so the cached slice
-// evalOptions returns is never appended to.
 func (b *templateBudget) evalOptionsFor(scope Scope) []expr.Option {
-	opts := b.evalOptions()
 	if !scope.IsHostContext() {
-		return opts
+		return b.evalOptions()
 	}
-	return append(slices.Clip(opts), expr.WithHostPathFormatUnknown())
+	if b == nil || b.hostEvalOpts == nil {
+		return append(slices.Clip(b.evalOptions()), expr.WithHostPathFormatUnknown())
+	}
+	return b.hostEvalOpts
 }
 
 // hostView returns syms as a host-context expression reads it before the
 // worker host is known: each value whose type contains path is
 // unresolved[T] of its type, because a path computed in TEMPLATE scope has
 // the worker's path semantics when a host-context expression uses it
-// (Expression Language, "Path Format"). Other values are copied unchanged.
+// (Expression Language, "Path Format"). It returns syms itself when no value
+// has a path type, so callers must not write to the result.
 func hostView(syms expr.MapSymbols) expr.MapSymbols {
-	out := make(expr.MapSymbols, len(syms))
+	var out expr.MapSymbols
 	for k, v := range syms {
-		if !v.IsUnresolved() && typeHasPath(v.Type) {
-			v = expr.Unresolved(v.Type)
+		if !typeHasPath(v.Type) {
+			continue
 		}
-		out[k] = v
+		if out == nil {
+			out = maps.Clone(syms)
+		}
+		out[k] = expr.Unresolved(v.Type)
+	}
+	if out == nil {
+		return syms
 	}
 	return out
 }
@@ -1051,12 +1065,10 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 	hostLet := hostView(stepLet)
 
 	if s.Script != nil && b.ok() {
-		// syms is a fresh table built from hostLet: the step script's own let:
-		// block (section 3.6.2 row 2) is evaluated over it next, and
-		// checkLetBindings mutates the table it is handed. Writing into
-		// stepLet would leak the script's bound names into
-		// stepEnvironments/hostRequirements/parameterSpace below, which
-		// section 3.6.2 does not grant.
+		// checkLetBindings mutates the table it is handed, so the script's own
+		// let: block (section 3.6.2 row 2) is evaluated over a clone: its bound
+		// names must not reach hostLet or stepLet, which the step environments,
+		// host requirements and parameter space read below.
 		syms := maps.Clone(hostLet)
 		maps.Copy(syms, symbolsFor(tmpl, &s, nil, ScopeStepScript, params))
 		// checkLetBindings only adds keys (the shadow check rejects rebinding

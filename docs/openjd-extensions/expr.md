@@ -506,14 +506,16 @@ Three differences between the two phases are intended:
    consistency. In host contexts (SESSION and TASK scopes), the semantics
    match the host's operating system." Phase 3 is the host context. Before
    it, at phases 1 and 2, a host-context position does not know its path
-   format, so it is checked with `expr.WithHostPathFormatUnknown`: `path()`
-   of any argument is `unresolved[path]`, `with_number()` on a string is
-   `unresolved[string]`, and a path value a step's `let:` computed is
-   `unresolved[path]` when the step's script or step environments read it
-   (Expression Language, "Path Format"). So `int(path("C:\\a\\5").name)` in a
-   step's arguments is accepted and runs on a Windows worker, and
-   `bool(path("/tmp"))` there fails the task rather than the submission.
-   Type errors, such as `path("/a").startswith("/")`, are still reported.
+   format, so `path()` and `apply_path_mapping()` return `unresolved[path]`,
+   `with_number()` on a string returns `unresolved[string]`, and a path value
+   a step's `let:` computed is `unresolved[path]` in the step's script and
+   step environments (Expression Language, "Path Format"). So
+   `int(path("C:\\a\\5").name)` in a step's arguments is accepted and runs on
+   a Windows worker; type errors are still reported. The exception is
+   `Param.<name>` of a `PATH` or `LIST[PATH]` parameter, which the
+   specification leaves unknown until the worker path-maps it: `sqi` checks
+   it at phase 2 as the submitted path, so presets can reject a bad frame
+   pattern, or an over-budget job, at submission.
 3. **Path mapping is applied to `Param.<PATH>`/`Task.Param.<PATH>` only at
    phase 3.** §1.2.2 requires `Param.<name>` to carry the value "with path
    mapping rules applied"; phase 2 has no session, and therefore no rules, to

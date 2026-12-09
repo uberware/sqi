@@ -156,14 +156,16 @@ func WithPathFormat(f PathFormat) Option {
 
 // WithHostPathFormatUnknown evaluates a host-context expression before its
 // worker host, and so its path format, is known (Expression Language, "Path
-// Format" and "Progressive Expression Evaluation"). path() returns
-// unresolved[path] for any argument and with_number() on a string returns
-// unresolved[string], because both read a string as a filesystem path and the
-// result depends on the format: C:\a\b is one component with POSIX semantics
-// and three with Windows semantics. Type errors are still reported.
+// Format" and "Progressive Expression Evaluation"). Every function that reads
+// a string as a filesystem path (path(), apply_path_mapping() and with_number()
+// on a string; see Shape.HostPathFormat) returns its result type unresolved,
+// because the result depends on the format: C:\a\b is one component with
+// POSIX semantics and three with Windows semantics. Type errors are still
+// reported.
 //
-// The server's template checks pass it for SESSION and TASK scope positions.
-// The worker knows its host and passes WithPathFormat instead.
+// It is a separate option, not a PathFormat value, because paths that do not
+// come from such a call, such as a PATH job parameter, keep the format set by
+// WithPathFormat.
 func WithHostPathFormatUnknown() Option {
 	return func(ec *evalCtx) { ec.hostPathFormatUnknown = true }
 }
@@ -262,8 +264,8 @@ type evalCtx struct {
 	src        string
 	syms       Symbols
 	pathFormat PathFormat
-	// hostPathFormatUnknown makes path() and with_number() on a string return
-	// unresolved values; see WithHostPathFormatUnknown.
+	// hostPathFormatUnknown makes HostPathFormat shapes return unresolved
+	// values; see WithHostPathFormatUnknown.
 	hostPathFormatUnknown bool
 	// pathMapping holds the session's path-mapping rules for apply_path_mapping.
 	// Nil (the default) makes apply_path_mapping pass its input through, still
