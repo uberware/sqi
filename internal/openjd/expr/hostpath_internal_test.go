@@ -3,6 +3,7 @@
 package expr
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -67,5 +68,36 @@ func TestHostPathFormatUnknown_ReportsTypeErrors(t *testing.T) {
 func TestHostPathFormatUnknown_DefaultIsConcrete(t *testing.T) {
 	if _, err := Eval(`int(path("C:\\a\\5").name)`, nil, TAny); err == nil {
 		t.Fatal(`int(path("C:\\a\\5").name) with POSIX semantics: no error, want one`)
+	}
+}
+
+// TestHostPathFormat_MarkedShapes pins which function signatures are marked
+// HostPathFormat: every one that reads a string as a filesystem path. A new
+// such signature must be marked, or a host-context check made before the
+// worker host is known evaluates it with POSIX semantics.
+func TestHostPathFormat_MarkedShapes(t *testing.T) {
+	want := []string{
+		"apply_path_mapping(string)",
+		"path(list[nulltype])",
+		"path(list[string])",
+		"path(string)",
+		"with_number(string, int)",
+	}
+	var got []string
+	for name, shapes := range functionShapes {
+		for _, s := range shapes {
+			if !s.HostPathFormat {
+				continue
+			}
+			params := make([]string, len(s.Params))
+			for i, p := range s.Params {
+				params[i] = p.String()
+			}
+			got = append(got, name+"("+strings.Join(params, ", ")+")")
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("HostPathFormat shapes = %q, want %q", got, want)
 	}
 }

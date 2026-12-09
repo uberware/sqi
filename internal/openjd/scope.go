@@ -58,7 +58,10 @@ func (s Scope) String() string {
 // IsHostContext reports whether expressions in this scope are evaluated on a
 // worker host, where session state exists.
 //
-// It gates the host-context-only functions. The specification's
+// It has two consequences. Before the worker host is known, an expression in
+// a host-context scope reads string-as-path calls as unresolved
+// ([templateBudget.evalOptionsFor]). And it gates the host-context-only
+// functions. The specification's
 // FunctionLibrary.with_host_context() enables "host-only functions like
 // apply_path_mapping()" (wiki 2026-02-Expression-Language.md:527), so the
 // gate is a set (hostOnlyFunctions, exprcheck.go) rather than a name

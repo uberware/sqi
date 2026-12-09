@@ -515,7 +515,10 @@ Three differences between the two phases are intended:
    `Param.<name>` of a `PATH` or `LIST[PATH]` parameter, which the
    specification leaves unknown until the worker path-maps it: `sqi` checks
    it at phase 2 as the submitted path, so presets can reject a bad frame
-   pattern, or an over-budget job, at submission.
+   pattern, or an over-budget job, at submission. This covers direct
+   `Param.<name>` references only: a parameter bound in a step's `let:` is
+   a path value that step `let:` computed, so it is unresolved in the
+   step's script and step environments.
 3. **Path mapping is applied to `Param.<PATH>`/`Task.Param.<PATH>` only at
    phase 3.** §1.2.2 requires `Param.<name>` to carry the value "with path
    mapping rules applied"; phase 2 has no session, and therefore no rules, to
@@ -755,6 +758,11 @@ Three properties of these keys:
    1 MB bindings are accepted by a default server and rejected by a 1 MB
    table), and comparing against the `50 ×` form would exceed the worker key's
    own legal maximum. `internal/scheduler/exprcaps.go` carries the arithmetic.
+
+   The gate compares limits, not costs. Work the server cannot price before
+   the host is known, such as a value computed from `Task.Param.*`,
+   `Session.*` or a literal path in a host-context position, is metered only
+   on the worker, and a task that exceeds the worker's budget fails there.
 
 **The gate identifies an EXPR job by reading the extension list persisted on
 the job row** (`jobUsesEXPR`, `internal/scheduler/exprcaps.go`).
