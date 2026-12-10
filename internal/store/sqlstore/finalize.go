@@ -170,14 +170,17 @@ func (s *Store) FinalizeJob(ctx context.Context, id string, now time.Time) (stor
 		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
 			return result{}, txRollback, err
 		}
-		nowText := TimeText(now.UTC())
+		// A missing job ends here: its lock locked nothing, and the stamp read
+		// finds no row (ErrNotFound).
+		stamp, err := stampJobTx(ctx, tx, id, now)
+		if err != nil {
+			return result{}, txRollback, err
+		}
 		var written string
-		err := tx.QueryRowContext(ctx, sqlFinalizeJob, nowText, nowText, id).Scan(&written)
+		err = tx.QueryRowContext(ctx, sqlFinalizeJob, TimeText(now.UTC()), stamp, id).Scan(&written)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			// As in FinalizeStep, nothing was written. A missing job reaches
-			// here too (its lock locked nothing), and this SELECT's
-			// sql.ErrNoRows maps to ErrNotFound.
+			// As in FinalizeStep, nothing was written.
 			var current string
 			if err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, id).Scan(&current); err != nil {
 				return result{}, txRollback, mapErr(err)
@@ -406,7 +409,11 @@ func (s *Store) ReleaseBlockedJob(ctx context.Context, id string, now time.Time)
 		if err := tx.lockAnchors(ctx, anchors...); err != nil {
 			return false, txRollback, err
 		}
-		res, err := tx.ExecContext(ctx, sqlReleaseBlockedJob, TimeText(now.UTC()), id)
+		stamp, err := stampJobTx(ctx, tx, id, now)
+		if err != nil {
+			return false, txRollback, err
+		}
+		res, err := tx.ExecContext(ctx, sqlReleaseBlockedJob, stamp, id)
 		if err != nil {
 			return false, txRollback, fmt.Errorf("store: release blocked job %s: %w", id, mapErr(err))
 		}
@@ -437,8 +444,12 @@ func (s *Store) CancelBlockedJob(ctx context.Context, id, reason string, now tim
 		if err := tx.lockAnchors(ctx, anchors...); err != nil {
 			return result{}, txRollback, err
 		}
+		stamp, err := stampJobTx(ctx, tx, id, now)
+		if err != nil {
+			return result{}, txRollback, err
+		}
 		nowText := TimeText(now.UTC())
-		res, err := tx.ExecContext(ctx, sqlCancelBlockedJobRow, nowText, nowText, id)
+		res, err := tx.ExecContext(ctx, sqlCancelBlockedJobRow, nowText, stamp, id)
 		if err != nil {
 			return result{}, txRollback, fmt.Errorf("store: cancel blocked job %s: %w", id, mapErr(err))
 		}
@@ -503,39 +514,52 @@ UPDATE jobs SET status = 'paused', updated_at = ?
 WHERE id = ? AND status IN ('pending', 'running', 'blocked')`
 )
 
-// PromoteJobRunning implements [store.JobStore]. It is one guarded UPDATE, so
-// it needs no anchor: an unknown job and a job that is not pending both write
-// nothing and return false.
+// PromoteJobRunning implements [store.JobStore]. It is one guarded UPDATE
+// under the job's anchor, which its stamp needs ([stampJobTx]): an unknown job
+// and a job that is not pending both write nothing and return false.
 func (s *Store) PromoteJobRunning(ctx context.Context, id string, now time.Time) (bool, error) {
-	nowText := TimeText(now.UTC())
-	res, err := s.exec(ctx, "promote job running", sqlPromoteJobRunning, nowText, nowText, id)
-	if err != nil {
-		return false, fmt.Errorf("store: promote job %s running: %w", id, mapErr(err))
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("store: promote job %s running: %w", id, mapErr(err))
-	}
-	return n == 1, nil
+	return inTxValue(ctx, s, "promote job running", func(tx *dbTx) (bool, txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
+			return false, txRollback, err
+		}
+		stamp, err := stampJobTx(ctx, tx, id, now)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, txRollback, nil
+		}
+		if err != nil {
+			return false, txRollback, fmt.Errorf("store: promote job %s running: %w", id, err)
+		}
+		n, err := execRowsTx(ctx, tx, sqlPromoteJobRunning, TimeText(now.UTC()), stamp, id)
+		if err != nil {
+			return false, txRollback, fmt.Errorf("store: promote job %s running: %w", id, err)
+		}
+		if n == 0 {
+			return false, txRollback, nil
+		}
+		return true, txCommit, nil
+	})
 }
 
-// PauseJob implements [store.JobStore]. The guarded UPDATE does the work; a
-// zero-row result is ambiguous between an unknown job and one in another
-// status, and a follow-up read tells them apart.
+// PauseJob implements [store.JobStore]. The guarded UPDATE does the work,
+// under the job's anchor; an unknown job is [store.ErrNotFound] (from the
+// stamp read, [stampJobTx]), and a zero-row result means a job in another
+// status, [store.ErrConflict].
 func (s *Store) PauseJob(ctx context.Context, id string, now time.Time) error {
-	res, err := s.exec(ctx, "pause job", sqlPauseJob, TimeText(now.UTC()), id)
-	if err != nil {
-		return fmt.Errorf("store: pause job %s: %w", id, mapErr(err))
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: pause job %s: %w", id, mapErr(err))
-	}
-	if n == 1 {
-		return nil
-	}
-	if _, err := s.GetJob(ctx, id); err != nil {
-		return err // ErrNotFound for an unknown job
-	}
-	return store.ErrConflict
+	return s.inTx(ctx, "pause job", func(tx *dbTx) (txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
+			return txRollback, err
+		}
+		stamp, err := stampJobTx(ctx, tx, id, now)
+		if err != nil {
+			return txRollback, err
+		}
+		n, err := execRowsTx(ctx, tx, sqlPauseJob, stamp, id)
+		if err != nil {
+			return txRollback, fmt.Errorf("store: pause job %s: %w", id, err)
+		}
+		if n == 0 {
+			return txRollback, store.ErrConflict
+		}
+		return txCommit, nil
+	})
 }

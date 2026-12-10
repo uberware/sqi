@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -196,13 +197,15 @@ func (*dbPool) Stmt(_ context.Context, stmt *dbStmt) *dbStmt { return stmt }
 
 // dbTx runs statements in a transaction through the dialect. tx is the raw
 // transaction, for Stmt and the anchor locks. order is where it stands in the
-// global lock order ([lockOrder]); a dbTx is built for each run of a
-// transaction, so it never outlives one.
+// global lock order ([lockOrder]), and held the anchors it has locked, in the
+// mode it locked them; a dbTx is built for each run of a transaction, so it
+// never outlives one.
 type dbTx struct {
 	dbConn
 
 	tx    *sql.Tx
 	order lockOrder
+	held  []Anchor
 }
 
 func newDBTx(tx *sql.Tx, d Dialect) *dbTx {
@@ -220,8 +223,16 @@ func (t *dbTx) lockAnchors(ctx context.Context, anchors ...Anchor) error {
 	if err := t.order.check(anchors); err != nil {
 		return err
 	}
-	return t.d.LockAnchors(ctx, t.tx, anchors...)
+	if err := t.d.LockAnchors(ctx, t.tx, anchors...); err != nil {
+		return err
+	}
+	t.held = append(t.held, anchors...)
+	return nil
 }
+
+// holds reports whether this transaction locked a, in a's mode. A row locked
+// shared does not count as held exclusively.
+func (t *dbTx) holds(a Anchor) bool { return slices.Contains(t.held, a) }
 
 // dbStmt is a prepared statement whose arguments and errors go through the
 // dialect. Its query was rebound when it was prepared. shared marks one of the

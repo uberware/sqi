@@ -91,3 +91,15 @@ func (s *Store) stampLocked() time.Time {
 func (*Store) Close() error {
 	return nil
 }
+
+// jobStamp is the UpdatedAt a write to job j stores, as sqlstore's stampJobTx
+// computes it: now in UTC, or j's stored stamp plus a nanosecond when now is
+// not after it, so a job's UpdatedAt strictly increases with every write. The
+// caller holds s.mu, which orders the job's writers.
+func jobStamp(j store.Job, now time.Time) time.Time {
+	now = now.UTC()
+	if !now.After(j.UpdatedAt) {
+		now = j.UpdatedAt.Add(time.Nanosecond).UTC()
+	}
+	return now
+}

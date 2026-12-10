@@ -382,8 +382,16 @@ func (s *Store) CancelJobExecution(ctx context.Context, jobID, reason string, no
 		}
 		// Then the job row, last: CancelJobStatus's own guarded statement, so a
 		// completed, failed or already canceled job is left exactly as it is. The
-		// anchor already holds this row, so the write adds no lock.
-		if _, err := tx.ExecContext(ctx, sqlCancelJobStatus, nowText, nowText, jobID); err != nil {
+		// anchor already holds this row, so the write adds no lock. A job that
+		// does not exist has no row to write.
+		stamp, err := stampJobTx(ctx, tx, jobID, now)
+		if errors.Is(err, store.ErrNotFound) {
+			return active, txCommit, nil
+		}
+		if err != nil {
+			return nil, txRollback, fmt.Errorf("store: cancel job %s: %w", jobID, err)
+		}
+		if _, err := tx.ExecContext(ctx, sqlCancelJobStatus, nowText, stamp, jobID); err != nil {
 			return nil, txRollback, fmt.Errorf("store: cancel job %s: %w", jobID, mapErr(err))
 		}
 		return active, txCommit, nil

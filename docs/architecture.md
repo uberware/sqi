@@ -1530,6 +1530,7 @@ The anchors each operation takes:
 | `RequeueTaskForRetry` | the task's job row | As above: the guarded `UPDATE`'s latest-attempt check runs under it. |
 | `CancelJobExecution`, `CancelTaskExecution` | the job row (the task's job, for a single task) | A lease holds the job row shared, so none commits between the `SELECT` of the tasks to report and the cancel's `UPDATE`: the reported set is exact. `CancelJobExecution` writes the job's steps after the tasks, attempts and claims, and the job row itself last; the step write touches only `steps`, which no lease or report writes, and the job row is the anchor this transaction already holds, so neither adds a lock-order inversion. |
 | `RetryTasks` | the job row | |
+| `UpdateJob`, `CancelJobStatus`, `ParkJob`, `ResumeJob`, `PromoteJobRunning`, `PauseJob` | the job row | Each is one guarded `UPDATE` of the job row, which needs no anchor for its own guard; the anchor orders its `updated_at` stamp against the job's other writers (see the note on `updated_at` below the table). |
 | `FinalizeStep`, `FinalizeJob` | the job row (the step's job, for a step) | The current status, reported when the step or job was already terminal, is read under the lock. |
 | `ReleaseStep`, `CancelPendingStep` | the step's job row | |
 | `ReleaseBlockedJob`, `CancelBlockedJob` | the job row, then each upstream job row sorted by id, shared | |
@@ -1545,6 +1546,20 @@ The anchors each operation takes:
 | `MarkWaking` | each named worker row, sorted by id | |
 | `FailWakes`, `ExpireRetirements` | each candidate's worker row, sorted by id | The candidates are read unlocked; the `UPDATE` re-checks the group, the power state and the cutoff under the locks, so a candidate that changed meanwhile is skipped. |
 | `UpdateUserKeepingAdmin`, `DeleteUser` (last-admin guard) | every enabled admin's user row, sorted by id | The admin set is read before the locks; the guard in the statement re-counts the enabled admins after them. An account promoted to admin in between is not locked, but a promotion only adds admins, so it cannot make the guard pass wrongly. |
+
+**A job's `updated_at` strictly increases.** Most job writes take `now` from
+their caller before the transaction starts, so a write that commits later could
+otherwise store an earlier stamp than the one it follows. Every statement that
+writes `jobs.updated_at` binds the value `stampJobTx`
+(`internal/store/sqlstore/jobstamp.go`) returns: the caller's `now`, or the
+stored stamp plus one nanosecond when `now` is not after it. It reads the
+stored stamp under the job's anchor held exclusively, and refuses to run
+without it (`errJobNotAnchored`), so the stamps of one job follow its commit
+order. `completed_at` and `started_at` keep the caller's `now`; `SetJobNote`
+does not touch `updated_at`. The fake store applies the same rule.
+`TestJobStamp_EveryWriteIncreases` drives every such write, and
+`TestJobStamp_CoversEveryJobStampStatement` fails when a statement that writes
+the column is missing from it.
 
 ### Lock order
 

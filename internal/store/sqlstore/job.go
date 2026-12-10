@@ -757,15 +757,29 @@ func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store
 // status, started_at, completed_at, failed_attempts, and park_reason are
 // never touched here; use CancelJobStatus, FinalizeJob, or the
 // scheduler's failure-limit sweep for those.
+//
+// Anchor: the job row, so its updated_at is stamped in order ([stampJobTx]).
 func (s *Store) UpdateJob(ctx context.Context, job store.Job) (store.Job, error) {
-	now := TimeText(time.Now().UTC())
-	out, err := writeRow(ctx, s, "update job", scanJob, s.stmtUpdateJob,
-		job.FarmID, job.QueueID, job.Name, job.Owner, job.Submitter, job.Priority,
-		job.Project, job.RawTemplate, string(job.TemplateFormat),
-		nullInt(job.MaxAttempts), nullInt(job.RetryDelaySeconds), nullInt(job.FailureLimit),
-		nullInt(job.WorkerFailureLimit), nullInt(job.WorkerFailureCooldownSeconds),
-		nullInt(job.EstimatedSeconds), now, job.ID)
-	return out, mapErr(err)
+	now := time.Now().UTC()
+	return inTxValue(ctx, s, "update job", func(tx *dbTx) (store.Job, txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(job.ID)); err != nil {
+			return store.Job{}, txRollback, err
+		}
+		stamp, err := stampJobTx(ctx, tx, job.ID, now)
+		if err != nil {
+			return store.Job{}, txRollback, err
+		}
+		out, err := scanJob(tx.Stmt(ctx, s.stmtUpdateJob).QueryRowContext(ctx,
+			job.FarmID, job.QueueID, job.Name, job.Owner, job.Submitter, job.Priority,
+			job.Project, job.RawTemplate, string(job.TemplateFormat),
+			nullInt(job.MaxAttempts), nullInt(job.RetryDelaySeconds), nullInt(job.FailureLimit),
+			nullInt(job.WorkerFailureLimit), nullInt(job.WorkerFailureCooldownSeconds),
+			nullInt(job.EstimatedSeconds), stamp, job.ID))
+		if err != nil {
+			return store.Job{}, txRollback, mapErr(err)
+		}
+		return out, txCommit, nil
+	})
 }
 
 // SetJobNote implements [store.JobStore].
@@ -776,37 +790,57 @@ func (s *Store) SetJobNote(ctx context.Context, id, note string) (store.Job, err
 
 // CancelJobStatus implements [store.JobStore].
 //
-// It issues a conditional UPDATE that only fires when the job is not already
-// in a terminal state. When zero rows are affected the job is either missing
-// or already terminal; a follow-up GetJob disambiguates:
-//   - not found → [store.ErrNotFound]
+// Under the job's anchor it reads the job's stamp ([stampJobTx]), which finds
+// a missing job ([store.ErrNotFound]), then issues a conditional UPDATE that
+// only fires when the job is not already in a terminal state. When zero rows
+// are affected the job is already terminal, and its status, read under the
+// same anchor, decides the answer:
 //   - already canceled → nil (idempotent)
 //   - completed or failed → [store.ErrConflict]
 func (s *Store) CancelJobStatus(ctx context.Context, id string) error {
 	now := time.Now().UTC()
-	nowText := TimeText(now)
+	return s.inTx(ctx, "cancel job", func(tx *dbTx) (txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
+			return txRollback, err
+		}
+		stamp, err := stampJobTx(ctx, tx, id, now)
+		if err != nil {
+			return txRollback, err
+		}
+		n, err := execRowsTx(ctx, tx, sqlCancelJobStatus, TimeText(now), stamp, id)
+		if err != nil {
+			return txRollback, err
+		}
+		if n > 0 {
+			return txCommit, nil // successfully transitioned to canceled
+		}
+		status, err := jobStatusTx(ctx, tx, id)
+		if err != nil {
+			return txRollback, err
+		}
+		if status == store.JobStatusCanceled {
+			return txRollback, nil // already canceled — idempotent
+		}
+		return txRollback, store.ErrConflict // completed or failed — cannot cancel
+	})
+}
 
-	res, err := s.exec(ctx, "cancel job", sqlCancelJobStatus, nowText, nowText, id)
+// execRowsTx runs a write in tx and returns how many rows it affected.
+func execRowsTx(ctx context.Context, tx *dbTx, query string, args ...any) (int64, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
-		return mapErr(err)
+		return 0, mapErr(err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil // successfully transitioned to canceled
-	}
+	return res.RowsAffected()
+}
 
-	// Zero rows: job was not found or was already terminal.
-	job, err := s.GetJob(ctx, id)
-	if err != nil {
-		return err // propagates ErrNotFound
+// jobStatusTx reads job id's status in tx; a missing job is [store.ErrNotFound].
+func jobStatusTx(ctx context.Context, tx *dbTx, id string) (store.JobStatus, error) {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, id).Scan(&status); err != nil {
+		return "", mapErr(err)
 	}
-	if job.Status == store.JobStatusCanceled {
-		return nil // already canceled — idempotent
-	}
-	return store.ErrConflict // completed or failed — cannot cancel
+	return store.JobStatus(status), nil
 }
 
 // DemoteStalledJobs implements [store.JobStore].
@@ -824,15 +858,21 @@ func (s *Store) DemoteStalledJobs(ctx context.Context, now time.Time) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	nowText := TimeText(now.UTC())
 	var demoted []string
 	for _, id := range candidates {
 		got, err := inTxValue(ctx, s, "demote stalled job", func(tx *dbTx) (bool, txOutcome, error) {
 			if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
 				return false, txRollback, err
 			}
+			stamp, err := stampJobTx(ctx, tx, id, now)
+			if errors.Is(err, store.ErrNotFound) {
+				return false, txRollback, nil // deleted since it was listed
+			}
+			if err != nil {
+				return false, txRollback, fmt.Errorf("store: demote job %s: %w", id, err)
+			}
 			var out string
-			err := tx.QueryRowContext(ctx, sqlDemoteStalledJob, nowText, id).Scan(&out)
+			err = tx.QueryRowContext(ctx, sqlDemoteStalledJob, stamp, id).Scan(&out)
 			if errors.Is(err, sql.ErrNoRows) {
 				return false, txRollback, nil
 			}
@@ -1062,51 +1102,47 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 
 // ParkJob implements [store.JobStore].
 //
-// A zero-row UPDATE is ambiguous between "job not found" and "job already
-// terminal"; a follow-up GetJob disambiguates the same way [Store.CancelJobStatus]
-// does — terminal is a legitimate no-op (nil), missing propagates [store.ErrNotFound].
+// Under the job's anchor the stamp read ([stampJobTx]) finds a missing job
+// ([store.ErrNotFound]); a zero-row UPDATE then means the job is already
+// terminal, a legitimate no-op (nil).
 func (s *Store) ParkJob(ctx context.Context, jobID, reason string, now time.Time) error {
-	nowText := TimeText(now.UTC())
-
-	res, err := s.exec(ctx, "park job", sqlParkJob, reason, nowText, jobID)
-	if err != nil {
-		return mapErr(err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil // successfully parked
-	}
-
-	// Zero rows: job was not found or was already terminal.
-	if _, err := s.GetJob(ctx, jobID); err != nil {
-		return err // propagates ErrNotFound
-	}
-	return nil // already terminal — legitimate no-op
+	return s.writeJobGuarded(ctx, "park job", jobID, now, func(tx *dbTx, stamp string) (int64, error) {
+		return execRowsTx(ctx, tx, sqlParkJob, reason, stamp, jobID)
+	})
 }
 
 // ResumeJob implements [store.JobStore].
 //
-// A zero-row UPDATE is ambiguous between "job not found" and "job no longer
-// paused"; a follow-up GetJob disambiguates the same way [Store.ParkJob] does —
-// not-paused is a legitimate no-op (nil), missing propagates [store.ErrNotFound].
+// As in [Store.ParkJob], a missing job is [store.ErrNotFound], and a zero-row
+// UPDATE (the job is no longer paused) is a legitimate no-op (nil).
 func (s *Store) ResumeJob(ctx context.Context, jobID string, now time.Time) error {
-	res, err := s.exec(ctx, "resume job", sqlResumeJob, TimeText(now.UTC()), jobID)
-	if err != nil {
-		return mapErr(err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil // successfully resumed
-	}
+	return s.writeJobGuarded(ctx, "resume job", jobID, now, func(tx *dbTx, stamp string) (int64, error) {
+		return execRowsTx(ctx, tx, sqlResumeJob, stamp, jobID)
+	})
+}
 
-	if _, err := s.GetJob(ctx, jobID); err != nil {
-		return err // propagates ErrNotFound
-	}
-	return nil // no longer paused — legitimate no-op
+// writeJobGuarded runs write, one guarded UPDATE of job jobID's row, under the
+// job's anchor with the stamp [stampJobTx] gives now. A missing job is
+// [store.ErrNotFound]; a write that matches no row writes nothing and is not
+// an error.
+func (s *Store) writeJobGuarded(
+	ctx context.Context, op, jobID string, now time.Time, write func(tx *dbTx, stamp string) (int64, error),
+) error {
+	return s.inTx(ctx, op, func(tx *dbTx) (txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
+			return txRollback, err
+		}
+		stamp, err := stampJobTx(ctx, tx, jobID, now)
+		if err != nil {
+			return txRollback, err
+		}
+		n, err := write(tx, stamp)
+		if err != nil {
+			return txRollback, err
+		}
+		if n == 0 {
+			return txRollback, nil
+		}
+		return txCommit, nil
+	})
 }

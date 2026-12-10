@@ -113,6 +113,12 @@ func TestCancelJobExecution_LeavesATerminalJobRowAlone(t *testing.T) {
 			if _, err := st.CancelJobExecution(t.Context(), g.Job.ID, store.FailureReasonCanceledByUser, first); err != nil {
 				t.Fatalf("CancelJobExecution: %v", err)
 			}
+			// first is older than the job's stamp, which therefore advances
+			// past the stored one rather than to first (see stampJobTx).
+			stamped := mustJob(t, st, g.Job.ID).UpdatedAt
+			if !stamped.After(g.Job.UpdatedAt) {
+				t.Fatalf("updated_at after the cancel = %v, want after %v", stamped, g.Job.UpdatedAt)
+			}
 			if _, err := st.CancelJobExecution(t.Context(), g.Job.ID, store.FailureReasonCanceledByUser, time.Now().UTC()); err != nil {
 				t.Fatalf("second CancelJobExecution: %v", err)
 			}
@@ -120,8 +126,9 @@ func TestCancelJobExecution_LeavesATerminalJobRowAlone(t *testing.T) {
 				t.Fatalf("CancelJobStatus after the cancel = %v, want nil (idempotent)", err)
 			}
 			got := mustJob(t, st, g.Job.ID)
-			if got.Status != store.JobStatusCanceled || got.CompletedAt == nil || !got.CompletedAt.Equal(first) || !got.UpdatedAt.Equal(first) {
-				t.Fatalf("job = %q completed_at %v updated_at %v, want canceled stamped once at %v", got.Status, got.CompletedAt, got.UpdatedAt, first)
+			if got.Status != store.JobStatusCanceled || got.CompletedAt == nil || !got.CompletedAt.Equal(first) || !got.UpdatedAt.Equal(stamped) {
+				t.Fatalf("job = %q completed_at %v updated_at %v, want canceled once, completed at %v and updated at %v",
+					got.Status, got.CompletedAt, got.UpdatedAt, first, stamped)
 			}
 		})
 	}

@@ -236,12 +236,16 @@ func TestParity_ResumeJob(t *testing.T) {
 			if err := st.ParkJob(ctx, parked.ID, "failure limit reached (3)", now); err != nil {
 				t.Fatalf("ParkJob: %v", err)
 			}
-			if err := st.ResumeJob(ctx, parked.ID, now); err != nil {
+			// A resume at the park's own now would be stamped a nanosecond
+			// after it (a job's updated_at strictly increases), so it resumes
+			// a second later.
+			resumeAt := now.Add(time.Second)
+			if err := st.ResumeJob(ctx, parked.ID, resumeAt); err != nil {
 				t.Fatalf("ResumeJob auto-parked: %v", err)
 			}
 			if got := mustJob(t, st, parked.ID); got.Status != store.JobStatusPending || got.ParkReason != "" ||
-				got.FailedAttempts != 0 || !got.UpdatedAt.Equal(now) {
-				t.Fatalf("resumed auto-parked job = %+v, want pending, no reason, 0 failures, updated %v", got, now)
+				got.FailedAttempts != 0 || !got.UpdatedAt.Equal(resumeAt) {
+				t.Fatalf("resumed auto-parked job = %+v, want pending, no reason, 0 failures, updated %v", got, resumeAt)
 			}
 
 			// Manually paused: the failure count survives.

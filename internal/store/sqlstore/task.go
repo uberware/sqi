@@ -1266,7 +1266,11 @@ func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, 
 		if _, err := tx.ExecContext(ctx, sqlRetryResetSteps, nowText, jobID); err != nil {
 			return nil, txRollback, fmt.Errorf("store: reset steps for job %s: %w", jobID, mapErr(err))
 		}
-		if _, err := tx.ExecContext(ctx, sqlRetryResetJob, nowText, jobID); err != nil {
+		stamp, err := stampJobTx(ctx, tx, jobID, now)
+		if err != nil {
+			return nil, txRollback, fmt.Errorf("store: reset job %s: %w", jobID, err)
+		}
+		if _, err := tx.ExecContext(ctx, sqlRetryResetJob, stamp, jobID); err != nil {
 			return nil, txRollback, fmt.Errorf("store: reset job %s: %w", jobID, mapErr(err))
 		}
 		return revived, txCommit, nil
@@ -1491,7 +1495,8 @@ func (s *Store) RecordTaskFailure(
 	// time: a skewed worker clock could otherwise put a release before its
 	// claim, or date a row after the server-stamped writes that follow it.
 	endedText := TimeText(now.UTC())
-	serverText := TimeText(time.Now().UTC())
+	serverNow := time.Now().UTC()
+	serverText := TimeText(serverNow)
 
 	type result struct {
 		taskFailed, jobFailed int
@@ -1522,7 +1527,11 @@ func (s *Store) RecordTaskFailure(
 		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.taskFailed); err != nil {
 			return result{}, txRollback, mapErr(err)
 		}
-		if err = tx.QueryRowContext(ctx, sqlIncrementJobFailure, serverText, jobID).Scan(&out.jobFailed); err != nil {
+		jobStamp, err := stampJobTx(ctx, tx, jobID, serverNow)
+		if err != nil {
+			return result{}, txRollback, err
+		}
+		if err = tx.QueryRowContext(ctx, sqlIncrementJobFailure, jobStamp, jobID).Scan(&out.jobFailed); err != nil {
 			return result{}, txRollback, mapErr(err)
 		}
 		out.firstClose = true
