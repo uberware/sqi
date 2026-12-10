@@ -14,10 +14,13 @@ increases with each write to the job, by as little as a nanosecond, so stamps
 are compared at full nanosecond precision rather than as datetimes, which keep
 microseconds. So a job push stamped later than the job
 state already known (the last REST read or job push) is news: it is yielded
-when it changes the status, and ignored when it repeats the status or reports
-an estimate or note change, but either way it moves the known time on. A job
-push stamped no later than that time describes a write the known state already
-includes, and is ignored without a REST read.
+when it changes the status, and ignored when it repeats the status, but either
+way it moves the known time on. A push reporting an estimate or note change is
+judged the same way, since its status and stamp come from the same committed
+row. A job push stamped no later than that time describes a write the known
+state already includes, and is ignored without a REST read. A job push whose
+stamp cannot be read cannot be placed against the known state, so the job is
+read over REST instead.
 
 Task pushes travel on their own subject, in no fixed order relative to the
 job's, so they are yielded as they arrive, whatever their stamp.
@@ -226,7 +229,7 @@ def _follow(
     on_idle: Callable[[], None] | None,
     idle_interval: float,
 ) -> Iterator[JobWatchEvent]:
-    """Yield pushes, and reads after a reconnect or overflow, until the job ends.
+    """Yield pushes, and reads after a reconnect, an overflow or an unreadable stamp.
 
     ``known_ns`` is the stamp, in nanoseconds since the epoch, of the last job
     state known, read or pushed.
@@ -252,6 +255,12 @@ def _follow(
             # Pushes sent while disconnected may be lost.
             event, reread = None, True
 
+        stamp: int | None = None
+        if event is not None and event.subject == job_subject and event.type == "push":
+            stamp = _job_push_stamp(event, job_id)
+            # A push that cannot be placed against the known state.
+            reread = stamp is None
+
         if reread:
             refetched, read_ns = _read_job(client, job_id)
             known_ns = max(known_ns, read_ns)
@@ -274,10 +283,9 @@ def _follow(
             yield _task_event(event.payload, job_id)
             quiet_since = time.monotonic()
             continue
-        if event.subject != job_subject or event.type != "push":
-            continue
+        if stamp is None:
+            continue  # not a job push
 
-        stamp = _job_push_stamp(event, job_id)
         if stamp <= known_ns:
             continue  # a write the known state already includes
         known_ns = stamp
@@ -301,18 +309,17 @@ def _read_job(client: SqiClient, job_id: str) -> tuple[JobStatusEvent, int]:
     return _job_event(Job.from_dict(data)), 0 if stamp is None else stamp
 
 
-def _job_push_stamp(event: Event, job_id: str) -> int:
+def _job_push_stamp(event: Event, job_id: str) -> int | None:
     """Return a ``jobs/{id}`` push's stamp in nanoseconds since the epoch.
 
-    One that cannot be read counts as now, like the push's ``at``.
+    ``None`` when it cannot be read.
 
     Raises:
         NotFoundError: The push says the job was deleted.
     """
     if _as_str(event.payload.get("status")) == REMOVED:
         raise NotFoundError(status=404, title="Not Found", detail=f"job {job_id} was deleted")
-    stamp = _stamp_ns(event.payload.get("updated_at"))
-    return time.time_ns() if stamp is None else stamp
+    return _stamp_ns(event.payload.get("updated_at"))
 
 
 def _stamp_ns(value: Any) -> int | None:
@@ -336,12 +343,13 @@ def _stamp_ns(value: Any) -> int | None:
 def _job_push_event(event: Event, current: JobStatusEvent) -> JobStatusEvent | None:
     """Turn a ``jobs/{id}`` push into a status change, or ``None`` if it is not one.
 
-    An estimate or note change is not a transition, and a push repeating the
-    status already yielded reports nothing new.
+    A push repeating the status already yielded reports nothing new. One that
+    reports an estimate or note change still carries the status of the row it
+    was read from, so it is a status change when that status is new.
     """
     payload = event.payload
     status = _as_str(payload.get("status"))
-    if _as_str(payload.get("change")) or not status or status == current.status:
+    if not status or status == current.status:
         return None
     return JobStatusEvent(
         job_id=current.job_id,

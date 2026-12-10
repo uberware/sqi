@@ -525,8 +525,8 @@ curl -s -X PUT "$BASE/jobs/$JOB_ID/note" \
 
 The response is the job, with `note` omitted once it is cleared. Clients
 subscribed to the `jobs` or `jobs/{job-id}` WebSocket subject receive an event with
-`change: "note"`; its `status` may be stale, so refetch the job rather than
-apply it.
+`change: "note"`, carrying the job's `status` and `updated_at` from one read of
+the job made after the note was saved.
 
 ---
 
@@ -1174,8 +1174,10 @@ synthetic value (not a persisted job/worker status) meaning the row was
 hard-deleted — drop it from your view rather than updating it in place.
 
 On `jobs` and `jobs/{job-id}`, `change` is `estimate` or `note` on an event
-sent because only the job's estimate or note changed; its `status` may then be
-stale. It is omitted for a status change.
+sent because the job's estimate or note changed. It is omitted for a status
+change. Every job event but `removed` takes its `status` and `updated_at` from one committed job
+row, read after the write it announces, so an event with a `change` still
+carries the job's status as of its `updated_at`.
 
 A task event (on `jobs/{job-id}/tasks`, and on `jobs`, where it carries a
 `task_id`) has a `kind`: `progress` when it only carries a progress snapshot

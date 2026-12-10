@@ -912,10 +912,10 @@ func (h *jobHandler) patchJob(w http.ResponseWriter, r *http.Request) {
 // handler's clock, and a subscriber keeps an event only when its UpdatedAt is
 // later than the last it saw. A job that is gone, or a row that cannot be
 // read, sends nothing. change is [ws.JobEvent.Change]: [ws.JobChangeEstimate]
-// or [ws.JobChangeNote] mark an event sent because only the estimate or note
-// changed, so a subscriber refetches the job instead of applying its status,
-// which the scheduler may already have moved on; it is empty for a status
-// change.
+// or [ws.JobChangeNote] mark an event sent because the estimate or note
+// changed, and it is empty for a status change. Either way the event's status
+// and stamp come from that one committed row, so a status the scheduler
+// committed after the handler's write travels with the stamp that covers it.
 func (h *jobHandler) announceJob(ctx context.Context, jobID, change string) {
 	if h.notifier == nil {
 		return

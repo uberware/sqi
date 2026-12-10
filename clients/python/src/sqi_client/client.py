@@ -1981,7 +1981,8 @@ class SqiClient:
         :class:`~sqi_client.watch.JobStatusEvent` — so a job that ended before
         the subscription is reported at once. It then yields a
         :class:`~sqi_client.watch.JobStatusEvent` for each status change
-        (estimate and note changes are skipped) and, with ``tasks``, a
+        (a push reporting only an estimate or note change is skipped unless
+        it carries a new status) and, with ``tasks``, a
         :class:`~sqi_client.watch.TaskStatusEvent` for every task push. The
         iterator ends after yielding a terminal status (``completed``,
         ``failed`` or ``canceled``).

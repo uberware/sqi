@@ -207,11 +207,10 @@ def test_watch_job_terminal_via_push() -> None:
     assert events[-1].at == datetime(2026, 12, 9, 14, 5, tzinfo=timezone.utc)
 
 
-def test_watch_job_skips_estimate_and_note_changes() -> None:
+def test_watch_job_skips_estimate_and_note_changes_repeating_the_status() -> None:
     def after(ws: ServerConnection) -> None:
-        # Not transitions: the status they carry must not be yielded.
-        ws.send(_job_push("paused", 1, change="estimate", at="2026-12-09T14:03:00Z"))
-        ws.send(_job_push("paused", 2, change="note", at="2026-12-09T14:04:00Z"))
+        ws.send(_job_push("running", 1, change="estimate", at="2026-12-09T14:03:00Z"))
+        ws.send(_job_push("running", 2, change="note", at="2026-12-09T14:04:00Z"))
         ws.send(_job_push("completed", 3, at="2026-12-09T14:05:00Z"))
 
     with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
@@ -712,19 +711,101 @@ def test_watch_job_ignores_job_push_older_than_a_later_push() -> None:
     assert route.call_count == 1
 
 
-def test_watch_job_estimate_change_advances_known_at() -> None:
+@pytest.mark.parametrize("change", ["note", "estimate"])
+def test_watch_job_yields_the_status_a_change_push_carries(change: str) -> None:
+    # A change push reads the committed row back: the job finished in
+    # between, and that push is published before the scheduler's own push of
+    # the same row, which is then no newer than the known state.
     def after(ws: ServerConnection) -> None:
-        ws.send(_job_push("running", 1, change="estimate", at="2026-12-09T14:04:00Z"))
-        # Older than the estimate change: committed before it.
-        ws.send(_job_push("failed", 2, at="2026-12-09T14:03:00Z"))
-        ws.send(_job_push("completed", 3, at="2026-12-09T14:05:00Z"))
+        ws.send(_job_push("completed", 1, change=change, at="2026-12-09T14:05:00Z"))
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:05:00Z"))
 
     with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
         route = _rest(router, base, _ok("running"))
         events = list(client.watch_job("j1", timeout=5.0))
 
     assert _statuses(events) == ["running", "completed"]
+    assert events[-1].at == datetime(2026, 12, 9, 14, 5, tzinfo=timezone.utc)
     assert route.call_count == 1
+
+
+def test_wait_for_job_ends_on_a_change_push_that_carries_the_end() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("failed", 1, change="note", at="2026-12-09T14:05:00Z"))
+        ws.send(_job_push("failed", 2, at="2026-12-09T14:05:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("failed", "2026-12-09T14:05:00Z"))
+        job = client.wait_for_job("j1", poll_interval=60.0, timeout=5.0)
+
+    assert job.status is JobStatus.FAILED
+    # The read after subscribing, and the final one.
+    assert route.call_count == 2
+
+
+def test_watch_job_change_push_with_a_new_status_advances_known_at() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("paused", 1, change="estimate", at="2026-12-09T14:04:00Z"))
+        # The scheduler's push of the row the estimate change read back.
+        ws.send(_job_push("paused", 2, at="2026-12-09T14:04:00Z"))
+        ws.send(_job_push("running", 3, at="2026-12-09T14:05:00Z"))
+        ws.send(_job_push("running", 4, change="note", at="2026-12-09T14:06:00Z"))
+        ws.send(_job_push("completed", 5, at="2026-12-09T14:07:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "paused", "running", "completed"]
+    assert route.call_count == 1
+
+
+def test_watch_job_change_push_repeating_the_status_advances_known_at() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("running", 1, change="note", at="2026-12-09T14:04:00Z"))
+        # Stamped no later than the note change: the known state includes it.
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:04:00Z"))
+        ws.send(_job_push("failed", 3, at="2026-12-09T14:05:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "failed"]
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("at", ["yesterday", "", None], ids=["garbled", "empty", "missing"])
+def test_watch_job_reads_once_on_an_unreadable_push_stamp(at: str | None) -> None:
+    def after(ws: ServerConnection) -> None:
+        payload: dict[str, Any] = {"job_id": "j1", "name": "My Job", "status": "running"}
+        if at is not None:
+            payload["updated_at"] = at
+        ws.send(_push("jobs/j1", 1, **payload))
+        # Later than the read the unreadable push caused, so news, however far
+        # the client's clock runs ahead of the server's.
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:05:00Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("running", "2026-12-09T14:03:00Z"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 2
+
+
+def test_watch_job_yields_the_status_read_after_an_unreadable_push_stamp() -> None:
+    def after(ws: ServerConnection) -> None:
+        # The push's status is not trusted without a stamp; the read's is.
+        ws.send(_push("jobs/j1", 1, job_id="j1", status="failed", updated_at="soon"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("completed", "2026-12-09T14:05:00Z"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert events[-1].at == datetime(2026, 12, 9, 14, 5, tzinfo=timezone.utc)
+    assert route.call_count == 2
 
 
 def test_watch_job_yields_push_one_nanosecond_newer() -> None:
