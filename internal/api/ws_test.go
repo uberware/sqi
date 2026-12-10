@@ -1389,7 +1389,10 @@ func TestSubscribe_LiveWithSinceSeqRefused(t *testing.T) {
 // pushes. The queue can drain more than once while the pushes are produced
 // (the producer pausing while the socket still has room), so pushes and
 // further overflows may follow the first overflow; a ping's pong ends the
-// read.
+// read. There is one producer and fan-out is synchronous, so a push read after
+// an overflow was queued after the drop that overflow reports: some seq below
+// it was never received. An overflow written while pushes queued before the
+// drop are still waiting breaks that.
 func TestOverflow_SentAfterQueueDrains(t *testing.T) {
 	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
 	srv := newWSTestServer(t, hub)
@@ -1412,7 +1415,7 @@ func TestOverflow_SentAfterQueueDrains(t *testing.T) {
 	}
 
 	var seqs []uint64
-	overflows := 0
+	var overflowAt []int // len(seqs) when each overflow was read
 	pinged := false
 	for {
 		env := wsRead(t, ctx, conn)
@@ -1425,7 +1428,7 @@ func TestOverflow_SentAfterQueueDrains(t *testing.T) {
 			if env.Subject != subject || env.Seq != 0 || len(env.Payload) != 0 {
 				t.Fatalf("overflow = %+v, want subject %s, seq 0, no payload", env, subject)
 			}
-			overflows++
+			overflowAt = append(overflowAt, len(seqs))
 		case internalws.TypePush:
 			if env.Subject != subject {
 				t.Fatalf("push on %s, want %s", env.Subject, subject)
@@ -1440,12 +1443,24 @@ func TestOverflow_SentAfterQueueDrains(t *testing.T) {
 		if env.Type == internalws.TypePong {
 			break
 		}
-		if overflows == 1 && !pinged {
+		if len(overflowAt) == 1 && !pinged {
 			wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypePing})
 			pinged = true
 		}
 	}
 	if len(seqs) == 0 || len(seqs) >= pushes {
 		t.Fatalf("received %d of %d pushes, want some but not all", len(seqs), pushes)
+	}
+	firstMissing := seqs[len(seqs)-1] + 1
+	for i := 1; i < len(seqs); i++ {
+		if seqs[i] != seqs[i-1]+1 {
+			firstMissing = seqs[i-1] + 1
+			break
+		}
+	}
+	for n, at := range overflowAt {
+		if at < len(seqs) && seqs[at] < firstMissing {
+			t.Fatalf("overflow %d was followed by push seq %d, but the first dropped seq is %d: the overflow was written before the pushes queued ahead of the drop", n+1, seqs[at], firstMissing)
+		}
 	}
 }
