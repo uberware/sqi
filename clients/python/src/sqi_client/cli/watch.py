@@ -23,11 +23,11 @@ from ..watch import JobStatusEvent, JobWatchEvent, TaskStatusEvent
 from . import ExitCode
 from .progress import StepMilestones
 from .summary import FailureReport, build_failure_report, failure_report_json, format_failure_report
-from .wait import STATUS_CODES, Stop, follow_job, silence_stdout
+from .wait import STATUS_CODES, JobEnded, Stop, follow_job, silence_stdout
 
 if TYPE_CHECKING:
     from ..client import SqiClient
-    from ..models import Step
+    from ..models import Job, Step
 
 __all__ = ["run_watch"]
 
@@ -41,6 +41,8 @@ _READ_INTERVAL = 2.0
 
 # A task status not worth a line: the worker has the task but has not started it.
 _ASSIGNED = "assigned"
+
+_RUNNING = "running"
 
 
 def _utcnow() -> datetime:
@@ -143,6 +145,8 @@ class _Printer:
         # watch yields the current state again; these keep it from reprinting.
         self._job_status: str | None = None
         self._task_status: dict[str, str] = {}
+        # Each task's name, for an update that carries none (a progress snapshot).
+        self._task_names: dict[str, str] = {}
         # Clock times of the last progress read and the last task update, and
         # whether a task update since the last read still needs one.
         self._read_at: float | None = None
@@ -158,8 +162,13 @@ class _Printer:
 
     def on_idle(self) -> None:
         """Make the trailing progress read once a burst of task updates is over."""
-        if self._pending and self._clock() - self._task_at >= _READ_INTERVAL:
-            self._read_progress()
+        now = self._clock()
+        if (
+            self._pending
+            and now - self._task_at >= _READ_INTERVAL
+            and (self._read_at is None or now - self._read_at >= _READ_INTERVAL)
+        ):
+            self._end_if_ended(self._read_progress())
 
     def failure_report(self, final: JobStatusEvent, errors: TextIO) -> None:
         """Print the failed job's failure summary."""
@@ -189,33 +198,42 @@ class _Printer:
             else:
                 self._emit(f"{_stamp(event.at)} job {event.status}")
         if self._tracking and not ended and self._read_at is None:
-            self._read_progress()  # where each step stands when the watch starts
+            # Where each step stands when the watch starts.
+            self._end_if_ended(self._read_progress())
 
     def _on_task(self, event: TaskStatusEvent) -> None:
-        if event.status != _ASSIGNED and event.status != self._task_status.get(event.task_id):
+        if event.name:
+            self._task_names[event.task_id] = event.name
+        previous = self._task_status.get(event.task_id)
+        if previous is None and _is_snapshot(event):
+            # A task already running when the watch started: where it stands,
+            # not a change.
+            self._task_status[event.task_id] = event.status
+        elif event.status != _ASSIGNED and event.status != previous:
             self._task_status[event.task_id] = event.status
             self._print_task(event)
         if not self._tracking:
             return
         self._task_at = self._clock()
         if self._read_at is None or self._task_at - self._read_at >= _READ_INTERVAL:
-            self._read_progress()
+            self._end_if_ended(self._read_progress())
         else:
             self._pending = True
 
     def _print_task(self, event: TaskStatusEvent) -> None:
         reason = self._failure_reason(event.task_id) if event.status == "failed" else None
+        name = event.name or self._task_names.get(event.task_id) or event.task_id
         if self._as_json:
             fields = {
                 "task_id": event.task_id,
-                "name": event.name,
+                "name": name,
                 "status": event.status,
                 "worker_id": event.worker_id,
                 "reason": reason,
             }
             self._emit_json("task", event.at, fields)
             return
-        line = f"{_stamp(event.at)} task {event.name} {event.status}"
+        line = f"{_stamp(event.at)} task {name} {event.status}"
         if event.worker_id:
             line += f" on {event.worker_id}"
         if reason:
@@ -228,12 +246,35 @@ class _Printer:
         except SqiError:
             return None  # the line is still worth printing without it
 
-    def _read_progress(self) -> None:
+    def _read_progress(self) -> Job:
+        """Read the job, print the milestones it reached, and return it.
+
+        A read that fails leaves a read due, so the restarted watch makes it
+        (no sooner than the throttle allows) and a burst's last milestone is
+        not lost.
+        """
         self._pending = False
         self._read_at = self._clock()
-        job = self._client.get_job(self._job_id)
+        try:
+            job = self._client.get_job(self._job_id)
+        except Exception:
+            self._pending = True
+            raise
         for step, percent in self._milestones.update(job.steps or []):
             self._print_progress(step, percent)
+        return job
+
+    def _end_if_ended(self, job: Job) -> None:
+        """End the watch when a progress read finds the job ended.
+
+        The job's own push can be lost (the server drops pushes to a client
+        that falls behind); the read is as good a word on it.
+        """
+        status = job.status.value
+        if status in STATUS_CODES:
+            raise JobEnded(
+                JobStatusEvent(job_id=job.id, name=job.name, status=status, at=job.updated_at)
+            )
 
     def _print_progress(self, step: Step, percent: int) -> None:
         at = self._now()
@@ -249,6 +290,14 @@ class _Printer:
     def _emit(self, line: str) -> None:
         print(line, file=self._out)
         self._out.flush()
+
+
+def _is_snapshot(event: TaskStatusEvent) -> bool:
+    """Whether ``event`` is a progress snapshot: unnamed, running, with progress.
+
+    A task's start can carry progress too, but it names the task.
+    """
+    return event.status == _RUNNING and event.progress is not None and not event.name
 
 
 def _stamp(at: datetime) -> str:

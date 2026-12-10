@@ -33,6 +33,7 @@ from sqi_client.errors import (
     SqiSubscriptionError,
     SqiTimeoutError,
 )
+from sqi_client.events import Event
 from sqi_client.models import JobStatus
 from sqi_client.watch import REMOVED, TERMINAL_JOB_STATUSES
 from tests.conftest import BASE_URL, ClientFactory, problem_response
@@ -277,6 +278,121 @@ def test_watch_job_timeout_raises() -> None:
         elapsed = time.monotonic() - started
 
     assert 0.25 <= elapsed < 3.0
+
+
+def test_watch_job_confirms_over_rest_when_job_events_go_quiet() -> None:
+    # The terminal push is lost (the server never sends it): REST ends the watch.
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"), _ok("failed", "2026-12-09T14:09:58Z"))
+        started = time.monotonic()
+        events = list(client.watch_job("j1", timeout=10.0, confirm_interval=0.3))
+        elapsed = time.monotonic() - started
+
+    assert _statuses(events) == ["running", "failed"]
+    assert route.call_count == 2
+    assert 0.25 <= elapsed < 3.0
+
+
+class _BusyTaskStream:
+    """An event stream whose job's task pushes never stop: it is never quiet."""
+
+    def __init__(self) -> None:
+        self.seq = 0
+
+    def connect(self) -> None:
+        pass
+
+    def subscribe_and_wait(self, subject: str, *, timeout: float) -> None:
+        pass
+
+    def next_event(self, timeout: float | None = None) -> Event:
+        self.seq += 1
+        time.sleep(0.01)
+        payload = {
+            "job_id": "j1",
+            "task_id": f"t{self.seq}",
+            "name": f"Render[Frame={self.seq}]",
+            "status": "failed",
+            "updated_at": "2026-12-09T14:05:00Z",
+        }
+        return Event(subject="jobs/j1/tasks", seq=self.seq, payload=payload)
+
+    def close(self) -> None:
+        pass
+
+
+def test_watch_job_confirms_while_task_pushes_keep_arriving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A mass failure: task pushes stream in, and the job's own push was dropped.
+    stream = _BusyTaskStream()
+    with respx.mock() as router, _client(BASE_URL) as client:
+        monkeypatch.setattr(client, "events", lambda **kwargs: stream)
+        route = _rest(router, BASE_URL, _ok("running"), _ok("failed", "2026-12-09T14:09:58Z"))
+        started = time.monotonic()
+        events = list(client.watch_job("j1", tasks=True, timeout=10.0, confirm_interval=0.3))
+        elapsed = time.monotonic() - started
+
+    jobs = [e for e in events if isinstance(e, JobStatusEvent)]
+    assert _statuses(jobs) == ["running", "failed"]
+    assert any(isinstance(e, TaskStatusEvent) for e in events)
+    assert route.call_count == 2
+    assert elapsed < 3.0
+
+
+def test_wait_for_job_confirms_a_lost_terminal_push() -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"), _ok("completed", "2026-12-09T14:09:58Z"))
+        original = client.watch_job
+
+        def watch_job(job_id: str, **kwargs: Any) -> Any:
+            return original(job_id, **kwargs, confirm_interval=0.3)
+
+        client.watch_job = watch_job  # type: ignore[method-assign]
+        job = client.wait_for_job("j1", timeout=10.0)
+
+    assert job.status is JobStatus.COMPLETED
+
+
+def test_watch_job_idle_running_job_reads_once_per_confirm_interval() -> None:
+    interval = 0.25
+    reads: list[float] = []
+
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            reads.append(time.monotonic())
+            return _ok("running")
+
+        router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
+        with pytest.raises(SqiTimeoutError):
+            list(client.watch_job("j1", timeout=1.4, confirm_interval=interval))
+
+    gaps = [b - a for a, b in zip(reads, reads[1:])]
+    # The first read, then one per quiet interval: never more often, none skipped.
+    assert 3 <= len(gaps) <= 5, gaps
+    assert all(gap >= interval for gap in gaps), gaps
+
+
+def test_watch_job_job_events_postpone_the_confirmation() -> None:
+    def after(ws: ServerConnection) -> None:
+        for seq in range(1, 6):
+            time.sleep(0.1)
+            ws.send(_job_push("running", seq, change="estimate"))
+        ws.send(_job_push("completed", 6))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running"))
+        events = list(client.watch_job("j1", timeout=10.0, confirm_interval=0.3))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0])
+def test_watch_job_confirm_interval_must_be_positive(value: float) -> None:
+    with _client(BASE_URL) as client, pytest.raises(ValueError, match="confirm_interval"):
+        list(client.watch_job("j1", confirm_interval=value))
 
 
 def test_watch_job_tasks_yields_task_events() -> None:

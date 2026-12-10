@@ -7,7 +7,9 @@ event-based :meth:`~sqi_client.client.SqiClient.wait_for_job`. It subscribes to
 the job's subject, reads the job over REST once the subscription is
 acknowledged (so a job that ended before the subscription is seen at once), then
 yields each status change the server pushes. After every reconnect it reads the
-job again, since pushes sent while disconnected may be lost.
+job again, since pushes sent while disconnected may be lost, and it reads it
+again whenever no push for the job has arrived for ``confirm_interval`` seconds,
+since the server drops pushes to a client that falls behind.
 
 Every subscription replays what the server still buffers for its subject, and
 those pushes arrive after the REST read. A job status push stamped later than
@@ -128,6 +130,7 @@ def watch_job(
     ping_interval: float = 60.0,
     on_idle: Callable[[], None] | None = None,
     idle_interval: float = 1.0,
+    confirm_interval: float = 30.0,
 ) -> Iterator[JobWatchEvent]:
     """Yield a job's status, then each change to it, until it ends.
 
@@ -135,6 +138,8 @@ def watch_job(
     """
     if idle_interval <= 0:
         raise ValueError("idle_interval must be positive")
+    if confirm_interval <= 0:
+        raise ValueError("confirm_interval must be positive")
     deadline = None if timeout is None else time.monotonic() + timeout
     stream = client.events(
         reconnect_attempts=None, ping_interval=ping_interval, on_reconnect=_raise_reconnected
@@ -154,6 +159,7 @@ def watch_job(
             timeout=timeout,
             on_idle=on_idle,
             idle_interval=idle_interval,
+            confirm_interval=confirm_interval,
         )
     finally:
         stream.close()
@@ -209,8 +215,9 @@ def _follow(
     timeout: float | None,
     on_idle: Callable[[], None] | None,
     idle_interval: float,
+    confirm_interval: float,
 ) -> Iterator[JobWatchEvent]:
-    """Yield pushes and post-reconnect reads until the job ends."""
+    """Yield pushes and confirming reads until the job ends."""
     # The server time of the job state last read over REST, and of the last
     # job state known (read or pushed). A job push not later than job_known_at
     # is confirmed over REST rather than trusted, so advancing it from pushed
@@ -221,24 +228,34 @@ def _follow(
     job_subject = f"jobs/{job_id}"
     tasks_subject = f"jobs/{job_id}/tasks"
     quiet_since = time.monotonic()
+    # When the job was last heard of (a push on its subject or a REST read). A
+    # push the server dropped is never resent, so a quiet job is read again.
+    job_heard = quiet_since
     while True:
         now = time.monotonic()
-        wait = max(0.0, quiet_since + idle_interval - now)
+        wait = max(0.0, min(quiet_since + idle_interval, job_heard + confirm_interval) - now)
         if deadline is not None:
             if now >= deadline:
                 raise _timeout_error(job_id, timeout)
             wait = min(wait, deadline - now)
 
-        try:
-            event = stream.next_event(timeout=wait)
-        except _Reconnected:
-            # Pushes sent while disconnected may be lost; the job's state is not.
+        if now >= job_heard + confirm_interval:
+            # No word of the job for a while, however busy its tasks are: a
+            # push for it may have been dropped, so let REST say where it is.
             event = None
             refetch = True
         else:
-            refetch = False
+            try:
+                event = stream.next_event(timeout=wait)
+            except _Reconnected:
+                # Pushes sent while disconnected may be lost; the job's state is not.
+                event = None
+                refetch = True
+            else:
+                refetch = False
 
         if event is not None and event.subject == job_subject:
+            job_heard = time.monotonic()
             pushed = _job_push_event(event, current)
             if pushed is not None and pushed.at > job_known_at:
                 current = pushed
@@ -253,6 +270,7 @@ def _follow(
 
         if refetch:
             refetched = _job_event(client.get_job(job_id))
+            job_heard = time.monotonic()
             read_at = max(read_at, refetched.at)
             job_known_at = max(job_known_at, refetched.at)
             if refetched.status != current.status:

@@ -13,11 +13,12 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Union
+from typing import Any, Union
 
 import httpx
 import pytest
@@ -167,17 +168,30 @@ class _Farm:
 
     def __init__(self, router: respx.MockRouter, clock: _Clock, **progress: float | None) -> None:
         self.progress: dict[str, float | None] = dict(progress)
+        self.status = "running"
         self.fetched_at: list[float] = []
         self._clock = clock
+        self._fail_next = False
         router.get(f"{_BASE}/api/v1/jobs/j1").mock(side_effect=self._respond)
 
     def set(self, **progress: float | None) -> Callable[[], None]:
         """A script step that changes the progress the next read returns."""
         return lambda: self.progress.update(progress)
 
+    def end(self, status: str) -> Callable[[], None]:
+        """A script step that changes the job status the next read returns."""
+        return lambda: setattr(self, "status", status)
+
+    def fail_next(self) -> Callable[[], None]:
+        """A script step that makes the next read answer HTTP 500."""
+        return lambda: setattr(self, "_fail_next", True)
+
     def _respond(self, request: httpx.Request) -> httpx.Response:
         self.fetched_at.append(self._clock.t)
-        body = _job("running")
+        if self._fail_next:
+            self._fail_next = False
+            return problem_response(500, detail="store unavailable")
+        body = _job(self.status, updated_at=self._clock.wall().strftime("%Y-%m-%dT%H:%M:%SZ"))
         body["steps"] = [
             {
                 "id": f"s-{name.lower()}",
@@ -626,6 +640,185 @@ def test_watch_json_task_without_worker_or_reason(monkeypatch: pytest.MonkeyPatc
     }
 
 
+def test_watch_snapshot_of_a_task_already_running_prints_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    with respx.mock(assert_all_called=False):
+        _script(
+            monkeypatch,
+            clock,
+            [
+                _job_event("running"),
+                # Progress snapshots carry no name: a baseline, not a change.
+                _task("running", "2026-12-09T14:02:12Z", progress=40, name=""),
+                _task("running", "2026-12-09T14:02:14Z", progress=60, name=""),
+                _task("succeeded", "2026-12-09T14:02:16Z"),
+                _job_event("completed", "2026-12-09T14:02:17Z"),
+            ],
+        )
+        code, out, _ = _watch(clock, progress_every=0)
+
+    assert code == ExitCode.COMPLETED
+    assert out == [
+        "2026-12-09T14:02:11Z job running",
+        "2026-12-09T14:02:16Z task Render[Frame=1] succeeded on render-03",
+        "2026-12-09T14:02:17Z job completed",
+    ]
+
+
+def test_watch_start_carrying_progress_still_prints(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A task's start can carry the snapshot that arrived before it; it is named.
+    clock = _Clock()
+    with respx.mock(assert_all_called=False):
+        _script(
+            monkeypatch,
+            clock,
+            [
+                _job_event("running"),
+                _task("running", "2026-12-09T14:02:12Z", progress=5),
+                _job_event("completed", "2026-12-09T14:02:17Z"),
+            ],
+        )
+        _, out, _ = _watch(clock, progress_every=0)
+
+    assert out[1] == "2026-12-09T14:02:12Z task Render[Frame=1] running on render-03"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_watch_nameless_task_line_falls_back_to_a_known_name_or_the_id(
+    as_json: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    with respx.mock(assert_all_called=False):
+        _script(
+            monkeypatch,
+            clock,
+            [
+                _job_event("running"),
+                _task("ready", "2026-12-09T14:02:12Z", worker=None),
+                _task("running", "2026-12-09T14:02:13Z", name=""),
+                _task("running", "2026-12-09T14:02:14Z", name="", task_id="t9"),
+                _job_event("completed", "2026-12-09T14:02:17Z"),
+            ],
+        )
+        _, out, _ = _watch(clock, progress_every=0, as_json=as_json)
+
+    if as_json:
+        assert [json.loads(line).get("name") for line in out[1:4]] == [
+            "Render[Frame=1]",
+            "Render[Frame=1]",
+            "t9",
+        ]
+    else:
+        assert out[2:4] == [
+            "2026-12-09T14:02:13Z task Render[Frame=1] running on render-03",
+            "2026-12-09T14:02:14Z task t9 running on render-03",
+        ]
+
+
+def test_watch_progress_read_of_an_ended_job_ends_the_watch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The job's terminal push was lost; the progress read sees the end.
+    clock = _Clock()
+    with respx.mock() as router:
+        farm = _Farm(router, clock, Render=0.0)
+        _mock_task(router)
+        _mock_failure(_BASE, router)
+        _script(
+            monkeypatch,
+            clock,
+            [
+                _job_event("running"),
+                _Advance(5.0),
+                farm.set(Render=100.0),
+                farm.end("failed"),
+                _task("failed", "2026-12-09T14:02:16Z"),
+                _Raise(AssertionError("the watch should have ended")),
+            ],
+        )
+        code, out, err = _watch(clock)
+
+    assert code == ExitCode.FAILED
+    assert out[:4] == [
+        "2026-12-09T14:02:11Z job running",
+        "2026-12-09T14:02:16Z task Render[Frame=1] failed on render-03: exit status 1",
+        "2026-12-09T14:02:16Z progress Render 100%",
+        "2026-12-09T14:02:16Z job failed",
+    ]
+    assert out[4].startswith("task Render[Frame=1] (t1) attempt 1")
+    assert err == ""
+    assert farm.fetched_at == [0.0, 5.0]
+
+
+def test_watch_trailing_read_of_an_ended_job_ends_the_watch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    with respx.mock() as router:
+        farm = _Farm(router, clock, Render=0.0)
+        _script(
+            monkeypatch,
+            clock,
+            [
+                _job_event("running"),
+                _Advance(0.5),
+                _task("running", "2026-12-09T14:02:12Z"),
+                farm.end("canceled"),
+                _Idle(5.0),
+                _Raise(AssertionError("the watch should have ended")),
+            ],
+        )
+        code, out, _ = _watch(clock)
+
+    assert code == ExitCode.CANCELED
+    assert out[-1] == "2026-12-09T14:02:13Z job canceled"
+    assert farm.fetched_at == [0.0, 2.5]
+
+
+def test_watch_failed_progress_read_keeps_the_trailing_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    with respx.mock() as router:
+        farm = _Farm(router, clock, Render=0.0)
+        _script(
+            monkeypatch,
+            clock,
+            [
+                _job_event("running"),
+                _Advance(5.0),
+                farm.set(Render=40.0),
+                _task("running", "2026-12-09T14:02:16Z"),
+                _Advance(0.5),
+                farm.set(Render=60.0),
+                _task("succeeded", "2026-12-09T14:02:17Z"),
+                farm.fail_next(),
+                _Idle(3.0),  # the trailing read fails: the watch restarts
+            ],
+            [
+                _job_event("running"),
+                _Idle(3.0),
+                _job_event("completed", "2026-12-09T14:03:00Z"),
+            ],
+        )
+        code, out, err = _watch(clock)
+
+    assert code == ExitCode.COMPLETED
+    assert out == [
+        "2026-12-09T14:02:11Z job running",
+        "2026-12-09T14:02:16Z task Render[Frame=1] running on render-03",
+        "2026-12-09T14:02:16Z progress Render 40%",
+        "2026-12-09T14:02:17Z task Render[Frame=1] succeeded on render-03",
+        "2026-12-09T14:02:20Z progress Render 60%",
+        "2026-12-09T14:03:00Z job completed",
+    ]
+    assert err == ""
+    # The failed trailing read at 7.5 s is made again 2 s later, not sooner.
+    assert farm.fetched_at == [0.0, 5.0, 7.5, 9.5]
+
+
 # ── through main ────────────────────────────────────────────────────
 
 
@@ -823,3 +1016,74 @@ def test_watch_timeout_exits_5(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert code == ExitCode.TIMEOUT
     assert out == ["2026-12-09T14:02:11Z job running"]
     assert err == "sqi: job j1 did not end within 0.5s\n"
+
+
+def test_watch_snapshot_push_without_a_name_prints_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def after(ws: ServerConnection) -> None:
+        # The server's progress snapshot: no name.
+        ws.send(
+            _push(
+                "jobs/j1/tasks",
+                1,
+                job_id="j1",
+                task_id="t1",
+                status="running",
+                worker_id="render-03",
+                progress=40,
+                status_text="frame 3",
+                updated_at="2026-12-09T14:03:00Z",
+            )
+        )
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:04:00Z"))
+
+    with run_ws_server(_serve(after, subscriptions=2)) as base, respx.mock() as router:
+        router.get(f"{base}/api/v1/jobs/j1").mock(
+            return_value=httpx.Response(200, json=_job("running"))
+        )
+        code, out, err = _main(capsys, ["job", "watch", "--server", base, "j1"], tmp_path)
+
+    assert code == ExitCode.COMPLETED
+    assert out == ["2026-12-09T14:02:11Z job running", "2026-12-09T14:04:00Z job completed"]
+    assert err == ""
+
+
+@pytest.mark.parametrize("progress_every", ["0", "10"])
+def test_watch_lost_terminal_push_ends_on_rest_confirmation(
+    progress_every: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    confirm = 0.5
+    original = SqiClient.watch_job
+
+    def watch_job(self: SqiClient, job_id: str, **kwargs: Any) -> Iterator[JobWatchEvent]:
+        return original(self, job_id, **kwargs, confirm_interval=confirm)
+
+    monkeypatch.setattr(SqiClient, "watch_job", watch_job)
+    # The server never pushes the job's end; REST has it after the first read.
+    with run_ws_server(_serve(subscriptions=2)) as base, respx.mock() as router:
+        responses = [httpx.Response(200, json=_job("running"))]
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if responses:
+                return responses.pop(0)
+            return httpx.Response(200, json=_job("failed", updated_at="2026-12-09T14:09:58Z"))
+
+        router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
+        _mock_failure(base, router)
+        started = time.monotonic()
+        code, out, err = _main(
+            capsys,
+            ["job", "watch", "--server", base, "--progress-every", progress_every, "j1"],
+            tmp_path,
+        )
+        elapsed = time.monotonic() - started
+
+    assert code == ExitCode.FAILED, err
+    assert out[:2] == ["2026-12-09T14:02:11Z job running", "2026-12-09T14:09:58Z job failed"]
+    assert out[2].startswith("task Render[Frame=1] (t1) attempt 1")
+    assert err == ""
+    assert elapsed < confirm + 3.0

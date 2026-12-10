@@ -33,7 +33,7 @@ from .summary import FailureReport, build_failure_report, failure_report_json, f
 if TYPE_CHECKING:
     from ..client import SqiClient
 
-__all__ = ["STATUS_CODES", "Stop", "follow_job", "run_wait", "silence_stdout"]
+__all__ = ["STATUS_CODES", "JobEnded", "Stop", "follow_job", "run_wait", "silence_stdout"]
 
 # Exit code for each terminal job status.
 STATUS_CODES = {
@@ -59,6 +59,18 @@ class Stop(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class JobEnded(Exception):
+    """Raised by a callback that read the job over REST and found it ended.
+
+    :func:`follow_job` passes ``event`` to ``on_event`` and returns it, as if
+    the watch had yielded it: a lost terminal push cannot keep the wait going.
+    """
+
+    def __init__(self, event: JobStatusEvent) -> None:
+        super().__init__(event.status)
+        self.event = event
 
 
 def run_wait(
@@ -151,8 +163,10 @@ def follow_job(
         tasks: Also deliver the job's task updates to ``on_event``.
         on_event: Called with every event the watch yields. An
             :class:`~sqi_client.errors.SqiError` it raises is handled like one
-            from the watch itself.
-        on_idle: Passed to :meth:`~sqi_client.client.SqiClient.watch_job`.
+            from the watch itself, and a :class:`JobEnded` it raises ends the
+            wait with that status.
+        on_idle: Passed to :meth:`~sqi_client.client.SqiClient.watch_job`;
+            it may raise :class:`JobEnded` like ``on_event``.
         idle_interval: Passed to :meth:`~sqi_client.client.SqiClient.watch_job`.
 
     Raises:
@@ -180,6 +194,10 @@ def follow_job(
                     delay = _RETRY_FIRST
                 if on_event is not None:
                     on_event(event)
+        except JobEnded as ended:
+            if on_event is not None:
+                on_event(ended.event)
+            return ended.event
         except SqiError as exc:
             # watch_job's own deadline; a request timeout is told apart by the clock.
             expired = deadline is not None and time.monotonic() >= deadline

@@ -481,7 +481,7 @@ to polling `get_job` every `poll_interval` seconds for whatever is left of
 `timeout`, so the REST response decides any error exactly as before. Without
 the extra it polls.
 
-`watch_job(job_id, *, tasks=False, timeout=None, ping_interval=60.0, on_idle=None, idle_interval=1.0) -> Iterator[JobWatchEvent]`
+`watch_job(job_id, *, tasks=False, timeout=None, ping_interval=60.0, on_idle=None, idle_interval=1.0, confirm_interval=30.0) -> Iterator[JobWatchEvent]`
 follows one job over the event stream (it needs the `ws` extra). It subscribes
 to `jobs/{job-id}` (and `jobs/{job-id}/tasks` with `tasks=True`), reads the job
 once the subscription is acknowledged and yields its current status as a
@@ -493,8 +493,10 @@ task update can be a progress snapshot with an unchanged `status`. The
 iterator ends after yielding a terminal status.
 
 A lost connection is retried with capped backoff for as long as the watch
-runs, and the job is read again after each reconnect, so its status is never
-missed; task updates sent while disconnected are not recovered. `on_idle` is
+runs, and the job is read again after each reconnect and whenever
+`confirm_interval` seconds pass with no push for it (the server drops pushes to
+a client that falls behind), so its status is never missed; task updates lost
+either way are not recovered. `on_idle` is
 called each time `idle_interval` seconds pass with nothing yielded. Errors:
 `ImportError` without the extra, `SqiConnectionError` when the first
 connection fails, `SqiAuthError` when the server refuses the credential,
@@ -702,8 +704,9 @@ Once the job has been read, `wait` and `watch` ride out a server restart, an
 upgrade, an HA leader change or a network blip: the event stream reconnects
 with capped backoff, and if the watch itself breaks (a network error, a 5xx
 or 429 response, a request timeout) it starts again after 1 second, doubling
-to at most 30 seconds, for as long as the wait lasts. After each reconnect the
-job is read again, so its end is never missed; `watch` does not reprint a line
+to at most 30 seconds, for as long as the wait lasts. After each reconnect, and
+after 30 seconds with no news of the job, the job is read again, so its end is
+never missed; `watch` does not reprint a line
 it already printed, and task changes made while it was disconnected are not
 recovered. A refused credential (exit 6), an `error` frame from the server
 (exit 6) or a job that has disappeared (exit 4) ends the wait at any time, and
