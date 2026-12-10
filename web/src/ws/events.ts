@@ -42,6 +42,11 @@ export interface WsTaskEvent {
   progress?: number
   /** Free-text status line accompanying `progress`; omitted when empty. */
   status_text?: string
+  /**
+   * `progress` when the event only carries a progress snapshot of a running
+   * task, `status` otherwise. The server always sends it.
+   */
+  kind?: 'status' | 'progress'
   updated_at: string
 }
 

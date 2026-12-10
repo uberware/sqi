@@ -20,7 +20,7 @@ package api
 //  5. On disconnect or context cancellation readLoop runs cleanup defers:
 //       (i)  close(pingDone)          — signals the ping goroutine to stop
 //       (ii) hub.Deregister(clientID) — closes the send channel, unblocking the
-//            send goroutine's range loop so it can exit
+//            send goroutine's loop so it can exit
 //       (iii) sendWg.Wait()           — waits for the send goroutine to drain and exit
 //       (iv)  pingWg.Wait()           — waits for the ping goroutine to exit
 //
@@ -69,6 +69,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,14 +308,64 @@ func (wc *wsConn) pingLoop(ctx context.Context, ticker *time.Ticker, lastActivit
 }
 
 // sendLoop drains sendCh and writes each envelope to the WebSocket connection.
-// It returns when sendCh is closed (i.e. after hub.Deregister).
-func (wc *wsConn) sendLoop(ctx context.Context, sendCh <-chan internalws.Envelope) {
-	for env := range sendCh {
-		if err := wc.Send(ctx, env); err != nil {
-			if !errors.Is(err, context.Canceled) && !isConnClosed(err) {
-				wc.logger.DebugContext(ctx, "ws: hub send failed", slog.Any("error", err))
+// When the hub signals on overflow that it dropped a push for this client, it
+// writes a TypeOverflow message for each marked subject once sendCh is empty,
+// so the overflow follows every push queued before the drop. It returns when
+// sendCh is closed (i.e. after hub.Deregister).
+func (wc *wsConn) sendLoop(ctx context.Context, sendCh <-chan internalws.Envelope, overflow <-chan struct{}) {
+	var (
+		signaled bool     // a mark was signaled and not yet taken
+		held     []string // subjects taken but not yet written
+	)
+	for {
+		select {
+		case env, ok := <-sendCh:
+			if !ok {
+				return
 			}
-			// Don't return on a single write error — drain until sendCh closes.
+			wc.sendQueued(ctx, env)
+		case <-overflow:
+			signaled = true
+		}
+		// A mark made while the write above was in progress.
+		select {
+		case <-overflow:
+			signaled = true
+		default:
+		}
+		if (signaled || len(held) > 0) && len(sendCh) == 0 {
+			signaled = false
+			held = wc.flushOverflow(ctx, sendCh, held)
+		}
+	}
+}
+
+// flushOverflow takes the hub's overflow marks, adds them to held and writes a
+// TypeOverflow message for each subject, unless a push was queued while it
+// took them: that push may have been the one dropped, or queued ahead of it,
+// so the subjects are returned to be written once the queue is empty again.
+// The caller has seen sendCh empty, and only the send loop reads it, so
+// everything queued before that has been written.
+func (wc *wsConn) flushOverflow(ctx context.Context, sendCh <-chan internalws.Envelope, held []string) []string {
+	held = append(held, wc.hub.TakeOverflow(wc.id)...)
+	slices.Sort(held)
+	held = slices.Compact(held)
+	if len(sendCh) > 0 {
+		return held
+	}
+	for _, subject := range held {
+		wc.sendQueued(ctx, internalws.Envelope{Type: internalws.TypeOverflow, Subject: subject})
+	}
+	return nil
+}
+
+// sendQueued writes env, logging a failure other than a closed connection.
+// The send loop does not stop on a failed write: it drains until sendCh
+// closes.
+func (wc *wsConn) sendQueued(ctx context.Context, env internalws.Envelope) {
+	if err := wc.Send(ctx, env); err != nil {
+		if !errors.Is(err, context.Canceled) && !isConnClosed(err) {
+			wc.logger.DebugContext(ctx, "ws: hub send failed", slog.Any("error", err))
 		}
 	}
 }
@@ -327,7 +378,7 @@ func (wc *wsConn) sendLoop(ctx context.Context, sendCh <-chan internalws.Envelop
 //	started here.  Cleanup defers are registered in reverse execution order
 //	(LIFO) so the sequence is:
 //	  1. close(pingDone)          — signals ping goroutine to stop
-//	  2. hub.Deregister(id)       — closes sendCh; send goroutine exits its range loop
+//	  2. hub.Deregister(id)       — closes sendCh; send goroutine exits its loop
 //	  3. sendWg.Wait()            — waits for send goroutine to exit
 //	  4. pingWg.Wait()            — waits for ping goroutine to exit
 //	  5. pingTicker.Stop()        — stops the ticker (first deferred = last executed)
@@ -349,7 +400,8 @@ func (wc *wsConn) readLoop(ctx context.Context) {
 	if wc.hub != nil {
 		owner, scoped := scopeFilter(ctx)
 		sendCh := wc.hub.Register(wc.id, internalws.Scope{Owner: owner, All: !scoped})
-		sendWg.Go(func() { wc.sendLoop(ctx, sendCh) })
+		overflow := wc.hub.OverflowSignal(wc.id)
+		sendWg.Go(func() { wc.sendLoop(ctx, sendCh, overflow) })
 	}
 
 	// ── Cleanup defers — registered in reverse execution order ───────────────
@@ -450,6 +502,11 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 			return
 		}
 	}
+	cursor, err := payload.Cursor()
+	if err != nil {
+		wc.sendAck(ctx, env.Seq, err.Error())
+		return
+	}
 
 	if wc.hub == nil {
 		// No hub wired — accept the subscription silently without delivering pushes.
@@ -460,8 +517,9 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 	// Register the subscription, taking the replay it owes and whether that
 	// replay is complete. The ack must arrive before any replayed pushes, so
 	// the replay is queued only after the ack is written. since_seq==0
-	// replays all buffered messages; >0 replays from that cursor.
-	joined, err := wc.hub.Join(wc.id, env.Subject, payload.SinceSeq)
+	// replays all buffered messages, >0 replays from that cursor, and live
+	// replays nothing.
+	joined, err := wc.hub.Join(wc.id, env.Subject, cursor)
 	if err != nil {
 		if errors.Is(err, internalws.ErrTooManySubscriptions) {
 			wc.logCapRefusal(ctx, env.Subject, err)
@@ -477,6 +535,7 @@ func (wc *wsConn) handleSubscribe(ctx context.Context, env internalws.Envelope) 
 		ctx, "ws: subscribed",
 		slog.String("subject", env.Subject),
 		slog.Uint64("since_seq", payload.SinceSeq),
+		slog.Bool("live", payload.Live),
 	)
 }
 

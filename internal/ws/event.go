@@ -20,7 +20,18 @@ type TaskEvent struct {
 	Progress   *int
 	StatusText string
 	UpdatedAt  time.Time
+	// Kind is TaskKindStatus or TaskKindProgress; empty is sent as
+	// TaskKindStatus.
+	Kind string
 }
+
+// TaskKindStatus is the [TaskEvent.Kind] of an event that reports a task's
+// status, whether or not it changed.
+const TaskKindStatus = "status"
+
+// TaskKindProgress is the [TaskEvent.Kind] of an event that only carries a
+// progress snapshot of a task already running.
+const TaskKindProgress = "progress"
 
 // WorkerStatusRemoved is a synthetic WorkerEvent.Status value (not a persisted
 // [store.WorkerStatus]) signaling that a worker row was hard-deleted — by a

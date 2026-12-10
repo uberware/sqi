@@ -1319,3 +1319,118 @@ func TestWSSubscribe_JobSubjectAuthorization(t *testing.T) {
 		})
 	}
 }
+
+// ── live subscribe, overflow ─────────────────────────────────────────────────
+
+// subscribeWith sends a subscribe for subject carrying payload.
+func subscribeWith(
+	t *testing.T, ctx context.Context, conn *websocket.Conn, subject string, seq uint64, payload internalws.SubscribePayload,
+) {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal SubscribePayload: %v", err)
+	}
+	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: subject, Seq: seq, Payload: raw})
+}
+
+func TestSubscribe_LiveReplaysNothing(t *testing.T) {
+	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
+	srv := newWSTestServer(t, hub)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	primer := dialTestWS(t, srv)
+	wsWrite(t, ctx, primer, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: internalws.SubjectWorkers, Seq: 1})
+	mustAck(t, ctx, primer, 1)
+	hub.NotifyWorker(internalws.WorkerEvent{WorkerID: "w1", Status: "online"})
+	hub.NotifyWorker(internalws.WorkerEvent{WorkerID: "w2", Status: "online"})
+	wsRead(t, ctx, primer)
+	wsRead(t, ctx, primer)
+
+	conn := dialTestWS(t, srv)
+	subscribeWith(t, ctx, conn, internalws.SubjectWorkers, 1, internalws.SubscribePayload{Live: true})
+	if ack := mustAck(t, ctx, conn, 1); ack.Error != "" || ack.ReplayGap {
+		t.Fatalf("ack = %+v, want accepted with no replay gap", ack)
+	}
+	hub.NotifyWorker(internalws.WorkerEvent{WorkerID: "w3", Status: "online"})
+
+	env := wsRead(t, ctx, conn)
+	if env.Type != internalws.TypePush || !strings.Contains(string(env.Payload), `"worker_id":"w3"`) {
+		t.Fatalf("first frame after a live subscribe = %s %s, want the w3 push", env.Type, env.Payload)
+	}
+}
+
+func TestSubscribe_LiveWithSinceSeqRefused(t *testing.T) {
+	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
+	srv := newWSTestServer(t, hub)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn := dialTestWS(t, srv)
+	subscribeWith(t, ctx, conn, internalws.SubjectWorkers, 1, internalws.SubscribePayload{Live: true, SinceSeq: 5})
+	ack := mustAck(t, ctx, conn, 1)
+	if !strings.Contains(ack.Error, "live") {
+		t.Fatalf("ack error = %q, want a refusal naming live", ack.Error)
+	}
+
+	hub.NotifyWorker(internalws.WorkerEvent{WorkerID: "w1", Status: "online"})
+	readCtx, readCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer readCancel()
+	if _, data, err := conn.Read(readCtx); err == nil {
+		t.Fatalf("refused subscribe still delivered %s", data)
+	}
+}
+
+// TestOverflow_SentAfterQueueDrains stalls the server's writes by not reading
+// until the connection's buffers and the client's send queue are full, so
+// pushes are dropped. Reading then delivers every queued push, in order, then
+// one overflow for the subject, and never the dropped pushes.
+func TestOverflow_SentAfterQueueDrains(t *testing.T) {
+	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
+	srv := newWSTestServer(t, hub)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const jobID = "j-overflow"
+	subject := fmt.Sprintf(internalws.SubjectJobFmt, jobID)
+	conn := dialTestWS(t, srv)
+	conn.SetReadLimit(1 << 20)
+	subscribeWith(t, ctx, conn, subject, 1, internalws.SubscribePayload{Live: true})
+	mustAck(t, ctx, conn, 1)
+
+	// 1000 pushes of 32 KiB each is far more than loopback socket buffers hold
+	// while the client reads nothing, so the send queue fills and drops.
+	const pushes = 1000
+	name := strings.Repeat("x", 32<<10)
+	for range pushes {
+		hub.NotifyJob(internalws.JobEvent{JobID: jobID, Name: name, Status: "running"})
+	}
+
+	var seqs []uint64
+	for {
+		env := wsRead(t, ctx, conn)
+		if env.Type == internalws.TypeOverflow {
+			if env.Subject != subject || env.Seq != 0 || len(env.Payload) != 0 {
+				t.Fatalf("overflow = %+v, want subject %s, seq 0, no payload", env, subject)
+			}
+			break
+		}
+		if env.Type != internalws.TypePush || env.Subject != subject {
+			t.Fatalf("frame = %s %s before the overflow, want a push on %s", env.Type, env.Subject, subject)
+		}
+		if n := len(seqs); n > 0 && env.Seq <= seqs[n-1] {
+			t.Fatalf("push seq %d after %d", env.Seq, seqs[n-1])
+		}
+		seqs = append(seqs, env.Seq)
+	}
+	if len(seqs) == 0 || len(seqs) >= pushes {
+		t.Fatalf("received %d of %d pushes, want some but not all", len(seqs), pushes)
+	}
+
+	// Nothing follows the overflow: the next frame answers a ping.
+	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypePing})
+	if env := wsRead(t, ctx, conn); env.Type != internalws.TypePong {
+		t.Fatalf("frame after the overflow = %s %s, want pong", env.Type, env.Subject)
+	}
+}

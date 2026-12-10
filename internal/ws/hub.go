@@ -32,10 +32,15 @@
 //          ringIdleTTL is evicted by a sweep that fanout runs at most once per
 //          ringSweepEvery.
 //       c. Fan out to every client subscribed to that subject; if the client's
-//          send buffer is full the message is dropped (per-client backpressure).
+//          send buffer is full the message is dropped (per-client backpressure)
+//          and the subject is marked on the client. The connection takes the
+//          marks with [Hub.TakeOverflow] once its queue drains and sends one
+//          TypeOverflow message for each (see [Hub.OverflowSignal]). A replay
+//          dropped by [Hub.Replay] is marked the same way.
 //
 //  4. [Hub.Deregister] removes the client from all subscriptions and closes its
-//     send channel so the send goroutine exits cleanly. A subject whose last
+//     send channel so the send goroutine exits cleanly; its overflow marks go
+//     with it, and [Hub.Unsubscribe] clears the subject's. A subject whose last
 //     subscriber leaves (here or by [Hub.Unsubscribe]) loses its ring at once
 //     when the ring holds no push.
 //
@@ -68,6 +73,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,7 +127,10 @@ type JobSummaryPush struct {
 	Progress   *int   `json:"progress,omitempty"`
 	StatusText string `json:"status_text,omitempty"`
 	// Change is [JobEvent.Change]; omitted for a status change.
-	Change    string    `json:"change,omitempty"`
+	Change string `json:"change,omitempty"`
+	// Kind is [TaskKindStatus] or [TaskKindProgress] on a task-status push,
+	// omitted on a job-status push.
+	Kind      string    `json:"kind,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -135,6 +144,7 @@ type TaskUpdatePush struct {
 	UnschedulableReason string    `json:"unschedulable_reason,omitempty"`
 	Progress            *int      `json:"progress,omitempty"`
 	StatusText          string    `json:"status_text,omitempty"`
+	Kind                string    `json:"kind"` // TaskKindStatus or TaskKindProgress
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
@@ -186,6 +196,15 @@ type hubClient struct {
 	sendMu sync.Mutex
 	closed bool // sendCh is closed; guarded by sendMu
 
+	// overflow holds the subjects a push was dropped for because sendCh was
+	// full, until [Hub.TakeOverflow] takes them. Guarded by sendMu, so a
+	// subject is marked in the same critical section that finds sendCh full.
+	overflow map[string]struct{}
+
+	// overflowSig receives, without blocking, each time a subject is newly
+	// added to overflow (see [Hub.OverflowSignal]). Capacity 1.
+	overflowSig chan struct{}
+
 	// replayCeil is the highest ring seq per subject that this client may
 	// receive via replay, frozen when it first subscribes to that subject.
 	//
@@ -201,8 +220,8 @@ type hubClient struct {
 }
 
 // trySend queues env without blocking. It reports false only when the buffer
-// is full; a client already deregistered drops env and reports true, since it
-// is gone rather than slow.
+// is full, and then marks env's subject as overflowed; a client already
+// deregistered drops env and reports true, since it is gone rather than slow.
 func (c *hubClient) trySend(env Envelope) bool {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
@@ -213,8 +232,41 @@ func (c *hubClient) trySend(env Envelope) bool {
 	case c.sendCh <- env:
 		return true
 	default:
+		c.markOverflowLocked(env.Subject)
 		return false
 	}
+}
+
+// markOverflowLocked adds subject to c.overflow and, when it is new there,
+// signals overflowSig. Caller must hold c.sendMu.
+func (c *hubClient) markOverflowLocked(subject string) {
+	if _, marked := c.overflow[subject]; marked {
+		return
+	}
+	if c.overflow == nil {
+		c.overflow = make(map[string]struct{})
+	}
+	c.overflow[subject] = struct{}{}
+	select {
+	case c.overflowSig <- struct{}{}:
+	default:
+	}
+}
+
+// takeOverflow returns c.overflow and clears it.
+func (c *hubClient) takeOverflow() map[string]struct{} {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	marked := c.overflow
+	c.overflow = nil
+	return marked
+}
+
+// clearOverflow removes subject from c.overflow.
+func (c *hubClient) clearOverflow(subject string) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	delete(c.overflow, subject)
 }
 
 // closeSend closes sendCh so the connection's send goroutine exits. No send
@@ -456,10 +508,11 @@ func (h *Hub) Register(clientID string, scope Scope) chan Envelope {
 		return existing.sendCh
 	}
 	c := &hubClient{
-		id:         clientID,
-		scope:      scope,
-		sendCh:     make(chan Envelope, clientSendBuf),
-		replayCeil: make(map[string]uint64),
+		id:          clientID,
+		scope:       scope,
+		sendCh:      make(chan Envelope, clientSendBuf),
+		overflowSig: make(chan struct{}, 1),
+		replayCeil:  make(map[string]uint64),
 	}
 	h.clients[clientID] = c
 	return c.sendCh
@@ -614,6 +667,42 @@ func (h *Hub) Replay(j Joined) {
 	)
 }
 
+// TakeOverflow returns, sorted, the subjects clientID still holds for which a
+// push to it was dropped because its send buffer was full since the last call,
+// and clears them. It returns nil for a client that is not registered.
+func (h *Hub) TakeOverflow(clientID string) []string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.clients[clientID]
+	if !ok {
+		return nil
+	}
+	marked := c.takeOverflow()
+	subjects := make([]string, 0, len(marked))
+	for subject := range marked {
+		// A push fanned out before an unsubscribe can be dropped after it;
+		// only a subject the client still holds is reported.
+		if _, held := c.replayCeil[subject]; held {
+			subjects = append(subjects, subject)
+		}
+	}
+	slices.Sort(subjects)
+	return subjects
+}
+
+// OverflowSignal returns clientID's overflow signal: a channel with capacity 1
+// that receives (without blocking the sender) each time a subject is newly
+// marked for [Hub.TakeOverflow]. It returns nil for a client that is not
+// registered.
+func (h *Hub) OverflowSignal(clientID string) <-chan struct{} {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if c, ok := h.clients[clientID]; ok {
+		return c.overflowSig
+	}
+	return nil
+}
+
 // Unsubscribe removes clientID from subject's subscription set.
 // No-op when clientID is not subscribed to subject.
 func (h *Hub) Unsubscribe(clientID, subject string) {
@@ -635,6 +724,7 @@ func (h *Hub) Unsubscribe(clientID, subject string) {
 	// which is the catch-up replay exists for.
 	if c, ok := h.clients[clientID]; ok {
 		delete(c.replayCeil, subject)
+		c.clearOverflow(subject)
 	}
 }
 
@@ -647,6 +737,10 @@ func (h *Hub) NotifyTask(e TaskEvent) {
 	now := e.UpdatedAt
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	kind := e.Kind
+	if kind == "" {
+		kind = TaskKindStatus
 	}
 
 	// Job-summary push (SubjectJobs) — ring it even when no clients are
@@ -664,6 +758,7 @@ func (h *Hub) NotifyTask(e TaskEvent) {
 			Status:     e.Status,
 			Progress:   e.Progress,
 			StatusText: e.StatusText,
+			Kind:       kind,
 			UpdatedAt:  now,
 		})
 		if err == nil {
@@ -687,6 +782,7 @@ func (h *Hub) NotifyTask(e TaskEvent) {
 			UnschedulableReason: e.UnschedulableReason,
 			Progress:            e.Progress,
 			StatusText:          e.StatusText,
+			Kind:                kind,
 			UpdatedAt:           now,
 		}); err == nil {
 			h.fanout(taskSubject, env)

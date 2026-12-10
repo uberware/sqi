@@ -366,6 +366,7 @@ func (s *Scheduler) handleRunningSnapshot(
 			Progress:   p.Progress,
 			StatusText: p.StatusText,
 			UpdatedAt:  time.Now().UTC(),
+			Kind:       ws.TaskKindProgress,
 		})
 		return true, nil
 	case store.ProgressNotLive:

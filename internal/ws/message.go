@@ -28,10 +28,13 @@
 //   - Client messages carry a seq chosen by the client. The server echoes it in
 //     the corresponding [TypeAck] response so the client can correlate replies.
 //   - seq is 0 for messages where sequence tracking is not meaningful (e.g.
-//     [TypePing] / [TypePong], [TypeAck], [TypeError]).
+//     [TypePing] / [TypePong], [TypeAck], [TypeError], [TypeOverflow]).
 package ws
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // MessageType is the discriminator field in [Envelope].
 type MessageType string
@@ -67,6 +70,14 @@ const (
 
 	// TypePong is the server reply to [TypePing].  No payload; seq is 0.
 	TypePong MessageType = "pong"
+
+	// TypeOverflow reports that at least one push for Subject was dropped
+	// because this connection's send queue was full. It is sent once the
+	// queue has drained, after every push queued before it, and covers every
+	// push dropped for Subject before it was sent. No payload; seq is 0. A
+	// client that needs every event should refetch the subject's state over
+	// REST.
+	TypeOverflow MessageType = "overflow"
 )
 
 // Subject constants for the subscription system.
@@ -120,7 +131,7 @@ type Envelope struct {
 	//   TypePush        → subject-specific event struct
 	//   TypeAck         → [AckPayload]
 	//   TypeError       → [ErrorPayload]
-	//   TypeUnsubscribe, TypePing, TypePong → nil
+	//   TypeUnsubscribe, TypePing, TypePong, TypeOverflow → nil
 	Payload json.RawMessage `json:"payload,omitempty"`
 
 	// Seq is the monotonically increasing sequence number.
@@ -139,7 +150,7 @@ type Envelope struct {
 	//   counter echoed back in the corresponding TypeAck so the client can
 	//   correlate responses.
 	//
-	//   TypePing / TypePong / TypeError: always 0.
+	//   TypePing / TypePong / TypeError / TypeOverflow: always 0.
 	Seq uint64 `json:"seq"`
 
 	// ownerScoped marks an envelope whose delivery depends on job ownership.
@@ -159,6 +170,28 @@ type SubscribePayload struct {
 	// [AckPayload.ReplayGap] says when the server can no longer replay from
 	// there.
 	SinceSeq uint64 `json:"since_seq,omitempty"`
+
+	// Live subscribes without replaying anything: only pushes made after the
+	// subscription are delivered. It cannot be combined with a non-zero
+	// SinceSeq.
+	Live bool `json:"live,omitempty"`
+}
+
+// errLiveWithSinceSeq refuses a subscribe that asks both to replay nothing
+// and to replay from a cursor.
+var errLiveWithSinceSeq = errors.New("live cannot be combined with a non-zero since_seq")
+
+// Cursor returns the since_seq to pass to [Hub.Join]: one that replays
+// nothing for a live subscribe, otherwise SinceSeq. It fails when Live is set
+// with a non-zero SinceSeq.
+func (p SubscribePayload) Cursor() (uint64, error) {
+	if !p.Live {
+		return p.SinceSeq, nil
+	}
+	if p.SinceSeq != 0 {
+		return 0, errLiveWithSinceSeq
+	}
+	return noReplaySeq, nil
 }
 
 // AckPayload is the payload of a [TypeAck] server message.
