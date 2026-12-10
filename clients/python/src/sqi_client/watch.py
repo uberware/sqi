@@ -10,7 +10,9 @@ job that ended before them is seen at once), then yields each status change
 the server pushes.
 
 Every job push carries the committed job row's ``updated_at``, which strictly
-increases with each write to the job. So a job push stamped later than the job
+increases with each write to the job, by as little as a nanosecond, so stamps
+are compared at full nanosecond precision rather than as datetimes, which keep
+microseconds. So a job push stamped later than the job
 state already known (the last REST read or job push) is news: it is yielded
 when it changes the status, and ignored when it repeats the status or reports
 an estimate or note change, but either way it moves the known time on. A job
@@ -39,10 +41,18 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Union
+from urllib.parse import quote
 
 from .errors import NotFoundError, SqiConnectionError, SqiTimeoutError
 from .events import Event, _load_ws_connect
-from .models import _TERMINAL_JOB_STATUSES, Job, _as_str, _opt_int, _parse_datetime
+from .models import (
+    _FRACTION_RE,
+    _TERMINAL_JOB_STATUSES,
+    Job,
+    _as_str,
+    _opt_int,
+    _parse_datetime,
+)
 
 if TYPE_CHECKING:
     from .client import SqiClient
@@ -65,6 +75,8 @@ REMOVED = "removed"
 
 # Seconds to wait for each subscription to be acknowledged.
 _ACK_TIMEOUT = 10.0
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -144,8 +156,7 @@ def watch_job(
     )
     try:
         _open(stream, job_id, tasks=tasks, deadline=deadline, timeout=timeout)
-        job = client.get_job(job_id)
-        current = _job_event(job)
+        current, known_ns = _read_job(client, job_id)
         yield current
         if current.status in TERMINAL_JOB_STATUSES:
             return
@@ -153,6 +164,7 @@ def watch_job(
             client,
             stream,
             current,
+            known_ns,
             deadline=deadline,
             timeout=timeout,
             on_idle=on_idle,
@@ -207,15 +219,18 @@ def _follow(
     client: SqiClient,
     stream: SqiEventStream,
     current: JobStatusEvent,
+    known_ns: int,
     *,
     deadline: float | None,
     timeout: float | None,
     on_idle: Callable[[], None] | None,
     idle_interval: float,
 ) -> Iterator[JobWatchEvent]:
-    """Yield pushes, and reads after a reconnect or overflow, until the job ends."""
-    # The server time of the last job state known, read or pushed.
-    known_at = current.at
+    """Yield pushes, and reads after a reconnect or overflow, until the job ends.
+
+    ``known_ns`` is the stamp, in nanoseconds since the epoch, of the last job
+    state known, read or pushed.
+    """
     job_id = current.job_id
     job_subject = f"jobs/{job_id}"
     tasks_subject = f"jobs/{job_id}/tasks"
@@ -238,8 +253,8 @@ def _follow(
             event, reread = None, True
 
         if reread:
-            refetched = _job_event(client.get_job(job_id))
-            known_at = max(known_at, refetched.at)
+            refetched, read_ns = _read_job(client, job_id)
+            known_ns = max(known_ns, read_ns)
             if refetched.status != current.status:
                 current = refetched
                 yield current
@@ -262,11 +277,11 @@ def _follow(
         if event.subject != job_subject or event.type != "push":
             continue
 
-        at = _job_push_at(event, job_id)
-        if at <= known_at:
+        stamp = _job_push_stamp(event, job_id)
+        if stamp <= known_ns:
             continue  # a write the known state already includes
-        known_at = at
-        pushed = _job_push_event(event, current, at)
+        known_ns = stamp
+        pushed = _job_push_event(event, current)
         if pushed is not None:
             current = pushed
             yield current
@@ -275,18 +290,50 @@ def _follow(
                 return
 
 
-def _job_push_at(event: Event, job_id: str) -> datetime:
-    """Return a ``jobs/{id}`` push's stamp.
+def _read_job(client: SqiClient, job_id: str) -> tuple[JobStatusEvent, int]:
+    """Read the job over REST: its status, and its stamp in nanoseconds.
+
+    The stamp comes from the raw ``updated_at``, since :class:`Job` keeps only
+    microseconds. One that cannot be read counts as older than any push.
+    """
+    data = client._request_json("GET", f"/jobs/{quote(job_id, safe='')}")
+    stamp = _stamp_ns(data.get("updated_at"))
+    return _job_event(Job.from_dict(data)), 0 if stamp is None else stamp
+
+
+def _job_push_stamp(event: Event, job_id: str) -> int:
+    """Return a ``jobs/{id}`` push's stamp in nanoseconds since the epoch.
+
+    One that cannot be read counts as now, like the push's ``at``.
 
     Raises:
         NotFoundError: The push says the job was deleted.
     """
     if _as_str(event.payload.get("status")) == REMOVED:
         raise NotFoundError(status=404, title="Not Found", detail=f"job {job_id} was deleted")
-    return _at(event.payload.get("updated_at"))
+    stamp = _stamp_ns(event.payload.get("updated_at"))
+    return time.time_ns() if stamp is None else stamp
 
 
-def _job_push_event(event: Event, current: JobStatusEvent, at: datetime) -> JobStatusEvent | None:
+def _stamp_ns(value: Any) -> int | None:
+    """Parse an RFC 3339 timestamp into nanoseconds since the epoch, or ``None``.
+
+    Unlike :func:`~sqi_client.models._parse_datetime`, which keeps
+    microseconds, this keeps every fractional digit up to nanoseconds.
+    """
+    if not isinstance(value, str):
+        return None
+    match = _FRACTION_RE.search(value)
+    digits = match.group(1)[:9] if match else ""
+    try:
+        whole = _parse_datetime(_FRACTION_RE.sub("", value, count=1))
+    except ValueError:
+        return None
+    delta = whole - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + int(digits.ljust(9, "0"))
+
+
+def _job_push_event(event: Event, current: JobStatusEvent) -> JobStatusEvent | None:
     """Turn a ``jobs/{id}`` push into a status change, or ``None`` if it is not one.
 
     An estimate or note change is not a transition, and a push repeating the
@@ -300,7 +347,7 @@ def _job_push_event(event: Event, current: JobStatusEvent, at: datetime) -> JobS
         job_id=current.job_id,
         name=_as_str(payload.get("name")) or current.name,
         status=status,
-        at=at,
+        at=_at(payload.get("updated_at")),
     )
 
 

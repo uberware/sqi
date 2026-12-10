@@ -34,7 +34,7 @@ from sqi_client.errors import (
     SqiTimeoutError,
 )
 from sqi_client.models import JobStatus
-from sqi_client.watch import REMOVED, TERMINAL_JOB_STATUSES
+from sqi_client.watch import REMOVED, TERMINAL_JOB_STATUSES, _stamp_ns
 from tests.conftest import BASE_URL, ClientFactory, problem_response
 from tests.test_events import Handler, _ack, _push, run_ws_server
 
@@ -725,6 +725,70 @@ def test_watch_job_estimate_change_advances_known_at() -> None:
 
     assert _statuses(events) == ["running", "completed"]
     assert route.call_count == 1
+
+
+def test_watch_job_yields_push_one_nanosecond_newer() -> None:
+    # The server bumps a write that would not be later by 1 ns; its wire form
+    # trims trailing zeros, so the two stamps differ in length too.
+    def after(ws: ServerConnection) -> None:
+        ws.send(_job_push("completed", 1, at="2026-12-09T14:02:11.12345679Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running", "2026-12-09T14:02:11.123456789Z"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 1
+
+
+def test_watch_job_ignores_push_equal_at_nanosecond_precision() -> None:
+    def after(ws: ServerConnection) -> None:
+        # The same instant as the read, written with its trailing zero.
+        ws.send(_job_push("failed", 1, at="2026-12-09T14:02:11.123456780Z"))
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:02:11.123456781Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(router, base, _ok("running", "2026-12-09T14:02:11.12345678Z"))
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 1
+
+
+def test_watch_job_overflow_read_stamp_has_nanosecond_precision() -> None:
+    def after(ws: ServerConnection) -> None:
+        ws.send(_overflow("jobs/j1"))
+        ws.send(_job_push("failed", 1, at="2026-12-09T14:06:00.000000001Z"))
+        ws.send(_job_push("completed", 2, at="2026-12-09T14:06:00.000000003Z"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router, _client(base) as client:
+        route = _rest(
+            router, base, _ok("running"), _ok("running", "2026-12-09T14:06:00.000000002Z")
+        )
+        events = list(client.watch_job("j1", timeout=5.0))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert route.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1970-01-01T00:00:00Z", 0),
+        ("1970-01-01T00:00:01.5Z", 1_500_000_000),
+        ("1970-01-01T00:00:00.000000001Z", 1),
+        ("1970-01-01T00:00:00.123456789z", 123_456_789),
+        ("1970-01-01T01:00:00.000000007+01:00", 7),
+        ("1969-12-31T23:59:59.999999999Z", -1),
+    ],
+)
+def test_stamp_ns(text: str, expected: int) -> None:
+    assert _stamp_ns(text) == expected
+
+
+@pytest.mark.parametrize("value", [None, 5, "", "yesterday"])
+def test_stamp_ns_unusable(value: Any) -> None:
+    assert _stamp_ns(value) is None
 
 
 def test_wait_for_job_ignores_older_terminal_push() -> None:
