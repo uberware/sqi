@@ -303,20 +303,20 @@
 //     re_search('٣', '\d') matches the Arabic-Indic digit ٣, which Go's own
 //     \d does not.
 //
-//     repr_sh and repr_py follow the Python functions RFC 0006 names them
-//     after, shlex.quote and repr, which produce different text from the
-//     reference implementation for the same input: repr_sh("it's") is
-//     'it'"'"'s' here (shlex.quote's close-quote/literal-quote/reopen-quote
-//     splice) and "it's" there (a different, shell-safe, quoting strategy);
-//     repr_py("it's") is "it's" here (Python repr()'s quote-switching rule:
-//     prefer a single quote, switch to double when the string holds a single
-//     quote and no double) and 'it\'s' there (always single-quote, escape
-//     instead of switching). repr_sh's difference is textual only: both forms
-//     are shell-equivalent and safe, which is why funcsreprshell.go lives
-//     apart from the serialization functions in funcsreprdata.go (see its own
-//     comment). Both divergences are baselined in test/oracle/baseline.txt as
-//     the reference's bug: RFC 0006 names the Python function, and sqi's
-//     output is what that function produces.
+//     repr_sh produces shlex.quote's form and repr_py follows Python's repr,
+//     and both produce different text from the reference implementation for
+//     the same input: repr_sh("it's") is 'it'"'"'s' here (shlex.quote's
+//     close-quote/literal-quote/reopen-quote splice) and "it's" there (a
+//     different, shell-safe, quoting strategy); repr_py("it's") is "it's" here
+//     (Python repr()'s quote-switching rule: prefer a single quote, switch to
+//     double when the string holds a single quote and no double) and 'it\'s'
+//     there (always single-quote, escape instead of switching). Section 2.2.6
+//     defines repr_sh by the words a POSIX shell reads back, so its difference
+//     is textual only and both outputs conform; a string or path holding a NUL
+//     is an error, since no shell word can hold one. repr_py's divergence is
+//     baselined in test/oracle/baseline.txt as the reference's bug, since the
+//     specification names Python's repr; repr_sh's is baselined as both
+//     conforming.
 //
 //     repr_json does not share writeJSONValue, string()'s list-rendering
 //     helper (funcsconv.go): string(list) and repr_json differ on non-ASCII

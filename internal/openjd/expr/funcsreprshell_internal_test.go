@@ -2,16 +2,19 @@
 
 package expr
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
-// TestReprSh pins Python's shlex.quote, which RFC 0006 names explicitly as the
-// behavior repr_sh follows.
+// TestReprSh pins sqi's quoting form, Python's shlex.quote. Section 2.2.6
+// defines repr_sh by the words a POSIX shell reads back and names shlex.quote's
+// output as conforming.
 //
-// The reference implementation produces different text for the same inputs — a
-// mixed strategy splicing double- and single-quoted segments, e.g.
-// repr_sh("it's $HOME") gives `"it's "'$HOME'`. That output is shell-equivalent
-// and safe, but it is not what the specification names, so sqi implements
-// shlex.quote and the difference is baselined.
+// The reference implementation produces different text for the same inputs, a
+// strategy splicing double- and single-quoted segments: repr_sh("it's $HOME")
+// gives `"it's "'$HOME'`. Both satisfy the property, so the difference is
+// baselined.
 func TestReprSh(t *testing.T) {
 	tests := []struct {
 		name string
@@ -40,6 +43,39 @@ func TestReprSh(t *testing.T) {
 				t.Errorf("Eval(%q) = %q, want %q", tc.src, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestReprSh_RejectsNUL pins section 2.2.6: a string or path holding U+0000
+// cannot be a shell word, so repr_sh of it, or of a list holding it, is an
+// error. Other control characters are quoted.
+func TestReprSh_RejectsNUL(t *testing.T) {
+	syms := MapSymbols{
+		"Param.Dir":  Value{Type: TPath, s: "/a\x00b"},
+		"Param.Dirs": List(TPath, []Value{{Type: TPath, s: "/c"}, {Type: TPath, s: "/a\x00b"}}),
+	}
+	for _, src := range []string{
+		`repr_sh('a\x00b')`,
+		`repr_sh('\0')`,
+		`'a\x00'.repr_sh()`,
+		`repr_sh(['a', 'b\x00'])`,
+		`repr_sh(Param.Dir)`,
+		`repr_sh(Param.Dirs)`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			_, err := Eval(src, syms, TAny)
+			if !errors.Is(err, errShellNUL) {
+				t.Errorf("Eval(%q) = %v, want it to wrap errShellNUL", src, err)
+			}
+		})
+	}
+
+	v, err := Eval(`repr_sh('a\x01b')`, MapSymbols{}, TAny)
+	if err != nil {
+		t.Fatalf("repr_sh of U+0001: %v", err)
+	}
+	if got, want := v.String(), "'a\x01b'"; got != want {
+		t.Errorf("repr_sh of U+0001 = %q, want %q", got, want)
 	}
 }
 

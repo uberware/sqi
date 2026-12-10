@@ -2,7 +2,10 @@
 
 package expr
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // reprShellFuncs is the repr_* shell quoting group: repr_sh, repr_cmd
 // and repr_pwsh.
@@ -25,16 +28,16 @@ import "strings"
 var reprShellFuncs = map[string][]Shape{
 	"repr_sh": {
 		{Params: []Type{TString}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return boundedString(shellQuote(args[0].AsStr()))
+			return reprShWords([]Value{args[0]}, Value.AsStr)
 		}},
 		{Params: []Type{TPath}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return boundedString(shellQuote(pathText(args[0])))
+			return reprShWords([]Value{args[0]}, pathText)
 		}},
 		{Params: []Type{ListOf(TString)}, Ret: TString, Cost: Cost{ArgElements: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return joinValues(args[0].AsList(), " ", func(v Value) string { return shellQuote(v.AsStr()) })
+			return reprShWords(args[0].AsList(), Value.AsStr)
 		}},
 		{Params: []Type{ListOf(TPath)}, Ret: TString, Cost: Cost{ArgElements: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return joinValues(args[0].AsList(), " ", func(v Value) string { return shellQuote(pathText(v)) })
+			return reprShWords(args[0].AsList(), pathText)
 		}},
 	},
 	"repr_cmd": {
@@ -87,8 +90,25 @@ var reprShellFuncs = map[string][]Shape{
 	},
 }
 
-// shellQuote is Python's shlex.quote, which RFC 0006 names as repr_sh's
-// behavior.
+// errShellNUL is section 2.2.6's rule that a string or path holding U+0000
+// cannot be a shell word, so repr_sh of it, or of a list holding it, is an
+// evaluation error.
+var errShellNUL = errors.New("repr_sh: a NUL character (U+0000) cannot be part of a shell word")
+
+// reprShWords quotes each value as one shell word and joins the words with
+// single spaces. A NUL in any item is refused before anything is quoted.
+func reprShWords(vals []Value, text func(Value) string) (Value, error) {
+	for _, v := range vals {
+		if strings.IndexByte(text(v), 0) >= 0 {
+			return Value{}, errShellNUL
+		}
+	}
+	return joinValues(vals, " ", func(v Value) string { return shellQuote(text(v)) })
+}
+
+// shellQuote produces Python's shlex.quote form. Section 2.2.6 defines
+// repr_sh by the words a POSIX shell reads back, and names shlex.quote's
+// output as conforming for any input without a NUL.
 //
 // The safe set is shlex's own, and it is ASCII-only: shlex tests it
 // with re.ASCII, so any non-ASCII character forces quoting. Reproducing that
