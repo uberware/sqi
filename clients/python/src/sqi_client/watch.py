@@ -3,29 +3,30 @@
 """Follow one job over the WebSocket event stream (requires the ``ws`` extra).
 
 :func:`watch_job` backs :meth:`~sqi_client.client.SqiClient.watch_job` and the
-event-based :meth:`~sqi_client.client.SqiClient.wait_for_job`. It subscribes to
-the job's subject, reads the job over REST once the subscription is
-acknowledged (so a job that ended before the subscription is seen at once), then
-yields each status change the server pushes. After every reconnect it reads the
-job again, since pushes sent while disconnected may be lost, and it reads it
-again whenever no push for the job has arrived for ``confirm_interval`` seconds,
-since the server drops pushes to a client that falls behind.
+event-based :meth:`~sqi_client.client.SqiClient.wait_for_job`. It subscribes
+live to the job's subject (and its tasks' subject), so the server replays no
+history, reads the job over REST once the subscriptions are acknowledged (so a
+job that ended before them is seen at once), then yields each status change
+the server pushes.
 
-Every subscription replays what the server still buffers for its subject, and
-those pushes arrive after the REST read. A job status push stamped later than
-the job state already known (the last REST read or yielded status) is yielded
-as it is. One stamped no later is either replayed history or a live change the
-server stamped before a write that committed ahead of it (a cancel takes its
-time before it locks the job), so the timestamp alone cannot tell; the job is
-read over REST and the REST status is yielded if it differs from the last one.
-A replay of N stale transitions can cost N reads. A push repeating the status
-already yielded, or reporting an estimate or note change, costs nothing.
+Every job push carries the committed job row's ``updated_at``, which strictly
+increases with each write to the job. So a job push stamped later than the job
+state already known (the last REST read or job push) is news: it is yielded
+when it changes the status, and ignored when it repeats the status or reports
+an estimate or note change, but either way it moves the known time on. A job
+push stamped no later than that time describes a write the known state already
+includes, and is ignored without a REST read.
 
-A task push is dropped when stamped no later than the last REST read of the job
-(task and job pushes travel on different subjects, so their relative order is
-not guaranteed). Task pushes from between the job's last change and the read
-can still be replayed, and a task update stamped before a later job write can
-be lost; the job's status is never affected.
+Task pushes travel on their own subject, in no fixed order relative to the
+job's, so they are yielded as they arrive, whatever their stamp.
+
+Pushes can be lost in two ways: while the connection is down, and when the
+server drops pushes to a client that falls behind, which it reports with an
+``overflow`` message for the subject. After a reconnect, or an ``overflow`` for
+either subject, the job is read over REST once, and its status yielded if it
+changed. Task pushes lost either way are not recovered. On a reconnect each
+subject resumes after the last push seen on it, or subscribes live again when
+there has been none.
 
 Like :mod:`sqi_client.events`, this module imports without ``websockets``;
 iterating :func:`watch_job` without it raises :class:`ImportError`.
@@ -39,13 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Union
 
-from .errors import (
-    NotFoundError,
-    RateLimitError,
-    ServerError,
-    SqiConnectionError,
-    SqiTimeoutError,
-)
+from .errors import NotFoundError, SqiConnectionError, SqiTimeoutError
 from .events import Event, _load_ws_connect
 from .models import _TERMINAL_JOB_STATUSES, Job, _as_str, _opt_int, _parse_datetime
 
@@ -71,10 +66,6 @@ REMOVED = "removed"
 # Seconds to wait for each subscription to be acknowledged.
 _ACK_TIMEOUT = 10.0
 
-# Failures of a confirming read that the next interval can get past: the
-# server or the network is briefly unavailable.
-_TRANSIENT_READ_ERRORS = (SqiConnectionError, SqiTimeoutError, ServerError, RateLimitError)
-
 
 @dataclass(frozen=True)
 class JobStatusEvent:
@@ -98,9 +89,6 @@ class JobStatusEvent:
 class TaskStatusEvent:
     """One update to one of the job's tasks, as the server pushed it.
 
-    A status change and a progress snapshot both arrive as one of these; compare
-    ``status`` with the task's previous one to tell them apart.
-
     Attributes:
         job_id: The job's ID.
         task_id: The task's ID.
@@ -108,6 +96,8 @@ class TaskStatusEvent:
         status: The task status.
         worker_id: The worker holding the task, when the server names one.
         progress: The task's reported progress percent, when it has one.
+        kind: ``progress`` when the update only carries a progress snapshot of
+            a task already running, ``status`` otherwise.
         at: When the server recorded the update.
     """
 
@@ -117,6 +107,7 @@ class TaskStatusEvent:
     status: str
     worker_id: str | None
     progress: int | None
+    kind: str
     at: datetime
 
 
@@ -140,7 +131,6 @@ def watch_job(
     ping_interval: float = 60.0,
     on_idle: Callable[[], None] | None = None,
     idle_interval: float = 1.0,
-    confirm_interval: float = 30.0,
 ) -> Iterator[JobWatchEvent]:
     """Yield a job's status, then each change to it, until it ends.
 
@@ -148,8 +138,6 @@ def watch_job(
     """
     if idle_interval <= 0:
         raise ValueError("idle_interval must be positive")
-    if confirm_interval <= 0:
-        raise ValueError("confirm_interval must be positive")
     deadline = None if timeout is None else time.monotonic() + timeout
     stream = client.events(
         reconnect_attempts=None, ping_interval=ping_interval, on_reconnect=_raise_reconnected
@@ -169,7 +157,6 @@ def watch_job(
             timeout=timeout,
             on_idle=on_idle,
             idle_interval=idle_interval,
-            confirm_interval=confirm_interval,
         )
     finally:
         stream.close()
@@ -209,7 +196,7 @@ def _open(
         if wait <= 0:
             raise _timeout_error(job_id, timeout)
         try:
-            stream.subscribe_and_wait(subject, timeout=wait)
+            stream.subscribe_and_wait(subject, timeout=wait, live=True)
         except SqiConnectionError:
             if deadline is not None and time.monotonic() >= deadline:
                 raise _timeout_error(job_id, timeout) from None
@@ -225,79 +212,34 @@ def _follow(
     timeout: float | None,
     on_idle: Callable[[], None] | None,
     idle_interval: float,
-    confirm_interval: float,
 ) -> Iterator[JobWatchEvent]:
-    """Yield pushes and confirming reads until the job ends."""
-    # The server time of the job state last read over REST, and of the last
-    # job state known (read or pushed). A job push not later than job_known_at
-    # is confirmed over REST rather than trusted, so advancing it from pushed
-    # times costs a backdated live push one read, never the push itself.
-    read_at = current.at
-    job_known_at = current.at
+    """Yield pushes, and reads after a reconnect or overflow, until the job ends."""
+    # The server time of the last job state known, read or pushed.
+    known_at = current.at
     job_id = current.job_id
     job_subject = f"jobs/{job_id}"
     tasks_subject = f"jobs/{job_id}/tasks"
+    subjects = (job_subject, tasks_subject)
     quiet_since = time.monotonic()
-    # When the job was last heard of (a push on its subject or a REST read, or
-    # a read attempt). A push the server dropped is never resent, so a quiet
-    # job is read again.
-    job_heard = quiet_since
     while True:
         now = time.monotonic()
-        # Not while reconnecting: the read after the reconnect covers that
-        # window, and the server may well be down.
-        confirm_at = None if stream.reconnecting else job_heard + confirm_interval
-        wake = quiet_since + idle_interval
-        if confirm_at is not None:
-            wake = min(wake, confirm_at)
-        wait = max(0.0, wake - now)
+        wait = max(0.0, quiet_since + idle_interval - now)
         if deadline is not None:
             if now >= deadline:
                 raise _timeout_error(job_id, timeout)
             wait = min(wait, deadline - now)
 
-        confirming = confirm_at is not None and now >= confirm_at
-        if confirming:
-            # No word of the job for a while, however busy its tasks are: a
-            # push for it may have been dropped, so let REST say where it is.
-            event = None
-            refetch = True
-        else:
-            try:
-                event = stream.next_event(timeout=wait)
-            except _Reconnected:
-                # Pushes sent while disconnected may be lost; the job's state is not.
-                event = None
-                refetch = True
-            else:
-                refetch = False
+        try:
+            event = stream.next_event(timeout=wait)
+            # Pushes dropped because the client fell behind never arrive.
+            reread = event is not None and event.type == "overflow" and event.subject in subjects
+        except _Reconnected:
+            # Pushes sent while disconnected may be lost.
+            event, reread = None, True
 
-        if event is not None and event.subject == job_subject:
-            job_heard = time.monotonic()
-            pushed = _job_push_event(event, current)
-            if pushed is not None and pushed.at > job_known_at:
-                current = pushed
-                job_known_at = pushed.at
-                yield current
-                quiet_since = time.monotonic()
-                if current.status in TERMINAL_JOB_STATUSES:
-                    return
-                continue
-            # An untrusted status change: let REST say what the job is now.
-            refetch = pushed is not None
-
-        if refetch:
-            try:
-                job = client.get_job(job_id)
-            except _TRANSIENT_READ_ERRORS:
-                if not confirming:
-                    raise
-                job_heard = time.monotonic()  # try again next interval
-                continue
-            refetched = _job_event(job)
-            job_heard = time.monotonic()
-            read_at = max(read_at, refetched.at)
-            job_known_at = max(job_known_at, refetched.at)
+        if reread:
+            refetched = _job_event(client.get_job(job_id))
+            known_at = max(known_at, refetched.at)
             if refetched.status != current.status:
                 current = refetched
                 yield current
@@ -313,36 +255,52 @@ def _follow(
                 quiet_since = time.monotonic()
             continue
 
-        if event.subject == tasks_subject:
-            task = _task_event(event.payload, job_id)
-            if task.at > read_at:
-                yield task
-                quiet_since = time.monotonic()
+        if event.subject == tasks_subject and event.type == "push":
+            yield _task_event(event.payload, job_id)
+            quiet_since = time.monotonic()
+            continue
+        if event.subject != job_subject or event.type != "push":
+            continue
+
+        at = _job_push_at(event, job_id)
+        if at <= known_at:
+            continue  # a write the known state already includes
+        known_at = at
+        pushed = _job_push_event(event, current, at)
+        if pushed is not None:
+            current = pushed
+            yield current
+            quiet_since = time.monotonic()
+            if current.status in TERMINAL_JOB_STATUSES:
+                return
 
 
-def _job_push_event(event: Event, current: JobStatusEvent) -> JobStatusEvent | None:
-    """Turn a ``jobs/{id}`` push into a status change, or ``None`` if it is not one.
-
-    An estimate or note change is not a transition, and a push repeating the
-    status already yielded (a replay, or a change the REST read already saw)
-    reports nothing new.
+def _job_push_at(event: Event, job_id: str) -> datetime:
+    """Return a ``jobs/{id}`` push's stamp.
 
     Raises:
         NotFoundError: The push says the job was deleted.
     """
+    if _as_str(event.payload.get("status")) == REMOVED:
+        raise NotFoundError(status=404, title="Not Found", detail=f"job {job_id} was deleted")
+    return _at(event.payload.get("updated_at"))
+
+
+def _job_push_event(event: Event, current: JobStatusEvent, at: datetime) -> JobStatusEvent | None:
+    """Turn a ``jobs/{id}`` push into a status change, or ``None`` if it is not one.
+
+    An estimate or note change is not a transition, and a push repeating the
+    status already yielded reports nothing new.
+    """
     payload = event.payload
     status = _as_str(payload.get("status"))
-    if status == REMOVED:
-        raise NotFoundError(
-            status=404, title="Not Found", detail=f"job {current.job_id} was deleted"
-        )
     if _as_str(payload.get("change")) or not status or status == current.status:
         return None
     return JobStatusEvent(
         job_id=current.job_id,
         name=_as_str(payload.get("name")) or current.name,
         status=status,
-        at=_at(payload.get("updated_at")),
+        at=at,
     )
 
 
@@ -354,6 +312,7 @@ def _task_event(payload: Mapping[str, Any], job_id: str) -> TaskStatusEvent:
         status=_as_str(payload.get("status")),
         worker_id=_as_str(payload.get("worker_id")) or None,
         progress=_opt_int(payload.get("progress")),
+        kind=_as_str(payload.get("kind")) or "status",
         at=_at(payload.get("updated_at")),
     )
 

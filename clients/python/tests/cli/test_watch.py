@@ -13,7 +13,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -138,6 +137,7 @@ def _task(
     progress: int | None = None,
     task_id: str = "t1",
     name: str = "Render[Frame=1]",
+    kind: str = "status",
 ) -> TaskStatusEvent:
     return TaskStatusEvent(
         job_id="j1",
@@ -146,6 +146,7 @@ def _task(
         status=status,
         worker_id=worker,
         progress=progress,
+        kind=kind,
         at=_parse(at),
     )
 
@@ -300,8 +301,8 @@ def test_watch_skips_assigned_and_progress_only_pushes(monkeypatch: pytest.Monke
                 _job_event("running"),
                 _task("assigned", "2026-12-09T14:02:12Z"),
                 _task("running", "2026-12-09T14:02:13Z"),
-                _task("running", "2026-12-09T14:02:15Z", progress=10),
-                _task("running", "2026-12-09T14:02:17Z", progress=20),
+                _task("running", "2026-12-09T14:02:15Z", progress=10, kind="progress"),
+                _task("running", "2026-12-09T14:02:17Z", progress=20, kind="progress"),
                 _task("succeeded", "2026-12-09T14:02:19Z"),
                 _task("ready", "2026-12-09T14:02:20Z", worker=None, task_id="t2", name="Comp"),
                 _job_event("completed", "2026-12-09T14:02:21Z"),
@@ -634,7 +635,7 @@ def test_watch_json_task_without_worker_or_reason(monkeypatch: pytest.MonkeyPatc
     }
 
 
-def test_watch_snapshot_of_a_task_already_running_prints_nothing(
+def test_watch_progress_of_a_task_already_running_prints_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = _Clock()
@@ -644,12 +645,12 @@ def test_watch_snapshot_of_a_task_already_running_prints_nothing(
             clock,
             [
                 _job_event("running"),
-                # Progress snapshots carry no name: a baseline, not a change.
-                _task("running", "2026-12-09T14:02:12Z", progress=40, name=""),
-                _task("running", "2026-12-09T14:02:14Z", progress=60, name=""),
+                # A task's first update is progress: a baseline, not a change.
+                _task("running", "2026-12-09T14:02:12Z", progress=40, kind="progress"),
+                _task("running", "2026-12-09T14:02:14Z", progress=60, kind="progress"),
                 _task("succeeded", "2026-12-09T14:02:16Z"),
                 # A task that reported only a status text: no progress either.
-                _task("running", "2026-12-09T14:02:16Z", name="", task_id="t2"),
+                _task("running", "2026-12-09T14:02:16Z", task_id="t2", kind="progress"),
                 _job_event("completed", "2026-12-09T14:02:17Z"),
             ],
         )
@@ -883,6 +884,7 @@ def test_watch_over_the_event_stream(tmp_path: Path, capsys: pytest.CaptureFixtu
                 name="Render[Frame=1]",
                 status="running",
                 worker_id="render-03",
+                kind="status",
                 updated_at="2026-12-09T14:03:00Z",
             )
         )
@@ -1015,12 +1017,11 @@ def test_watch_timeout_exits_5(tmp_path: Path, capsys: pytest.CaptureFixture[str
 
 
 @pytest.mark.parametrize("progress", [40, None], ids=["progress", "status-text-only"])
-def test_watch_snapshot_push_without_a_name_prints_nothing(
+def test_watch_first_progress_push_is_not_printed(
     progress: int | None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def after(ws: ServerConnection) -> None:
-        # The server's snapshot: no name, and no progress when the task
-        # reported only a status text.
+        # A task already running reports progress, or only a status text.
         fields: dict[str, Any] = {"progress": progress} if progress is not None else {}
         ws.send(
             _push(
@@ -1028,7 +1029,9 @@ def test_watch_snapshot_push_without_a_name_prints_nothing(
                 1,
                 job_id="j1",
                 task_id="t1",
+                name="Render[Frame=1]",
                 status="running",
+                kind="progress",
                 worker_id="render-03",
                 status_text="frame 3",
                 updated_at="2026-12-09T14:03:00Z",
@@ -1049,21 +1052,14 @@ def test_watch_snapshot_push_without_a_name_prints_nothing(
 
 
 @pytest.mark.parametrize("progress_every", ["0", "10"])
-def test_watch_lost_terminal_push_ends_on_rest_confirmation(
-    progress_every: str,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+def test_watch_overflow_read_ends_a_failed_job(
+    progress_every: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    confirm = 0.5
-    original = SqiClient.watch_job
+    def after(ws: ServerConnection) -> None:
+        # The job's end was among the pushes the server dropped.
+        ws.send(json.dumps({"type": "overflow", "subject": "jobs/j1", "seq": 0}))
 
-    def watch_job(self: SqiClient, job_id: str, **kwargs: Any) -> Iterator[JobWatchEvent]:
-        return original(self, job_id, **kwargs, confirm_interval=confirm)
-
-    monkeypatch.setattr(SqiClient, "watch_job", watch_job)
-    # The server never pushes the job's end; REST has it after the first read.
-    with run_ws_server(_serve(subscriptions=2)) as base, respx.mock() as router:
+    with run_ws_server(_serve(after, subscriptions=2)) as base, respx.mock() as router:
         responses = [httpx.Response(200, json=_job("running"))]
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -1073,16 +1069,13 @@ def test_watch_lost_terminal_push_ends_on_rest_confirmation(
 
         router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
         _mock_failure(base, router)
-        started = time.monotonic()
         code, out, err = _main(
             capsys,
             ["job", "watch", "--server", base, "--progress-every", progress_every, "j1"],
             tmp_path,
         )
-        elapsed = time.monotonic() - started
 
     assert code == ExitCode.FAILED, err
     assert out[:2] == ["2026-12-09T14:02:11Z job running", "2026-12-09T14:09:58Z job failed"]
     assert out[2].startswith("task Render[Frame=1] (t1) attempt 1")
     assert err == ""
-    assert elapsed < confirm + 3.0

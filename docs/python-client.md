@@ -422,9 +422,16 @@ permission. A refused subscription is raised as `SqiSubscriptionError` (whose
 `reason` is the server's text, e.g. `forbidden: …`) and a server `error` frame
 as `SqiError`.
 
-`subscribe()` returns at once, so a refusal surfaces from a later read.
-`subscribe_and_wait(subject, since_seq=0, timeout=10.0)` blocks until the
-server acknowledges the subscription and raises the refusal there instead.
+`subscribe(subject, since_seq=0, *, live=False)` returns at once, so a refusal
+surfaces from a later read. `subscribe_and_wait(subject, since_seq=0,
+timeout=10.0, *, live=False)` blocks until the server acknowledges the
+subscription and raises the refusal there instead. By default a subscription
+first replays the events the server still buffers for the subject after
+`since_seq`; `live=True` replays nothing, for a caller that reads the subject's
+current state over REST right after subscribing (combining it with a non-zero
+`since_seq` raises `ValueError`). After a reconnect a live subscription resumes
+from the last event it received, or subscribes live again if it has received
+none.
 `next_event(timeout=None)` returns the next event, or `None` when `timeout`
 passes first, so a caller can do other work between events:
 
@@ -437,6 +444,12 @@ with sqi.events() as stream:
             continue  # nothing within the second
         print(event.payload["status"])
 ```
+
+Each `Event` has `subject`, `seq`, `payload` and `type`. `type` is `"push"` for
+an event, or `"overflow"` when the server dropped one or more events for
+`subject` because the client read too slowly (it then has `seq` 0 and an empty
+`payload`). The dropped events never arrive; refetch the subject's state over
+REST if you need it.
 
 `events()` takes these keyword arguments:
 
@@ -481,22 +494,25 @@ to polling `get_job` every `poll_interval` seconds for whatever is left of
 `timeout`, and the REST response decides any error. Without
 the extra it polls.
 
-`watch_job(job_id, *, tasks=False, timeout=None, ping_interval=60.0, on_idle=None, idle_interval=1.0, confirm_interval=30.0) -> Iterator[JobWatchEvent]`
+`watch_job(job_id, *, tasks=False, timeout=None, ping_interval=60.0, on_idle=None, idle_interval=1.0) -> Iterator[JobWatchEvent]`
 follows one job over the event stream (it needs the `ws` extra). It subscribes
-to `jobs/{job-id}` (and `jobs/{job-id}/tasks` with `tasks=True`), reads the job
-once the subscription is acknowledged and yields its current status as a
+live to `jobs/{job-id}` (and `jobs/{job-id}/tasks` with `tasks=True`), reads the
+job once the subscription is acknowledged and yields its current status as a
 `JobStatusEvent` (`job_id`, `name`, `status`, `at`) — so a job that ended
 before the subscription is reported at once — then one `JobStatusEvent` per
 status change and, with `tasks=True`, a `TaskStatusEvent` (`job_id`,
-`task_id`, `name`, `status`, `worker_id`, `progress`, `at`) per task update. A
-task update can be a progress snapshot with an unchanged `status`. The
-iterator ends after yielding a terminal status.
+`task_id`, `name`, `status`, `worker_id`, `progress`, `kind`, `at`) per task
+update. A task update's `kind` is `"progress"` when it only carries a progress
+snapshot of a task already running, and `"status"` otherwise. The iterator
+ends after yielding a terminal status.
 
-A lost connection is retried with capped backoff for as long as the watch
-runs, and the job is read again after each reconnect and whenever
-`confirm_interval` seconds pass with no push for it (the server drops pushes to
-a client that falls behind), so its status is never missed; task updates lost
-either way are not recovered. `on_idle` is
+The server stamps each job event with the job's `updated_at`, which increases
+with every write to the job, so a job event stamped no later than the state
+already known (the last read or job event) is ignored without a read. A lost
+connection is retried with capped backoff for as long as the watch runs, and
+the job is read again after each reconnect and after an `overflow` (the server
+drops events to a client that falls behind), so its status is never missed;
+task updates lost either way are not recovered. `on_idle` is
 called each time `idle_interval` seconds pass with nothing yielded. Errors:
 `ImportError` without the extra, `SqiConnectionError` when the first
 connection fails, `SqiAuthError` when the server refuses the credential,
@@ -705,9 +721,9 @@ upgrade, an HA leader change or a network blip: the event stream reconnects
 with capped backoff, and if the watch itself breaks (a network error, a 5xx
 or 429 response, a request timeout) it starts again after 1 second, doubling
 to at most 30 seconds, for as long as the wait lasts. After each reconnect, and
-after 30 seconds with no news of the job, the job is read again, so its end is
-never missed; `watch` does not reprint a line
-it already printed, and task changes made while it was disconnected are not
-recovered. A refused credential (exit 6), an `error` frame from the server
+after the server reports events it dropped because the command fell behind,
+the job is read again, so its end is never missed; `watch` does not reprint a
+line it already printed, and task changes made while it was disconnected or
+dropped are not recovered. A refused credential (exit 6), an `error` frame from the server
 (exit 6) or a job that has disappeared (exit 4) ends the wait at any time, and
 a wrong `--server` exits 6 rather than retrying.

@@ -30,7 +30,7 @@ from sqi_client.events import _WS_EXTRA_HINT
 from sqi_client.watch import JobStatusEvent, JobWatchEvent
 from tests.conftest import problem_response
 from tests.test_events import run_ws_server
-from tests.test_watch import _closed_port_base, _job, _job_push, _serve
+from tests.test_watch import _closed_port_base, _job, _job_push, _overflow, _serve
 
 _AT = datetime(2026, 12, 9, 14, 5, tzinfo=timezone.utc)
 
@@ -175,6 +175,23 @@ def test_wait_canceled_exits_3(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert int(ExitCode.CANCELED) == 3
     assert out == ["job j1 canceled (My Job)"]
     assert err == ""
+
+
+def test_wait_ends_on_the_read_after_an_overflow(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def after(ws: ServerConnection) -> None:
+        # The job's end was among the pushes the server dropped.
+        ws.send(_overflow("jobs/j1"))
+
+    with run_ws_server(_serve(after)) as base, respx.mock() as router:
+        route = _job_ok(base, router, "running", "completed")
+        code, out, err = _run(capsys, ["job", "wait", "--server", base, "j1"], _environ(tmp_path))
+
+    assert code == ExitCode.COMPLETED
+    assert out == ["job j1 completed (My Job)"]
+    assert err == ""
+    assert route.call_count == 2
 
 
 def test_wait_unknown_job_exits_4(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
