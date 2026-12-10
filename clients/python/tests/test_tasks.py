@@ -287,6 +287,16 @@ def test_get_task_logs_returns_log_page(make_client: ClientFactory) -> None:
 
 
 @respx.mock
+def test_get_task_logs_last_sends_only_last(make_client: ClientFactory) -> None:
+    route = respx.get(f"{_API}/tasks/t1/logs").mock(return_value=_logs([], after_nats_seq=0))
+    client = make_client()
+
+    client.get_task_logs("t1", limit=50, after_nats_seq=7, last=50)
+
+    assert dict(route.calls.last.request.url.params) == {"last": "50"}
+
+
+@respx.mock
 def test_get_task_logs_encodes_cursor_and_limit(make_client: ClientFactory) -> None:
     route = respx.get(f"{_API}/tasks/t1/logs").mock(return_value=_logs([], after_nats_seq=7))
     client = make_client()

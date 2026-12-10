@@ -326,6 +326,23 @@ def test_job_detail_nested_steps_and_counts() -> None:
     assert counts.ready == 10
 
 
+def test_step_parses_task_counts_and_progress() -> None:
+    raw = dict(load("step"))
+    raw["task_counts"] = {"total": 4, "running": 1, "succeeded": 3}
+    raw["progress_percent"] = 87.5
+    step = Step.from_dict(raw)
+    assert step.task_counts is not None
+    assert step.task_counts.total == 4
+    assert step.task_counts.succeeded == 3
+    assert step.progress_percent == 87.5
+
+
+def test_step_without_progress_fields() -> None:
+    step = Step.from_dict(load("step"))
+    assert step.task_counts is None
+    assert step.progress_percent is None
+
+
 def test_step_fields() -> None:
     step = Step.from_dict(load("step"))
     assert step.id == "018f1a2b-3c4d-7e5f-a6b7-c8d9e0f1a002"

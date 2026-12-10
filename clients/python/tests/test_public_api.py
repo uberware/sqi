@@ -44,6 +44,7 @@ def test_key_public_names_are_exported() -> None:
         "Event",
         "SkippedJob",
         "WorkerRetryResult",
+        "SqiSubscriptionError",
     ):
         assert required in sqi_client.__all__, required
 

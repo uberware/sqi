@@ -196,6 +196,34 @@ func (s *Store) RunningProgressByJob(ctx context.Context, jobID string) (float64
 	return float64(sum) / 100.0, nil
 }
 
+const sqlRunningProgressByJobSteps = `
+SELECT t.step_id, COALESCE(SUM(COALESCE(a.progress, 0)), 0)
+FROM   tasks t
+JOIN   task_attempts a ON a.task_id = t.id
+WHERE  t.job_id = ? AND t.status = 'running'
+  AND  a.attempt_number = (SELECT MAX(m.attempt_number) FROM task_attempts m WHERE m.task_id = t.id)
+GROUP BY t.step_id`
+
+// RunningProgressByJobSteps implements [store.TaskAttemptStore]. Sums stay
+// integer per step and are divided once, as in RunningProgressByJob.
+func (s *Store) RunningProgressByJobSteps(ctx context.Context, jobID string) (map[string]float64, error) {
+	rows, err := s.r.QueryContext(ctx, sqlRunningProgressByJobSteps, jobID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	out := make(map[string]float64)
+	for rows.Next() {
+		var id string
+		var sum int64
+		if err := rows.Scan(&id, &sum); err != nil {
+			return nil, mapErr(err)
+		}
+		out[id] = float64(sum) / 100.0
+	}
+	return out, mapErr(rows.Err())
+}
+
 // sqlRunningProgressByJobs is sqlRunningProgressByJob grouped over a list of
 // jobs; the IN list is completed with one placeholder per job.
 const sqlRunningProgressByJobs = `

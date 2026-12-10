@@ -70,6 +70,7 @@ func TestPoolFor_RoutesEveryPreparedStatement(t *testing.T) {
 		"sqlGetSessionUserByTokenHash":    sqlGetSessionUserByTokenHash,
 		"sqlGetAPIKeyUserByTokenHash":     sqlGetAPIKeyUserByTokenHash,
 		"sqlListTaskLogs":                 sqlListTaskLogs,
+		"sqlListTaskLogsTail":             sqlListTaskLogsTail,
 		"sqlListAuditAll":                 sqlListAuditAll,
 		"sqlSelectTaskStatus":             sqlSelectTaskStatus,
 		"sqlFailureReasonSummary":         sqlFailureReasonSummary,

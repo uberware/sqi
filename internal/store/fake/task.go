@@ -446,6 +446,24 @@ func (s *Store) CountTasksByJob(_ context.Context, jobID string) (map[store.Task
 	return counts, nil
 }
 
+// CountTasksByJobSteps implements [store.TaskStore].
+func (s *Store) CountTasksByJobSteps(_ context.Context, jobID string) (map[string]map[store.TaskStatus]int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	counts := make(map[string]map[store.TaskStatus]int)
+	for _, t := range s.tasks {
+		if t.JobID != jobID {
+			continue
+		}
+		if counts[t.StepID] == nil {
+			counts[t.StepID] = make(map[store.TaskStatus]int)
+		}
+		counts[t.StepID][t.Status]++
+	}
+	return counts, nil
+}
+
 // CountUnschedulableTasksByJob returns the number of ready tasks for the
 // given job that carry a non-empty unschedulable reason.
 func (s *Store) CountUnschedulableTasksByJob(_ context.Context, jobID string) (int, error) {

@@ -144,6 +144,23 @@ type stepResponse struct {
 	DependsOn []string  `json:"depends_on,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// TaskCounts and ProgressPercent are set by job detail only. A nil
+	// *ProgressPercent (non-nil outer pointer) renders as null: the step has no
+	// non-canceled tasks.
+	TaskCounts      *stepTaskCountsResponse `json:"task_counts,omitempty"`
+	ProgressPercent **float64               `json:"progress_percent,omitempty"`
+}
+
+// stepTaskCountsResponse is a step's per-status task counts.
+type stepTaskCountsResponse struct {
+	Total     int `json:"total"`
+	Pending   int `json:"pending"`
+	Ready     int `json:"ready"`
+	Assigned  int `json:"assigned"`
+	Running   int `json:"running"`
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Canceled  int `json:"canceled"`
 }
 
 // taskCountsResponse is the per-status task count summary included in job detail.
@@ -689,6 +706,36 @@ func (h *jobHandler) runningProgress(ctx context.Context, jobID string, counts m
 	return h.store.RunningProgressByJob(ctx, jobID)
 }
 
+// addStepProgress fills each step's task_counts and progress_percent. A store
+// failure on either lookup leaves the steps without the two fields rather than
+// failing the detail. jobCounts are the job's own task counts: with no task
+// running, every step's running progress is zero and its query is skipped.
+func (h *jobHandler) addStepProgress(ctx context.Context, jobID string, jobCounts map[store.TaskStatus]int, steps []stepResponse) {
+	counts, err := h.store.CountTasksByJobSteps(ctx, jobID)
+	if err != nil {
+		h.logger.WarnContext(ctx, "jobs: step task counts failed", slog.String("id", jobID), slog.Any("error", err))
+		return
+	}
+	var running map[string]float64
+	if jobCounts[store.TaskStatusRunning] > 0 {
+		running, err = h.store.RunningProgressByJobSteps(ctx, jobID)
+		if err != nil {
+			h.logger.WarnContext(ctx, "jobs: step running progress failed", slog.String("id", jobID), slog.Any("error", err))
+			return
+		}
+	}
+	for i := range steps {
+		c := counts[steps[i].ID]
+		tc := toTaskCountsResponse(c, 0)
+		steps[i].TaskCounts = &stepTaskCountsResponse{
+			Total: tc.Total, Pending: tc.Pending, Ready: tc.Ready, Assigned: tc.Assigned,
+			Running: tc.Running, Succeeded: tc.Succeeded, Failed: tc.Failed, Canceled: tc.Canceled,
+		}
+		pct := eta.ProgressPercent(c, running[steps[i].ID])
+		steps[i].ProgressPercent = &pct
+	}
+}
+
 // ── GET /api/v1/jobs/{id} ─────────────────────────────────────────────────────
 
 // getJob returns the job with its steps and aggregate task counts by status.
@@ -740,6 +787,7 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 	for i, s := range steps {
 		stepResps[i] = toStepResponse(s)
 	}
+	h.addStepProgress(ctx, id, taskCounts, stepResps)
 
 	jr := toJobResponse(job)
 	queue, queueErr := h.store.GetQueue(ctx, job.QueueID)
@@ -1059,10 +1107,29 @@ func (h *jobHandler) applyStatusChange(
 		return job, err
 	}
 	if action == "resume" {
+		// Announced before the reconcile, which announces any release or
+		// cancel of its own after it.
+		h.notifyJobStatus(job, job.ResumeStatus())
 		return h.resumedJob(r.Context(), job), nil
 	}
 	job.Status = newStatus
+	h.notifyJobStatus(job, newStatus)
 	return job, nil
+}
+
+// notifyJobStatus announces that the handler moved job to status.
+func (h *jobHandler) notifyJobStatus(job store.Job, status store.JobStatus) {
+	if h.notifier == nil {
+		return
+	}
+	h.notifier.NotifyJob(ws.JobEvent{
+		JobID:     job.ID,
+		Name:      job.Name,
+		Owner:     job.Owner,
+		QueueID:   job.QueueID,
+		Status:    string(status),
+		UpdatedAt: time.Now().UTC(),
+	})
 }
 
 // resumedJob reconciles a just-resumed job and returns it as stored. A job
@@ -1084,10 +1151,7 @@ func (h *jobHandler) resumedJob(ctx context.Context, job store.Job) store.Job {
 	got, err := h.store.GetJob(ctx, job.ID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "jobs: re-read after resume failed", slog.String("id", job.ID), slog.Any("error", err))
-		job.Status = store.JobStatusPending
-		if job.DependencyHold {
-			job.Status = store.JobStatusBlocked
-		}
+		job.Status = job.ResumeStatus()
 		return job
 	}
 	if got.Status == store.JobStatusPending && h.sched != nil {

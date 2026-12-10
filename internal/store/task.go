@@ -612,6 +612,12 @@ type TaskStore interface {
 	// Used by the REST layer to include aggregate task counts in job responses.
 	CountTasksByJob(ctx context.Context, jobID string) (map[TaskStatus]int, error)
 
+	// CountTasksByJobSteps is CountTasksByJob grouped by step: the counts
+	// keyed by step ID, then status. A step with no tasks is absent, and
+	// statuses with zero tasks are omitted. Summing the result over steps
+	// gives CountTasksByJob. An unknown job returns an empty map.
+	CountTasksByJobSteps(ctx context.Context, jobID string) (map[string]map[TaskStatus]int, error)
+
 	// CommittedCores returns the sum of CPU-core reservations held by the worker
 	// across its assigned and running tasks: Σ COALESCE(required_cores,
 	// fullMachineCost). Callers pass the worker's CPUCount as fullMachineCost so

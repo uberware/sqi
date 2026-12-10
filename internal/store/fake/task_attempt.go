@@ -161,6 +161,32 @@ func (s *Store) RunningProgressByJob(_ context.Context, jobID string) (float64, 
 	return float64(sum) / 100.0, nil
 }
 
+// RunningProgressByJobSteps implements [store.TaskAttemptStore].
+func (s *Store) RunningProgressByJobSteps(_ context.Context, jobID string) (map[string]float64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sums := map[string]int64{}
+	for _, t := range s.tasks {
+		if t.JobID != jobID || t.Status != store.TaskStatusRunning {
+			continue
+		}
+		a, ok := s.latestAttemptLocked(t.ID)
+		if !ok {
+			continue
+		}
+		sums[t.StepID] += 0
+		if a.Progress != nil {
+			sums[t.StepID] += int64(*a.Progress)
+		}
+	}
+	out := make(map[string]float64, len(sums))
+	for id, sum := range sums {
+		out[id] = float64(sum) / 100.0
+	}
+	return out, nil
+}
+
 // RunningProgressByJobs implements [store.TaskAttemptStore].
 func (s *Store) RunningProgressByJobs(_ context.Context, jobIDs []string) (map[string]float64, error) {
 	out := make(map[string]float64, len(jobIDs))

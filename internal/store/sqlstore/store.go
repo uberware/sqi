@@ -151,8 +151,9 @@ type Store struct {
 	stmtListAttempts  *dbStmt
 
 	// ── task_logs ────────────────────────────────────────────────────────
-	stmtInsertTaskLog *dbStmt
-	stmtListTaskLogs  *dbStmt
+	stmtInsertTaskLog    *dbStmt
+	stmtListTaskLogs     *dbStmt
+	stmtListTaskLogsTail *dbStmt
 
 	// ── audit_log ────────────────────────────────────────────────────────
 	stmtInsertAudit *dbStmt
@@ -614,6 +615,9 @@ func (s *Store) prepareAll(ctx context.Context) error {
 		return err
 	}
 	if s.stmtListTaskLogs, err = s.prepare(ctx, sqlListTaskLogs); err != nil {
+		return err
+	}
+	if s.stmtListTaskLogsTail, err = s.prepare(ctx, sqlListTaskLogsTail); err != nil {
 		return err
 	}
 

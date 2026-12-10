@@ -439,6 +439,28 @@ components:
         updated_at:
           type: string
           format: date-time
+        task_counts:
+          type: object
+          description: >-
+            This step's tasks by status. Present in job detail only, and
+            omitted if the counts could not be read.
+          required: [total, pending, ready, assigned, running, succeeded, failed, canceled]
+          properties:
+            total: {type: integer}
+            pending: {type: integer}
+            ready: {type: integer}
+            assigned: {type: integer}
+            running: {type: integer}
+            succeeded: {type: integer}
+            failed: {type: integer}
+            canceled: {type: integer}
+        progress_percent:
+          type: number
+          nullable: true
+          description: >-
+            This step's completion, 0-100, counting running tasks by their
+            reported progress; null when it has no non-canceled tasks. Present
+            in job detail only, and omitted if progress could not be read.
 
     TaskCounts:
       type: object
@@ -3745,6 +3767,18 @@ paths:
             type: boolean
             default: false
           description: When true, stream chunks using newline-delimited JSON.
+        - name: last
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+          description: |
+            Return only the last N chunks of the latest attempt, in ascending
+            `nats_seq` order. `after_nats_seq` and `limit` are ignored, and
+            `after_nats_seq` in the response is the last chunk's `nats_seq`
+            (the request's value when there are none). A value outside 1-1000,
+            or combined with `tail=true`, is rejected with 400.
       responses:
         "200":
           description: |

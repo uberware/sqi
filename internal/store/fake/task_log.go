@@ -3,6 +3,7 @@
 package fake
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -59,6 +60,30 @@ func (s *Store) ListTaskLogs(_ context.Context, attemptID string, afterNATSSeq i
 
 	if len(matching) > limit {
 		matching = matching[:limit]
+	}
+	return matching, nil
+}
+
+// ListTaskLogsTail implements [store.TaskLogStore].
+// Returns the n chunks of attemptID with the highest NATSSeq, ascending.
+func (s *Store) ListTaskLogsTail(_ context.Context, attemptID string, n int) ([]store.TaskLog, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var matching []store.TaskLog
+	for _, l := range s.taskLogs {
+		if l.AttemptID == attemptID {
+			matching = append(matching, l)
+		}
+	}
+	slices.SortStableFunc(matching, func(a, b store.TaskLog) int {
+		return cmp.Compare(a.NATSSeq, b.NATSSeq)
+	})
+	if n <= 0 {
+		return nil, nil
+	}
+	if len(matching) > n {
+		matching = matching[len(matching)-n:]
 	}
 	return matching, nil
 }

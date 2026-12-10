@@ -635,10 +635,7 @@ func (s *Store) ResumeJob(ctx context.Context, jobID string, now time.Time) erro
 	if j.Status != store.JobStatusPaused {
 		return nil // no longer paused: no-op
 	}
-	j.Status = store.JobStatusPending
-	if j.DependencyHold {
-		j.Status = store.JobStatusBlocked
-	}
+	j.Status = j.ResumeStatus()
 	if j.ParkReason != "" {
 		j.FailedAttempts = 0
 	}

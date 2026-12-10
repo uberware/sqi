@@ -30,16 +30,20 @@ import httpx
 
 if TYPE_CHECKING:
     from .events import SqiEventStream
+    from .watch import JobWatchEvent
 
 from ._version import __version__
 from .errors import (
+    SqiAuthError,
     SqiConnectionError,
     SqiError,
+    SqiSubscriptionError,
     SqiTimeoutError,
     _parse_retry_after,
     api_error_from_response,
 )
 from .models import (
+    _TERMINAL_JOB_STATUSES,
     CancelResult,
     ComputeLocation,
     Farm,
@@ -929,6 +933,8 @@ class SqiClient:
         task_id: str,
         limit: int = 100,
         after_nats_seq: int = 0,
+        *,
+        last: int | None = None,
     ) -> LogPage:
         """Fetch one page of a task's log chunks.
 
@@ -937,16 +943,24 @@ class SqiClient:
             limit: Maximum chunks per page, 1-1000 (default 100).
             after_nats_seq: Return only chunks with ``nats_seq`` greater than
                 this cursor (default 0 — from the beginning).
+            last: When set (1-1000), return the last N chunks of the latest
+                attempt in ascending order; ``limit`` and ``after_nats_seq``
+                are then not sent.
 
         Returns:
             A :class:`LogPage` whose ``after_nats_seq`` is the cursor to pass on
             the next call to fetch newer chunks. When a task has no attempt yet
             the page is empty rather than a 404, so pollers need no special case.
         """
+        params: dict[str, int] = (
+            {"last": last}
+            if last is not None
+            else {"limit": limit, "after_nats_seq": after_nats_seq}
+        )
         data = self._request_json(
             "GET",
             f"/tasks/{quote(task_id, safe='')}/logs",
-            params={"limit": limit, "after_nats_seq": after_nats_seq},
+            params=params,
         )
         return LogPage.from_dict(data)
 
@@ -1864,7 +1878,14 @@ class SqiClient:
 
     # ── Live events (optional ws extra) ───────────────────────────────────────
 
-    def events(self, *, reconnect: bool = True) -> SqiEventStream:
+    def events(
+        self,
+        *,
+        reconnect: bool = True,
+        reconnect_attempts: int | None = 5,
+        ping_interval: float | None = 60.0,
+        on_reconnect: Callable[[], None] | None = None,
+    ) -> SqiEventStream:
         """Open a live WebSocket event stream for this server.
 
         Requires the optional ``ws`` extra (``pip install "sqi-sdk[ws]"``);
@@ -1881,6 +1902,14 @@ class SqiClient:
 
         Args:
             reconnect: Auto-reconnect and resubscribe on disconnect (default true).
+            reconnect_attempts: Connection attempts per reconnect before giving
+                up (default 5); ``None`` keeps trying forever.
+            ping_interval: Seconds without sending a frame after which the
+                stream sends a keep-alive ``ping`` while a read waits (default
+                60); ``None`` sends none.
+            on_reconnect: Called after each successful reconnect, once every
+                resubscribe is acknowledged and before any further event is
+                returned.
 
         Returns:
             An unconnected :class:`~sqi_client.events.SqiEventStream` pointed at
@@ -1892,6 +1921,9 @@ class SqiClient:
             _derive_ws_url(self._base_url),
             headers=self._default_headers,
             reconnect=reconnect,
+            reconnect_attempts=reconnect_attempts,
+            ping_interval=ping_interval,
+            on_reconnect=on_reconnect,
         )
 
     def tail_task_logs_live(self, task_id: str, from_seq: int = 0) -> Iterator[LogChunk]:
@@ -1930,17 +1962,96 @@ class SqiClient:
 
     # ── High-level conveniences ───────────────────────────────────────────────
 
+    def watch_job(
+        self,
+        job_id: str,
+        *,
+        tasks: bool = False,
+        timeout: float | None = None,
+        ping_interval: float = 60.0,
+        on_idle: Callable[[], None] | None = None,
+        idle_interval: float = 1.0,
+        confirm_interval: float = 30.0,
+    ) -> Iterator[JobWatchEvent]:
+        """Follow a job over the live event stream until it ends.
+
+        Subscribes to ``jobs/{job_id}`` (and ``jobs/{job_id}/tasks`` when
+        ``tasks``), waits for the server to acknowledge, then reads the job and
+        yields its current status as a
+        :class:`~sqi_client.watch.JobStatusEvent` — so a job that ended before
+        the subscription is reported at once. It then yields a
+        :class:`~sqi_client.watch.JobStatusEvent` for each status change
+        (estimate and note changes are skipped) and, with ``tasks``, a
+        :class:`~sqi_client.watch.TaskStatusEvent` for every task push. The
+        iterator ends after yielding a terminal status (``completed``,
+        ``failed`` or ``canceled``).
+
+        A lost connection is retried for as long as the watch runs, with capped
+        backoff; after each reconnect the job is read again and yielded if its
+        status changed, since pushes sent while disconnected can be lost. The
+        job is also read again whenever ``confirm_interval`` passes with no
+        push for it, since the server drops pushes to a client that falls
+        behind, so a lost push cannot stall the watch. Task pushes missed
+        either way are not recovered. Requires the ``ws`` extra.
+
+        Args:
+            job_id: The job to watch.
+            tasks: Also yield the job's task updates (default false).
+            timeout: Seconds to watch before raising
+                :class:`~sqi_client.errors.SqiTimeoutError`; ``None`` (the
+                default) watches until the job ends.
+            ping_interval: Seconds between keep-alive pings on a quiet
+                connection (default 60).
+            on_idle: Called each time ``idle_interval`` passes with nothing
+                yielded, so a caller can do periodic work between events.
+            idle_interval: Seconds of quiet between ``on_idle`` calls
+                (default 1).
+            confirm_interval: Seconds with no push for the job after which it
+                is read over REST (default 30).
+
+        Yields:
+            :class:`~sqi_client.watch.JobStatusEvent` and
+            :class:`~sqi_client.watch.TaskStatusEvent` values.
+
+        Raises:
+            ImportError: The ``ws`` extra is not installed.
+            SqiConnectionError: The first connection could not be opened.
+            SqiAuthError: The server refused the credential (HTTP 401 or 403).
+            SqiSubscriptionError: The server refused a subscription (with auth
+                on, a missing job or another user's job).
+            NotFoundError: No job with that ID exists, or it was deleted while
+                being watched.
+            SqiTimeoutError: ``timeout`` elapsed before the job ended.
+        """
+        from .watch import watch_job
+
+        return watch_job(
+            self,
+            job_id,
+            tasks=tasks,
+            timeout=timeout,
+            ping_interval=ping_interval,
+            on_idle=on_idle,
+            idle_interval=idle_interval,
+            confirm_interval=confirm_interval,
+        )
+
     def wait_for_job(
         self,
         job_id: str,
         poll_interval: float = 2.0,
         timeout: float | None = None,
     ) -> Job:
-        """Poll a job until it finishes, returning the final :class:`Job`.
+        """Wait for a job to finish, returning the final :class:`Job`.
 
-        Repeatedly calls :meth:`get_job` until the job reaches a terminal status
-        (``completed``, ``failed``, or ``canceled``), sleeping ``poll_interval``
-        seconds between polls.
+        Returns once the job reaches a terminal status (``completed``,
+        ``failed``, or ``canceled``). With the ``ws`` extra installed it waits
+        on the live event stream (:meth:`watch_job`), so it returns as soon as
+        the server reports the end and ``poll_interval`` is unused. Without the
+        extra, or when the event stream cannot be used (the upgrade is refused,
+        the first connection fails, or the server refuses the subscription), it
+        polls :meth:`get_job` every ``poll_interval`` seconds for whatever is
+        left of ``timeout``, so the REST response decides any error.
 
         ``paused`` is not terminal: waiting on a paused job that is
         never resumed blocks until ``timeout`` (or forever when ``timeout`` is
@@ -1949,7 +2060,7 @@ class SqiClient:
 
         Args:
             job_id: The job to wait on.
-            poll_interval: Seconds between polls (default 2.0).
+            poll_interval: Seconds between polls when polling (default 2.0).
             timeout: Maximum seconds to wait before giving up. ``None`` (the
                 default) waits indefinitely.
 
@@ -1958,18 +2069,46 @@ class SqiClient:
 
         Raises:
             SqiTimeoutError: ``timeout`` elapsed before the job finished.
-            NotFoundError: No job with that ID exists (HTTP 404).
+            NotFoundError: No job with that ID exists (HTTP 404), or it was
+                deleted while waiting.
+            SqiAuthError: The server refused the credential over REST.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
+        if _websockets_available():
+            try:
+                for _ in self.watch_job(job_id, timeout=timeout):
+                    pass
+            except (SqiConnectionError, SqiSubscriptionError, SqiAuthError) as exc:
+                # The WebSocket path is unusable here (a proxy that refuses the
+                # upgrade, a refused subscription): polling decides, and a
+                # credential that REST also refuses fails there.
+                logger.debug("waiting on job %s by polling: %s", job_id, exc)
+            except SqiError as exc:
+                # A protocol error frame from the server: poll instead.
+                if type(exc) is not SqiError:
+                    raise
+                logger.debug("waiting on job %s by polling: %s", job_id, exc)
+            else:
+                return self.get_job(job_id)
+        return self._poll_job(job_id, poll_interval, deadline, timeout)
+
+    def _poll_job(
+        self,
+        job_id: str,
+        poll_interval: float,
+        deadline: float | None,
+        timeout: float | None,
+    ) -> Job:
+        """Poll :meth:`get_job` until the job is terminal or ``deadline`` passes."""
         while True:
             job = self.get_job(job_id)
             if job.status in _TERMINAL_JOB_STATUSES:
                 return job
             now = time.monotonic()
             if deadline is not None and now >= deadline:
-                raise SqiTimeoutError(
-                    f"job {job_id} did not reach a terminal status within {timeout}s"
-                )
+                from .watch import _timeout_error
+
+                raise _timeout_error(job_id, timeout)
             # Cap the sleep at the remaining time so the final poll lands on the
             # deadline rather than overshooting it.
             delay = poll_interval if deadline is None else min(poll_interval, deadline - now)
@@ -2104,10 +2243,6 @@ _MIN_USAGE_MAX_CONCURRENT = 1
 # reaches one, a follow-tail can stop after draining (see tail_task_logs).
 _TERMINAL_TASK_STATUSES = frozenset({TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELED})
 
-# Job states past which no further transitions occur; wait_for_job returns once a
-# job reaches one of these.
-_TERMINAL_JOB_STATUSES = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED})
-
 
 def _enum_value(value: Any) -> Any:
     """Return an enum's wire value, passing through plain values unchanged.
@@ -2117,6 +2252,17 @@ def _enum_value(value: Any) -> Any:
     value so the query string carries ``running``, not ``JobStatus.RUNNING``.
     """
     return value.value if isinstance(value, Enum) else value
+
+
+def _websockets_available() -> bool:
+    """Whether the optional ``websockets`` dependency (the ``ws`` extra) imports."""
+    from .events import _load_ws_connect
+
+    try:
+        _load_ws_connect()
+    except ImportError:
+        return False
+    return True
 
 
 def _derive_ws_url(base_url: str) -> str:

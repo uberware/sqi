@@ -370,6 +370,11 @@ queue list and get responses carry `unfinished_jobs`, `work_remaining_seconds`,
 non-empty unschedulable reason — a subset of `ready`, not an additional status,
 so it is not included in `total` a second time.
 
+Each entry in `steps` also carries `task_counts` (the same counts, without
+`unschedulable`) and `progress_percent` (0-100, counting running tasks by their
+reported progress; `null` when the step has no non-canceled tasks). Both are
+omitted if the server could not read them.
+
 ```sh
 JOB_ID=018f1a2b-3c4d-7e5f-a6b7-c8d9e0f12345
 
@@ -519,7 +524,7 @@ curl -s -X PUT "$BASE/jobs/$JOB_ID/note" \
 ```
 
 The response is the job, with `note` omitted once it is cleared. Clients
-subscribed to the `jobs` WebSocket subject receive an event with
+subscribed to the `jobs` or `jobs/{job-id}` WebSocket subject receive an event with
 `change: "note"`; its `status` may be stale, so refetch the job rather than
 apply it.
 
@@ -594,6 +599,7 @@ full read (`after_nats_seq=0`) shows them (see
 |---|---|---|
 | `limit` | 100 | Chunks per page (1–1000) |
 | `after_nats_seq` | 0 | Return only chunks with NATS sequence > this value |
+| `last` | none | Return only the last N chunks (1–1000) in ascending order, ignoring `after_nats_seq` and `limit`; `after_nats_seq` in the response is the last chunk's value. Out-of-range values and `last` with `tail=true` are 400. |
 | `tail` | `false` | When `true`, stream chunks live as newline-delimited JSON (`Content-Type: application/x-ndjson`) instead of returning a page. Streaming stops when the task reaches a terminal state and all buffered chunks have been delivered, or when the client disconnects. |
 
 ```sh
@@ -1120,6 +1126,7 @@ refetch the current state over REST.
 | Subject | Description | `push` payload fields |
 |---|---|---|
 | `jobs` | Aggregate job summary changes | `job_id, task_id, name, owner, queue_id, status, updated_at` |
+| `jobs/{job-id}` | One job's own status, estimate and note changes, with no task updates (those are on `jobs/{job-id}/tasks`). Authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
 | `jobs/{job-id}/tasks` | Task-level state transitions for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, updated_at` |
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
 | `workers` | Worker registration and heartbeat events | `worker_id, name, hostname, farm_id, status` |
@@ -1135,9 +1142,13 @@ principal without it gets a rejected `ack` carrying
 `worker:<worker-id>`, and `attrs` is omitted when the record carries no
 structured attributes.
 
-On both the `jobs` and `workers` subjects a `status` of `removed` is a
+On the `jobs`, `jobs/{job-id}` and `workers` subjects a `status` of `removed` is a
 synthetic value (not a persisted job/worker status) meaning the row was
 hard-deleted — drop it from your view rather than updating it in place.
+
+On `jobs` and `jobs/{job-id}`, `change` is `estimate` or `note` on an event
+sent because only the job's estimate or note changed; its `status` may then be
+stale. It is omitted for a status change.
 
 Example `push` frame:
 
