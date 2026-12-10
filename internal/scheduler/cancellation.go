@@ -49,7 +49,6 @@ import (
 
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
-	"github.com/uberware/sqi/internal/ws"
 )
 
 // CancelJob cancels every non-terminal task of the given job, closes their
@@ -81,7 +80,7 @@ func (s *Scheduler) CancelJob(ctx context.Context, jobID string) error {
 	}
 
 	s.publishCancelSignals(ctx, activeTasks, now)
-	s.announceJobCanceled(ctx, jobID, now)
+	s.announceJobCanceled(ctx, jobID)
 
 	s.logger.InfoContext(
 		ctx, "scheduler: job cancellation complete",
@@ -97,7 +96,7 @@ func (s *Scheduler) CancelJob(ctx context.Context, jobID string) error {
 // completed or failed is left unannounced, its own transition having been
 // announced when it happened. A failed read is logged, not returned: the
 // cancel has committed.
-func (s *Scheduler) announceJobCanceled(ctx context.Context, jobID string, now time.Time) {
+func (s *Scheduler) announceJobCanceled(ctx context.Context, jobID string) {
 	job, err := s.store.GetJob(ctx, jobID)
 	if err != nil {
 		s.logger.WarnContext(ctx, "scheduler: cancel job: get job for notify failed",
@@ -107,14 +106,7 @@ func (s *Scheduler) announceJobCanceled(ctx context.Context, jobID string, now t
 	if job.Status != store.JobStatusCanceled {
 		return
 	}
-	s.notifier.NotifyJob(ws.JobEvent{
-		JobID:     job.ID,
-		Name:      job.Name,
-		Owner:     job.Owner,
-		QueueID:   job.QueueID,
-		Status:    string(store.JobStatusCanceled),
-		UpdatedAt: now,
-	})
+	s.announceJob(ctx, jobID, "")
 }
 
 // CancelTask cancels a single task, closes its running attempt and releases

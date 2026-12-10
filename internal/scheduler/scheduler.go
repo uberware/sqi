@@ -1950,17 +1950,12 @@ func (s *Scheduler) demoteStalledJobs(ctx context.Context) {
 
 // announceDemoted logs and fans out a pending JobEvent for each demoted job.
 func (s *Scheduler) announceDemoted(ctx context.Context, demoted []string) {
-	now := time.Now().UTC()
 	for _, jobID := range demoted {
 		s.logger.InfoContext(
 			ctx, "scheduler: demoted stalled job to pending (no in-flight tasks)",
 			slog.String("job_id", jobID),
 		)
-		s.notifier.NotifyJob(ws.JobEvent{
-			JobID:     jobID,
-			Status:    string(store.JobStatusPending),
-			UpdatedAt: now,
-		})
+		s.announceJob(ctx, jobID, "")
 	}
 }
 

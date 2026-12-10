@@ -135,19 +135,7 @@ func (s *Scheduler) regateRetried(ctx context.Context, jobID string, revived []s
 	}
 
 	// Notify the job's current status (after checkJobCompletion may have finalized it).
-	if job, err := s.store.GetJob(ctx, jobID); err == nil {
-		s.notifier.NotifyJob(ws.JobEvent{
-			JobID:     jobID,
-			Name:      job.Name,
-			Owner:     job.Owner,
-			QueueID:   job.QueueID,
-			Status:    string(job.Status),
-			UpdatedAt: now,
-		})
-	} else {
-		s.logger.WarnContext(ctx, "scheduler: retry: get job for notify failed",
-			slog.String("job_id", jobID), slog.Any("error", err))
-	}
+	s.announceJob(ctx, jobID, "")
 
 	// Wake one parked lease request per task made ready: the revived tasks and
 	// those the re-gate promoted. The sum is an upper bound, which only wakes a

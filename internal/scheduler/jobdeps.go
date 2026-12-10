@@ -111,11 +111,7 @@ func (s *Scheduler) releaseBlockedJob(ctx context.Context, job store.Job) error 
 		return err
 	}
 	s.WakeQueue(job.QueueID)
-	s.notifier.NotifyJob(ws.JobEvent{
-		JobID:     job.ID,
-		Status:    string(store.JobStatusPending),
-		UpdatedAt: time.Now().UTC(),
-	})
+	s.announceJob(ctx, job.ID, "")
 	s.logger.InfoContext(ctx, "scheduler: released blocked job", slog.String("job_id", job.ID))
 	return nil
 }
@@ -153,11 +149,7 @@ func (s *Scheduler) cancelBlockedJob(ctx context.Context, jobID string) error {
 			UpdatedAt: now,
 		})
 	}
-	s.notifier.NotifyJob(ws.JobEvent{
-		JobID:     jobID,
-		Status:    string(store.JobStatusCanceled),
-		UpdatedAt: now,
-	})
+	s.announceJob(ctx, jobID, "")
 	s.logger.InfoContext(ctx, "scheduler: canceled blocked job (upstream unsatisfiable)", slog.String("job_id", jobID))
 	return nil
 }

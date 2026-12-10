@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
-	"github.com/uberware/sqi/internal/ws"
 )
 
 // skipNoAccess is the reason recorded for a job the caller may not touch.
@@ -251,14 +250,7 @@ func (s *Scheduler) resumeParkedJob(ctx context.Context, job store.Job, res *Wor
 		return fmt.Errorf("scheduler: resume job %s: %w", job.ID, err)
 	}
 	res.ResumedJobs++
-	s.notifier.NotifyJob(ws.JobEvent{
-		JobID:     job.ID,
-		Name:      job.Name,
-		Owner:     job.Owner,
-		QueueID:   job.QueueID,
-		Status:    string(job.ResumeStatus()),
-		UpdatedAt: now,
-	})
+	s.announceJob(ctx, job.ID, "")
 	if err := s.ReconcileBlockedJob(ctx, job.ID); err != nil {
 		s.logger.WarnContext(ctx, "scheduler: retry worker failures: reconcile after resume failed",
 			slog.String("job_id", job.ID), slog.Any("error", err))

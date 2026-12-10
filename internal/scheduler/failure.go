@@ -44,7 +44,6 @@ import (
 
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
-	"github.com/uberware/sqi/internal/ws"
 )
 
 // handleTaskFailed applies retry policy to a worker-reported task failure.
@@ -481,9 +480,7 @@ func (s *Scheduler) parkJobAtFailureLimit(ctx context.Context, jobID, queueID st
 	s.metrics.JobsAutoParkedTotal.WithLabelValues(queueID).Inc()
 	s.logger.WarnContext(ctx, "scheduler: job auto-parked at failure limit",
 		slog.String("job_id", jobID), slog.Int("failure_limit", failureLimit))
-	s.notifier.NotifyJob(ws.JobEvent{
-		JobID: jobID, Status: string(store.JobStatusPaused), UpdatedAt: now,
-	})
+	s.announceJob(ctx, jobID, "")
 	return nil
 }
 
