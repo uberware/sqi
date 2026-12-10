@@ -88,3 +88,28 @@ func TestBlockedJobOps_LockOwnRowThenUpstreamsShared(t *testing.T) {
 		})
 	}
 }
+
+// TestPromoteJobRunning_LocksOnlyAPendingJob pins that promoting a job that is
+// not pending (every running report after the first) takes no lock, and that
+// promoting a pending one takes its job row's anchor once.
+func TestPromoteJobRunning_LocksOnlyAPendingJob(t *testing.T) {
+	base := openTestStoreWB(t)
+	seedJobIn(t, base, "run", store.JobStatusRunning)
+	seedJob(t, base, "pend")
+	d := &recordingDialect{Dialect: base.Dialect()}
+	s := withDialect(t, base, d)
+
+	for _, id := range []string{"run", "missing"} {
+		ok, err := s.PromoteJobRunning(t.Context(), id, time.Now().UTC())
+		if err != nil || ok {
+			t.Fatalf("PromoteJobRunning(%s) = %v, %v, want false, nil", id, ok, err)
+		}
+	}
+	wantAnchorCalls(t, d.anchors, nil)
+
+	ok, err := s.PromoteJobRunning(t.Context(), "pend", time.Now().UTC())
+	if err != nil || !ok {
+		t.Fatalf("PromoteJobRunning(pend) = %v, %v, want true, nil", ok, err)
+	}
+	wantAnchorCalls(t, d.anchors, [][]sqlstore.Anchor{{jobRow("pend", sqlstore.LockUpdate)}})
+}

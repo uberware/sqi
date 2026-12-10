@@ -507,6 +507,9 @@ const (
 UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?
 WHERE id = ? AND status = 'pending'`
 
+	// sqlJobStatusByID reads a job's status without a lock.
+	sqlJobStatusByID = `SELECT status FROM jobs WHERE id = ?`
+
 	// sqlPauseJob is the I1 guard for an administrative pause: only a pending
 	// or running job is paused.
 	sqlPauseJob = `
@@ -516,8 +519,22 @@ WHERE id = ? AND status IN ('pending', 'running', 'blocked')`
 
 // PromoteJobRunning implements [store.JobStore]. It is one guarded UPDATE
 // under the job's anchor, which its stamp needs ([stampJobTx]): an unknown job
-// and a job that is not pending both write nothing and return false.
+// and a job that is not pending both write nothing and return false. Every
+// running report calls it and only the first finds the job pending, so the
+// status is read first without a lock, and the anchor is taken only for a
+// pending job; the guarded UPDATE checks the status again under it.
 func (s *Store) PromoteJobRunning(ctx context.Context, id string, now time.Time) (bool, error) {
+	var status string
+	err := s.r.QueryRowContext(ctx, sqlJobStatusByID, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: promote job %s running: %w", id, mapErr(err))
+	}
+	if store.JobStatus(status) != store.JobStatusPending {
+		return false, nil
+	}
 	return inTxValue(ctx, s, "promote job running", func(tx *dbTx) (bool, txOutcome, error) {
 		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
 			return false, txRollback, err
