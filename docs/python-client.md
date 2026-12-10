@@ -36,14 +36,18 @@ contract is the OpenAPI spec described in [`api.md`](./api.md).
 - [Products](#products)
 - [Live events (WebSocket, `ws` extra)](#live-events-websocket-ws-extra)
 - [Conveniences](#conveniences)
+- [Command line (`sqi`)](#command-line-sqi)
 
 ## Installation
 
 ```sh
 pip install sqi-sdk            # core (httpx only)
 pip install "sqi-sdk[yaml]"    # + PyYAML
-pip install "sqi-sdk[ws]"      # + websockets (live event streaming)
+pip install "sqi-sdk[ws]"      # + websockets (live event streaming, the `sqi` command)
 ```
+
+Installing the package also installs the [`sqi` command](#command-line-sqi),
+which needs the `ws` extra to run.
 
 For offline installs or a specific pre-release build, the wheel is also attached
 to each GitHub release — see [`clients/python/README.md`](https://github.com/uberware/sqi/blob/main/clients/python/README.md#installation).
@@ -101,7 +105,8 @@ failure:
 ```
 SqiError
 ├── SqiConnectionError      # server unreachable (DNS, refused, reset)
-├── SqiTimeoutError         # request timed out / wait_for_job deadline
+├── SqiTimeoutError         # request timed out / wait_for_job or watch_job deadline
+├── SqiSubscriptionError    # WebSocket subscription refused (.subject, .reason)
 └── APIError                # any non-2xx response
     ├── BadRequestError     # 400
     ├── SqiAuthError        # 401 / 403 (missing or rejected credential)
@@ -233,7 +238,7 @@ can show it to the artist.
 |---|---|
 | `list_jobs(*, status, farm_id, queue_id, owner, project, sort_by, sort_dir, limit, offset, include_timing=False) -> Page[Job]` | One page of jobs. `include_timing=True` adds each job's `remaining_seconds`, `remaining_basis` and `as_of`; otherwise they are `None`. |
 | `iter_jobs(...) -> Iterator[Job]` | Same filters, auto-paged. |
-| `get_job(job_id) -> Job` | Detailed job with `steps` and `task_counts`; 404 → `NotFoundError`. |
+| `get_job(job_id) -> Job` | Detailed job with `steps` and `task_counts`; 404 → `NotFoundError`. Each `Step` also carries its own `task_counts` and `progress_percent` (0-100, counting running tasks by their reported progress; `None` for a step with no non-canceled tasks, or when the server could not read them). |
 | `pause_job(job_id) -> Job` / `resume_job(job_id) -> Job` | Pause (a pending, running or blocked job) / resume; returns the updated job. A resumed job still waiting on `depends_on` comes back `blocked`, or already `pending`/`canceled` if its upstreams finished while it was paused. |
 | `set_job_priority(job_id, priority) -> Job` | Validates `priority >= 1` client-side before sending. |
 | `set_job_estimate(job_id, seconds) -> Job` | Sets the run-time estimate in seconds (1 to 2147483647); `None` clears it. Validated client-side. |
@@ -410,10 +415,37 @@ with sqi.events() as stream:
         print(event.subject, event.seq, event.payload)
 ```
 
-Subjects: `jobs`, `jobs/{job-id}/tasks`, `tasks/{task-id}/logs`, `workers`, and
-`diagnostics` (see [`api.md`](./api.md#available-subjects) for payload shapes).
-Subscribing to `diagnostics` requires the `diagnostics.read` permission. A
-failed subscription or server `error` frame is raised as `SqiError`.
+Subjects: `jobs`, `jobs/{job-id}`, `jobs/{job-id}/tasks`, `tasks/{task-id}/logs`,
+`workers`, and `diagnostics` (see [`api.md`](./api.md#available-subjects) for
+payload shapes). Subscribing to `diagnostics` requires the `diagnostics.read`
+permission. A refused subscription is raised as `SqiSubscriptionError` (whose
+`reason` is the server's text, e.g. `forbidden: …`) and a server `error` frame
+as `SqiError`.
+
+`subscribe()` returns at once, so a refusal surfaces from a later read.
+`subscribe_and_wait(subject, since_seq=0, timeout=10.0)` blocks until the
+server acknowledges the subscription and raises the refusal there instead.
+`next_event(timeout=None)` returns the next event, or `None` when `timeout`
+passes first, so a caller can do other work between events:
+
+```python
+with sqi.events() as stream:
+    stream.subscribe_and_wait(f"jobs/{job_id}")
+    while True:
+        event = stream.next_event(timeout=1.0)
+        if event is None:
+            continue  # nothing within the second
+        print(event.payload["status"])
+```
+
+`events()` takes these keyword arguments:
+
+| Argument | Default | Purpose |
+|---|---|---|
+| `reconnect` | `True` | Reconnect and resubscribe after a disconnect. |
+| `reconnect_attempts` | `5` | Connection attempts per reconnect before raising `SqiConnectionError`; `None` keeps trying. A reconnect refused with 401/403 raises `SqiAuthError` at once. |
+| `ping_interval` | `60.0` | Send a protocol `ping` whenever this many seconds pass without sending a frame while a read waits, so the server (which closes a connection that sends it nothing for 5 minutes) keeps a quiet stream open; `None` sends none. |
+| `on_reconnect` | `None` | Called after each reconnect, once every resubscribe is acknowledged and before any further event is returned. Events can be missed across a disconnect, so this is the place to refetch state over REST. |
 
 `tail_task_logs_live(task_id, from_seq=0) -> Iterator[LogChunk]` is the
 WebSocket-backed counterpart to `tail_task_logs`:
@@ -432,15 +464,57 @@ zero-valued on the yielded `LogChunk`; `seq_num` and the content fields are set.
 
 ## Conveniences
 
-`wait_for_job(job_id, poll_interval=2.0, timeout=None) -> Job` polls `get_job`
-until the job reaches a terminal status (`completed`, `failed`, `canceled`),
-returning the final `Job`. It raises `SqiTimeoutError` if `timeout` elapses
-first. `paused` is not terminal — pass a `timeout` if a job might
-be paused indefinitely.
+`wait_for_job(job_id, poll_interval=2.0, timeout=None) -> Job` returns the
+final `Job` once the job reaches a terminal status (`completed`, `failed`,
+`canceled`). It raises `SqiTimeoutError` if `timeout` elapses first and
+`NotFoundError` if the job does not exist or is deleted while waiting.
+`paused` is not terminal — pass a `timeout` if a job might be paused
+indefinitely.
+
+With the `ws` extra installed it waits on events (`watch_job`, below), so it
+returns as soon as the server reports the end and `poll_interval` is unused.
+A lost connection is retried for as long as the wait lasts. When the event
+stream cannot be used at all — the WebSocket upgrade is refused (a proxy that
+does not forward it, or a 401/403), the first connection fails, the server
+refuses the subscription, or it answers with an `error` frame — it falls back
+to polling `get_job` every `poll_interval` seconds for whatever is left of
+`timeout`, so the REST response decides any error exactly as before. Without
+the extra it polls.
+
+`watch_job(job_id, *, tasks=False, timeout=None, ping_interval=60.0, on_idle=None, idle_interval=1.0) -> Iterator[JobWatchEvent]`
+follows one job over the event stream (it needs the `ws` extra). It subscribes
+to `jobs/{job-id}` (and `jobs/{job-id}/tasks` with `tasks=True`), reads the job
+once the subscription is acknowledged and yields its current status as a
+`JobStatusEvent` (`job_id`, `name`, `status`, `at`) — so a job that ended
+before the subscription is reported at once — then one `JobStatusEvent` per
+status change and, with `tasks=True`, a `TaskStatusEvent` (`job_id`,
+`task_id`, `name`, `status`, `worker_id`, `progress`, `at`) per task update. A
+task update can be a progress snapshot with an unchanged `status`. The
+iterator ends after yielding a terminal status.
+
+A lost connection is retried with capped backoff for as long as the watch
+runs, and the job is read again after each reconnect, so its status is never
+missed; task updates sent while disconnected are not recovered. `on_idle` is
+called each time `idle_interval` seconds pass with nothing yielded. Errors:
+`ImportError` without the extra, `SqiConnectionError` when the first
+connection fails, `SqiAuthError` when the server refuses the credential,
+`SqiSubscriptionError` when it refuses the subscription (with auth on, another
+user's job or a missing one), `NotFoundError` for a missing or deleted job, and
+`SqiTimeoutError` when `timeout` elapses.
+
+```python
+from sqi_client import JobStatusEvent
+
+for event in sqi.watch_job(job_id, tasks=True, timeout=3600):
+    if isinstance(event, JobStatusEvent):
+        print("job", event.status)
+    else:
+        print("task", event.name, event.status)
+```
 
 `submit_and_wait(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, poll_interval=2.0, timeout=None) -> Job`
 composes `submit_job` + `wait_for_job` for the simplest pipeline script (a
-`depends_on`-blocked job polls through `blocked` → `pending` →
+`depends_on`-blocked job is waited on through `blocked` → `pending` →
 `running` → terminal like any other):
 
 ```python
@@ -462,3 +536,169 @@ superuser principal is returned.
 
 `server_version() -> ServerVersion` returns the server's build metadata from
 `GET /api/v1/version`.
+
+## Command line (`sqi`)
+
+`sqi-sdk` installs an `sqi` command for following a job from a shell, a script
+or an agent. `sqi job wait <id>` blocks until the job ends and exits with a
+code that names the outcome; `sqi job watch <id>` prints one line per event
+until the job ends, then exits the same way. Both follow the job over the
+WebSocket event stream and never poll, so they need the `ws` extra:
+
+```sh
+pip install "sqi-sdk[ws]"
+```
+
+Without it, both exit 6 with the install hint.
+
+### Server and credential
+
+The server is the first of:
+
+1. `--server URL`
+2. `$SQI_SERVER_URL`
+3. `server_url` in the submitter settings file, `~/.sqi/submitter.json`
+   (`$SQI_SUBMITTER_SETTINGS` names another path)
+4. `http://localhost:8080`
+
+The credential, for a server with auth on, is the first of `$SQI_TOKEN`,
+`$SQI_API_KEY` and `api_key` in the same settings file. There is no flag for
+it, which keeps it out of shell history and process listings. A machine set up
+through a [DCC submitter](dcc-submitters.md) therefore needs nothing more. A
+missing or unreadable settings file, or one that is not a JSON object, is
+ignored.
+
+### `sqi job wait`
+
+```
+sqi job wait <job-id> [--server URL] [--timeout SECONDS] [--json]
+```
+
+Prints nothing while waiting. When the job ends it prints one line,
+`job <id> <status> (<name>)`. For a failed job, a failure summary follows: up
+to 10 failed tasks, each with its latest attempt, the ID of the worker that ran
+it and the failure reason, then `… and N more failed tasks` if there are more,
+and the last 50 lines of the first failed task's latest attempt log:
+
+```
+$ sqi job wait 77a34218-d1a9-4054-ba34-80ec1c8f1809
+job 77a34218-d1a9-4054-ba34-80ec1c8f1809 failed (lighting test)
+task Render[Frame=1] (93f8fcef-a533-45b4-883e-842155fd1deb) attempt 1 on 505d47f2-d867-4a5d-90b2-93e766a01a1d failed: process exited with code 1
+  last 2 log lines of attempt 1:
+    rendering frame 1
+    ERROR: missing texture /mnt/tex/wood.exr
+task Render[Frame=2] (2af916d4-0867-468c-b91c-ab9b9a8267a1) attempt 1 on 505d47f2-d867-4a5d-90b2-93e766a01a1d failed: process exited with code 1
+task Render[Frame=3] (a86723a7-e31d-47b0-99e9-8f1f582f29b1) attempt 1 on 505d47f2-d867-4a5d-90b2-93e766a01a1d failed: process exited with code 1
+$ echo $?
+1
+```
+
+The result goes to stdout; anything else (a timeout, an unknown job, an
+unreachable server, a failed read of the failed tasks) is one line on stderr
+starting with `sqi:`. The log tail is read with one `GET /tasks/{id}/logs?last=`
+request, never a full log download.
+
+With `--json` it prints a single JSON object on one line instead (wrapped and
+shortened here). `failed_tasks` is empty and `more_failed_tasks` is 0 unless
+the job failed:
+
+```json
+{"job": {"id": "77a34218-…", "name": "lighting test", "status": "failed"},
+ "failed_tasks": [{"task_id": "93f8fcef-…", "name": "Render[Frame=1]", "attempt": 1,
+                   "worker_id": "505d47f2-…", "reason": "process exited with code 1",
+                   "log_tail": ["rendering frame 1", "ERROR: missing texture /mnt/tex/wood.exr"]},
+                  …],
+ "more_failed_tasks": 0}
+```
+
+A script can act on the exit code:
+
+```sh
+JOB_ID=$(…submit…)
+if sqi job wait "$JOB_ID" --timeout 7200 > result.txt; then
+    echo "rendered"
+else
+    echo "job did not complete (exit $?)"; cat result.txt
+fi
+```
+
+### `sqi job watch`
+
+```
+sqi job watch <job-id> [--server URL] [--timeout SECONDS] [--json] [--progress-every PERCENT]
+```
+
+Prints one line per job status change, per task status change and per step
+progress milestone, each starting with the event's UTC time, until the job
+ends; for a failed job the failure summary follows, as for `wait`, and the
+exit code is the same:
+
+```
+$ sqi job watch b9dedc78-8cbc-4bd5-8c97-3faa5551b38a --progress-every 25
+2026-12-09T23:27:40Z job running
+2026-12-09T23:27:41Z task Render[Frame=1] succeeded on da52a78d-b2ca-4576-8adc-ab5cc546bfc2
+2026-12-09T23:27:41Z task Render[Frame=2] running on da52a78d-b2ca-4576-8adc-ab5cc546bfc2
+2026-12-09T23:27:42Z task Render[Frame=2] succeeded on da52a78d-b2ca-4576-8adc-ab5cc546bfc2
+2026-12-09T23:27:43Z progress Render 25%
+…
+2026-12-09T23:27:50Z task Render[Frame=10] succeeded on da52a78d-b2ca-4576-8adc-ab5cc546bfc2
+2026-12-09T23:27:50Z progress Render 100%
+2026-12-09T23:27:50Z job completed
+```
+
+- The first line is the job's status when the watch starts. Task changes from
+  before that are not printed.
+- A task line is printed when a task's status changes; `assigned` is skipped.
+  A failed task's line ends with its failure reason
+  (`… failed on <worker-id>: process exited with code 1`). A progress report
+  that does not change a task's status prints no task line.
+- A progress line is printed each time a **step's** progress reaches a new
+  high multiple of `--progress-every` percent (default 10; 1 to 50, or 0 for
+  no progress lines). A step's progress counts its running tasks by the
+  progress they report, so it can fall when a failed task is retried; only a
+  new high is printed, and several multiples crossed at once print one line
+  naming the highest. The progress is read from `GET /jobs/{id}` at most once
+  every 2 seconds while tasks change, plus once 2 seconds after the last
+  change of a burst, so a long single-task step that reports progress still
+  gets lines. A progress line's time is when it was read.
+- With `--json`, each line is a JSON object with `kind` and `at`:
+  `"job"` (`job_id`, `status`, `name`), `"task"` (`task_id`, `name`, `status`,
+  `worker_id`, `reason`), `"progress"` (`step_id`, `step`, `percent`) and, for
+  a failed job, a last `"failure_report"` (`failed_tasks`, `more_failed_tasks`,
+  as in `wait --json`).
+
+Each line is flushed as it is written, so `sqi job watch … | some-notifier`
+sees events as they happen; if the reader of the pipe exits, `watch` stops
+quietly with exit 0.
+
+### Exit codes
+
+Both commands exit with:
+
+| Code | Meaning |
+|---|---|
+| 0 | The job completed. |
+| 1 | The job failed (the failure summary follows the status line). |
+| 2 | Usage error. |
+| 3 | The job was canceled. |
+| 4 | The job was not found, was deleted while waiting, or is not visible to this credential. |
+| 5 | `--timeout` elapsed before the job ended. |
+| 6 | Cannot start: the `ws` extra is missing, the server refused the credential, or the server could not be reached at the start. |
+| 130 | Interrupted (Ctrl-C); prints `sqi: interrupted` on stderr. |
+
+`--timeout SECONDS` (any positive number) bounds the whole wait; without it
+both commands wait until the job ends. `paused` and `blocked` are not ends, so
+a paused job is waited on until it is resumed or `--timeout` elapses.
+
+### Reconnecting
+
+Once the job has been read, `wait` and `watch` ride out a server restart, an
+upgrade, an HA leader change or a network blip: the event stream reconnects
+with capped backoff, and if the watch itself breaks (a network error, a 5xx
+or 429 response, a request timeout) it starts again after 1 second, doubling
+to at most 30 seconds, for as long as the wait lasts. After each reconnect the
+job is read again, so its end is never missed; `watch` does not reprint a line
+it already printed, and task changes made while it was disconnected are not
+recovered. A refused credential (exit 6), an `error` frame from the server
+(exit 6) or a job that has disappeared (exit 4) ends the wait at any time, and
+a wrong `--server` exits 6 rather than retrying.

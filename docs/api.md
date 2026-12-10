@@ -524,7 +524,7 @@ curl -s -X PUT "$BASE/jobs/$JOB_ID/note" \
 ```
 
 The response is the job, with `note` omitted once it is cleared. Clients
-subscribed to the `jobs` WebSocket subject receive an event with
+subscribed to the `jobs` or `jobs/{job-id}` WebSocket subject receive an event with
 `change: "note"`; its `status` may be stale, so refetch the job rather than
 apply it.
 
@@ -1126,7 +1126,7 @@ refetch the current state over REST.
 | Subject | Description | `push` payload fields |
 |---|---|---|
 | `jobs` | Aggregate job summary changes | `job_id, task_id, name, owner, queue_id, status, updated_at` |
-| `jobs/{job-id}` | One job's own summary changes (same payload as `jobs`); authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
+| `jobs/{job-id}` | One job's own status, estimate and note changes, with no task updates (those are on `jobs/{job-id}/tasks`). Authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
 | `jobs/{job-id}/tasks` | Task-level state transitions for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, updated_at` |
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
 | `workers` | Worker registration and heartbeat events | `worker_id, name, hostname, farm_id, status` |
@@ -1142,9 +1142,13 @@ principal without it gets a rejected `ack` carrying
 `worker:<worker-id>`, and `attrs` is omitted when the record carries no
 structured attributes.
 
-On both the `jobs` and `workers` subjects a `status` of `removed` is a
+On the `jobs`, `jobs/{job-id}` and `workers` subjects a `status` of `removed` is a
 synthetic value (not a persisted job/worker status) meaning the row was
 hard-deleted — drop it from your view rather than updating it in place.
+
+On `jobs` and `jobs/{job-id}`, `change` is `estimate` or `note` on an event
+sent because only the job's estimate or note changed; its `status` may then be
+stale. It is omitted for a status change.
 
 Example `push` frame:
 
