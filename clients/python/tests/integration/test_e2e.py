@@ -319,7 +319,8 @@ def test_product_create_parameters_and_submit(client: SqiClient) -> None:
 # ── The sqi command ──────────────────────────────────────────────────
 
 # A job that runs long enough for `sqi job watch` to be following it before its
-# task starts and ends, so the task's status changes arrive as live pushes.
+# task ends, so the task's end arrives as a live push. The sleep leaves several
+# seconds of margin over subscribing on a loaded CI runner.
 _SLOW_ECHO_JOB = """specificationVersion: "jobtemplate-2023-09"
 name: sqi-sdk integration cli slow echo
 steps:
@@ -330,7 +331,7 @@ steps:
           command: sh
           args:
             - "-c"
-            - "sleep 2; echo done"
+            - "sleep 8; echo done"
 """
 
 # A job whose task writes a known line and then fails, for the failure summary.
