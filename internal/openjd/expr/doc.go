@@ -1121,9 +1121,10 @@
 //     adjudicated against the spec text and recorded one by one; those
 //     files are the place to check any individual ruling.
 //
-// Anything unimplemented fails rather than misbehaving. The grammar is EXPR's own rather than borrowed from a
-// Python parser so that failure runs in that direction: a borrowed parser
-// would accept syntax this package cannot evaluate.
+// Anything unimplemented fails rather than misbehaving. The grammar is EXPR's
+// own rather than borrowed from a Python parser so that failure runs in that
+// direction: a borrowed parser would accept syntax this package cannot
+// evaluate.
 //
 // # Extending it
 //
