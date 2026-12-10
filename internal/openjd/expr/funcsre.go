@@ -18,8 +18,7 @@ import (
 var errGroupReference = errors.New("group references in a replacement string are not supported")
 
 // errControlCharacter is section 2.2.5's rule that re_sub's replacement may
-// not contain a control character other than tab, LF or CR. It catches a
-// group reference written in a non-raw string: '\1' decodes to U+0001.
+// not contain a control character other than tab, LF or CR.
 var errControlCharacter = errors.New("a replacement string may not contain a control character")
 
 // reFuncs is RFC 0006's regular-expression group.
@@ -239,7 +238,8 @@ func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
 
 // reSub backs re_sub. The replacement is literal: RFC 0006 states that group
 // references are errors, so this rejects all four spellings and then uses
-// Go's literal replacement, which does not expand "$1" either.
+// Go's literal replacement, which does not expand "$1" either. A replacement
+// holding a control character is also an error (rejectControlCharacters).
 //
 // The output size is bounded arithmetically, before any replacement is ever
 // built. re.FindAllStringIndex allocates only byte-offset pairs, so counting
@@ -307,12 +307,20 @@ func rejectGroupReferences(repl string) error {
 
 // rejectControlCharacters refuses a replacement holding a character of Unicode
 // general category Cc (U+0000 to U+001F and U+007F to U+009F) other than tab,
-// LF and CR. It runs whether or not the pattern matches.
+// LF and CR. It runs whether or not the pattern matches. It catches a group
+// reference written in a non-raw string: '\1' decodes to U+0001, so U+0001 to
+// U+0007 get a hint naming that cause.
 func rejectControlCharacters(repl string) error {
 	for _, r := range repl {
-		if unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' {
-			return fmt.Errorf("%w: %U", errControlCharacter, r)
+		if !unicode.IsControl(r) || r == '\t' || r == '\n' || r == '\r' {
+			continue
 		}
+		if r >= 1 && r <= 7 {
+			return fmt.Errorf("%w: %U (a non-raw '\\%d' decodes to %U; "+
+				"re_sub replacements are literal text and group references are not supported)",
+				errControlCharacter, r, r, r)
+		}
+		return fmt.Errorf("%w: %U", errControlCharacter, r)
 	}
 	return nil
 }
