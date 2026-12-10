@@ -593,6 +593,12 @@ $ echo $?
 1
 ```
 
+A job only ends when every task has, so a failed task does not end it while
+another task is still waiting for an eligible worker (for example, the only
+worker has been excluded from the job by
+[bad-worker protection](operations.md#what-the-server-does-by-itself)); bound
+such a wait with `--timeout`.
+
 The result goes to stdout; anything else (a timeout, an unknown job, an
 unreachable server, a failed read of the failed tasks) is one line on stderr
 starting with `sqi:`. The log tail is read with one `GET /tasks/{id}/logs?last=`

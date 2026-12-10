@@ -543,8 +543,11 @@ An owner naming no known user is rejected with 400 when
 `auth.validate_job_owner` is on (the default).
 
 WebSocket delivery is scoped the same way as REST. Per-job subjects
-(`jobs/{id}/tasks`, `tasks/{id}/logs`) are authorized once at subscribe time;
-the global `jobs` subject is filtered per event. A client that cannot resolve a
+(`jobs/{id}`, `jobs/{id}/tasks`, `tasks/{id}/logs`) are authorized once at
+subscribe time: a principal without `jobs.read.all` may subscribe only to its
+own job's subjects, and a job it may not see and a job (or task) that does not
+exist are refused alike, with an `ack` error of `forbidden: not your job`. The
+global `jobs` subject is filtered per event. A client that cannot resolve a
 job's owner receives nothing for it rather than everything. The `diagnostics`
 subject is gated separately at subscribe time on `diagnostics.read`, so a
 `read-only` or `user` principal is refused the server-log feed on the socket
