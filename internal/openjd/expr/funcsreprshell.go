@@ -2,7 +2,11 @@
 
 package expr
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
 
 // reprShellFuncs is the repr_* shell quoting group: repr_sh, repr_cmd
 // and repr_pwsh.
@@ -25,16 +29,16 @@ import "strings"
 var reprShellFuncs = map[string][]Shape{
 	"repr_sh": {
 		{Params: []Type{TString}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return boundedString(shellQuote(args[0].AsStr()))
+			return reprShWord(args[0].AsStr())
 		}},
 		{Params: []Type{TPath}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return boundedString(shellQuote(pathText(args[0])))
+			return reprShWord(pathText(args[0]))
 		}},
 		{Params: []Type{ListOf(TString)}, Ret: TString, Cost: Cost{ArgElements: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return joinValues(args[0].AsList(), " ", func(v Value) string { return shellQuote(v.AsStr()) })
+			return reprShWords(args[0].AsList(), Value.AsStr)
 		}},
 		{Params: []Type{ListOf(TPath)}, Ret: TString, Cost: Cost{ArgElements: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return joinValues(args[0].AsList(), " ", func(v Value) string { return shellQuote(pathText(v)) })
+			return reprShWords(args[0].AsList(), pathText)
 		}},
 	},
 	"repr_cmd": {
@@ -87,8 +91,33 @@ var reprShellFuncs = map[string][]Shape{
 	},
 }
 
-// shellQuote is Python's shlex.quote, which RFC 0006 names as repr_sh's
-// behavior.
+// errShellNUL is section 2.2.6's rule that a string or path holding U+0000
+// cannot be a shell word, so repr_sh of it, or of a list holding it, is an
+// evaluation error.
+var errShellNUL = errors.New("repr_sh: a NUL character (U+0000) cannot be part of a shell word")
+
+// reprShWord quotes one string or path as a shell word, refusing a NUL first.
+func reprShWord(s string) (Value, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return Value{}, errShellNUL
+	}
+	return boundedString(shellQuote(s))
+}
+
+// reprShWords quotes each list item as a shell word and joins them with single
+// spaces. A NUL in any item is refused, naming the item, before any quoting.
+func reprShWords(vals []Value, text func(Value) string) (Value, error) {
+	for i, v := range vals {
+		if strings.IndexByte(text(v), 0) >= 0 {
+			return Value{}, fmt.Errorf("%w (list item %d)", errShellNUL, i)
+		}
+	}
+	return joinValues(vals, " ", func(v Value) string { return shellQuote(text(v)) })
+}
+
+// shellQuote produces Python's shlex.quote form. Section 2.2.6 defines
+// repr_sh by the words a POSIX shell reads back, and names shlex.quote's
+// output as conforming for any input without a NUL.
 //
 // The safe set is shlex's own, and it is ASCII-only: shlex tests it
 // with re.ASCII, so any non-ASCII character forces quoting. Reproducing that

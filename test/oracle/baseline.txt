@@ -251,19 +251,18 @@ string :: re_sub('a-b', '-', '\x85')
 # the explanation above.
 string :: re_sub('abc', '\d', '\x01')
 
-# ── sqi is right: repr_sh follows shlex.quote, not the reference's own mix ───
+# ── both conform: repr_sh is defined by a property, not by its bytes ──────────
 #
-# RFC 0006 says repr_sh "follows the behavior of Python's shlex.quote". It does
-# here: shlex.quote wraps a string containing a single quote in single quotes
-# and escapes each embedded single quote as '"'"' (close the quote, emit a
-# literal single quote inside double quotes, reopen the quote). The reference
-# produces different text — a strategy splicing double- and single-quoted
-# segments together. That output is shell-equivalent and safe; it is
-# not the named algorithm.
+# Expression Language §2.2.6 (openjd-specifications#221) defines repr_sh by the
+# words a POSIX shell reads back from its result, not by its bytes, so two
+# conforming implementations can return different text. sqi produces
+# shlex.quote's form, which the section names as conforming: a string holding a
+# single quote is wrapped in single quotes and each embedded single quote
+# becomes '"'"'. The reference splices double- and single-quoted segments.
+# Both give the shell the same single word.
 
-# repr_sh quoting: sqi gives 'it'"'"'s' (shlex.quote's algorithm), the
-# reference gives "it's" (a different, but shell-safe, quoting strategy). See
-# the shared explanation above.
+# sqi gives 'it'"'"'s', the reference gives "it's"; the shell reads it's from
+# both. See the explanation above.
 string :: repr_sh("it's")
 
 # ═══ The path family ═════════════════════════════════════════════════════════

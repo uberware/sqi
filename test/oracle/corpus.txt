@@ -837,6 +837,11 @@ string	repr_sh('a;b')
 string	repr_sh("it's")
 string	repr_sh('café')
 string | list[string]	repr_sh(['echo', 'hello world'])
+# A NUL cannot be part of a shell word, so repr_sh of it, or of a list holding
+# it, is an error; any other control character is quoted.
+string	repr_sh('a\x00b')
+string | list[string]	repr_sh(['a', 'b\x00'])
+string	repr_sh('a\x01b')
 string	repr_cmd('hello')
 string	repr_cmd('a & b')
 string	repr_cmd('a ^ b')
