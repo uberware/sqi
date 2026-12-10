@@ -403,6 +403,10 @@
 //     is_absolute() is false (a drive letter means nothing to POSIX), while
 //     WithPathFormat(PathWindows) gives "C:\a" and true.
 //
+//     A host-context check made before the worker host is known passes
+//     WithHostPathFormatUnknown instead, and the calls that read a string as
+//     a path return unresolved results; see Shape.HostPathFormat.
+//
 //     A URI is not a flavor. It is detected from the text under every
 //     path_format, by the spec's scheme grammar, and a URI normalizes
 //     nothing: consecutive slashes, "." segments and a trailing slash all
@@ -664,6 +668,11 @@
 //     processed, because nothing downstream of the unresolved operand ran.
 //     The reference implementation has no comparable unresolved-operand
 //     evaluation path to compare against.
+//
+//     A HostPathFormat shape under WithHostPathFormatUnknown is charged
+//     differently: its arguments are concrete and coerced, so callShape
+//     charges rule 1 and the shape's argument charges, then returns the
+//     unresolved result without running the shape or charging its result.
 //
 //     Rule 2's enumeration is open. The two specification documents disagree
 //     about it, and it is settled here once so that the package cites one
@@ -979,12 +988,12 @@
 //     text are all outside this package; it evaluates expression text handed
 //     to it directly.
 //
-//   - Section 1.1.5's escape table is narrower than its opening claim that
-//     "all Python escape sequences are supported": \a, \b, \f, \v, \0, octal
-//     escapes and a backslash-newline line continuation are absent from the
-//     table, so this package keeps them verbatim, backslash included, rather
-//     than decoding them: "'\a'" evaluates to the two characters "\a". This
-//     follows the table over the prose.
+//   - String literals follow section 1.1.5's escape table, which is Python's:
+//     \a, \b, \f, \v and octal escapes are decoded, a backslash before a
+//     line break continues the line, and any other escape keeps its
+//     backslash. A line break in a literal (LF, CR LF or CR) is one LF, in
+//     raw strings too, and only a triple-quoted string may hold one that
+//     does not follow a backslash.
 //
 // A target type propagates into a sub-expression from exactly four node
 // kinds, and nowhere else. The rule is not visible from outside the package,
@@ -1112,11 +1121,10 @@
 //     adjudicated against the spec text and recorded one by one; those
 //     files are the place to check any individual ruling.
 //
-// Anything unimplemented fails rather than misbehaving, with one exception:
-// the escape sequences named above pass through verbatim instead of erroring
-// or being decoded. The grammar is EXPR's own rather than borrowed from a
-// Python parser so that failure runs in that direction: a borrowed parser
-// would accept syntax this package cannot evaluate.
+// Anything unimplemented fails rather than misbehaving. The grammar is EXPR's
+// own rather than borrowed from a Python parser so that failure runs in that
+// direction: a borrowed parser would accept syntax this package cannot
+// evaluate.
 //
 // # Extending it
 //

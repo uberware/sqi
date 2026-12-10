@@ -161,7 +161,7 @@ func applyURIRule(s string, r PathMapRule) (string, bool) {
 // (cost_misc_internal_test.go's TestOperationCount_ApplyPathMapping).
 var pathMappingFuncs = map[string][]Shape{
 	"apply_path_mapping": {
-		{Params: []Type{TString}, Ret: TPath, Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
+		{Params: []Type{TString}, Ret: TPath, Cost: Cost{ArgBytes: []int{0}}, HostPathFormat: true, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
 			return boundedPath(mapPath(args[0].AsStr(), ec.pathMapping, ec.pathFormat), ec.pathFormat)
 		}},
 	},

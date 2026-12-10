@@ -47,9 +47,9 @@ jobs are dispatched to workers and executed, and `test/integration` and
 asserting on a value the worker resolves at phase 3.
 
 Conformance against the vendored fixtures, on the same template path that
-scores every other suite: `EXPR/job_templates` 230/233 with 3 baselined,
+scores every other suite: `EXPR/job_templates` 232/236 with 4 baselined,
 alongside `base/job_templates` 459/459 and `TASK_CHUNKING/job_templates`
-12/12. The three `EXPR` shortfalls are not EXPR shortfalls; see
+12/12. One of the four is an EXPR gap and three are not; see
 [Known gaps](#known-gaps) and [OpenJD conformance](../openjd-conformance.md).
 
 The extension is implemented and tested as follows:
@@ -504,7 +504,21 @@ Three differences between the two phases are intended:
 2. **`PathPOSIX` at phase 2, `PathNative` at phase 3.** Expression-Language
    §1.2.1: "In TEMPLATE scope contexts, POSIX semantics are used for
    consistency. In host contexts (SESSION and TASK scopes), the semantics
-   match the host's operating system." Phase 3 is the host context.
+   match the host's operating system." Phase 3 is the host context. Before
+   it, at phases 1 and 2, a host-context position does not know its path
+   format, so `path()` and `apply_path_mapping()` return `unresolved[path]`,
+   `with_number()` on a string returns `unresolved[string]`, and a path value
+   a step's `let:` computed is `unresolved[path]` in the step's script and
+   step environments (Expression Language, "Path Format"). So
+   `int(path("C:\\a\\5").name)` in a step's arguments is accepted and runs on
+   a Windows worker; type errors are still reported. The exception is
+   `Param.<name>` of a `PATH` or `LIST[PATH]` parameter, which the
+   specification leaves unknown until the worker path-maps it: `sqi` checks
+   it at phase 2 as the submitted path, so presets can reject a bad frame
+   pattern, or an over-budget job, at submission. This covers direct
+   `Param.<name>` references only: a parameter bound in a step's `let:` is
+   a path value that step `let:` computed, so it is unresolved in the
+   step's script and step environments.
 3. **Path mapping is applied to `Param.<PATH>`/`Task.Param.<PATH>` only at
    phase 3.** §1.2.2 requires `Param.<name>` to carry the value "with path
    mapping rules applied"; phase 2 has no session, and therefore no rules, to
@@ -745,6 +759,11 @@ Three properties of these keys:
    table), and comparing against the `50 ×` form would exceed the worker key's
    own legal maximum. `internal/scheduler/exprcaps.go` carries the arithmetic.
 
+   The gate compares limits, not costs. Work the server cannot price before
+   the host is known, such as a value computed from `Task.Param.*`,
+   `Session.*` or a literal path in a host-context position, is metered only
+   on the worker, and a task that exceeds the worker's budget fails there.
+
 **The gate identifies an EXPR job by reading the extension list persisted on
 the job row** (`jobUsesEXPR`, `internal/scheduler/exprcaps.go`).
 `jobs.declared_extensions` is filled at submission from the parsed and
@@ -775,11 +794,13 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   the worker's own session directory. Submitted list-parameter values are
   covered by `test/integration/expr_paramtypes_test.go`, which calls
   `openjd.Parse`/`openjd.BindJobParameters` directly.
-- **The `EXPR/jobs/` conformance fixtures are not scored.**
-  `test/conformance/suite_test.go` walks only `job_templates` and
-  `env_templates`, and returns early for a job test, so the runtime half of
-  the extension (submitted parameter values, `Param.<name>[i]`,
-  `list(Param.FrameRange)`) is covered only by sqi's own tests.
+- **Some `EXPR/jobs/` conformance fixtures fail.**
+  `TestConformance_JobFixtures` (`make test-conformance-jobs`) runs them
+  through a real server and workers on Linux. The ones that fail are listed,
+  each with its reason, in `test/conformance/baseline-jobs.txt`.
+- **`Task.RawParam.<name>` of a `PATH` task parameter is typed as a path.**
+  The spec makes it a string, so `sqi` accepts path properties on it, such as
+  `Task.RawParam.Out.name`, that the spec rejects.
 - **The worker cannot report an over-cap `let:` block.** It has no
   `validateLetElementCounts` equivalent; it truncates at 50 bindings without
   reporting it, relying on phase 2 having rejected the template.
@@ -835,8 +856,8 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   server never learns the task finished, so it is reclaimed and retried. That
   message carries the outcome, and writing a misread outcome to a task is
   worse than a re-run. `LogChunkMsg` and `DeregisterMsg` are not checked.
-- **Three `EXPR/job_templates` fixtures are baselined, and none of them is an
-  EXPR shortfall.** `3.6--let-bindings.yaml`,
+- **Three of the four baselined `EXPR/job_templates` fixtures are not EXPR
+  shortfalls.** `3.6--let-bindings.yaml`,
   `3.6--let-host-context-symbols.yaml` and
   `7.3.1--job-step-name-in-step-let.yaml` are valid templates that sqi
   rejects, because all three declare `FEATURE_BUNDLE_1` (RFC 0004) alongside

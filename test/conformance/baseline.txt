@@ -16,16 +16,16 @@
 # env_templates/ directory is StateNotApplicable (see classify.go) and is
 # never scored — it cannot regress or go stale, so it has no baseline entry.
 #
-# The three EXPR/job_templates entries below are scored by
-# TestConformance_Templates like every other live directory: 230/233 pass,
-# 3 baselined.
+# The EXPR/job_templates entries below are scored by TestConformance_Templates
+# like every other live directory.
 #
-# All three fail for the same underlying reason, and it is not EXPR's: each
-# declares FEATURE_BUNDLE_1, a separate official OpenJD extension (RFC 0004)
-# that sqi does not register, so validateExtensions rejects the template on the
-# extension name alone. Each also USES that extension's `bash:` SimpleAction in
-# place of `script:` — the element FEATURE_BUNDLE_1 defines and sqi does not
-# model — so the same fixtures additionally report a missing required `script`.
+# The three FEATURE_BUNDLE_1 entries fail for the same underlying reason, and it
+# is not EXPR's: each declares FEATURE_BUNDLE_1, a separate official OpenJD
+# extension (RFC 0004) that sqi does not register, so validateExtensions rejects
+# the template on the extension name alone. Each also uses that extension's
+# `bash:` SimpleAction in place of `script:` — the element FEATURE_BUNDLE_1
+# defines and sqi does not model — so the same fixtures additionally report a
+# missing required `script`.
 # Both errors are one gap, counted twice. All three fixtures are VALID (no
 # ".invalid" suffix): the spec says accept them, sqi rejects them, so they fail.
 # They come off this list when sqi implements FEATURE_BUNDLE_1, or not at all.
@@ -58,3 +58,9 @@ EXPR/job_templates/3.6--let-host-context-symbols.yaml
 # first step, which references Job.Name and Step.Name from <StepTemplate>.let
 # and <StepScript>.let, is accepted; only the SimpleAction half is unreachable.
 EXPR/job_templates/7.3.1--job-step-name-in-step-let.yaml
+
+# D64: spec #241: Task.RawParam.<name> of a PATH task parameter is a string,
+# so the path property `name` does not exist on it. sqi types Task.RawParam
+# like Task.Param (bindTaskParamSymbols, internal/openjd/exprcheck.go), so it
+# accepts the expression.
+EXPR/job_templates/7.3--task-rawparam-path-property.invalid.yaml

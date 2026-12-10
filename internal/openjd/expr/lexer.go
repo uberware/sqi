@@ -241,7 +241,8 @@ func checkNoLeadingZeros(text string) error {
 
 // lexString reads a string literal (spec sections 1.1.1 and 1.1.5). raw
 // reports whether an r or R prefix is present, in which case escape sequences
-// are left as written.
+// are left as written. A line break in the literal (LF, CR LF or CR) is a
+// single LF either way.
 func (l *lexer) lexString(raw bool) (token, error) {
 	start := l.pos
 	if raw {
@@ -261,11 +262,9 @@ func (l *lexer) lexString(raw bool) (token, error) {
 		return token{}, err
 	}
 
-	s := body
-	if !raw {
-		if s, err = decodeEscapes(l.src, bodyOffset, body); err != nil {
-			return token{}, err
-		}
+	s, err := decodeString(l.src, bodyOffset, body, raw)
+	if err != nil {
+		return token{}, err
 	}
 	return token{kind: tokString, text: l.src[start:l.pos], offset: start, s: s}, nil
 }
@@ -288,13 +287,15 @@ func (l *lexer) scanStringBody(start int, delim string) (string, error) {
 			// does not terminate the literal. This holds for raw strings too:
 			// r'\'' is the two-character string \', matching Python. Only the
 			// decoding step below distinguishes raw from non-raw.
+			// A backslash before CR LF consumes the whole line break, so the
+			// LF is not read as a line break of its own.
 			if l.pos+1 >= len(l.src) {
 				return "", errorAt(l.src, start, "unterminated string literal")
 			}
-			l.pos += 2
-		case c == '\n' && !long:
+			l.pos += 1 + lineBreakLen(l.src, l.pos+1)
+		case (c == '\n' || c == '\r') && !long:
 			return "", errorAt(l.src, start,
-				"unterminated string literal: a newline may not appear in a singly-quoted string")
+				"unterminated string literal: a line break may not appear in a singly-quoted string")
 		default:
 			l.pos++
 		}
@@ -302,14 +303,27 @@ func (l *lexer) scanStringBody(start int, delim string) (string, error) {
 	return "", errorAt(l.src, start, "unterminated string literal")
 }
 
-// decodeEscapes expands the escape sequences in a non-raw string body.
-// bodyOffset is the body's offset within src, so an error can point at the
-// offending escape rather than at the literal.
-func decodeEscapes(src string, bodyOffset int, body string) (string, error) {
+// decodeString reads each line break in a string body (CR LF, or a lone CR) as
+// LF and, unless raw, expands its escape sequences. bodyOffset is the body's
+// offset within src, so an error can point at the offending escape rather than
+// at the literal.
+func decodeString(src string, bodyOffset int, body string, raw bool) (string, error) {
+	special := "\\\r"
+	if raw {
+		special = "\r"
+	}
+	if !strings.ContainsAny(body, special) {
+		return body, nil
+	}
 	var b strings.Builder
 	b.Grow(len(body))
 	for i := 0; i < len(body); {
-		if body[i] != '\\' {
+		if body[i] == '\r' {
+			b.WriteByte('\n')
+			i += lineBreakLen(body, i)
+			continue
+		}
+		if body[i] != '\\' || raw {
 			b.WriteByte(body[i])
 			i++
 			continue
@@ -323,6 +337,14 @@ func decodeEscapes(src string, bodyOffset int, body string) (string, error) {
 	return b.String(), nil
 }
 
+// singleCharEscapes maps the character after a backslash to what a
+// one-character escape decodes to (section 1.1.5's table). Zero marks a
+// character that is not one; no escape decodes to zero.
+var singleCharEscapes = [256]byte{
+	'\\': '\\', '\'': '\'', '"': '"',
+	'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
+}
+
 // writeEscape decodes the escape sequence starting at body[i] and reports how
 // many bytes of body it consumed.
 func writeEscape(b *strings.Builder, src string, bodyOffset int, body string, i int) (int, error) {
@@ -330,19 +352,17 @@ func writeEscape(b *strings.Builder, src string, bodyOffset int, body string, i 
 	if i+1 >= len(body) {
 		return 0, errorAt(src, at, "string ends with a lone backslash")
 	}
-	switch c := body[i+1]; c {
-	case '\\', '\'', '"':
-		b.WriteByte(c)
+	c := body[i+1]
+	if d := singleCharEscapes[c]; d != 0 {
+		b.WriteByte(d)
 		return 2, nil
-	case 'n':
-		b.WriteByte('\n')
-		return 2, nil
-	case 'r':
-		b.WriteByte('\r')
-		return 2, nil
-	case 't':
-		b.WriteByte('\t')
-		return 2, nil
+	}
+	switch c {
+	case '\n', '\r':
+		// Line continuation: the backslash and the line break are removed.
+		return 1 + lineBreakLen(body, i+1), nil
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		return writeOctalEscape(b, body, i), nil
 	case 'x':
 		return writeHexEscape(b, src, at, body, i, 2)
 	case 'u':
@@ -352,15 +372,35 @@ func writeEscape(b *strings.Builder, src string, bodyOffset int, body string, i 
 	case 'N':
 		return writeNamedEscape(b, src, at, body, i)
 	default:
-		// Section 1.1.5 lists the escapes handled above. Python keeps any
-		// other escape verbatim, backslash included, and so does this:
-		// rejecting them would break Windows paths and regular expressions
-		// written without an r prefix. \a, \b, \f, \v and octal escapes are
-		// therefore not decoded — they are absent from the spec's table.
+		// Section 1.1.5 keeps an unrecognized escape, \8 and \9 included,
+		// with its backslash, as Python does.
 		b.WriteByte('\\')
 		b.WriteByte(c)
 		return 2, nil
 	}
+}
+
+// writeOctalEscape decodes \ooo, which reads as many octal digits as follow,
+// up to 3, and reports how many bytes of body it consumed. Its largest value,
+// \777, is U+01FF, so every value is a code point.
+func writeOctalEscape(b *strings.Builder, body string, i int) int {
+	end := i + 1
+	v := rune(0)
+	for end < len(body) && end < i+4 && body[end] >= '0' && body[end] <= '7' {
+		v = v*8 + rune(body[end]-'0')
+		end++
+	}
+	b.WriteRune(v)
+	return end - i
+}
+
+// lineBreakLen reports the length of the line break at body[i]: 2 for CR LF,
+// 1 for a lone CR or LF.
+func lineBreakLen(body string, i int) int {
+	if body[i] == '\r' && i+1 < len(body) && body[i+1] == '\n' {
+		return 2
+	}
+	return 1
 }
 
 // writeHexEscape decodes \xhh, \uhhhh and \Uhhhhhhhh, which take exactly 2, 4
