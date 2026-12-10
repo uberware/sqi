@@ -108,9 +108,8 @@ func TestRegexFunctions_RejectPatterns(t *testing.T) {
 // TestReSub_RejectsGroupReferences pins RFC 0006's rule that re_sub's
 // replacement is literal text and every group-reference spelling is an error.
 //
-// The raw-string prefix is deliberate: sqi's lexer preserves '\1' as two
-// characters, so a non-raw literal would still reach re_sub, but writing it raw
-// makes the intent unambiguous and matches how the oracle corpus must spell it.
+// The backslash forms are raw strings: a non-raw '\1' decodes to U+0001, which
+// TestReSub_RejectsControlCharacters covers.
 func TestReSub_RejectsGroupReferences(t *testing.T) {
 	for _, src := range []string{
 		`re_sub('frame_001', '\d+', r'\1')`,
@@ -125,6 +124,59 @@ func TestReSub_RejectsGroupReferences(t *testing.T) {
 			}
 			if !errors.Is(err, errGroupReference) {
 				t.Errorf("Eval(%q) = %v, want it to wrap errGroupReference", src, err)
+			}
+		})
+	}
+}
+
+// TestReSub_RejectsControlCharacters pins section 2.2.5: a replacement holding
+// a Cc character other than tab, LF or CR is an error, whether or not the
+// pattern matches.
+func TestReSub_RejectsControlCharacters(t *testing.T) {
+	for _, src := range []string{
+		`re_sub('ab', '(a)', '\1')`,
+		`re_sub('a-b', '-', '\0')`,
+		`re_sub('a-b', '-', 'x\fy')`,
+		`re_sub('a-b', '-', '\v')`,
+		`re_sub('a-b', '-', '\x7f')`,
+		`re_sub('a-b', '-', '\x80')`,
+		`re_sub('a-b', '-', '\x85')`,
+		`re_sub('a-b', '-', '\x9f')`,
+		`re_sub('abc', '\d', '\x01')`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			_, err := Eval(src, MapSymbols{}, TAny)
+			if !errors.Is(err, errControlCharacter) {
+				t.Errorf("Eval(%q) = %v, want it to wrap errControlCharacter", src, err)
+			}
+		})
+	}
+}
+
+// TestReSub_AllowsSomeControlCharacters is the other half: tab, LF and CR may
+// appear in a replacement, a non-raw octal escape that decodes to a printable
+// character is not caught, and the subject and pattern are not checked.
+func TestReSub_AllowsSomeControlCharacters(t *testing.T) {
+	tests := []struct {
+		src  string
+		want string
+	}{
+		{`re_sub('a,b', ',', '\t')`, "a\tb"},
+		{`re_sub('a,b', ',', '\n')`, "a\nb"},
+		{`re_sub('a,b', ',', '\r')`, "a\rb"},
+		{`re_sub('a,b', ',', '\12')`, "a\nb"},
+		{`re_sub('a,b', ',', '\101')`, "aAb"},
+		{`re_sub('a\x01b', '\x01', '-')`, "a-b"},
+		{`re_sub('\x7f', '\x7f', 'x')`, "x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.src, func(t *testing.T) {
+			v, err := Eval(tt.src, MapSymbols{}, TAny)
+			if err != nil {
+				t.Fatalf("Eval(%q): %v", tt.src, err)
+			}
+			if got := v.AsStr(); got != tt.want {
+				t.Errorf("Eval(%q) = %q, want %q", tt.src, got, tt.want)
 			}
 		})
 	}

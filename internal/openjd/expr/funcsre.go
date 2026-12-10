@@ -8,6 +8,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -15,6 +16,11 @@ import (
 // text: "group references (\1, \g<1>, $1, ${1}) are not supported and are
 // errors".
 var errGroupReference = errors.New("group references in a replacement string are not supported")
+
+// errControlCharacter is section 2.2.5's rule that re_sub's replacement may
+// not contain a control character other than tab, LF or CR. It catches a
+// group reference written in a non-raw string: '\1' decodes to U+0001.
+var errControlCharacter = errors.New("a replacement string may not contain a control character")
 
 // reFuncs is RFC 0006's regular-expression group.
 //
@@ -248,6 +254,9 @@ func reSub(ec evalCtx, s, pattern, repl string) (Value, error) {
 	if err := rejectGroupReferences(repl); err != nil {
 		return Value{}, err
 	}
+	if err := rejectControlCharacters(repl); err != nil {
+		return Value{}, err
+	}
 	re, err := ec.re.compile(pattern)
 	if err != nil {
 		return Value{}, err
@@ -291,6 +300,18 @@ func rejectGroupReferences(repl string) error {
 			if i+1 < len(repl) && (isDigitByte(repl[i+1]) || repl[i+1] == '{') {
 				return fmt.Errorf("%w: %q", errGroupReference, repl)
 			}
+		}
+	}
+	return nil
+}
+
+// rejectControlCharacters refuses a replacement holding a character of Unicode
+// general category Cc (U+0000 to U+001F and U+007F to U+009F) other than tab,
+// LF and CR. It runs whether or not the pattern matches.
+func rejectControlCharacters(repl string) error {
+	for _, r := range repl {
+		if unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' {
+			return fmt.Errorf("%w: %U", errControlCharacter, r)
 		}
 	}
 	return nil
