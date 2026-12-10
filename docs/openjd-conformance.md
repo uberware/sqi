@@ -355,7 +355,7 @@ results:
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 232 / 236 pass, 4 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 193 / 242 pass, 49 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 195 / 242 pass, 47 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
@@ -462,8 +462,6 @@ cause. The main gaps:
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
   the unstaged-S3 check fails those tasks first.
-- `\N{name}` in a string literal does not know Hangul syllable names or name
-  aliases.
 - `Task.RawParam` of a `PATH` task parameter is typed as a path, not a
   string (see [EXPR](#expr)).
 - A host-requirement `allOf` of format strings is checked before the items

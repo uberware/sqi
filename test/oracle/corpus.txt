@@ -196,6 +196,16 @@ int	len('\18')
 int	len('a\0b')
 string	'\777'
 string	'\8\9\d'
+# \N{name}: names in any case, names given by rule, and name aliases. A named
+# sequence and a name with surrounding space are not names.
+bool	'\N{bullet}' == '\u2022'
+bool	'\N{cjk unified ideograph-4e00}' == '\u4e00'
+bool	'\N{HANGUL SYLLABLE GAG}' == '\uac01'
+bool	'\N{hangul syllable ga}' == '\uac00'
+bool	'\N{BYTE ORDER MARK}' == '\ufeff'
+bool	'\N{LF}' == '\n'
+string	'\N{LATIN CAPITAL LETTER A WITH MACRON AND GRAVE}'
+string	'\N{ BULLET }'
 
 # ── Errors: both sides must REFUSE these ─────────────────────────────────────
 int	1 / 0

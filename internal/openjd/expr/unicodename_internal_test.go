@@ -19,8 +19,20 @@ func TestUnicodeByName(t *testing.T) {
 		{"astral plane", "GRINNING FACE", '\U0001F600'},
 		{"accented latin", "LATIN SMALL LETTER E WITH ACUTE", 'é'},
 		{"lookup is case insensitive", "snowman", '☃'},
-		{"surrounding space is ignored", "  BULLET  ", '•'},
 		{"algorithmic cjk name", "CJK UNIFIED IDEOGRAPH-4E00", '一'},
+		{"cjk name in any case", "cjk unified ideograph-4e00", '一'},
+		{"cjk name outside the bmp", "CJK UNIFIED IDEOGRAPH-20000", '\U00020000'},
+		{"first hangul syllable", "HANGUL SYLLABLE GA", '\uAC00'},
+		{"hangul syllable with a trailing consonant", "HANGUL SYLLABLE GAG", '\uAC01'},
+		{"hangul syllable with no leading consonant name", "HANGUL SYLLABLE A", '\uC544'},
+		{"last hangul syllable", "HANGUL SYLLABLE HIH", '\uD7A3'},
+		{"hangul name in any case", "hangul syllable ga", '\uAC00'},
+		{"control alias", "LINE FEED", '\n'},
+		{"alternate alias", "BYTE ORDER MARK", '\uFEFF'},
+		{"abbreviation alias", "NBSP", '\u00A0'},
+		{"correction alias", "LATIN CAPITAL LETTER GHA", '\u01A2'},
+		{"figment alias", "PADDING CHARACTER", '\u0080'},
+		{"alias in any case", "byte order mark", '\uFEFF'},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -43,7 +55,12 @@ func TestUnicodeByName_NotFound(t *testing.T) {
 		{"nonsense", "NOT A REAL CHARACTER NAME"},
 		{"placeholder names are not exposed", "<CJK IDEOGRAPH>"},
 		{"cjk name outside the ideograph blocks", "CJK UNIFIED IDEOGRAPH-0041"},
-		{"hangul syllables are documented as unsupported", "HANGUL SYLLABLE GA"},
+		{"cjk name with three digits", "CJK UNIFIED IDEOGRAPH-4E0"},
+		{"cjk name with six digits", "CJK UNIFIED IDEOGRAPH-004E00"},
+		{"hangul name with no syllable", "HANGUL SYLLABLE XYZ"},
+		{"named sequence", "LATIN CAPITAL LETTER A WITH MACRON AND GRAVE"},
+		{"surrounding space", " BULLET "},
+		{"non-ascii letter that upper-cases to ascii", "latın small letter a"},
 		{"empty", ""},
 	}
 	for _, tt := range tests {
