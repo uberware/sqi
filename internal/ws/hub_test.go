@@ -1802,3 +1802,87 @@ func TestHub_ConcurrentDeregisterAndPush_NoPanic(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// ── jobs/{id} subject ─────────────────────────────────────────────────────────
+
+func TestIsValidSubject_JobSubject(t *testing.T) {
+	tests := []struct {
+		subject string
+		want    bool
+	}{
+		{"jobs/abc", true},
+		{"jobs/", false},
+		{"jobs/a/b", false},
+		{"jobs/a/tasks", true},
+		{"jobs", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.subject, func(t *testing.T) {
+			if got := isValidSubject(tt.subject); got != tt.want {
+				t.Errorf("isValidSubject(%q) = %v, want %v", tt.subject, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNotifyJob_FansOutToJobSubject(t *testing.T) {
+	h := newTestHub()
+	chA := h.Register("a", Scope{All: true})
+	chB := h.Register("b", Scope{All: true})
+	if err := h.Subscribe("a", "jobs/j1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Subscribe("b", "jobs/j2", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "completed"})
+
+	env, ok := drainOrTimeout(chA, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("subscriber of jobs/j1 got nothing")
+	}
+	if env.Subject != "jobs/j1" {
+		t.Errorf("subject = %q, want jobs/j1", env.Subject)
+	}
+	var push JobSummaryPush
+	if err := json.Unmarshal(env.Payload, &push); err != nil {
+		t.Fatal(err)
+	}
+	if push.Status != "completed" || push.JobID != "j1" {
+		t.Errorf("payload = %+v, want job j1 completed", push)
+	}
+	if _, ok := drainOrTimeout(chA, 50*time.Millisecond); ok {
+		t.Error("subscriber of jobs/j1 got a second push")
+	}
+	if _, ok := drainOrTimeout(chB, 50*time.Millisecond); ok {
+		t.Error("subscriber of jobs/j2 got a push for j1")
+	}
+}
+
+func TestNotifyJob_UnwatchedJobSubjectNoRing(t *testing.T) {
+	h := newTestHub()
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "completed"})
+	if hasRing(h, "jobs/j1") {
+		t.Error("ring created for an unwatched jobs/j1")
+	}
+}
+
+func TestNotifyJob_JobsSubjectUnchanged(t *testing.T) {
+	h := newTestHub()
+	ch := h.Register("a", Scope{All: true})
+	if err := h.Subscribe("a", SubjectJobs, 0); err != nil {
+		t.Fatal(err)
+	}
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "running"})
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("jobs subscriber got nothing")
+	}
+	if env.Subject != SubjectJobs || !strings.Contains(string(env.Payload), `"status":"running"`) {
+		t.Errorf("got %q %s", env.Subject, env.Payload)
+	}
+	if hasRing(h, "jobs/j1") {
+		t.Error("ring created for an unwatched jobs/j1")
+	}
+}

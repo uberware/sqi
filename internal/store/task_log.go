@@ -73,4 +73,8 @@ type TaskLogStore interface {
 	//
 	// The REST log-tail endpoint uses it.
 	ListTaskLogs(ctx context.Context, attemptID string, afterNATSSeq int64, limit int) ([]TaskLog, error)
+
+	// ListTaskLogsTail returns the n chunks of a task attempt with the highest
+	// NATSSeq, in NATSSeq ascending order. An unknown attempt yields none.
+	ListTaskLogsTail(ctx context.Context, attemptID string, n int) ([]TaskLog, error)
 }

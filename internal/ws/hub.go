@@ -51,9 +51,10 @@
 //
 // # Subjects
 //
-// Five subscription subjects are supported:
+// Six subscription subjects are supported:
 //
 //	"jobs"              — aggregate job-summary events
+//	"jobs/{id}"         — one job's own summary events
 //	"jobs/{id}/tasks"   — per-job task-level updates
 //	"workers"           — worker status events
 //	"tasks/{id}/logs"   — live task log chunks
@@ -732,7 +733,9 @@ func (h *Hub) NotifyLog(e LogEvent) {
 	h.fanout(logSubject, env)
 }
 
-// NotifyJob fans a job-status change to all SubjectJobs subscribers.
+// NotifyJob fans a job-status change to all SubjectJobs subscribers and to the
+// subscribers of that job's own jobs/{id} subject, which is buffered only while
+// watched.
 //
 // When the hub does owner scoping (auth on), the envelope is always stored in
 // the ring buffer (like NotifyLog), even when no clients are currently
@@ -743,7 +746,10 @@ func (h *Hub) NotifyLog(e LogEvent) {
 // auth-off hot path cheap: no marshal and no ring write with
 // nobody connected.
 func (h *Hub) NotifyJob(e JobEvent) {
-	if !h.ownerScoping && !h.watched(SubjectJobs) {
+	jobSubject := fmt.Sprintf(SubjectJobFmt, e.JobID)
+	fanJobs := h.ownerScoping || h.watched(SubjectJobs)
+	fanJob := h.watched(jobSubject)
+	if !fanJobs && !fanJob {
 		return
 	}
 
@@ -751,7 +757,7 @@ func (h *Hub) NotifyJob(e JobEvent) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	env, err := buildEnvelope(SubjectJobs, JobSummaryPush{
+	push := JobSummaryPush{
 		JobID:     e.JobID,
 		Name:      e.Name,
 		Owner:     e.Owner,
@@ -759,14 +765,26 @@ func (h *Hub) NotifyJob(e JobEvent) {
 		Status:    e.Status,
 		Change:    e.Change,
 		UpdatedAt: now,
-	})
-	if err != nil {
-		h.logger.WarnContext(context.Background(), "ws: hub: NotifyJob envelope", slog.Any("error", err))
-		return
 	}
-	env.ownerScoped = true
-	env.owner = h.resolveOwner(e.Owner, e.JobID)
-	h.fanout(SubjectJobs, env)
+	if fanJobs {
+		env, err := buildEnvelope(SubjectJobs, push)
+		if err != nil {
+			h.logger.WarnContext(context.Background(), "ws: hub: NotifyJob envelope", slog.Any("error", err))
+			return
+		}
+		env.ownerScoped = true
+		env.owner = h.resolveOwner(e.Owner, e.JobID)
+		h.fanout(SubjectJobs, env)
+	}
+	if fanJob {
+		// Authorized once at subscribe time, like jobs/{id}/tasks.
+		env, err := buildEnvelope(jobSubject, push)
+		if err != nil {
+			h.logger.WarnContext(context.Background(), "ws: hub: NotifyJob envelope", slog.Any("error", err))
+			return
+		}
+		h.fanout(jobSubject, env)
+	}
 }
 
 // NotifyDiag fans a diagnostic log record to all SubjectDiagnostics subscribers.
@@ -1020,6 +1038,10 @@ func buildEnvelope(subject string, payload any) (Envelope, error) {
 func isValidSubject(subject string) bool {
 	switch subject {
 	case SubjectJobs, SubjectWorkers, SubjectDiagnostics:
+		return true
+	}
+	// "jobs/{id}" — a single non-empty id segment, e.g. "jobs/abc123"
+	if id, ok := strings.CutPrefix(subject, "jobs/"); ok && id != "" && !strings.Contains(id, "/") {
 		return true
 	}
 	// "jobs/{id}/tasks" — e.g. "jobs/abc123/tasks"

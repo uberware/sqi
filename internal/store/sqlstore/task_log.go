@@ -29,6 +29,18 @@ WHERE  attempt_id = ?
   AND  nats_seq   > ?
 ORDER  BY nats_seq ASC
 LIMIT  ?`
+
+	// Tail query: the last n chunks for an attempt, returned ascending.
+	sqlListTaskLogsTail = `
+SELECT ` + logCols + `
+FROM (
+  SELECT ` + logCols + `
+  FROM   task_logs
+  WHERE  attempt_id = ?
+  ORDER  BY nats_seq DESC
+  LIMIT  ?
+) AS tail
+ORDER  BY nats_seq ASC`
 )
 
 // CreateTaskLog implements [store.TaskLogStore].
@@ -68,6 +80,28 @@ func (s *Store) ListTaskLogs(ctx context.Context, attemptID string, afterNATSSeq
 		limit = store.DefaultLimit
 	}
 	rows, err := s.stmtListTaskLogs.QueryContext(ctx, attemptID, afterNATSSeq, limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var logs []store.TaskLog
+	for rows.Next() {
+		l, err := scanTaskLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, l)
+	}
+	return logs, rows.Err()
+}
+
+// ListTaskLogsTail implements [store.TaskLogStore].
+func (s *Store) ListTaskLogsTail(ctx context.Context, attemptID string, n int) ([]store.TaskLog, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	rows, err := s.stmtListTaskLogsTail.QueryContext(ctx, attemptID, n)
 	if err != nil {
 		return nil, mapErr(err)
 	}

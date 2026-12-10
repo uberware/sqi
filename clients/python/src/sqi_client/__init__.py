@@ -26,6 +26,7 @@ from .errors import (
     SqiAuthError,
     SqiConnectionError,
     SqiError,
+    SqiSubscriptionError,
     SqiTimeoutError,
     ValidationError,
 )
@@ -101,6 +102,7 @@ __all__ = [
     "SqiClient",
     "SqiConnectionError",
     "SqiError",
+    "SqiSubscriptionError",
     "SqiTimeoutError",
     "Step",
     "StorageLocation",
@@ -128,3 +130,22 @@ except ImportError:  # pragma: no cover - events imports cleanly in supported se
     pass
 else:
     __all__ += ["Event", "SqiEventStream"]
+
+try:
+    from .watch import (
+        REMOVED,
+        TERMINAL_JOB_STATUSES,
+        JobStatusEvent,
+        JobWatchEvent,
+        TaskStatusEvent,
+    )
+except ImportError:  # pragma: no cover - watch imports cleanly in supported setups
+    pass
+else:
+    __all__ += [
+        "REMOVED",
+        "TERMINAL_JOB_STATUSES",
+        "JobStatusEvent",
+        "JobWatchEvent",
+        "TaskStatusEvent",
+    ]

@@ -9,13 +9,17 @@ and skip cleanly when the binaries are unavailable.
 
 from __future__ import annotations
 
+import json
+import re
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
 from sqi_client import JobStatus, NotFoundError, SqiClient, TaskStatus, WorkerStatus
-from tests.integration.conftest import WorkerFarm
+from sqi_client.cli import ExitCode, main
+from tests.integration.conftest import Server, WorkerFarm
 
 # These boot real binaries and run real jobs, so they need a wall-clock budget
 # well above the unit suite's global timeout (and above the tests' own internal
@@ -310,3 +314,189 @@ def test_product_create_parameters_and_submit(client: SqiClient) -> None:
     client.delete_product(product_name)
     with pytest.raises(NotFoundError):
         client.get_product(product_name)
+
+
+# ── The sqi command ──────────────────────────────────────────────────
+
+# A job that runs long enough for `sqi job watch` to be following it before its
+# task ends, so the task's end arrives as a live push. The sleep leaves several
+# seconds of margin over subscribing on a loaded CI runner.
+_SLOW_ECHO_JOB = """specificationVersion: "jobtemplate-2023-09"
+name: sqi-sdk integration cli slow echo
+steps:
+  - name: Run
+    script:
+      actions:
+        onRun:
+          command: sh
+          args:
+            - "-c"
+            - "sleep 8; echo done"
+"""
+
+# A job whose task writes a known line and then fails, for the failure summary.
+_CLI_FAILING_JOB = """specificationVersion: "jobtemplate-2023-09"
+name: sqi-sdk integration cli fail
+steps:
+  - name: Run
+    script:
+      actions:
+        onRun:
+          command: sh
+          args:
+            - "-c"
+            - "echo LOG_TAIL_MARKER_7f3a; exit 1"
+"""
+
+_LOG_MARKER = "LOG_TAIL_MARKER_7f3a"
+
+# `sqi job watch` text lines start with the event's UTC time to the second.
+_WATCH_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z (job|task|progress) ")
+
+
+def _cli_env(tmp_path: Path) -> dict[str, str]:
+    """An environment for ``main`` that names no credential and no real settings file."""
+    return {"SQI_SUBMITTER_SETTINGS": str(tmp_path / "no-settings.json")}
+
+
+@pytest.fixture
+def _no_ambient_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    # SqiClient falls back to these when given no token; keep the caller's out.
+    monkeypatch.delenv("SQI_TOKEN", raising=False)
+    monkeypatch.delenv("SQI_API_KEY", raising=False)
+
+
+@pytest.mark.usefixtures("_no_ambient_credential")
+def test_cli_wait_completed_job(
+    client: SqiClient,
+    server: Server,
+    worker_farm: WorkerFarm,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("websockets")
+    job = client.submit_job(_ECHO_JOB, farm_id=worker_farm.farm_id, queue_id=worker_farm.queue_id)
+
+    code = main(
+        ["job", "wait", job.id, "--server", server.base_url, "--timeout", "60"],
+        environ=_cli_env(tmp_path),
+    )
+
+    out, err = capsys.readouterr()
+    assert code == ExitCode.COMPLETED, err
+    assert out == f"job {job.id} completed ({job.name})\n"
+    assert err == ""
+    assert client.get_job(job.id).status is JobStatus.COMPLETED
+
+
+@pytest.mark.usefixtures("_no_ambient_credential")
+def test_cli_wait_failed_job_prints_log_tail(
+    client: SqiClient,
+    server: Server,
+    worker_farm: WorkerFarm,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("websockets")
+    # One attempt, so the task fails for good on its first run.
+    job = client.submit_job(
+        _CLI_FAILING_JOB,
+        farm_id=worker_farm.farm_id,
+        queue_id=worker_farm.queue_id,
+        max_attempts=1,
+    )
+
+    code = main(
+        ["job", "wait", job.id, "--server", server.base_url, "--timeout", "60"],
+        environ=_cli_env(tmp_path),
+    )
+
+    out, err = capsys.readouterr()
+    assert code == ExitCode.FAILED, err
+    lines = out.splitlines()
+    assert lines[0] == f"job {job.id} failed ({job.name})"
+    task = client.list_job_tasks(job.id).items[0]
+    assert lines[1].startswith(f"task {task.name} ({task.id}) attempt 1 on ")
+    assert re.search(r"last \d+ log lines? of attempt 1:", out)
+    assert f"    {_LOG_MARKER}" in lines
+
+
+@pytest.mark.usefixtures("_no_ambient_credential")
+def test_cli_wait_failed_job_json(
+    client: SqiClient,
+    server: Server,
+    worker_farm: WorkerFarm,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("websockets")
+    job = client.submit_job(
+        _CLI_FAILING_JOB,
+        farm_id=worker_farm.farm_id,
+        queue_id=worker_farm.queue_id,
+        max_attempts=1,
+    )
+
+    code = main(
+        ["job", "wait", job.id, "--server", server.base_url, "--timeout", "60", "--json"],
+        environ=_cli_env(tmp_path),
+    )
+
+    out, err = capsys.readouterr()
+    assert code == ExitCode.FAILED, err
+    body = json.loads(out)
+    assert body["job"] == {"id": job.id, "name": job.name, "status": "failed"}
+    assert body["more_failed_tasks"] == 0
+    [failed] = body["failed_tasks"]
+    assert failed["attempt"] == 1
+    assert failed["worker_id"] == worker_farm.worker_id
+    assert _LOG_MARKER in failed["log_tail"]
+
+
+@pytest.mark.usefixtures("_no_ambient_credential")
+def test_cli_wait_unknown_job_exits_4(
+    server: Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("websockets")
+    missing = str(uuid.uuid4())
+
+    code = main(
+        ["job", "wait", missing, "--server", server.base_url, "--timeout", "30"],
+        environ=_cli_env(tmp_path),
+    )
+
+    out, err = capsys.readouterr()
+    assert code == ExitCode.NOT_FOUND
+    assert out == ""
+    assert err.startswith(f"sqi: job {missing} not found")
+
+
+@pytest.mark.usefixtures("_no_ambient_credential")
+def test_cli_watch_ends_with_job_line(
+    client: SqiClient,
+    server: Server,
+    worker_farm: WorkerFarm,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("websockets")
+    job = client.submit_job(
+        _SLOW_ECHO_JOB, farm_id=worker_farm.farm_id, queue_id=worker_farm.queue_id
+    )
+
+    code = main(
+        ["job", "watch", job.id, "--server", server.base_url, "--timeout", "60"],
+        environ=_cli_env(tmp_path),
+    )
+
+    out, err = capsys.readouterr()
+    assert code == ExitCode.COMPLETED, err
+    lines = out.splitlines()
+    assert lines, "watch printed nothing"
+    assert all(_WATCH_LINE.match(line) for line in lines), out
+    assert lines[-1].endswith(" job completed")
+    # The task ran after the watch began, so its end arrived as a live push.
+    task = client.list_job_tasks(job.id).items[0]
+    assert any(
+        line.endswith(f" task {task.name} succeeded on {worker_farm.worker_id}") for line in lines
+    ), out

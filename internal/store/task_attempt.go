@@ -142,4 +142,11 @@ type TaskAttemptStore interface {
 	// statement. A job with no running tasks, or an unknown one, is absent from
 	// the map (read it as zero). No jobs returns an empty map without querying.
 	RunningProgressByJobs(ctx context.Context, jobIDs []string) (map[string]float64, error)
+
+	// RunningProgressByJobSteps is RunningProgressByJob grouped by step: per
+	// step ID, the sum over its running tasks of their latest attempt's
+	// progress as a fraction of one. A step with no running task is absent;
+	// summing the result gives RunningProgressByJob. An unknown job returns an
+	// empty map.
+	RunningProgressByJobSteps(ctx context.Context, jobID string) (map[string]float64, error)
 }

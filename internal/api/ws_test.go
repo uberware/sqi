@@ -1280,3 +1280,42 @@ func TestWSHandler_Subscribe_PastCapIsLogged(t *testing.T) {
 		t.Fatalf("refusal log records = %+v, want %+v", refused, want)
 	}
 }
+
+// jobs/{id} is authorized like jobs/{id}/tasks.
+func TestWSSubscribe_JobSubjectAuthorization(t *testing.T) {
+	tests := []struct {
+		name      string
+		subject   string
+		principal auth.Principal
+		wantErr   string
+	}{
+		{"own job is allowed", "jobs/job-alice", auth.Principal{Username: "alice", Roles: []string{"user"}}, ""},
+		{"another user's job is refused", "jobs/job-bob", auth.Principal{Username: "alice", Roles: []string{"user"}}, "forbidden: not your job"},
+		{"missing job is refused", "jobs/job-missing", auth.Principal{Username: "alice", Roles: []string{"user"}}, "forbidden: not your job"},
+		{"jobs.read.all reaches any job", "jobs/job-bob", auth.Principal{Username: "carol", Roles: []string{"operator"}}, ""},
+		{"auth off is unrestricted", "jobs/job-bob", auth.Principal{Superuser: true, Kind: auth.KindAnonymous}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := fake.New()
+			seedOwnedJob(t, st, "job-bob", "bob")
+			seedOwnedJob(t, st, "job-alice", "alice")
+
+			hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
+			srv := newWSTestServerScoped(t, hub, st, tt.principal)
+			conn := dialTestWS(t, srv)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypeSubscribe, Subject: tt.subject, Seq: 1})
+			ack := wsRead(t, ctx, conn)
+			if ack.Type != internalws.TypeAck {
+				t.Fatalf("type = %q, want %q", ack.Type, internalws.TypeAck)
+			}
+			if got := ackError(t, ack); got != tt.wantErr {
+				t.Errorf("ack error = %q, want %q", got, tt.wantErr)
+			}
+		})
+	}
+}

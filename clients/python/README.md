@@ -70,6 +70,10 @@ with SqiClient("http://localhost:8080") as sqi:
 - **CRUD** farms, queues, storage locations (the server derives `type` from the roots), and usage pools.
 - **Tail logs** by polling (`tail_task_logs`) or live over WebSocket with the
   `ws` extra (`tail_task_logs_live`).
+- **Wait on or watch a job from the shell** with the `sqi` command
+  (`sqi job wait <id>`, `sqi job watch <id>`; needs the `ws` extra), whose exit
+  code is the job's outcome — see
+  [Command line](https://github.com/uberware/sqi/blob/main/docs/python-client.md#command-line-sqi).
 
 Errors map to a typed hierarchy rooted at `SqiError` (e.g. `NotFoundError`,
 `ValidationError`, `ConflictError`, `SqiTimeoutError`). The transport retries
