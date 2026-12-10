@@ -1384,8 +1384,12 @@ func TestSubscribe_LiveWithSinceSeqRefused(t *testing.T) {
 
 // TestOverflow_SentAfterQueueDrains stalls the server's writes by not reading
 // until the connection's buffers and the client's send queue are full, so
-// pushes are dropped. Reading then delivers every queued push, in order, then
-// one overflow for the subject, and never the dropped pushes.
+// pushes are dropped. Reading then delivers queued pushes in order, and an
+// overflow for the subject once the queue has drained, never the dropped
+// pushes. The queue can drain more than once while the pushes are produced
+// (the producer pausing while the socket still has room), so pushes and
+// further overflows may follow the first overflow; a ping's pong ends the
+// read.
 func TestOverflow_SentAfterQueueDrains(t *testing.T) {
 	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
 	srv := newWSTestServer(t, hub)
@@ -1408,29 +1412,40 @@ func TestOverflow_SentAfterQueueDrains(t *testing.T) {
 	}
 
 	var seqs []uint64
+	overflows := 0
+	pinged := false
 	for {
 		env := wsRead(t, ctx, conn)
-		if env.Type == internalws.TypeOverflow {
+		switch env.Type {
+		case internalws.TypePong:
+			if !pinged {
+				t.Fatalf("pong before any ping")
+			}
+		case internalws.TypeOverflow:
 			if env.Subject != subject || env.Seq != 0 || len(env.Payload) != 0 {
 				t.Fatalf("overflow = %+v, want subject %s, seq 0, no payload", env, subject)
 			}
+			overflows++
+		case internalws.TypePush:
+			if env.Subject != subject {
+				t.Fatalf("push on %s, want %s", env.Subject, subject)
+			}
+			if n := len(seqs); n > 0 && env.Seq <= seqs[n-1] {
+				t.Fatalf("push seq %d after %d", env.Seq, seqs[n-1])
+			}
+			seqs = append(seqs, env.Seq)
+		default:
+			t.Fatalf("frame = %s %s, want a push, an overflow or a pong", env.Type, env.Subject)
+		}
+		if env.Type == internalws.TypePong {
 			break
 		}
-		if env.Type != internalws.TypePush || env.Subject != subject {
-			t.Fatalf("frame = %s %s before the overflow, want a push on %s", env.Type, env.Subject, subject)
+		if overflows == 1 && !pinged {
+			wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypePing})
+			pinged = true
 		}
-		if n := len(seqs); n > 0 && env.Seq <= seqs[n-1] {
-			t.Fatalf("push seq %d after %d", env.Seq, seqs[n-1])
-		}
-		seqs = append(seqs, env.Seq)
 	}
 	if len(seqs) == 0 || len(seqs) >= pushes {
 		t.Fatalf("received %d of %d pushes, want some but not all", len(seqs), pushes)
-	}
-
-	// Nothing follows the overflow: the next frame answers a ping.
-	wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypePing})
-	if env := wsRead(t, ctx, conn); env.Type != internalws.TypePong {
-		t.Fatalf("frame after the overflow = %s %s, want pong", env.Type, env.Subject)
 	}
 }
