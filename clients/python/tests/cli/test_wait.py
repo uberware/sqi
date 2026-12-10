@@ -10,6 +10,7 @@ home directory or environment.
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -62,7 +63,9 @@ def _job_ok(base: str, router: respx.MockRouter, *statuses: str) -> respx.Route:
     return router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
 
 
-def _mock_failure(base: str, router: respx.MockRouter) -> None:
+def _mock_failure(
+    base: str, router: respx.MockRouter, log: str = "rendering\nError: out of memory"
+) -> None:
     task = {
         "id": "t1",
         "job_id": "j1",
@@ -105,7 +108,7 @@ def _mock_failure(base: str, router: respx.MockRouter) -> None:
                         "seq_num": 1,
                         "nats_seq": 1,
                         "stream": "stdout",
-                        "data": "rendering\nError: out of memory",
+                        "data": log,
                         "at": "2026-12-09T14:04:00Z",
                         "received_at": "2026-12-09T14:04:00Z",
                     }
@@ -471,3 +474,72 @@ def test_help_exits_0(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
     text = "\n".join(out)
     for option in ("--server", "--timeout", "--json", "job_id"):
         assert option in text
+
+
+# ── failures outside the watch ──────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["wait", "watch"])
+def test_malformed_server_url_exits_6(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(
+        capsys, ["job", command, "--server", "http://[::1", "j1"], _environ(tmp_path)
+    )
+
+    assert code == ExitCode.CANNOT_START
+    assert out == []
+    assert err.startswith("sqi: invalid server URL 'http://[::1': ")
+    assert err.count("\n") == 1
+
+
+def test_malformed_server_url_from_the_environment_exits_6(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ = _environ(tmp_path, SQI_SERVER_URL="http://[::1")
+    code, out, err = _run(capsys, ["job", "wait", "j1"], environ)
+
+    assert code == ExitCode.CANNOT_START
+    assert out == []
+    assert err.startswith("sqi: invalid server URL 'http://[::1': ")
+
+
+def test_unexpected_error_exits_6_with_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(*args: Any, **kwargs: Any) -> ExitCode:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("sqi_client.cli.wait.run_wait", explode)
+    code, out, err = _run(
+        capsys, ["job", "wait", "--server", "http://sqi.test", "j1"], _environ(tmp_path)
+    )
+
+    assert code == ExitCode.CANNOT_START
+    assert out == []
+    assert err == "sqi: unexpected error: RuntimeError: boom\n"
+
+
+def test_text_outside_the_output_encoding_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows with stdout piped: the locale code page, strictly.
+    stdout_bytes, stderr_bytes = io.BytesIO(), io.BytesIO()
+    stdout = io.TextIOWrapper(stdout_bytes, encoding="cp1252", errors="strict")
+    stderr = io.TextIOWrapper(stderr_bytes, encoding="cp1252", errors="strict")
+    monkeypatch.setattr("sys.stdout", stdout)
+    monkeypatch.setattr("sys.stderr", stderr)
+    with run_ws_server(_serve()) as base, respx.mock() as router:
+        _job_ok(base, router, "failed")
+        _mock_failure(base, router, log="progress \u2588\u2588\u2588\n\u6e32\u67d3 failed")
+        code = main(["job", "wait", "--server", base, "j1"], environ=_environ(tmp_path))
+    stdout.flush()
+    stderr.flush()
+
+    assert code == ExitCode.FAILED
+    lines = stdout_bytes.getvalue().decode("cp1252").splitlines()
+    assert lines[0] == "job j1 failed (My Job)"
+    assert lines[-2:] == ["    progress ???", "    ?? failed"]
+    assert stdout.encoding == "cp1252"
+    assert (stdout.errors, stderr.errors) == ("replace", "replace")
+    assert stderr_bytes.getvalue() == b""

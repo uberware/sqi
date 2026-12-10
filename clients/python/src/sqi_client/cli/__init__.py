@@ -24,6 +24,9 @@ import os
 import sys
 from collections.abc import Mapping
 from enum import IntEnum
+from typing import TextIO
+
+import httpx
 
 from ..client import SqiClient
 from .config import load_settings, resolve_server_url, resolve_token, settings_path
@@ -105,6 +108,10 @@ def main(argv: list[str] | None = None, *, environ: Mapping[str, str] | None = N
             ``None`` uses :data:`os.environ`.
     """
     env = os.environ if environ is None else environ
+    # A name, reason or log line the output's encoding cannot hold (a Windows
+    # code page when piped) is replaced rather than ending the command.
+    _replace_unencodable(sys.stdout)
+    _replace_unencodable(sys.stderr)
     try:
         code = _main(argv, env)
         sys.stdout.flush()
@@ -114,7 +121,17 @@ def main(argv: list[str] | None = None, *, environ: Mapping[str, str] | None = N
 
         silence_stdout()
         return ExitCode.COMPLETED
+    except Exception as exc:
+        # Never a traceback, and never an exit code that names an outcome.
+        print(f"sqi: unexpected error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return ExitCode.CANNOT_START
     return code
+
+
+def _replace_unencodable(stream: TextIO) -> None:
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="replace")
 
 
 def _main(argv: list[str] | None, env: Mapping[str, str]) -> int:
@@ -127,7 +144,11 @@ def _main(argv: list[str] | None, env: Mapping[str, str]) -> int:
     try:
         settings = load_settings(settings_path(env))
         server = resolve_server_url(args.server, env, settings)
-        client = SqiClient(server, token=resolve_token(env, settings))
+        try:
+            client = SqiClient(server, token=resolve_token(env, settings))
+        except (ValueError, httpx.InvalidURL) as exc:
+            print(f"sqi: invalid server URL {server!r}: {exc}", file=sys.stderr)
+            return ExitCode.CANNOT_START
         try:
             return int(args.run(client, args, server))
         finally:
