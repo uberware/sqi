@@ -187,6 +187,16 @@ bool	'a' < 'a'
 # String repetition is in the spec's operator table (__mul__(string, int)).
 string	'a' * 3
 
+# ── String escapes (spec section 1.1.5) ──────────────────────────────────────
+# Line continuation and line breaks need a line break in the literal, which a
+# one-line case cannot hold; the lexer tests cover them.
+int	len('\a\b\f\v')
+string	'\101\1234'
+int	len('\18')
+int	len('a\0b')
+string	'\777'
+string	'\8\9\d'
+
 # ── Errors: both sides must REFUSE these ─────────────────────────────────────
 int	1 / 0
 int	1 // 0

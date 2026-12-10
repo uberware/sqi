@@ -988,12 +988,12 @@
 //     text are all outside this package; it evaluates expression text handed
 //     to it directly.
 //
-//   - Section 1.1.5's escape table is narrower than its opening claim that
-//     "all Python escape sequences are supported": \a, \b, \f, \v, \0, octal
-//     escapes and a backslash-newline line continuation are absent from the
-//     table, so this package keeps them verbatim, backslash included, rather
-//     than decoding them: "'\a'" evaluates to the two characters "\a". This
-//     follows the table over the prose.
+//   - String literals follow section 1.1.5's escape table, which is Python's:
+//     \a, \b, \f, \v and octal escapes are decoded, a backslash before a
+//     line break continues the line, and any other escape keeps its
+//     backslash. A line break in a literal (LF, CR LF or CR) is one LF, in
+//     raw strings too, and only a triple-quoted string may hold one that
+//     does not follow a backslash.
 //
 // A target type propagates into a sub-expression from exactly four node
 // kinds, and nowhere else. The rule is not visible from outside the package,
