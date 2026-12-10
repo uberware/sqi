@@ -91,6 +91,17 @@ func TestRegexFunctions_RejectPatterns(t *testing.T) {
 		{`re_search('abc', r'(a)\1')`, errUnsupportedRegex},
 		{`re_search('abc', r'(?P<n>a)(?P=n)')`, errUnsupportedRegex},
 		{`re_search('abc', r'\p{Nd}')`, errUnsupportedRegex},
+		// Section 2.2.5: a Cc character other than tab, LF or CR in the
+		// replacement, whether or not the pattern matches.
+		{`re_sub('ab', '(a)', '\1')`, errControlCharacter},
+		{`re_sub('a-b', '-', '\0')`, errControlCharacter},
+		{`re_sub('a-b', '-', 'x\fy')`, errControlCharacter},
+		{`re_sub('a-b', '-', '\v')`, errControlCharacter},
+		{`re_sub('a-b', '-', '\x7f')`, errControlCharacter},
+		{`re_sub('a-b', '-', '\x80')`, errControlCharacter},
+		{`re_sub('a-b', '-', '\x85')`, errControlCharacter},
+		{`re_sub('a-b', '-', '\x9f')`, errControlCharacter},
+		{`re_sub('abc', '\d', '\x01')`, errControlCharacter},
 	}
 	for _, tc := range tests {
 		t.Run(tc.src, func(t *testing.T) {
@@ -108,9 +119,8 @@ func TestRegexFunctions_RejectPatterns(t *testing.T) {
 // TestReSub_RejectsGroupReferences pins RFC 0006's rule that re_sub's
 // replacement is literal text and every group-reference spelling is an error.
 //
-// The raw-string prefix is deliberate: sqi's lexer preserves '\1' as two
-// characters, so a non-raw literal would still reach re_sub, but writing it raw
-// makes the intent unambiguous and matches how the oracle corpus must spell it.
+// The backslash forms are raw strings: a non-raw '\1' decodes to U+0001, which
+// TestRegexFunctions_RejectPatterns covers.
 func TestReSub_RejectsGroupReferences(t *testing.T) {
 	for _, src := range []string{
 		`re_sub('frame_001', '\d+', r'\1')`,
@@ -125,6 +135,60 @@ func TestReSub_RejectsGroupReferences(t *testing.T) {
 			}
 			if !errors.Is(err, errGroupReference) {
 				t.Errorf("Eval(%q) = %v, want it to wrap errGroupReference", src, err)
+			}
+		})
+	}
+}
+
+// TestReSub_ControlCharacterHint pins the hint for the case the rule exists
+// for: a group reference written in a non-raw string.
+func TestReSub_ControlCharacterHint(t *testing.T) {
+	_, err := Eval(`re_sub('ab', '(a)', '\1')`, MapSymbols{}, TAny)
+	if err == nil {
+		t.Fatal("Eval succeeded; want a control-character rejection")
+	}
+	want := `U+0001 (a non-raw '\1' decodes to U+0001; re_sub replacements are literal text and group references are not supported)`
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want it to contain %q", err, want)
+	}
+	_, err = Eval(`re_sub('ab', 'a', '\x7f')`, MapSymbols{}, TAny)
+	if err == nil || strings.Contains(err.Error(), "non-raw") {
+		t.Errorf("error for U+007F = %v, want a rejection without the group-reference hint", err)
+	}
+}
+
+// TestReSub_AllowsSomeControlCharacters pins what section 2.2.5's refusal
+// (in TestRegexFunctions_RejectPatterns) leaves alone: tab, LF and CR may
+// appear in a replacement, a non-raw octal escape that decodes to one of those
+// or to a printable character is not caught, a character outside category Cc
+// (NBSP, a format or line separator) is not caught, and the subject and
+// pattern are not checked.
+func TestReSub_AllowsSomeControlCharacters(t *testing.T) {
+	tests := []struct {
+		src  string
+		want string
+	}{
+		{`re_sub('a,b', ',', '\t')`, "a\tb"},
+		{`re_sub('a,b', ',', '\n')`, "a\nb"},
+		{`re_sub('a,b', ',', '\r')`, "a\rb"},
+		{`re_sub('a,b', ',', '\11')`, "a\tb"},
+		{`re_sub('a,b', ',', '\12')`, "a\nb"},
+		{`re_sub('a,b', ',', '\15')`, "a\rb"},
+		{`re_sub('a,b', ',', '\101')`, "aAb"},
+		{`re_sub('a,b', ',', '\xa0')`, "a\u00a0b"},
+		{`re_sub('a,b', ',', '\u200b')`, "a\u200bb"},
+		{`re_sub('a,b', ',', '\u2028')`, "a\u2028b"},
+		{`re_sub('a\x01b', '\x01', '-')`, "a-b"},
+		{`re_sub('\x7f', '\x7f', 'x')`, "x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.src, func(t *testing.T) {
+			v, err := Eval(tt.src, MapSymbols{}, TAny)
+			if err != nil {
+				t.Fatalf("Eval(%q): %v", tt.src, err)
+			}
+			if got := v.AsStr(); got != tt.want {
+				t.Errorf("Eval(%q) = %q, want %q", tt.src, got, tt.want)
 			}
 		})
 	}

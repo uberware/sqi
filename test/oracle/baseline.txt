@@ -229,6 +229,28 @@ list[string] | string | nulltype :: re_search('5', r'[0\W-9]')
 # matches '0', the reference refuses to parse the pattern at all.
 list[string] | string | nulltype :: re_search('0', r'[0\W-9]')
 
+# ── sqi is right: re_sub refuses a control character in its replacement ───────
+#
+# Expression Language §2.2.5 (openjd-specifications#219): a re_sub replacement
+# holding a Unicode Cc character other than tab, LF or CR is an error, whether
+# or not the pattern matches. The rule catches a group reference written in a
+# non-raw string, since '\1' decodes to U+0001 (§1.1.5). The pinned reference
+# (openjd-model 0.14.0) predates the rule (openjd-rs #570) and returns a
+# replacement holding the control character.
+
+# U+0001 from '\1', a group reference written without the r prefix.
+string :: re_sub('ab', '(a)', '\1')
+
+# U+007F (DEL), outside the C0 range; see the explanation above.
+string :: re_sub('a-b', '-', '\x7f')
+
+# U+0085 (next line), in the C1 range; see the explanation above.
+string :: re_sub('a-b', '-', '\x85')
+
+# The pattern does not match, and the replacement is refused all the same; see
+# the explanation above.
+string :: re_sub('abc', '\d', '\x01')
+
 # ── sqi is right: repr_sh follows shlex.quote, not the reference's own mix ───
 #
 # RFC 0006 says repr_sh "follows the behavior of Python's shlex.quote". It does

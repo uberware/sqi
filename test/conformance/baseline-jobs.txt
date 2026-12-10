@@ -130,17 +130,6 @@ EXPR/jobs/7.3--task-rawparam-path-is-string.test.yaml  # Task.RawParam of a PATH
 # D65: with EXPR an allOf/anyOf item that resolves to null is skipped (§1.3.2), so a host-requirement attribute list of format strings is checked after resolution (§3.3.2.1); sqi checks the unresolved list and refuses the job.
 EXPR/jobs/3.3.2.1--allof-format-strings-resolve-to-one.test.yaml  # allOf of format strings checked before resolution
 
-# U3: re_sub refuses control characters in its replacement (openjd-specifications#219); sqi accepts them.
-EXPR/jobs/expr2.2.5--re-sub-control-character-c1-first.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-c1-last.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-form-feed.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-from-parameter.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-next-line.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-no-match.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-nul.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character-vertical-tab.invalid.test.yaml  # re_sub accepts a control character in its replacement
-EXPR/jobs/expr2.2.5--re-sub-control-character.invalid.test.yaml  # re_sub accepts a control character in its replacement
-
 # U4: repr_sh errors on a NUL character (openjd-specifications#221).
 EXPR/jobs/expr2.2.6--repr-sh-nul-list.invalid.test.yaml  # repr_sh accepts NUL
 EXPR/jobs/expr2.2.6--repr-sh-nul-string.invalid.test.yaml  # repr_sh accepts NUL
