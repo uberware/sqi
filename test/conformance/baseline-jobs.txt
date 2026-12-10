@@ -44,6 +44,9 @@ EXPR/jobs/expr2.2.2--round-ndigits-int-use.test.yaml  # round(x, ndigits) with a
 EXPR/jobs/3.6--let-step-bindings-in-step-env.test.yaml  # environment action output is not in the task log
 EXPR/jobs/7.3--env-file-expr-properties.test.yaml  # environment action output is not in the task log
 EXPR/jobs/7.3.1--step-name-in-step-environment.test.yaml  # environment action output is not in the task log
+EXPR/jobs/expr2.2.1--bool-from-path.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
+EXPR/jobs/expr2.2.6--relative-to-not-relative.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
+EXPR/jobs/expr2.3.2--with-number-padding-too-wide.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
 base/jobs/6--env-file-reference-in-data.test.yaml  # environment action output is not in the task log
 base/jobs/7.3--env-file-reference.test.yaml  # environment action output is not in the task log
 
@@ -121,7 +124,6 @@ EXPR/jobs/expr2.3.2--uri-param-implicit-mapping-posix.test.yaml  # unstaged-S3 g
 EXPR/jobs/expr2.3.2--uri-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
 EXPR/jobs/expr2.3.2--uri-source-path-mapping-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested
 
-
 # D64: Task.RawParam.<name> of a PATH task parameter is a string (openjd-specifications#241); sqi types it as a path, so a string function on it is refused at submission.
 EXPR/jobs/7.3--task-rawparam-path-is-string.test.yaml  # Task.RawParam of a PATH task parameter is typed path, so upper() and split() refuse it
 
@@ -151,8 +153,3 @@ EXPR/jobs/expr2.2.6--repr-sh-nul-string.invalid.test.yaml  # repr_sh accepts NUL
 # U5: \N{name} accepts Hangul syllable names, Unicode name aliases and any case (openjd-specifications#222).
 EXPR/jobs/expr1.1.5--string-escape-name-case.test.yaml  # \N{name} refuses a Hangul syllable name or an alias
 EXPR/jobs/expr1.1.5--string-escape-names.test.yaml  # \N{name} refuses a Hangul syllable name or an alias
-
-# U6: a literal path in a host-context field is unresolved until the task runs (openjd-specifications#225), so a value error on it fails the task; sqi evaluates it as a POSIX path at submission and refuses the job.
-EXPR/jobs/expr2.2.1--bool-from-path.test.yaml  # bool(path) refused at submission, not at run time  (its CHECK PASSED line comes from a step environment's onEnter, so also D45)
-EXPR/jobs/expr2.2.6--relative-to-not-relative.test.yaml  # relative_to refused at submission, not at run time  (its CHECK PASSED line comes from a step environment's onEnter, so also D45)
-EXPR/jobs/expr2.3.2--with-number-padding-too-wide.test.yaml  # with_number padding refused at submission, not at run time  (its CHECK PASSED line comes from a step environment's onEnter, so also D45)

@@ -73,7 +73,7 @@ var pathFuncs = map[string][]Shape{
 	// count to compare: it rejects "path([])" ("No matching signature for
 	// path(list[nulltype])"), a registration difference, not a Cost question.
 	"path": {
-		{Params: []Type{TString}, Ret: TPath, Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
+		{Params: []Type{TString}, Ret: TPath, Cost: Cost{ArgBytes: []int{0}}, HostPathFormat: true, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
 			return boundedPath(args[0].AsStr(), ec.pathFormat)
 		}},
 		// The list row is what makes the specification's stated roundtrip
@@ -81,7 +81,7 @@ var pathFuncs = map[string][]Shape{
 		// pathFromParts reconstructs it into the same parsedPath shape
 		// parsePath itself produces, so String() — the one formula that
 		// already knows how a root joins its components — renders it.
-		{Params: []Type{ListOf(TString)}, Ret: TPath, Cost: Cost{ResultBytes: true}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
+		{Params: []Type{ListOf(TString)}, Ret: TPath, Cost: Cost{ResultBytes: true}, HostPathFormat: true, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
 			elems := args[0].AsList()
 			parts := make([]string, len(elems))
 			for i, e := range elems {
@@ -89,7 +89,7 @@ var pathFuncs = map[string][]Shape{
 			}
 			return boundedPath(pathFromParts(parts, ec.pathFormat).String(), ec.pathFormat)
 		}},
-		{Params: []Type{ListOf(TNull)}, Ret: TPath, FnCtx: func(ec evalCtx, _ []Value) (Value, error) {
+		{Params: []Type{ListOf(TNull)}, Ret: TPath, HostPathFormat: true, FnCtx: func(ec evalCtx, _ []Value) (Value, error) {
 			return boundedPath("", ec.pathFormat)
 		}},
 	},
@@ -239,7 +239,7 @@ var pathFuncs = map[string][]Shape{
 			}
 			return withName(p, newName)
 		}},
-		{Params: []Type{TString, TInt}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
+		{Params: []Type{TString, TInt}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, HostPathFormat: true, Fn: func(args []Value) (Value, error) {
 			result, err := withNumber(args[0].AsStr(), args[1].AsInt())
 			if err != nil {
 				return Value{}, err

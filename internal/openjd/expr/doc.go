@@ -403,6 +403,10 @@
 //     is_absolute() is false (a drive letter means nothing to POSIX), while
 //     WithPathFormat(PathWindows) gives "C:\a" and true.
 //
+//     A host-context check made before the worker host is known passes
+//     WithHostPathFormatUnknown instead, and the calls that read a string as
+//     a path return unresolved results; see Shape.HostPathFormat.
+//
 //     A URI is not a flavor. It is detected from the text under every
 //     path_format, by the spec's scheme grammar, and a URI normalizes
 //     nothing: consecutive slashes, "." segments and a trailing slash all
@@ -664,6 +668,11 @@
 //     processed, because nothing downstream of the unresolved operand ran.
 //     The reference implementation has no comparable unresolved-operand
 //     evaluation path to compare against.
+//
+//     A HostPathFormat shape under WithHostPathFormatUnknown is charged
+//     differently: its arguments are concrete and coerced, so callShape
+//     charges rule 1 and the shape's argument charges, then returns the
+//     unresolved result without running the shape or charging its result.
 //
 //     Rule 2's enumeration is open. The two specification documents disagree
 //     about it, and it is settled here once so that the package cites one

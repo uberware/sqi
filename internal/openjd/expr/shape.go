@@ -63,6 +63,11 @@ type Shape struct {
 	//
 	// A Shape sets Fn or FnCtx, never both.
 	FnCtx func(ec evalCtx, args []Value) (Value, error)
+	// HostPathFormat marks a shape that reads a string as a filesystem path,
+	// so its result depends on the worker host's path format. Under
+	// WithHostPathFormatUnknown, callShape returns its declared result type
+	// unresolved instead of running it.
+	HostPathFormat bool
 	// Promote narrows which conversions this shape's parameters will accept to
 	// admit an argument of a different type. The zero value accepts every
 	// lossless conversion coerce.go allows, which is right for most operators

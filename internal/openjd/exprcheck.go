@@ -293,7 +293,7 @@ func checkHostOnlyFunctions(e *expr.Expression, scope Scope, ptr string) Validat
 func checkFormatString(
 	b *templateBudget, s, ptr string, scope Scope, syms expr.MapSymbols, target expr.Type,
 ) ValidationErrors {
-	opts := b.evalOptions()
+	opts := b.evalOptionsFor(scope)
 	if body, ok := fmtstring.LoneRef(s); ok {
 		e, err := expr.Parse(body)
 		if err != nil {
@@ -412,7 +412,7 @@ func checkLetBindings(
 	if len(lets) > maxLetBindings {
 		lets = lets[:maxLetBindings]
 	}
-	opts := b.evalOptions()
+	opts := b.evalOptionsFor(scope)
 
 	var errs ValidationErrors
 	for i, raw := range lets {
@@ -670,7 +670,10 @@ type templateBudget struct {
 	// options are applied to a fresh evalCtx per evaluation and the slice is
 	// never appended to.
 	evalOpts []expr.Option
-	err      *ValidationError
+	// hostEvalOpts is evalOpts plus [expr.WithHostPathFormatUnknown], built
+	// with it, for host-context positions; see [templateBudget.evalOptionsFor].
+	hostEvalOpts []expr.Option
+	err          *ValidationError
 	// deadlineErr holds the first [expr.ErrDeadlineExceeded] any evaluation in
 	// this walk returned. It is an error, not a *ValidationError; see
 	// [templateBudget.recordDeadline].
@@ -682,7 +685,12 @@ type templateBudget struct {
 // newTemplateBudget(ExprLimits{}) is exactly the default allowance.
 func newTemplateBudget(lim ExprLimits) *templateBudget {
 	lim = lim.orDefaults()
-	return &templateBudget{limits: lim, evalOpts: lim.evalOptions()}
+	opts := lim.evalOptions()
+	return &templateBudget{
+		limits:       lim,
+		evalOpts:     opts,
+		hostEvalOpts: append(slices.Clip(opts), expr.WithHostPathFormatUnknown()),
+	}
 }
 
 // templateBudgetOrFresh returns budget[0] when the caller supplied one (e.g.
@@ -769,6 +777,53 @@ func (b *templateBudget) evalOptions() []expr.Option {
 		return b.limitsOrDefaults().evalOptions()
 	}
 	return b.evalOpts
+}
+
+// evalOptionsFor returns [templateBudget.evalOptions] for an evaluation at
+// scope. A host-context scope (SESSION or TASK) also gets
+// [expr.WithHostPathFormatUnknown]: the worker host, and so its path format,
+// is not known before the task runs, so a literal path's properties are left
+// for the worker to check (Expression Language, "Path Format").
+func (b *templateBudget) evalOptionsFor(scope Scope) []expr.Option {
+	if !scope.IsHostContext() {
+		return b.evalOptions()
+	}
+	if b == nil || b.hostEvalOpts == nil {
+		return append(slices.Clip(b.evalOptions()), expr.WithHostPathFormatUnknown())
+	}
+	return b.hostEvalOpts
+}
+
+// hostView returns syms as a host-context expression reads it before the
+// worker host is known: each value whose type contains path is
+// unresolved[T] of its type, because a path computed in TEMPLATE scope has
+// the worker's path semantics when a host-context expression uses it
+// (Expression Language, "Path Format"). It returns syms itself when no value
+// has a path type, so callers must not write to the result.
+func hostView(syms expr.MapSymbols) expr.MapSymbols {
+	var out expr.MapSymbols
+	for k, v := range syms {
+		if !typeHasPath(v.Type) {
+			continue
+		}
+		if out == nil {
+			out = maps.Clone(syms)
+		}
+		out[k] = expr.Unresolved(v.Type)
+	}
+	if out == nil {
+		return syms
+	}
+	return out
+}
+
+// typeHasPath reports whether t is path or is built from it, such as
+// list[path] or path | string.
+func typeHasPath(t expr.Type) bool {
+	if t.Code == expr.CodePath {
+		return true
+	}
+	return slices.ContainsFunc(t.Params, typeHasPath)
 }
 
 // recordDeadline reports whether err is a wall-clock deadline breach and, if
@@ -1003,14 +1058,18 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 	b.chargePositions(letPositions(len(s.Let)), base+"/let")
 	b.chargeRetainedBytes(templateExprRetainedBytes(stepLet), base+"/let")
 
+	// The script and the step environments are host-context positions, which
+	// read a path the step's let: computed with the worker's path semantics,
+	// so they see hostView(stepLet). The parameter space and host
+	// requirements below are TEMPLATE scope and see stepLet itself.
+	hostLet := hostView(stepLet)
+
 	if s.Script != nil && b.ok() {
-		// syms is a clone of stepLet: the step script's own let: block
-		// (section 3.6.2 row 2) is evaluated over it next, and
-		// checkLetBindings mutates the table it is handed. Using stepLet
-		// itself would leak the script's bound names into
-		// stepEnvironments/hostRequirements/parameterSpace below, which
-		// section 3.6.2 does not grant.
-		syms := maps.Clone(stepLet)
+		// checkLetBindings mutates the table it is handed, so the script's own
+		// let: block (section 3.6.2 row 2) is evaluated over a clone: its bound
+		// names must not reach hostLet or stepLet, which the step environments,
+		// host requirements and parameter space read below.
+		syms := maps.Clone(hostLet)
 		maps.Copy(syms, symbolsFor(tmpl, &s, nil, ScopeStepScript, params))
 		// checkLetBindings only adds keys (the shadow check rejects rebinding
 		// one already present), so the before/after delta of the whole
@@ -1036,7 +1095,7 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 
 	if b.ok() {
 		errs = append(errs, checkEnvironmentExpressions(
-			b, tmpl, &s, s.StepEnvironments, base+"/stepEnvironments", ScopeStepEnvironment, params, stepLet,
+			b, tmpl, &s, s.StepEnvironments, base+"/stepEnvironments", ScopeStepEnvironment, params, hostLet,
 		)...)
 	}
 
