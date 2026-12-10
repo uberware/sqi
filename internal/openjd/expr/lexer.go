@@ -262,11 +262,9 @@ func (l *lexer) lexString(raw bool) (token, error) {
 		return token{}, err
 	}
 
-	s := normalizeLineBreaks(body)
-	if !raw {
-		if s, err = decodeEscapes(l.src, bodyOffset, body); err != nil {
-			return token{}, err
-		}
+	s, err := decodeString(l.src, bodyOffset, body, raw)
+	if err != nil {
+		return token{}, err
 	}
 	return token{kind: tokString, text: l.src[start:l.pos], offset: start, s: s}, nil
 }
@@ -294,10 +292,7 @@ func (l *lexer) scanStringBody(start int, delim string) (string, error) {
 			if l.pos+1 >= len(l.src) {
 				return "", errorAt(l.src, start, "unterminated string literal")
 			}
-			l.pos += 2
-			if l.src[l.pos-1] == '\r' && l.pos < len(l.src) && l.src[l.pos] == '\n' {
-				l.pos++
-			}
+			l.pos += 1 + lineBreakLen(l.src, l.pos+1)
 		case (c == '\n' || c == '\r') && !long:
 			return "", errorAt(l.src, start,
 				"unterminated string literal: a line break may not appear in a singly-quoted string")
@@ -308,10 +303,18 @@ func (l *lexer) scanStringBody(start int, delim string) (string, error) {
 	return "", errorAt(l.src, start, "unterminated string literal")
 }
 
-// decodeEscapes expands the escape sequences in a non-raw string body.
-// bodyOffset is the body's offset within src, so an error can point at the
-// offending escape rather than at the literal.
-func decodeEscapes(src string, bodyOffset int, body string) (string, error) {
+// decodeString reads each line break in a string body (CR LF, or a lone CR) as
+// LF and, unless raw, expands its escape sequences. bodyOffset is the body's
+// offset within src, so an error can point at the offending escape rather than
+// at the literal.
+func decodeString(src string, bodyOffset int, body string, raw bool) (string, error) {
+	special := "\\\r"
+	if raw {
+		special = "\r"
+	}
+	if !strings.ContainsAny(body, special) {
+		return body, nil
+	}
 	var b strings.Builder
 	b.Grow(len(body))
 	for i := 0; i < len(body); {
@@ -320,7 +323,7 @@ func decodeEscapes(src string, bodyOffset int, body string) (string, error) {
 			i += lineBreakLen(body, i)
 			continue
 		}
-		if body[i] != '\\' {
+		if body[i] != '\\' || raw {
 			b.WriteByte(body[i])
 			i++
 			continue
@@ -335,8 +338,9 @@ func decodeEscapes(src string, bodyOffset int, body string) (string, error) {
 }
 
 // singleCharEscapes maps the character after a backslash to what a
-// one-character escape decodes to (section 1.1.5's table).
-var singleCharEscapes = map[byte]byte{
+// one-character escape decodes to (section 1.1.5's table). Zero marks a
+// character that is not one; no escape decodes to zero.
+var singleCharEscapes = [256]byte{
 	'\\': '\\', '\'': '\'', '"': '"',
 	'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
 }
@@ -349,7 +353,7 @@ func writeEscape(b *strings.Builder, src string, bodyOffset int, body string, i 
 		return 0, errorAt(src, at, "string ends with a lone backslash")
 	}
 	c := body[i+1]
-	if d, ok := singleCharEscapes[c]; ok {
+	if d := singleCharEscapes[c]; d != 0 {
 		b.WriteByte(d)
 		return 2, nil
 	}
@@ -397,15 +401,6 @@ func lineBreakLen(body string, i int) int {
 		return 2
 	}
 	return 1
-}
-
-// normalizeLineBreaks reads each line break in a string body (CR LF, or a
-// lone CR) as LF.
-func normalizeLineBreaks(body string) string {
-	if !strings.Contains(body, "\r") {
-		return body
-	}
-	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 }
 
 // writeHexEscape decodes \xhh, \uhhhh and \Uhhhhhhhh, which take exactly 2, 4
