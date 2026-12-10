@@ -80,3 +80,12 @@ def test_milestones_below_first_multiple_reports_nothing() -> None:
 
     assert _reached(milestones, _step("render", 49.9)) == []
     assert _reached(milestones, _step("render", 50.0)) == [("render", 50)]
+
+
+def test_milestones_float_error_does_not_lose_a_percent() -> None:
+    # The server computes (succeeded / total) * 100; 29 of 100 is 28.999999999999996.
+    milestones = StepMilestones(1)
+    percent = (29 / 100) * 100
+
+    assert percent < 29
+    assert _reached(milestones, _step("render", percent)) == [("render", 29)]

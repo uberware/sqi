@@ -38,7 +38,10 @@ class StepMilestones:
         for step in steps:
             if step.progress_percent is None:
                 continue
-            milestone = int(step.progress_percent // self._every) * self._every
+            # Rounded first: the server's (done / total) * 100 can land just
+            # below a whole percent (29 of 100 is 28.999999999999996).
+            percent = round(step.progress_percent, 6)
+            milestone = int(percent // self._every) * self._every
             if milestone > self._highs.get(step.id, 0):
                 self._highs[step.id] = milestone
                 reached.append((step, milestone))
