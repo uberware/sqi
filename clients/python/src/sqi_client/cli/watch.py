@@ -293,11 +293,12 @@ class _Printer:
 
 
 def _is_snapshot(event: TaskStatusEvent) -> bool:
-    """Whether ``event`` is a progress snapshot: unnamed, running, with progress.
+    """Whether ``event`` is a progress snapshot: ``running`` with no name.
 
-    A task's start can carry progress too, but it names the task.
+    A snapshot may carry no progress (a task that reported only a status
+    text). A task's start can carry progress too, but it names the task.
     """
-    return event.status == _RUNNING and event.progress is not None and not event.name
+    return event.status == _RUNNING and not event.name
 
 
 def _stamp(at: datetime) -> str:

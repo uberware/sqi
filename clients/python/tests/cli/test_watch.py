@@ -654,6 +654,8 @@ def test_watch_snapshot_of_a_task_already_running_prints_nothing(
                 _task("running", "2026-12-09T14:02:12Z", progress=40, name=""),
                 _task("running", "2026-12-09T14:02:14Z", progress=60, name=""),
                 _task("succeeded", "2026-12-09T14:02:16Z"),
+                # A task that reported only a status text: no progress either.
+                _task("running", "2026-12-09T14:02:16Z", name="", task_id="t2"),
                 _job_event("completed", "2026-12-09T14:02:17Z"),
             ],
         )
@@ -698,7 +700,7 @@ def test_watch_nameless_task_line_falls_back_to_a_known_name_or_the_id(
                 _job_event("running"),
                 _task("ready", "2026-12-09T14:02:12Z", worker=None),
                 _task("running", "2026-12-09T14:02:13Z", name=""),
-                _task("running", "2026-12-09T14:02:14Z", name="", task_id="t9"),
+                _task("succeeded", "2026-12-09T14:02:14Z", name="", task_id="t9"),
                 _job_event("completed", "2026-12-09T14:02:17Z"),
             ],
         )
@@ -713,7 +715,7 @@ def test_watch_nameless_task_line_falls_back_to_a_known_name_or_the_id(
     else:
         assert out[2:4] == [
             "2026-12-09T14:02:13Z task Render[Frame=1] running on render-03",
-            "2026-12-09T14:02:14Z task t9 running on render-03",
+            "2026-12-09T14:02:14Z task t9 succeeded on render-03",
         ]
 
 
@@ -1018,11 +1020,14 @@ def test_watch_timeout_exits_5(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert err == "sqi: job j1 did not end within 0.5s\n"
 
 
+@pytest.mark.parametrize("progress", [40, None], ids=["progress", "status-text-only"])
 def test_watch_snapshot_push_without_a_name_prints_nothing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    progress: int | None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def after(ws: ServerConnection) -> None:
-        # The server's progress snapshot: no name.
+        # The server's snapshot: no name, and no progress when the task
+        # reported only a status text.
+        fields: dict[str, Any] = {"progress": progress} if progress is not None else {}
         ws.send(
             _push(
                 "jobs/j1/tasks",
@@ -1031,9 +1036,9 @@ def test_watch_snapshot_push_without_a_name_prints_nothing(
                 task_id="t1",
                 status="running",
                 worker_id="render-03",
-                progress=40,
                 status_text="frame 3",
                 updated_at="2026-12-09T14:03:00Z",
+                **fields,
             )
         )
         ws.send(_job_push("completed", 2, at="2026-12-09T14:04:00Z"))
