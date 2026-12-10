@@ -229,19 +229,40 @@ list[string] | string | nulltype :: re_search('5', r'[0\W-9]')
 # matches '0', the reference refuses to parse the pattern at all.
 list[string] | string | nulltype :: re_search('0', r'[0\W-9]')
 
-# ── sqi is right: repr_sh follows shlex.quote, not the reference's own mix ───
+# ── sqi is right: re_sub refuses a control character in its replacement ───────
 #
-# RFC 0006 says repr_sh "follows the behavior of Python's shlex.quote". It does
-# here: shlex.quote wraps a string containing a single quote in single quotes
-# and escapes each embedded single quote as '"'"' (close the quote, emit a
-# literal single quote inside double quotes, reopen the quote). The reference
-# produces different text — a strategy splicing double- and single-quoted
-# segments together. That output is shell-equivalent and safe; it is
-# not the named algorithm.
+# Expression Language §2.2.5 (openjd-specifications#219): a re_sub replacement
+# holding a Unicode Cc character other than tab, LF or CR is an error, whether
+# or not the pattern matches. The rule catches a group reference written in a
+# non-raw string, since '\1' decodes to U+0001 (§1.1.5). The pinned reference
+# (openjd-model 0.14.0) predates the rule (openjd-rs #570) and returns a
+# replacement holding the control character.
 
-# repr_sh quoting: sqi gives 'it'"'"'s' (shlex.quote's algorithm), the
-# reference gives "it's" (a different, but shell-safe, quoting strategy). See
-# the shared explanation above.
+# U+0001 from '\1', a group reference written without the r prefix.
+string :: re_sub('ab', '(a)', '\1')
+
+# U+007F (DEL), outside the C0 range; see the explanation above.
+string :: re_sub('a-b', '-', '\x7f')
+
+# U+0085 (next line), in the C1 range; see the explanation above.
+string :: re_sub('a-b', '-', '\x85')
+
+# The pattern does not match, and the replacement is refused all the same; see
+# the explanation above.
+string :: re_sub('abc', '\d', '\x01')
+
+# ── both conform: repr_sh is defined by a property, not by its bytes ──────────
+#
+# Expression Language §2.2.6 (openjd-specifications#221) defines repr_sh by the
+# words a POSIX shell reads back from its result, not by its bytes, so two
+# conforming implementations can return different text. sqi produces
+# shlex.quote's form, which the section names as conforming: a string holding a
+# single quote is wrapped in single quotes and each embedded single quote
+# becomes '"'"'. The reference splices double- and single-quoted segments.
+# Both give the shell the same single word.
+
+# sqi gives 'it'"'"'s', the reference gives "it's"; the shell reads it's from
+# both. See the explanation above.
 string :: repr_sh("it's")
 
 # ═══ The path family ═════════════════════════════════════════════════════════

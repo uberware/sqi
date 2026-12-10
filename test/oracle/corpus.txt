@@ -763,6 +763,15 @@ string	re_sub('frame_001', '\d+', '$1')
 string	re_sub('frame_001', '\d+', r'\1')
 string	re_sub('frame_001', '\d+', r'\g<1>')
 
+# A replacement may not hold a control character other than tab, LF or CR,
+# whether or not the pattern matches; the subject and pattern may.
+string	re_sub('ab', '(a)', '\1')
+string	re_sub('a-b', '-', '\x7f')
+string	re_sub('a-b', '-', '\x85')
+string	re_sub('abc', '\d', '\x01')
+string	re_sub('a,b', ',', '\t')
+string	re_sub('a\x01b', '\x01', '-')
+
 # Constructs sqi refuses under the intersection RULE and the reference accepts.
 list[string] | string | nulltype	re_search('3', r'\p{Nd}')
 list[string] | string | nulltype	re_search('ab', r'(?<n>a)b')
@@ -828,6 +837,11 @@ string	repr_sh('a;b')
 string	repr_sh("it's")
 string	repr_sh('café')
 string | list[string]	repr_sh(['echo', 'hello world'])
+# A NUL cannot be part of a shell word, so repr_sh of it, or of a list holding
+# it, is an error; any other control character is quoted.
+string	repr_sh('a\x00b')
+string | list[string]	repr_sh(['a', 'b\x00'])
+string	repr_sh('a\x01b')
 string	repr_cmd('hello')
 string	repr_cmd('a & b')
 string	repr_cmd('a ^ b')
