@@ -377,6 +377,12 @@ class SqiEventStream:
 
     # ── Reading ───────────────────────────────────────────────────────────────
 
+    @property
+    def reconnecting(self) -> bool:
+        """Whether a reconnect is under way: the connection was lost, and it is
+        not yet reopened with every subscription acknowledged again."""
+        return self._reconnecting
+
     def __iter__(self) -> Iterator[Event]:
         return self._events()
 

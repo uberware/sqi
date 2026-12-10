@@ -296,6 +296,8 @@ def test_watch_job_confirms_over_rest_when_job_events_go_quiet() -> None:
 class _BusyTaskStream:
     """An event stream whose job's task pushes never stop: it is never quiet."""
 
+    reconnecting = False
+
     def __init__(self) -> None:
         self.seq = 0
 
@@ -355,23 +357,146 @@ def test_wait_for_job_confirms_a_lost_terminal_push() -> None:
 
 
 def test_watch_job_idle_running_job_reads_once_per_confirm_interval() -> None:
-    interval = 0.25
+    interval = 0.2
     reads: list[float] = []
 
     with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
 
         def respond(request: httpx.Request) -> httpx.Response:
             reads.append(time.monotonic())
-            return _ok("running")
+            # Counted, not timed: the fourth read ends the watch.
+            return _ok("completed" if len(reads) == 4 else "running")
 
         router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
-        with pytest.raises(SqiTimeoutError):
-            list(client.watch_job("j1", timeout=1.4, confirm_interval=interval))
+        events = list(client.watch_job("j1", timeout=30.0, confirm_interval=interval))
 
+    assert _statuses(events) == ["running", "completed"]
     gaps = [b - a for a, b in zip(reads, reads[1:])]
-    # The first read, then one per quiet interval: never more often, none skipped.
-    assert 3 <= len(gaps) <= 5, gaps
-    assert all(gap >= interval for gap in gaps), gaps
+    # One read per quiet interval, never more often (a little slack for the
+    # time a read takes between the stamp here and the watch's own).
+    assert len(gaps) == 3
+    assert all(gap >= interval - 0.05 for gap in gaps), gaps
+
+
+def _outage(
+    up_after: float | None,
+) -> tuple[Handler, Callable[[ServerConnection, Request], Response | None]]:
+    """The first connection is acked, then dropped: the server goes down.
+
+    Upgrades are refused with 503 until ``up_after`` seconds after the first
+    connection (``None``: for good); after that, subscriptions are acked.
+    """
+    state: dict[str, float] = {}
+
+    def process_request(ws: ServerConnection, request: Request) -> Response | None:
+        if "down_at" not in state:
+            state["down_at"] = time.monotonic()
+            return None
+        if up_after is None or time.monotonic() < state["down_at"] + up_after:
+            return ws.respond(503, "restarting\n")
+        return None
+
+    def handler(ws: ServerConnection) -> None:
+        if state.get("served"):
+            _serve()(ws)
+            return
+        state["served"] = 1.0
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] == "subscribe":
+                ws.send(_ack(frame["seq"]))
+                return
+
+    return handler, process_request
+
+
+def test_watch_job_rides_out_an_outage_longer_than_confirm_interval() -> None:
+    handler, process_request = _outage(up_after=None)
+    with (
+        run_ws_server(handler, process_request) as base,
+        respx.mock() as router,
+        _client(base) as client,
+    ):
+        calls = {"n": 0}
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _ok("running")
+            raise httpx.ConnectError("connection refused")
+
+        router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
+        started = time.monotonic()
+        with pytest.raises(SqiTimeoutError):
+            list(client.watch_job("j1", timeout=2.0, confirm_interval=0.3))
+        elapsed = time.monotonic() - started
+
+    assert elapsed >= 1.9
+    # No confirmation read while the stream was reconnecting.
+    assert calls["n"] == 1
+
+
+def test_watch_job_outage_ends_once_the_server_is_back() -> None:
+    handler, process_request = _outage(up_after=1.0)
+    with (
+        run_ws_server(handler, process_request) as base,
+        respx.mock() as router,
+        _client(base) as client,
+    ):
+        route = _rest(router, base, _ok("running"), _ok("failed", "2026-12-09T14:09:58Z"))
+        events = list(client.watch_job("j1", timeout=20.0, confirm_interval=0.3))
+
+    assert _statuses(events) == ["running", "failed"]
+    # The first read, then the read after the reconnect.
+    assert route.call_count == 2
+
+
+def _connect_error(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda request: problem_response(503, detail="leader changing"),
+        lambda request: problem_response(429, detail="slow down"),
+        _connect_error,
+    ],
+    ids=["503", "429", "connect-error"],
+)
+def test_watch_job_failed_confirmation_read_tries_again_next_interval(
+    failure: Callable[[httpx.Request], httpx.Response],
+) -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        answers: list[Callable[[httpx.Request], httpx.Response]] = [
+            lambda request: _ok("running"),
+            failure,
+            lambda request: _ok("completed", "2026-12-09T14:09:58Z"),
+        ]
+        reads: list[float] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            reads.append(time.monotonic())
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            return answer(request)
+
+        router.get(f"{base}/api/v1/jobs/j1").mock(side_effect=respond)
+        events = list(client.watch_job("j1", timeout=10.0, confirm_interval=0.3))
+
+    assert _statuses(events) == ["running", "completed"]
+    assert len(reads) == 3
+    # The failed read is tried again an interval later, not at once.
+    assert reads[2] - reads[1] >= 0.25
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(404, NotFoundError), (401, SqiAuthError)], ids=["404", "401"]
+)
+def test_watch_job_confirmation_read_refusal_raises(status: int, error: type[Exception]) -> None:
+    with run_ws_server(_serve()) as base, respx.mock() as router, _client(base) as client:
+        _rest(router, base, _ok("running"), problem_response(status, detail="no"))
+        with pytest.raises(error):
+            list(client.watch_job("j1", timeout=10.0, confirm_interval=0.3))
 
 
 def test_watch_job_job_events_postpone_the_confirmation() -> None:

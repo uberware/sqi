@@ -39,7 +39,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Union
 
-from .errors import NotFoundError, SqiConnectionError, SqiTimeoutError
+from .errors import (
+    NotFoundError,
+    RateLimitError,
+    ServerError,
+    SqiConnectionError,
+    SqiTimeoutError,
+)
 from .events import Event, _load_ws_connect
 from .models import Job, _parse_datetime
 
@@ -64,6 +70,10 @@ REMOVED = "removed"
 
 # Seconds to wait for each subscription to be acknowledged.
 _ACK_TIMEOUT = 10.0
+
+# Failures of a confirming read that the next interval can get past: the
+# server or the network is briefly unavailable.
+_TRANSIENT_READ_ERRORS = (SqiConnectionError, SqiTimeoutError, ServerError, RateLimitError)
 
 
 @dataclass(frozen=True)
@@ -228,18 +238,26 @@ def _follow(
     job_subject = f"jobs/{job_id}"
     tasks_subject = f"jobs/{job_id}/tasks"
     quiet_since = time.monotonic()
-    # When the job was last heard of (a push on its subject or a REST read). A
-    # push the server dropped is never resent, so a quiet job is read again.
+    # When the job was last heard of (a push on its subject or a REST read, or
+    # a read attempt). A push the server dropped is never resent, so a quiet
+    # job is read again.
     job_heard = quiet_since
     while True:
         now = time.monotonic()
-        wait = max(0.0, min(quiet_since + idle_interval, job_heard + confirm_interval) - now)
+        # Not while reconnecting: the read after the reconnect covers that
+        # window, and the server may well be down.
+        confirm_at = None if stream.reconnecting else job_heard + confirm_interval
+        wake = quiet_since + idle_interval
+        if confirm_at is not None:
+            wake = min(wake, confirm_at)
+        wait = max(0.0, wake - now)
         if deadline is not None:
             if now >= deadline:
                 raise _timeout_error(job_id, timeout)
             wait = min(wait, deadline - now)
 
-        if now >= job_heard + confirm_interval:
+        confirming = confirm_at is not None and now >= confirm_at
+        if confirming:
             # No word of the job for a while, however busy its tasks are: a
             # push for it may have been dropped, so let REST say where it is.
             event = None
@@ -269,7 +287,14 @@ def _follow(
             refetch = pushed is not None
 
         if refetch:
-            refetched = _job_event(client.get_job(job_id))
+            try:
+                job = client.get_job(job_id)
+            except _TRANSIENT_READ_ERRORS:
+                if not confirming:
+                    raise
+                job_heard = time.monotonic()  # try again next interval
+                continue
+            refetched = _job_event(job)
             job_heard = time.monotonic()
             read_at = max(read_at, refetched.at)
             job_known_at = max(job_known_at, refetched.at)
