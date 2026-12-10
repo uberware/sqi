@@ -301,6 +301,8 @@ func TestLexString_Forms(t *testing.T) {
 		{"escaped CR before a CR LF", "'''ab\\r\r\ncd'''", "ab\r\ncd"},
 		{"CR LF in a raw string is LF", "r'''ab\r\ncd'''", "ab\ncd"},
 		{"raw string keeps a backslash before a line break", "r'''ab\\\r\ncd'''", "ab\\\ncd"},
+		{"short raw string keeps a backslash before a line break", "r'ab\\\rcd'", "ab\\\ncd"},
+		{"octal escape cut short by the end of the string", `'\12'`, "\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -347,6 +349,19 @@ func TestLexString_Rejected(t *testing.T) {
 				t.Errorf("error = %q; want it to contain %q", err.Error(), tt.wantMsg)
 			}
 		})
+	}
+}
+
+func TestLexString_EscapeErrorOffsetAfterCRLF(t *testing.T) {
+	// The CR LF reads as one LF, but the error points into the source as
+	// written: at the backslash of \x4, byte 7.
+	_, err := tokenize("'''a\r\nb\\x4'''")
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("error = %v; want *Error", err)
+	}
+	if e.Offset != 7 {
+		t.Errorf("Offset = %d; want 7", e.Offset)
 	}
 }
 

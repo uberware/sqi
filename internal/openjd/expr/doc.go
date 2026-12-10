@@ -1121,9 +1121,7 @@
 //     adjudicated against the spec text and recorded one by one; those
 //     files are the place to check any individual ruling.
 //
-// Anything unimplemented fails rather than misbehaving, with one exception:
-// the escape sequences named above pass through verbatim instead of erroring
-// or being decoded. The grammar is EXPR's own rather than borrowed from a
+// Anything unimplemented fails rather than misbehaving. The grammar is EXPR's own rather than borrowed from a
 // Python parser so that failure runs in that direction: a borrowed parser
 // would accept syntax this package cannot evaluate.
 //
