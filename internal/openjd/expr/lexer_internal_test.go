@@ -280,7 +280,29 @@ func TestLexString_Forms(t *testing.T) {
 		{"16-bit unicode escape", `'\u00e9'`, "\u00e9"},
 		{"32-bit unicode escape", `'\U0001F600'`, "\U0001F600"},
 		{"unrecognized escape is kept verbatim", `'a\db'`, `a\db`},
-		{"bell is not in the spec table so it is kept verbatim", `'\a'`, `\a`},
+		{"digit 8 is not an octal escape", `'\8'`, `\8`},
+		{"bell", `'\a'`, "\a"},
+		{"backspace", `'\b'`, "\b"},
+		{"form feed", `'\f'`, "\f"},
+		{"vertical tab", `'\v'`, "\v"},
+		{"octal escape", `'\101'`, "A"},
+		{"octal escape reads at most 3 digits", `'\1234'`, "S4"},
+		{"octal escape stops at a non-octal digit", `'\18'`, "\x018"},
+		{"octal NUL", `'a\0b'`, "a\x00b"},
+		{"octal escape above 377 is a code point", `'\777'`, "\u01ff"},
+		{"line continuation with LF", "'ab\\\ncd'", "abcd"},
+		{"line continuation with CR LF", "'ab\\\r\ncd'", "abcd"},
+		{"line continuation with CR", "'ab\\\rcd'", "abcd"},
+		{"line continuation in a triple-quoted string", "'''ab\\\r\ncd'''", "abcd"},
+		{"CR LF in a triple-quoted string is LF", "'''ab\r\ncd'''", "ab\ncd"},
+		{"CR in a triple-quoted string is LF", "'''ab\rcd'''", "ab\ncd"},
+		{"two CRs are two LFs", "'''ab\r\rcd'''", "ab\n\ncd"},
+		{"LF then CR are two LFs", "'''ab\n\rcd'''", "ab\n\ncd"},
+		{"escaped CR before a CR LF", "'''ab\\r\r\ncd'''", "ab\r\ncd"},
+		{"CR LF in a raw string is LF", "r'''ab\r\ncd'''", "ab\ncd"},
+		{"raw string keeps a backslash before a line break", "r'''ab\\\r\ncd'''", "ab\\\ncd"},
+		{"short raw string keeps a backslash before a line break", "r'ab\\\rcd'", "ab\\\ncd"},
+		{"octal escape cut short by the end of the string", `'\12'`, "\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -305,7 +327,9 @@ func TestLexString_Rejected(t *testing.T) {
 		wantMsg string
 	}{
 		{"unterminated short string", `'abc`, "unterminated string literal"},
-		{"newline in a short string", "'a\nb'", "newline may not appear"},
+		{"LF in a short string", "'a\nb'", "line break may not appear"},
+		{"CR in a short string", "'a\rb'", "line break may not appear"},
+		{"CR LF in a short string", "'a\r\nb'", "line break may not appear"},
 		{"unterminated long string", `'''abc`, "unterminated string literal"},
 		{"lone trailing backslash", `'abc\`, "unterminated string literal"},
 		{"hex escape too short", `'\x4'`, "hexadecimal digits"},
@@ -325,6 +349,19 @@ func TestLexString_Rejected(t *testing.T) {
 				t.Errorf("error = %q; want it to contain %q", err.Error(), tt.wantMsg)
 			}
 		})
+	}
+}
+
+func TestLexString_EscapeErrorOffsetAfterCRLF(t *testing.T) {
+	// The CR LF reads as one LF, but the error points into the source as
+	// written: at the backslash of \x4, byte 7.
+	_, err := tokenize("'''a\r\nb\\x4'''")
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("error = %v; want *Error", err)
+	}
+	if e.Offset != 7 {
+		t.Errorf("Offset = %d; want 7", e.Offset)
 	}
 }
 
