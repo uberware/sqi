@@ -1180,12 +1180,14 @@ from one committed job row, read after the write it announces, so an event
 with a `change` still carries the job's status as of its `updated_at`.
 
 A job event's `updated_at` (on `jobs/{job-id}`, and on `jobs` when it carries
-no `task_id`; not on `removed`) is the job row's `updated_at`. It moves strictly
-later, by at least a nanosecond, on every write to the job, and it is the same
-value `GET /jobs/{id}` returns. So a client can drop a job event whose
-`updated_at` is not later than the newest it has seen for that job, from an
-event or a read, without reading the job. Compare the full nanosecond value:
-two writes can be less than a microsecond apart.
+no `task_id`; not on `removed`) is the job row's `updated_at`, the same value
+`GET /jobs/{id}` returns. It moves strictly later, by at least a nanosecond, on
+every write to the job except a note edit, which leaves it unchanged. So a
+client can drop a job event without a `change: "note"` whose `updated_at` is not
+later than the newest it has seen for that job, from an event or a read,
+without reading the job. A `change: "note"` event carries the `updated_at` of
+the job's last other write, so it cannot be dropped by its stamp. Compare the
+full nanosecond value: two writes can be less than a microsecond apart.
 
 A task event (on `jobs/{job-id}/tasks`, and on `jobs`, where it carries a
 `task_id`) has a `kind`: `progress` when it only carries a progress snapshot
