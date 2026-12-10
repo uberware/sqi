@@ -76,11 +76,13 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	action := script(`sleep 30 & echo "$!"; wait`, `$PID; Start-Sleep 30`)
 	action.StallTimeoutSeconds = 1
 
-	start := time.Now()
 	if err := e.Dispatch(context.Background(), faultAssign(action)); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	waitFirstLine(t, out, 30*time.Second)
+	// Timed from the first line, so a slow start does not count. Without the
+	// stall the task would run its 30 s sleep from here.
+	start := time.Now()
 	fireStall(t, ticks, fired)
 	m := waitTerminal(t, rec)
 
