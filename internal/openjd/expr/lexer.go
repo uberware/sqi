@@ -334,6 +334,13 @@ func decodeEscapes(src string, bodyOffset int, body string) (string, error) {
 	return b.String(), nil
 }
 
+// singleCharEscapes maps the character after a backslash to what a
+// one-character escape decodes to (section 1.1.5's table).
+var singleCharEscapes = map[byte]byte{
+	'\\': '\\', '\'': '\'', '"': '"',
+	'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
+}
+
 // writeEscape decodes the escape sequence starting at body[i] and reports how
 // many bytes of body it consumed.
 func writeEscape(b *strings.Builder, src string, bodyOffset int, body string, i int) (int, error) {
@@ -341,36 +348,17 @@ func writeEscape(b *strings.Builder, src string, bodyOffset int, body string, i 
 	if i+1 >= len(body) {
 		return 0, errorAt(src, at, "string ends with a lone backslash")
 	}
-	switch c := body[i+1]; c {
+	c := body[i+1]
+	if d, ok := singleCharEscapes[c]; ok {
+		b.WriteByte(d)
+		return 2, nil
+	}
+	switch c {
 	case '\n', '\r':
 		// Line continuation: the backslash and the line break are removed.
 		return 1 + lineBreakLen(body, i+1), nil
-	case '\\', '\'', '"':
-		b.WriteByte(c)
-		return 2, nil
-	case 'a':
-		b.WriteByte('\a')
-		return 2, nil
-	case 'b':
-		b.WriteByte('\b')
-		return 2, nil
-	case 'f':
-		b.WriteByte('\f')
-		return 2, nil
-	case 'v':
-		b.WriteByte('\v')
-		return 2, nil
 	case '0', '1', '2', '3', '4', '5', '6', '7':
 		return writeOctalEscape(b, body, i), nil
-	case 'n':
-		b.WriteByte('\n')
-		return 2, nil
-	case 'r':
-		b.WriteByte('\r')
-		return 2, nil
-	case 't':
-		b.WriteByte('\t')
-		return 2, nil
 	case 'x':
 		return writeHexEscape(b, src, at, body, i, 2)
 	case 'u':
