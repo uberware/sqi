@@ -478,7 +478,7 @@ stream cannot be used at all — the WebSocket upgrade is refused (a proxy that
 does not forward it, or a 401/403), the first connection fails, the server
 refuses the subscription, or it answers with an `error` frame — it falls back
 to polling `get_job` every `poll_interval` seconds for whatever is left of
-`timeout`, so the REST response decides any error exactly as before. Without
+`timeout`, and the REST response decides any error. Without
 the extra it polls.
 
 `watch_job(job_id, *, tasks=False, timeout=None, ping_interval=60.0, on_idle=None, idle_interval=1.0, confirm_interval=30.0) -> Iterator[JobWatchEvent]`
@@ -660,7 +660,7 @@ $ sqi job watch b9dedc78-8cbc-4bd5-8c97-3faa5551b38a --progress-every 25
   A failed task's line ends with its failure reason
   (`… failed on <worker-id>: process exited with code 1`). A progress report
   that does not change a task's status prints no task line.
-- A progress line is printed each time a **step's** progress reaches a new
+- A progress line is printed each time a step's progress reaches a new
   high multiple of `--progress-every` percent (default 10; 1 to 50, or 0 for
   no progress lines). A step's progress counts its running tasks by the
   progress they report, so it can fall when a failed task is retried; only a

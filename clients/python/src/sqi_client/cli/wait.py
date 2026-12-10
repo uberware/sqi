@@ -221,8 +221,8 @@ def _classify(exc: SqiError, job_id: str, *, server: str, started: bool) -> Stop
         return Stop(ExitCode.CANNOT_START, f"cannot watch job {job_id}: {exc.reason}")
     # Failures a restarted watch can get past once the job has been read: the
     # server or the network is briefly unavailable (a restart, an HA leader
-    # change). It is the set the SDK watch retries a confirming read on, on
-    # purpose: a request timeout is one of these; the --timeout deadline is not.
+    # change). It is the set the SDK watch retries a confirming read on. A
+    # request timeout is one of these; the --timeout deadline is not.
     if isinstance(exc, _TRANSIENT_READ_ERRORS):
         if started:
             return None

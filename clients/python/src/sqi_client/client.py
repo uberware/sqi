@@ -2081,7 +2081,7 @@ class SqiClient:
             except (SqiConnectionError, SqiSubscriptionError, SqiAuthError) as exc:
                 # The WebSocket path is unusable here (a proxy that refuses the
                 # upgrade, a refused subscription): polling decides, and a
-                # credential REST refuses too fails there exactly as before.
+                # credential that REST also refuses fails there.
                 logger.debug("waiting on job %s by polling: %s", job_id, exc)
             except SqiError as exc:
                 # A protocol error frame from the server: poll instead.
