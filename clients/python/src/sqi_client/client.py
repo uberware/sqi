@@ -43,6 +43,7 @@ from .errors import (
     api_error_from_response,
 )
 from .models import (
+    _TERMINAL_JOB_STATUSES,
     CancelResult,
     ComputeLocation,
     Farm,
@@ -2105,9 +2106,9 @@ class SqiClient:
                 return job
             now = time.monotonic()
             if deadline is not None and now >= deadline:
-                raise SqiTimeoutError(
-                    f"job {job_id} did not reach a terminal status within {timeout}s"
-                )
+                from .watch import _timeout_error
+
+                raise _timeout_error(job_id, timeout)
             # Cap the sleep at the remaining time so the final poll lands on the
             # deadline rather than overshooting it.
             delay = poll_interval if deadline is None else min(poll_interval, deadline - now)
@@ -2241,10 +2242,6 @@ _MIN_USAGE_MAX_CONCURRENT = 1
 # Task states from which no further log output or transitions occur; once a task
 # reaches one, a follow-tail can stop after draining (see tail_task_logs).
 _TERMINAL_TASK_STATUSES = frozenset({TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELED})
-
-# Job states past which no further transitions occur; wait_for_job returns once a
-# job reaches one of these.
-_TERMINAL_JOB_STATUSES = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED})
 
 
 def _enum_value(value: Any) -> Any:

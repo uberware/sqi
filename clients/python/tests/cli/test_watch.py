@@ -39,12 +39,6 @@ _BASE = "http://sqi.test"
 _WALL = datetime(2026, 12, 9, 14, 2, 11, tzinfo=timezone.utc)
 
 
-@pytest.fixture(autouse=True)
-def _no_ambient_credential(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SQI_TOKEN", raising=False)
-    monkeypatch.delenv("SQI_API_KEY", raising=False)
-
-
 # ── the scripted watch ──────────────────────────────────────────────
 
 

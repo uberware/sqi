@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqi_client.cli.summary import (
     build_failure_report,
     failure_report_json,
     format_failure_report,
+    read_failure_report,
 )
 from tests.conftest import BASE_URL, ClientFactory, problem_response
 
@@ -301,3 +303,25 @@ def test_summary_json() -> None:
         ],
         "more_failed_tasks": 4,
     }
+
+
+def test_read_failure_report_returns_the_report(make_client: ClientFactory) -> None:
+    errors = io.StringIO()
+    with respx.mock() as router:
+        _mock(router, failed=1, chunks=["boom"])
+        report = read_failure_report(make_client(), "j1", errors)
+
+    assert [task.task_id for task in report.failed] == ["t1"]
+    assert errors.getvalue() == ""
+
+
+def test_read_failure_report_unlistable_tasks_is_empty_with_reason(
+    make_client: ClientFactory,
+) -> None:
+    errors = io.StringIO()
+    with respx.mock() as router:
+        router.get(f"{_API}/jobs/j1/tasks").mock(return_value=problem_response(500, detail="boom"))
+        report = read_failure_report(make_client(), "j1", errors)
+
+    assert report == FailureReport(failed=[], more=0)
+    assert errors.getvalue().startswith("sqi: cannot read the failed tasks of job j1: ")

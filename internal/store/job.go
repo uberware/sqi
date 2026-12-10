@@ -134,6 +134,16 @@ type Job struct {
 	CompletedAt    *time.Time
 }
 
+// ResumeStatus is the status [JobStore.ResumeJob] moves a paused job to:
+// [JobStatusBlocked] while it holds its cross-job dependencies, else
+// [JobStatusPending].
+func (j Job) ResumeStatus() JobStatus {
+	if j.DependencyHold {
+		return JobStatusBlocked
+	}
+	return JobStatusPending
+}
+
 // DeclaresExtension reports whether the job's template declares the OpenJD
 // extension name, and, in recorded, whether that answer is known at all.
 //

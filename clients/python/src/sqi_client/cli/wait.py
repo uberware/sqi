@@ -18,17 +18,15 @@ from typing import TYPE_CHECKING, TextIO
 
 from ..errors import (
     NotFoundError,
-    RateLimitError,
-    ServerError,
     SqiAuthError,
     SqiConnectionError,
     SqiError,
     SqiSubscriptionError,
     SqiTimeoutError,
 )
-from ..watch import JobStatusEvent, JobWatchEvent
+from ..watch import _TRANSIENT_READ_ERRORS, JobStatusEvent, JobWatchEvent
 from . import ExitCode
-from .summary import FailureReport, build_failure_report, failure_report_json, format_failure_report
+from .summary import FailureReport, failure_report_json, format_failure_report, read_failure_report
 
 if TYPE_CHECKING:
     from ..client import SqiClient
@@ -45,11 +43,6 @@ STATUS_CODES = {
 # Backoff, in seconds, before watching again after the watch broke mid-wait.
 _RETRY_FIRST = 1.0
 _RETRY_MAX = 30.0
-
-# Failures a restarted watch can get past once the job has been read: the
-# server or the network is briefly unavailable (a restart, an HA leader
-# change). A request timeout is one of these; the --timeout deadline is not.
-_TRANSIENT = (SqiConnectionError, SqiTimeoutError, ServerError, RateLimitError)
 
 
 class Stop(Exception):
@@ -112,10 +105,7 @@ def run_wait(
     code = STATUS_CODES[final.status]
     report = FailureReport(failed=[], more=0)
     if code is ExitCode.FAILED:
-        try:
-            report = build_failure_report(client, job_id)
-        except SqiError as exc:
-            print(f"sqi: cannot read the failed tasks of job {job_id}: {exc}", file=errors)
+        report = read_failure_report(client, job_id, errors)
 
     try:
         if as_json:
@@ -229,7 +219,11 @@ def _classify(exc: SqiError, job_id: str, *, server: str, started: bool) -> Stop
         if started:
             return None
         return Stop(ExitCode.CANNOT_START, f"cannot watch job {job_id}: {exc.reason}")
-    if isinstance(exc, _TRANSIENT):
+    # Failures a restarted watch can get past once the job has been read: the
+    # server or the network is briefly unavailable (a restart, an HA leader
+    # change). It is the set the SDK watch retries a confirming read on, on
+    # purpose: a request timeout is one of these; the --timeout deadline is not.
+    if isinstance(exc, _TRANSIENT_READ_ERRORS):
         if started:
             return None
         if isinstance(exc, (SqiConnectionError, SqiTimeoutError)):

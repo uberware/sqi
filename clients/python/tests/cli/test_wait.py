@@ -35,13 +35,6 @@ from tests.test_watch import _closed_port_base, _job, _job_push, _serve
 _AT = datetime(2026, 12, 9, 14, 5, tzinfo=timezone.utc)
 
 
-@pytest.fixture(autouse=True)
-def _no_ambient_credential(monkeypatch: pytest.MonkeyPatch) -> None:
-    # SqiClient falls back to these when given no token; keep them out.
-    monkeypatch.delenv("SQI_TOKEN", raising=False)
-    monkeypatch.delenv("SQI_API_KEY", raising=False)
-
-
 def _environ(tmp_path: Path, **extra: str) -> dict[str, str]:
     return {"SQI_SUBMITTER_SETTINGS": str(tmp_path / "submitter.json"), **extra}
 

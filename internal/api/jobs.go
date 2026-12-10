@@ -708,17 +708,21 @@ func (h *jobHandler) runningProgress(ctx context.Context, jobID string, counts m
 
 // addStepProgress fills each step's task_counts and progress_percent. A store
 // failure on either lookup leaves the steps without the two fields rather than
-// failing the detail.
-func (h *jobHandler) addStepProgress(ctx context.Context, jobID string, steps []stepResponse) {
+// failing the detail. jobCounts are the job's own task counts: with no task
+// running, every step's running progress is zero and its query is skipped.
+func (h *jobHandler) addStepProgress(ctx context.Context, jobID string, jobCounts map[store.TaskStatus]int, steps []stepResponse) {
 	counts, err := h.store.CountTasksByJobSteps(ctx, jobID)
 	if err != nil {
 		h.logger.WarnContext(ctx, "jobs: step task counts failed", slog.String("id", jobID), slog.Any("error", err))
 		return
 	}
-	running, err := h.store.RunningProgressByJobSteps(ctx, jobID)
-	if err != nil {
-		h.logger.WarnContext(ctx, "jobs: step running progress failed", slog.String("id", jobID), slog.Any("error", err))
-		return
+	var running map[string]float64
+	if jobCounts[store.TaskStatusRunning] > 0 {
+		running, err = h.store.RunningProgressByJobSteps(ctx, jobID)
+		if err != nil {
+			h.logger.WarnContext(ctx, "jobs: step running progress failed", slog.String("id", jobID), slog.Any("error", err))
+			return
+		}
 	}
 	for i := range steps {
 		c := counts[steps[i].ID]
@@ -783,7 +787,7 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 	for i, s := range steps {
 		stepResps[i] = toStepResponse(s)
 	}
-	h.addStepProgress(ctx, id, stepResps)
+	h.addStepProgress(ctx, id, taskCounts, stepResps)
 
 	jr := toJobResponse(job)
 	queue, queueErr := h.store.GetQueue(ctx, job.QueueID)
@@ -1105,21 +1109,12 @@ func (h *jobHandler) applyStatusChange(
 	if action == "resume" {
 		// Announced before the reconcile, which announces any release or
 		// cancel of its own after it.
-		h.notifyJobStatus(job, resumedStatus(job))
+		h.notifyJobStatus(job, job.ResumeStatus())
 		return h.resumedJob(r.Context(), job), nil
 	}
 	job.Status = newStatus
 	h.notifyJobStatus(job, newStatus)
 	return job, nil
-}
-
-// resumedStatus is the status [store.JobStore.ResumeJob] moves job to:
-// blocked while it holds its cross-job dependencies, else pending.
-func resumedStatus(job store.Job) store.JobStatus {
-	if job.DependencyHold {
-		return store.JobStatusBlocked
-	}
-	return store.JobStatusPending
 }
 
 // notifyJobStatus announces that the handler moved job to status.
@@ -1156,7 +1151,7 @@ func (h *jobHandler) resumedJob(ctx context.Context, job store.Job) store.Job {
 	got, err := h.store.GetJob(ctx, job.ID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "jobs: re-read after resume failed", slog.String("id", job.ID), slog.Any("error", err))
-		job.Status = resumedStatus(job)
+		job.Status = job.ResumeStatus()
 		return job
 	}
 	if got.Status == store.JobStatusPending && h.sched != nil {

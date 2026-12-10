@@ -47,7 +47,7 @@ from .errors import (
     SqiTimeoutError,
 )
 from .events import Event, _load_ws_connect
-from .models import Job, _parse_datetime
+from .models import _TERMINAL_JOB_STATUSES, Job, _as_str, _opt_int, _parse_datetime
 
 if TYPE_CHECKING:
     from .client import SqiClient
@@ -63,7 +63,7 @@ __all__ = [
 ]
 
 # Job statuses past which no further transitions occur.
-TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "canceled"})
+TERMINAL_JOB_STATUSES = frozenset(status.value for status in _TERMINAL_JOB_STATUSES)
 
 # The status a ``jobs/{id}`` push carries when the job is deleted.
 REMOVED = "removed"
@@ -331,40 +331,35 @@ def _job_push_event(event: Event, current: JobStatusEvent) -> JobStatusEvent | N
         NotFoundError: The push says the job was deleted.
     """
     payload = event.payload
-    status = _str(payload.get("status"))
+    status = _as_str(payload.get("status"))
     if status == REMOVED:
         raise NotFoundError(
             status=404, title="Not Found", detail=f"job {current.job_id} was deleted"
         )
-    if _str(payload.get("change")) or not status or status == current.status:
+    if _as_str(payload.get("change")) or not status or status == current.status:
         return None
     return JobStatusEvent(
         job_id=current.job_id,
-        name=_str(payload.get("name")) or current.name,
+        name=_as_str(payload.get("name")) or current.name,
         status=status,
         at=_at(payload.get("updated_at")),
     )
 
 
 def _task_event(payload: Mapping[str, Any], job_id: str) -> TaskStatusEvent:
-    progress = payload.get("progress")
     return TaskStatusEvent(
-        job_id=_str(payload.get("job_id")) or job_id,
-        task_id=_str(payload.get("task_id")),
-        name=_str(payload.get("name")),
-        status=_str(payload.get("status")),
-        worker_id=_str(payload.get("worker_id")) or None,
-        progress=progress if isinstance(progress, int) and not isinstance(progress, bool) else None,
+        job_id=_as_str(payload.get("job_id")) or job_id,
+        task_id=_as_str(payload.get("task_id")),
+        name=_as_str(payload.get("name")),
+        status=_as_str(payload.get("status")),
+        worker_id=_as_str(payload.get("worker_id")) or None,
+        progress=_opt_int(payload.get("progress")),
         at=_at(payload.get("updated_at")),
     )
 
 
 def _job_event(job: Job) -> JobStatusEvent:
     return JobStatusEvent(job_id=job.id, name=job.name, status=job.status.value, at=job.updated_at)
-
-
-def _str(value: Any) -> str:
-    return value if isinstance(value, str) else ""
 
 
 def _at(value: Any) -> datetime:

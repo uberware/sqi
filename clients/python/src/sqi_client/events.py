@@ -489,30 +489,26 @@ class SqiEventStream:
         if not isinstance(env, dict):
             return None
         frame_type = env.get("type")
+        payload_raw = env.get("payload")
+        payload = payload_raw if isinstance(payload_raw, dict) else {}
 
         if frame_type == "push":
             subject = env.get("subject")
             subject = subject if isinstance(subject, str) else ""
             seq_raw = env.get("seq")
             seq = seq_raw if isinstance(seq_raw, int) and not isinstance(seq_raw, bool) else 0
-            payload_raw = env.get("payload")
-            payload = payload_raw if isinstance(payload_raw, dict) else {}
             if subject in self._subscriptions:
                 # Advance the resume cursor so a reconnect replays from here.
                 self._subscriptions[subject] = seq
             return Event(subject=subject, seq=seq, payload=payload)
 
         if frame_type == "error":
-            payload_raw = env.get("payload")
-            payload = payload_raw if isinstance(payload_raw, dict) else {}
             raise SqiError(
                 f"server error [{payload.get('code', 'unknown')}]: "
                 f"{payload.get('message', '')}".rstrip(": ")
             )
 
         if frame_type == "ack":
-            payload_raw = env.get("payload")
-            payload = payload_raw if isinstance(payload_raw, dict) else {}
             client_seq = payload.get("client_seq")
             subject = self._unacked.pop(client_seq, "") if isinstance(client_seq, int) else ""
             err = payload.get("error")

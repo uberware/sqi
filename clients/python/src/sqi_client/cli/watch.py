@@ -19,10 +19,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TextIO
 
 from ..errors import SqiError
-from ..watch import JobStatusEvent, JobWatchEvent, TaskStatusEvent
+from ..watch import JobStatusEvent, JobWatchEvent, TaskStatusEvent, _job_event
 from . import ExitCode
 from .progress import StepMilestones
-from .summary import FailureReport, build_failure_report, failure_report_json, format_failure_report
+from .summary import failure_report_json, format_failure_report, read_failure_report
 from .wait import STATUS_CODES, JobEnded, Stop, follow_job, silence_stdout
 
 if TYPE_CHECKING:
@@ -172,11 +172,7 @@ class _Printer:
 
     def failure_report(self, final: JobStatusEvent, errors: TextIO) -> None:
         """Print the failed job's failure summary."""
-        report = FailureReport(failed=[], more=0)
-        try:
-            report = build_failure_report(self._client, self._job_id)
-        except SqiError as exc:
-            print(f"sqi: cannot read the failed tasks of job {self._job_id}: {exc}", file=errors)
+        report = read_failure_report(self._client, self._job_id, errors)
         if self._as_json:
             self._emit_json("failure_report", final.at, failure_report_json(report))
         else:
@@ -270,11 +266,8 @@ class _Printer:
         The job's own push can be lost (the server drops pushes to a client
         that falls behind); the read is as good a word on it.
         """
-        status = job.status.value
-        if status in STATUS_CODES:
-            raise JobEnded(
-                JobStatusEvent(job_id=job.id, name=job.name, status=status, at=job.updated_at)
-            )
+        if job.status.value in STATUS_CODES:
+            raise JobEnded(_job_event(job))
 
     def _print_progress(self, step: Step, percent: int) -> None:
         at = self._now()

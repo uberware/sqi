@@ -333,6 +333,10 @@ class JobStatus(_OpenStrEnum):
     PAUSED = "paused"
 
 
+# Job statuses past which no further transitions occur.
+_TERMINAL_JOB_STATUSES = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED})
+
+
 class TaskStatus(_OpenStrEnum):
     """Lifecycle status of a task (OpenAPI ``Task.status``)."""
 

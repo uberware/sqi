@@ -10,7 +10,7 @@ task's log. The log is read with one ``last=`` request, never a full download.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 from ..errors import SqiError
 
@@ -24,6 +24,7 @@ __all__ = [
     "build_failure_report",
     "failure_report_json",
     "format_failure_report",
+    "read_failure_report",
 ]
 
 # Log chunks requested for the first failed task. A chunk holds one or more
@@ -84,6 +85,16 @@ def build_failure_report(
         for index, task in enumerate(tasks)
     ]
     return FailureReport(failed=failed, more=max(0, page.total - len(tasks)))
+
+
+def read_failure_report(client: SqiClient, job_id: str, errors: TextIO) -> FailureReport:
+    """Like :func:`build_failure_report`, but an empty report when the failed
+    tasks cannot be listed, with the reason written to ``errors``."""
+    try:
+        return build_failure_report(client, job_id)
+    except SqiError as exc:
+        print(f"sqi: cannot read the failed tasks of job {job_id}: {exc}", file=errors)
+        return FailureReport(failed=[], more=0)
 
 
 def _failed_task(client: SqiClient, task: Task, *, log_lines: int) -> FailedTask:

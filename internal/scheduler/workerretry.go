@@ -251,16 +251,12 @@ func (s *Scheduler) resumeParkedJob(ctx context.Context, job store.Job, res *Wor
 		return fmt.Errorf("scheduler: resume job %s: %w", job.ID, err)
 	}
 	res.ResumedJobs++
-	status := store.JobStatusPending
-	if job.DependencyHold {
-		status = store.JobStatusBlocked
-	}
 	s.notifier.NotifyJob(ws.JobEvent{
 		JobID:     job.ID,
 		Name:      job.Name,
 		Owner:     job.Owner,
 		QueueID:   job.QueueID,
-		Status:    string(status),
+		Status:    string(job.ResumeStatus()),
 		UpdatedAt: now,
 	})
 	if err := s.ReconcileBlockedJob(ctx, job.ID); err != nil {

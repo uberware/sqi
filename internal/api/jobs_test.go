@@ -2161,6 +2161,48 @@ func TestGetJob_StepProgressErrorDegrades(t *testing.T) {
 	}
 }
 
+func TestGetJob_StepRunningProgressReadOnlyWhileTasksRun(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    store.TaskStatus
+		wantCalls int
+	}{
+		{"no task running", store.TaskStatusSucceeded, 0},
+		{"a task running", store.TaskStatusRunning, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := fake.New()
+			j, _ := seedJobTasks(t, base, store.JobStatusRunning, store.Task{Name: "a", Status: tc.status})
+			st := &stepProgressCallStore{Store: base}
+
+			rr := httptest.NewRecorder()
+			newJobRouter(st, &fakeScheduler{}).ServeHTTP(rr, newUnscopedJobsReq(t, "/api/v1/jobs/"+j.ID))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rr.Code, rr.Body)
+			}
+			if st.calls != tc.wantCalls {
+				t.Fatalf("RunningProgressByJobSteps calls = %d, want %d", st.calls, tc.wantCalls)
+			}
+			if steps := stepsJSON(t, rr.Body.Bytes()); !strings.Contains(steps, "progress_percent") {
+				t.Fatalf("steps carry no progress_percent: %s", steps)
+			}
+		})
+	}
+}
+
+// stepProgressCallStore counts per-step running-progress lookups.
+type stepProgressCallStore struct {
+	store.Store
+
+	calls int
+}
+
+func (s *stepProgressCallStore) RunningProgressByJobSteps(ctx context.Context, id string) (map[string]float64, error) {
+	s.calls++
+	return s.Store.RunningProgressByJobSteps(ctx, id)
+}
+
 // stepsJSON returns the raw steps array of a job detail body.
 func stepsJSON(t *testing.T, body []byte) string {
 	t.Helper()
