@@ -4,6 +4,7 @@ package expr
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -28,10 +29,10 @@ import (
 var reprShellFuncs = map[string][]Shape{
 	"repr_sh": {
 		{Params: []Type{TString}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return reprShWords([]Value{args[0]}, Value.AsStr)
+			return reprShWord(args[0].AsStr())
 		}},
 		{Params: []Type{TPath}, Ret: TString, Cost: Cost{ArgBytes: []int{0}}, Fn: func(args []Value) (Value, error) {
-			return reprShWords([]Value{args[0]}, pathText)
+			return reprShWord(pathText(args[0]))
 		}},
 		{Params: []Type{ListOf(TString)}, Ret: TString, Cost: Cost{ArgElements: []int{0}}, Fn: func(args []Value) (Value, error) {
 			return reprShWords(args[0].AsList(), Value.AsStr)
@@ -95,12 +96,20 @@ var reprShellFuncs = map[string][]Shape{
 // evaluation error.
 var errShellNUL = errors.New("repr_sh: a NUL character (U+0000) cannot be part of a shell word")
 
-// reprShWords quotes each value as one shell word and joins the words with
-// single spaces. A NUL in any item is refused before anything is quoted.
+// reprShWord quotes one string or path as a shell word, refusing a NUL first.
+func reprShWord(s string) (Value, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return Value{}, errShellNUL
+	}
+	return boundedString(shellQuote(s))
+}
+
+// reprShWords quotes each list item as a shell word and joins them with single
+// spaces. A NUL in any item is refused, naming the item, before any quoting.
 func reprShWords(vals []Value, text func(Value) string) (Value, error) {
-	for _, v := range vals {
+	for i, v := range vals {
 		if strings.IndexByte(text(v), 0) >= 0 {
-			return Value{}, errShellNUL
+			return Value{}, fmt.Errorf("%w (list item %d)", errShellNUL, i)
 		}
 	}
 	return joinValues(vals, " ", func(v Value) string { return shellQuote(text(v)) })

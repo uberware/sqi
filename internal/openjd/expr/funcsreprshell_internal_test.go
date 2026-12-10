@@ -4,6 +4,7 @@ package expr
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,7 @@ func TestReprSh(t *testing.T) {
 		{"dollar is quoted not escaped", `repr_sh('plain $HOME')`, "'plain $HOME'"},
 		{"single quote is spliced", `repr_sh("it's")`, `'it'"'"'s'`},
 		{"non-ascii forces quoting", `repr_sh('café')`, "'café'"},
+		{"control character other than NUL is quoted", `repr_sh('a\x01b')`, "'a\x01b'"},
 		{"semicolon forces quoting", `repr_sh('a;b')`, "'a;b'"},
 		{"list joins with spaces", `repr_sh(['echo', 'hello world'])`, "echo 'hello world'"},
 		{"empty list", `repr_sh([])`, ""},
@@ -48,7 +50,7 @@ func TestReprSh(t *testing.T) {
 
 // TestReprSh_RejectsNUL pins section 2.2.6: a string or path holding U+0000
 // cannot be a shell word, so repr_sh of it, or of a list holding it, is an
-// error. Other control characters are quoted.
+// error. TestReprSh shows another control character being quoted.
 func TestReprSh_RejectsNUL(t *testing.T) {
 	syms := MapSymbols{
 		"Param.Dir":  Value{Type: TPath, s: "/a\x00b"},
@@ -70,12 +72,9 @@ func TestReprSh_RejectsNUL(t *testing.T) {
 		})
 	}
 
-	v, err := Eval(`repr_sh('a\x01b')`, MapSymbols{}, TAny)
-	if err != nil {
-		t.Fatalf("repr_sh of U+0001: %v", err)
-	}
-	if got, want := v.String(), "'a\x01b'"; got != want {
-		t.Errorf("repr_sh of U+0001 = %q, want %q", got, want)
+	_, err := Eval(`repr_sh(['a', 'b', 'c\x00'])`, MapSymbols{}, TAny)
+	if err == nil || !strings.Contains(err.Error(), "(list item 2)") {
+		t.Errorf("error = %v, want it to name list item 2", err)
 	}
 }
 

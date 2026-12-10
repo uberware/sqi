@@ -251,7 +251,7 @@ string :: re_sub('a-b', '-', '\x85')
 # the explanation above.
 string :: re_sub('abc', '\d', '\x01')
 
-# ── both conform: repr_sh is defined by a property, and the two quote differently ──
+# ── both conform: repr_sh is defined by a property, not by its bytes ──────────
 #
 # Expression Language §2.2.6 (openjd-specifications#221) defines repr_sh by the
 # words a POSIX shell reads back from its result, not by its bytes, so two
