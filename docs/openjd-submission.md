@@ -394,6 +394,10 @@ is at capacity, the task waits. This lets you enforce overlapping limits
 simultaneously — for example, a per-show cap and a global license count at
 the same time.
 
+A freed slot goes to the next ready task in the scheduler's dispatch order,
+so a job submitted while a pool is full waits behind older jobs of its
+priority; see [`priority`](api.md#submit-a-job).
+
 > **Unregistered pools.** If a step names a pool that is not
 > registered on the server, sqi treats that pool as having zero capacity.
 > Tasks in that step will never be dispatched. If tasks remain stuck in
