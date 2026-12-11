@@ -47,6 +47,46 @@ func TestRound(t *testing.T) {
 	}
 }
 
+// TestRound_KnownNdigitsTypesUnresolvedResult pins section 2.2.3's two-argument
+// row when x has no value yet: a known ndigits <= 0 gives int, and a known
+// positive one gives float when x can only be a float, so the result can be
+// used where only one of them is accepted. An x that may be an int keeps the
+// union for a positive ndigits, because an int x rounds to an int.
+func TestRound_KnownNdigitsTypesUnresolvedResult(t *testing.T) {
+	syms := MapSymbols{
+		"Param.X": Unresolved(TFloat), "Param.N": Unresolved(TInt),
+		"Param.I": Unresolved(TInt), "Param.C": Unresolved(TBool),
+	}
+	tests := []struct {
+		src      string
+		wantType string
+	}{
+		{"round(Param.X, -3)", "unresolved[int]"},
+		{"round(Param.X, 0)", "unresolved[int]"},
+		{"round(Param.X, 2)", "unresolved[float]"},
+		{"round(Param.X, Param.N)", "unresolved[float | int]"},
+		{"round(Param.I if Param.C else Param.X, 2)", "unresolved[float | int]"},
+		{"round(Param.I if Param.C else Param.X, -1)", "unresolved[int]"},
+		{"round(Param.I ** Param.N, 2)", "unresolved[float | int]"},
+		{"len(range(round(Param.X, -3)))", "unresolved[int]"},
+		{"'ab' * round(Param.X, 0)", "unresolved[string]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.src, func(t *testing.T) {
+			v, err := evalSrc(t, tc.src, syms)
+			if err != nil {
+				t.Fatalf("Eval(%q) failed: %v", tc.src, err)
+			}
+			if !v.IsUnresolved() {
+				t.Fatalf("Eval(%q) = %s; want an unresolved value", tc.src, v)
+			}
+			if got := v.Type.String(); got != tc.wantType {
+				t.Errorf("Eval(%q) typed %s, want %s", tc.src, got, tc.wantType)
+			}
+		})
+	}
+}
+
 // TestRound_RoundsTheExactValue pins RFC 0006 §2.2.3: rounding is half to even
 // on the exact value of x, as Python's round does, and an int result outside
 // int64 is an error. A float is rarely the decimal it is written as (2.675 is

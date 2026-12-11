@@ -653,8 +653,10 @@ func TestApplyBinary_PropagatesAPlaceholder(t *testing.T) {
 		// even though nothing was divided.
 		{"placeholder division is a float", OpDiv, Unresolved(TInt), Int(2), "unresolved[float]"},
 		{"placeholder floor division of floats is an int", OpFloorDiv, Unresolved(TFloat), Float(2), "unresolved[int]"},
-		// int ** int declares float | int, so the placeholder carries the union.
-		{"placeholder power is a union", OpPow, Unresolved(TInt), Int(2), "unresolved[float | int]"},
+		// int ** int declares float | int, so the placeholder carries the union
+		// while the exponent is unknown; a known exponent decides it.
+		{"placeholder power is a union", OpPow, Unresolved(TInt), Unresolved(TInt), "unresolved[float | int]"},
+		{"placeholder power with a known exponent is an int", OpPow, Unresolved(TInt), Int(2), "unresolved[int]"},
 		{"placeholder comparison is a bool", OpLt, Unresolved(TInt), Int(1), "unresolved[bool]"},
 		// Section 2.1.1's promotion applies to a placeholder too.
 		{"placeholder int promoted against a float", OpAdd, Unresolved(TInt), Float(1.5), "unresolved[float]"},
@@ -1499,5 +1501,37 @@ func TestPathOperators_Unresolved(t *testing.T) {
 		if !ok || c.String() != "path" {
 			t.Errorf("Eval(%q) constrained to %v (ok=%v), want path", src, c, ok)
 		}
+	}
+}
+
+// TestPow_KnownExponentTypesUnresolvedResult pins section 2.1.1's int ** int
+// when the base has no value yet: a known exponent still decides the result
+// type, int when non-negative and float when negative, so the result can be
+// used where only one of them is accepted. Only an unknown exponent leaves the
+// union.
+func TestPow_KnownExponentTypesUnresolvedResult(t *testing.T) {
+	syms := MapSymbols{"Param.N": Unresolved(TInt), "Param.E": Unresolved(TInt)}
+	tests := []struct {
+		src      string
+		wantType string
+	}{
+		{"Param.N ** 2", "unresolved[int]"},
+		{"Param.N ** 0", "unresolved[int]"},
+		{"Param.N ** -1", "unresolved[float]"},
+		{"2 ** Param.E", "unresolved[float | int]"},
+		{"Param.N ** Param.E", "unresolved[float | int]"},
+		{"'ab' * (Param.N ** 2)", "unresolved[string]"},
+		{"len(range(Param.N ** 2))", "unresolved[int]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.src, func(t *testing.T) {
+			v, err := evalSrc(t, tc.src, syms)
+			if err != nil {
+				t.Fatalf("Eval(%q) failed: %v", tc.src, err)
+			}
+			if got := v.Type.String(); got != tc.wantType {
+				t.Errorf("Eval(%q) typed %s, want %s", tc.src, got, tc.wantType)
+			}
+		})
 	}
 }

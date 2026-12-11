@@ -200,7 +200,8 @@ func TestLanguage_TargetAndPlaceholders(t *testing.T) {
 			want:   "unresolved[int | string]",
 		},
 		// A union-typed value can be used, not just produced: __pow__'s
-		// declared return, int | float, feeds "+ 1" here. Every member has a
+		// declared return, int | float, which an unknown exponent leaves
+		// unnarrowed, feeds "+ 1" here. Every member has a
 		// route into the (float, float) shape (int by widening, float
 		// exactly), so it is the only admissible candidate; neither member
 		// alone would pick (int, int), since float has no lossless route to
@@ -210,8 +211,8 @@ func TestLanguage_TargetAndPlaceholders(t *testing.T) {
 		// operator call.
 		{
 			name:   "a union produced by ** is usable by + that consumes it",
-			src:    "Param.X ** 2 + 1",
-			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt)},
+			src:    "Param.X ** Param.Y + 1",
+			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt), "Param.Y": expr.Unresolved(expr.TInt)},
 			target: expr.TAny,
 			want:   "unresolved[float]",
 		},
@@ -220,8 +221,8 @@ func TestLanguage_TargetAndPlaceholders(t *testing.T) {
 		// is admissible too, and by the same reasoning settles on float.
 		{
 			name:   "a union produced by ** is usable by unary minus",
-			src:    "-(Param.X ** 2)",
-			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt)},
+			src:    "-(Param.X ** Param.Y)",
+			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt), "Param.Y": expr.Unresolved(expr.TInt)},
 			target: expr.TAny,
 			want:   "unresolved[float]",
 		},
@@ -230,8 +231,8 @@ func TestLanguage_TargetAndPlaceholders(t *testing.T) {
 		// union is, per coercible's union-source rule.
 		{
 			name:   "a union produced by ** reaches a float target",
-			src:    "Param.X ** 2",
-			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt)},
+			src:    "Param.X ** Param.Y",
+			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt), "Param.Y": expr.Unresolved(expr.TInt)},
 			target: expr.TFloat,
 			want:   "unresolved[float]",
 		},
