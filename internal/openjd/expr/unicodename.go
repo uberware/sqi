@@ -3,7 +3,6 @@
 package expr
 
 import (
-	_ "embed"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,12 +11,13 @@ import (
 	"golang.org/x/text/unicode/runenames"
 )
 
-// nameAliases is the Unicode Character Database's NameAliases.txt, unchanged,
-// so its copyright and terms-of-use header travel with it. Each data line is
-// "code point;alias;type".
-//
-//go:embed NameAliases.txt
-var nameAliases string
+// The name aliases come from the Unicode Character Database's
+// NameAliases-<version>.txt, embedded unchanged so its copyright and
+// terms-of-use header travel with it; each data line is
+// "code point;alias;type". runenames picks its Unicode version by Go release,
+// so nameAliases is declared in one build-tagged file per version
+// (unicodename_aliases*.go). TestNameAliases_MatchRuneNamesVersion checks that
+// the embedded file's version is runenames.UnicodeVersion.
 
 const (
 	// cjkIdeographPrefix is the name Unicode gives CJK unified ideographs by
@@ -78,7 +78,7 @@ func asciiUpper(s string) (string, bool) {
 }
 
 func buildRuneNames() {
-	runeNames = make(map[string]rune, 1<<16)
+	runeNames = make(map[string]rune)
 	// runenames gives a placeholder such as "<CJK Ideograph>" or "<Hangul
 	// Syllable>" for a character named by rule, so those are skipped here.
 	for r := rune(0); r <= utf8.MaxRune; r++ {
