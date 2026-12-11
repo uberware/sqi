@@ -77,22 +77,25 @@ func TestPoolFor_RoutesEveryPreparedStatement(t *testing.T) {
 		"sqlListJobDependencyIDs":         sqlListJobDependencyIDs,
 	}
 	writes := map[string]string{
-		"sqlInsertJob":                  sqlInsertJob,
-		"sqlInsertTask":                 sqlInsertTask,
-		"sqlCASTaskStatus":              sqlCASTaskStatus,
-		"sqlDeleteJobRow":               sqlDeleteJobRow,
-		"sqlDeleteOfflineWorkersBefore": sqlDeleteOfflineWorkersBefore, // DELETE ... RETURNING
-		"sqlUpdateUser":                 sqlUpdateUser,                 // UPDATE ... RETURNING
-		"sqlSetUserDisplayName":         sqlSetUserDisplayName,         // UPDATE ... RETURNING
-		"sqlIncrementJobFailure":        sqlIncrementJobFailure,        // UPDATE ... RETURNING
-		"sqlRecordTaskFailure":          sqlRecordTaskFailure,          // UPDATE ... RETURNING
-		"sqlUpsertWorker":               sqlUpsertWorker,               // INSERT ... RETURNING
-		"sqlInsertAPIKey":               sqlInsertAPIKey,               // INSERT ... RETURNING
-		"sqlUpdateComputeLoc":           sqlUpdateComputeLoc,           // UPDATE ... RETURNING
-		"sqlDemoteStalledJob":           sqlDemoteStalledJob,           // UPDATE ... RETURNING
-		"sqlTransitionStepPendingTasks": sqlTransitionStepPendingTasks, // UPDATE ... RETURNING
-		"sqlLeaseTaskGuarded":           sqlLeaseTaskGuarded,
-		"sqlRetryTasksPrefix":           sqlRetryTasksPrefix,
+		"sqlInsertJob":                      sqlInsertJob,
+		"sqlInsertTask":                     sqlInsertTask,
+		"sqlCASTaskStatus":                  sqlCASTaskStatus,
+		"sqlDeleteJobRow":                   sqlDeleteJobRow,
+		"sqlDeleteOfflineWorkersBefore":     sqlDeleteOfflineWorkersBefore, // DELETE ... RETURNING
+		"sqlUpdateUser":                     sqlUpdateUser,                 // UPDATE ... RETURNING
+		"sqlSetUserDisplayName":             sqlSetUserDisplayName,         // UPDATE ... RETURNING
+		"sqlIncrementJobFailure":            sqlIncrementJobFailure,        // UPDATE ... RETURNING
+		"sqlRecordTaskFailure":              sqlRecordTaskFailure,          // UPDATE ... RETURNING
+		"sqlUpsertWorker":                   sqlUpsertWorker,               // INSERT ... RETURNING
+		"sqlInsertAPIKey":                   sqlInsertAPIKey,               // INSERT ... RETURNING
+		"sqlUpdateComputeLoc":               sqlUpdateComputeLoc,           // UPDATE ... RETURNING
+		"sqlDemoteStalledJob":               sqlDemoteStalledJob,           // UPDATE ... RETURNING
+		"sqlTransitionStepPendingTasks":     sqlTransitionStepPendingTasks, // UPDATE ... RETURNING
+		"sqlLeaseTaskGuarded":               sqlLeaseTaskGuarded,
+		"sqlRetryTasksPrefix":               sqlRetryTasksPrefix,
+		"sqlRetryTasksKeepAvoidancePrefix":  sqlRetryTasksKeepAvoidancePrefix,
+		"sqlClearWorkerAvoidanceIn":         sqlClearWorkerAvoidanceIn,
+		"sqlDeleteWorkerExclusionsOfJobsIn": sqlDeleteWorkerExclusionsOfJobsIn,
 	}
 
 	for name, query := range reads {

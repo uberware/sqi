@@ -481,7 +481,7 @@ export interface Farm {
   stall_timeout_seconds?: number | null
   /** Set while more of the farm's workers meet the auto-disable threshold than the cap allows; absent otherwise. */
   failure_alert_reason?: string
-  /** When the alert was raised; absent with `failure_alert_reason`. */
+  /** When the alert was last raised or refreshed; absent with `failure_alert_reason`. */
   failure_alert_at?: string
 }
 

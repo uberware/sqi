@@ -119,8 +119,8 @@ func TestRecordTaskFailure_ClaimReleasedAtUsesServerTime(t *testing.T) {
 	a, claim := seedClaimedAttempt(t, s, store.TaskStatusRunning)
 	skewed := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 
-	if _, _, firstClose, err := s.RecordTaskFailure(t.Context(), a.ID, "t1", nil, "", "boom", skewed); err != nil || !firstClose {
-		t.Fatalf("RecordTaskFailure = (firstClose %v, %v), want first close", firstClose, err)
+	if res, err := s.RecordTaskFailure(t.Context(), a.ID, "t1", nil, "", "boom", false, store.ExclusionPolicy{}, skewed); err != nil || !res.FirstClose {
+		t.Fatalf("RecordTaskFailure = (firstClose %v, %v), want first close", res.FirstClose, err)
 	}
 	if age := time.Since(claimReleasedAt(t, s, claim.ID)).Abs(); age > 5*time.Second {
 		t.Fatalf("claim released_at is %v from now, want server time (the report was an hour old)", age)

@@ -4,6 +4,7 @@ package executor_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,12 +111,19 @@ func wantSetupError(t *testing.T, result chan error, d time.Duration) {
 // "failed" with [protocol.MessageWorkerShutdown].
 func wantWorkerShutdown(t *testing.T, nc *stubNATS) {
 	t.Helper()
+	wantHandBack(t, nc, protocol.MessageWorkerShutdown)
+}
+
+// wantHandBack fails the test unless the last status published is "failed"
+// with message, one of the hand-back messages.
+func wantHandBack(t *testing.T, nc *stubNATS, message string) {
+	t.Helper()
 	msgs := nc.statusMsgs()
 	if len(msgs) == 0 {
 		t.Fatal("no status was published")
 	}
-	if last := msgs[len(msgs)-1]; last.Status != "failed" || last.Message != protocol.MessageWorkerShutdown {
-		t.Errorf("terminal status = %q (%q), want failed (%q)", last.Status, last.Message, protocol.MessageWorkerShutdown)
+	if last := msgs[len(msgs)-1]; last.Status != "failed" || last.Message != message {
+		t.Errorf("terminal status = %q (%q), want failed (%q)", last.Status, last.Message, message)
 	}
 }
 
@@ -196,6 +204,8 @@ func TestDispatch_RefusesAssignmentOnceWorkerIsStopping(t *testing.T) {
 	stop()
 	if err := exec.Dispatch(stopping, msg); err == nil {
 		t.Fatal("Dispatch returned nil; want an error for a worker that is stopping")
+	} else if !errors.Is(err, executor.ErrHandedBack) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Dispatch error = %v, want ErrHandedBack wrapping the stop's cause", err)
 	}
 
 	// Dispatch is synchronous: an onEnter it started would have run by now.
@@ -340,7 +350,7 @@ func (g staticGate) Reason() string { return string(g) }
 // TestDispatch_RefusesAssignmentWhileUnhealthy: an assignment that arrives
 // while the worker is unhealthy (a lease request already parked on the server
 // when the worker turned unhealthy) enters no environment and runs nothing; it
-// is handed back as a worker shutdown, released, and not reported to the fault
+// is handed back as unhealthy, released, and not reported to the fault
 // observer.
 func TestDispatch_RefusesAssignmentWhileUnhealthy(t *testing.T) {
 	obs := &countingObserver{}
@@ -356,6 +366,8 @@ func TestDispatch_RefusesAssignmentWhileUnhealthy(t *testing.T) {
 
 	if err := exec.Dispatch(context.Background(), msg); err == nil {
 		t.Fatal("Dispatch returned nil; want an error for an unhealthy worker")
+	} else if !errors.Is(err, executor.ErrHandedBack) {
+		t.Errorf("Dispatch error = %v, want ErrHandedBack", err)
 	}
 	if _, err := os.Stat(entered); err == nil {
 		t.Error("the environment's onEnter ran on an unhealthy worker")
@@ -363,7 +375,7 @@ func TestDispatch_RefusesAssignmentWhileUnhealthy(t *testing.T) {
 	if got := nc.statuses(); !slices.Equal(got, []string{"failed"}) {
 		t.Fatalf("statuses = %v, want [failed]", got)
 	}
-	wantWorkerShutdown(t, nc)
+	wantHandBack(t, nc, protocol.MessageWorkerUnhealthy)
 	held.require(t)
 	if ids := exec.ActiveAttemptIDs(); len(ids) != 0 {
 		t.Errorf("held after Dispatch returned = %v, want none", ids)

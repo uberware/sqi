@@ -731,8 +731,7 @@ func TestParity_ListWorkers_QueueFilterIsMembership(t *testing.T) {
 
 // TestParity_UpdateWorkerHeartbeat_RecordsHealthReason pins that a heartbeat
 // stores the health reason the worker reports and clears it when the worker
-// reports none, that the outcome says when the stored reason changed, and that
-// a worker with a reason may not take new work.
+// reports none, and that a worker with a reason may not take new work.
 func TestParity_UpdateWorkerHeartbeat_RecordsHealthReason(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -740,13 +739,12 @@ func TestParity_UpdateWorkerHeartbeat_RecordsHealthReason(t *testing.T) {
 			t0, t1 := subSecond()
 			farm := seedGraph(t, st, graphOpts{}).Farm
 			w := seedWorker(t, st, farm.ID, store.WorkerStatusOnline, t0)
-			beat := func(reason string) store.HeartbeatOutcome {
+			beat := func(reason string) {
 				t.Helper()
 				out, err := st.UpdateWorkerHeartbeat(ctx, w.ID, t1, nil, nil, reason)
 				if err != nil || !out.Recorded {
 					t.Fatalf("UpdateWorkerHeartbeat(%q) = (%+v, %v)", reason, out, err)
 				}
-				return out
 			}
 			stored := func() store.Worker {
 				t.Helper()
@@ -757,21 +755,19 @@ func TestParity_UpdateWorkerHeartbeat_RecordsHealthReason(t *testing.T) {
 				return got
 			}
 
-			if out := beat(""); out.HealthChanged {
-				t.Error("a healthy heartbeat for a healthy worker reported a change")
+			beat("")
+			if got := stored(); got.HealthReason != "" || !got.MayTakeNewWork() {
+				t.Errorf("worker = (%q, may take work %v), want it healthy", got.HealthReason, got.MayTakeNewWork())
 			}
-			if out := beat("path /mnt/x missing"); !out.HealthChanged {
-				t.Error("a new reason was not reported as a change")
-			}
+			beat("path /mnt/x missing")
 			if got := stored(); got.HealthReason != "path /mnt/x missing" || got.MayTakeNewWork() {
 				t.Errorf("worker = (%q, may take work %v), want the reason stored and no new work", got.HealthReason, got.MayTakeNewWork())
 			}
-			if out := beat("path /mnt/x missing"); out.HealthChanged {
-				t.Error("the same reason again reported a change")
+			beat("path /mnt/x missing")
+			if got := stored(); got.HealthReason != "path /mnt/x missing" {
+				t.Errorf("worker reason = %q after the same reason again, want it kept", got.HealthReason)
 			}
-			if out := beat(""); !out.HealthChanged {
-				t.Error("clearing the reason was not reported as a change")
-			}
+			beat("")
 			if got := stored(); got.HealthReason != "" || !got.MayTakeNewWork() {
 				t.Errorf("worker = (%q, may take work %v), want it healthy again", got.HealthReason, got.MayTakeNewWork())
 			}

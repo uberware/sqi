@@ -58,6 +58,9 @@ func newQueueHandler(st store.Store, waker queueWaker, logger *slog.Logger) *que
 
 // queueResponse is the JSON representation of a queue.
 type queueResponse struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	ID                 string    `json:"id"`
 	FarmID             string    `json:"farm_id"`
 	Name               string    `json:"name"`
@@ -67,14 +70,6 @@ type queueResponse struct {
 	Paused             bool      `json:"paused"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit are the configured
-	// queue-level retry-policy overrides. Nil means inherit (farm -> server
-	// default).
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// StallTimeoutSeconds is how long, in seconds, a running task may use
 	// under 1% of a core and write no output before it counts as stalled. Nil
 	// means inherit; 0 means off.
@@ -156,19 +151,15 @@ func (h *queueHandler) queueTimings(ctx context.Context, queueIDs []string) map[
 
 // createQueueRequest is the body accepted by POST /api/v1/queues.
 type createQueueRequest struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	FarmID             string `json:"farm_id"`
 	Name               string `json:"name"`
 	Description        string `json:"description"`
 	Priority           int    `json:"priority"`
 	MaxConcurrentTasks int    `json:"max_concurrent_tasks"`
 	Paused             bool   `json:"paused"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit set the queue's retry
-	// policy overrides. Nil means inherit.
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// StallTimeoutSeconds is how long, in seconds, a running task may use
 	// under 1% of a core and write no output before it counts as stalled. Nil
 	// means inherit; 0 means off.
@@ -182,19 +173,15 @@ type createQueueRequest struct {
 
 // updateQueueRequest is the body accepted by PUT /api/v1/queues/{id}.
 type updateQueueRequest struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	FarmID             string `json:"farm_id"`
 	Name               string `json:"name"`
 	Description        string `json:"description"`
 	Priority           int    `json:"priority"`
 	MaxConcurrentTasks int    `json:"max_concurrent_tasks"`
 	Paused             bool   `json:"paused"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit set the queue's retry
-	// policy overrides. Nil means inherit.
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// StallTimeoutSeconds is how long, in seconds, a running task may use
 	// under 1% of a core and write no output before it counts as stalled. Nil
 	// means inherit; 0 means off.
@@ -301,8 +288,7 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
+	if problem := req.validate(req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -324,25 +310,20 @@ func (h *queueHandler) createQueue(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	queue := store.Queue{
-		ID:                 uuid.NewString(),
-		FarmID:             req.FarmID,
-		Name:               req.Name,
-		Description:        req.Description,
-		Priority:           req.Priority,
-		MaxConcurrentTasks: req.MaxConcurrentTasks,
-		Paused:             req.Paused,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-		MaxAttempts:        req.MaxAttempts,
-		RetryDelaySeconds:  req.RetryDelaySeconds,
-		FailureLimit:       req.FailureLimit,
-
-		WorkerFailureLimit:           req.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
-		StallTimeoutSeconds:          req.StallTimeoutSeconds,
-		RunAsUser:                    req.RunAsUser,
-		RunAsGroup:                   req.RunAsGroup,
+		ID:                  uuid.NewString(),
+		FarmID:              req.FarmID,
+		Name:                req.Name,
+		Description:         req.Description,
+		Priority:            req.Priority,
+		MaxConcurrentTasks:  req.MaxConcurrentTasks,
+		Paused:              req.Paused,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+		StallTimeoutSeconds: req.StallTimeoutSeconds,
+		RunAsUser:           req.RunAsUser,
+		RunAsGroup:          req.RunAsGroup,
 	}
+	req.applyQueue(&queue)
 
 	created, err := h.store.CreateQueue(ctx, queue)
 	if err != nil {
@@ -491,8 +472,7 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
+	if problem := req.validate(req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
@@ -527,25 +507,20 @@ func (h *queueHandler) updateQueue(w http.ResponseWriter, r *http.Request) {
 	// read-then-write gap would let an operator's PUT omitting isolation
 	// overwrite a concurrent admin PUT that sets the identity.
 	queue := store.Queue{
-		ID:                 id,
-		FarmID:             req.FarmID,
-		Name:               req.Name,
-		Description:        req.Description,
-		Priority:           req.Priority,
-		MaxConcurrentTasks: req.MaxConcurrentTasks,
-		Paused:             req.Paused,
-		MaxAttempts:        req.MaxAttempts,
-		RetryDelaySeconds:  req.RetryDelaySeconds,
-		FailureLimit:       req.FailureLimit,
-
-		WorkerFailureLimit:           req.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
-		StallTimeoutSeconds:          req.StallTimeoutSeconds,
-		RunAsUser:                    req.RunAsUser,
-		RunAsGroup:                   req.RunAsGroup,
-		PreserveRunAsUser:            !userSet,
-		PreserveRunAsGroup:           !groupSet,
+		ID:                  id,
+		FarmID:              req.FarmID,
+		Name:                req.Name,
+		Description:         req.Description,
+		Priority:            req.Priority,
+		MaxConcurrentTasks:  req.MaxConcurrentTasks,
+		Paused:              req.Paused,
+		StallTimeoutSeconds: req.StallTimeoutSeconds,
+		RunAsUser:           req.RunAsUser,
+		RunAsGroup:          req.RunAsGroup,
+		PreserveRunAsUser:   !userSet,
+		PreserveRunAsGroup:  !groupSet,
 	}
+	req.applyQueue(&queue)
 
 	updated, err := h.store.UpdateQueue(ctx, queue)
 	if err != nil {
@@ -639,15 +614,16 @@ func toQueueResponse(qu store.Queue) queueResponse {
 		Paused:             qu.Paused,
 		CreatedAt:          qu.CreatedAt,
 		UpdatedAt:          qu.UpdatedAt,
-		MaxAttempts:        qu.MaxAttempts,
-		RetryDelaySeconds:  qu.RetryDelaySeconds,
-		FailureLimit:       qu.FailureLimit,
-
-		WorkerFailureLimit:           qu.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: qu.WorkerFailureCooldownSeconds,
-		StallTimeoutSeconds:          qu.StallTimeoutSeconds,
-		RunAsUser:                    qu.RunAsUser,
-		RunAsGroup:                   qu.RunAsGroup,
+		retryOverridesJSON: retryOverridesJSON{
+			MaxAttempts:                  qu.MaxAttempts,
+			RetryDelaySeconds:            qu.RetryDelaySeconds,
+			FailureLimit:                 qu.FailureLimit,
+			WorkerFailureLimit:           qu.WorkerFailureLimit,
+			WorkerFailureCooldownSeconds: qu.WorkerFailureCooldownSeconds,
+		},
+		StallTimeoutSeconds: qu.StallTimeoutSeconds,
+		RunAsUser:           qu.RunAsUser,
+		RunAsGroup:          qu.RunAsGroup,
 	}
 }
 

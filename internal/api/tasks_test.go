@@ -568,8 +568,8 @@ func TestGetTaskAttempts(t *testing.T) {
 		// retry — what the scheduler does with a genuine failure.
 		failedAt := time.Now()
 		exitCode := 1
-		if _, _, _, err := st.RecordTaskFailure(ctx, attempt1.ID, tk.ID, &exitCode, "",
-			"worker not configured for staging", failedAt); err != nil {
+		if _, err := st.RecordTaskFailure(ctx, attempt1.ID, tk.ID, &exitCode, "",
+			"worker not configured for staging", false, store.ExclusionPolicy{}, failedAt); err != nil {
 			t.Fatalf("RecordTaskFailure: %v", err)
 		}
 		if requeued, err := st.RequeueTaskForRetry(ctx, tk.ID, attempt1.ID, failedAt, time.Time{}, failedAt); err != nil || !requeued {
@@ -949,7 +949,7 @@ func failWithProgress(t *testing.T, st *fake.Store, task store.Task, a store.Tas
 		}
 		return
 	}
-	if _, _, _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", now); err != nil {
+	if _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
 	if ok, err := st.RequeueTaskForRetry(t.Context(), task.ID, a.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !ok {

@@ -74,3 +74,67 @@ func TestRetryTasks_RevivesEveryChunk(t *testing.T) {
 		}
 	}
 }
+
+// TestSetWorkerDisabled_EnableClearsEveryChunk pins that a re-enable whose
+// jobs span more than one statement's binds deletes the worker's exclusion
+// rows and clears its avoidance in every job, a chunk per statement: jobs
+// holding only an exclusion row, only an avoidance, or both. Another worker's
+// row and avoidance are kept.
+func TestSetWorkerDisabled_EnableClearsEveryChunk(t *testing.T) {
+	sqlstore.SetRetryChunkSize(t, 1)
+	stores := map[string]store.Store{"sqlite": openTestStoreWB(t)}
+	if storetest.PostgresEnabled() {
+		stores["postgres"] = storetest.Postgres(t)
+	}
+	for name, st := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farmID, queueID := seedFarmQueueRace(t, st)
+			registerOnline(t, st, farmID, "w1", "w2")
+			now := time.Now().UTC()
+			until := now.Add(time.Hour)
+			jobs := make([]string, 4)
+			for i := range jobs {
+				jobs[i] = fmt.Sprintf("chunk-enable-%s-%d", name, i)
+				storetest.NewJob(jobs[i], farmID, queueID).As(store.JobStatusRunning).Step(jobs[i]+"-s", store.StepStatusReady).
+					Task(jobs[i]+"-t0", jobs[i]+"-s", store.TaskStatusReady).
+					Task(jobs[i]+"-t1", jobs[i]+"-s", store.TaskStatusReady).Submit(t, st)
+			}
+			// jobs[0]: an exclusion row of w1 only, and one of w2.
+			storetest.InjectWorkerJobFailure(t, st, jobs[0], "w1", false, store.ExclusionPolicy{}, now)
+			storetest.InjectWorkerJobFailure(t, st, jobs[0], "w2", false, store.ExclusionPolicy{}, now)
+			// jobs[1] and jobs[2]: an exclusion row and an avoidance of w1.
+			storetest.Avoid(t, st, jobs[1]+"-t0", "w1", until)
+			storetest.Avoid(t, st, jobs[2]+"-t0", "w1", until)
+			// jobs[3]: an avoidance of w1 only (its success at the other task
+			// deleted the row), and an avoidance of w2.
+			storetest.Avoid(t, st, jobs[3]+"-t0", "w1", until)
+			storetest.Complete(t, st, storetest.Lease(t, st, store.LeaseRequest{TaskID: jobs[3] + "-t1", WorkerID: "w1"}), store.TaskStatusSucceeded)
+			if rows := storetest.ExclusionRows(t, st, jobs[3], "w1"); len(rows) != 0 {
+				t.Fatalf("exclusion rows of w1 on %s before the enable = %+v, want none", jobs[3], rows)
+			}
+			storetest.Avoid(t, st, jobs[2]+"-t1", "w2", until)
+
+			if _, err := st.SetWorkerDisabled(ctx, "w1", true, "operator"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.SetWorkerDisabled(ctx, "w1", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			if rows := storetest.ExclusionRows(t, st, "", "w1"); len(rows) != 0 {
+				t.Errorf("exclusion rows of w1 after the enable = %+v, want none", rows)
+			}
+			for _, id := range []string{jobs[1] + "-t0", jobs[2] + "-t0", jobs[3] + "-t0"} {
+				if task := mustTask(t, st, id); task.AvoidWorkerID != "" || task.AvoidWorkerUntil != nil {
+					t.Errorf("task %s avoidance after the enable = (%q, %v), want none", id, task.AvoidWorkerID, task.AvoidWorkerUntil)
+				}
+			}
+			if rows := storetest.ExclusionRows(t, st, "", "w2"); len(rows) != 2 {
+				t.Errorf("exclusion rows of w2 after the enable = %+v, want its two kept", rows)
+			}
+			if task := mustTask(t, st, jobs[2]+"-t1"); task.AvoidWorkerID != "w2" {
+				t.Errorf("task avoiding w2 = %q after the enable, want kept", task.AvoidWorkerID)
+			}
+		})
+	}
+}

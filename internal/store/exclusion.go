@@ -52,8 +52,8 @@ type NamedExclusion struct {
 	JobName, JobOwner, WorkerName string
 }
 
-// ExclusionUpdate is the row [ExclusionStore.RecordWorkerJobFailure] left and
-// whether that call excluded the worker for the first time.
+// ExclusionUpdate is the exclusion row a counted failure left and whether the
+// count excluded the worker for the first time.
 type ExclusionUpdate struct {
 	Row           WorkerJobExclusion
 	NewlyExcluded bool
@@ -67,21 +67,11 @@ type ProbingJob struct {
 	InFlight bool
 }
 
-// ExclusionStore keeps the per-job, per-worker failure counts that hold a job
-// away from a worker that keeps failing it.
+// ExclusionStore reads the per-job, per-worker failure counts that hold a job
+// away from a worker that keeps failing it. The counts are written by
+// [TaskStore.RecordTaskFailure] and [TaskStore.RecordWorkerFault], in the
+// transaction that closes the failed attempt.
 type ExclusionStore interface {
-	// RecordWorkerJobFailure counts one failure of jobID on workerID, and one
-	// worker fault too when workerFault, creating the row at the first with
-	// FirstFailedAt now, which later failures leave alone. Once
-	// the row holds p.Limit failures (never when p.Limit is 0), the job
-	// excludes the worker: the first time until now + p.Cooldown, setting
-	// FirstExcludedAt; after an exclusion has ended (a failed probe) for twice
-	// the last cooldown, capped at p.MaxCooldown, from now; and a failure
-	// while the worker is still excluded (from a lease made before it) leaves
-	// the exclusion as it is. It runs in one transaction under the job's
-	// anchor row and returns [ErrNotFound] when the job does not exist.
-	RecordWorkerJobFailure(ctx context.Context, jobID, workerID string, workerFault bool, p ExclusionPolicy, now time.Time) (ExclusionUpdate, error)
-
 	// ListJobExclusions returns the rows of jobID that have excluded their
 	// worker (ExcludedUntil and FirstExcludedAt set; the exclusion may have
 	// ended), ordered by worker ID.
@@ -105,14 +95,34 @@ type ExclusionStore interface {
 	CountJobFaultWorkers(ctx context.Context, jobID, excludeWorkerID string) (int, error)
 
 	// ListProbingJobs returns the unfinished jobs whose exclusion of workerID
-	// ended at or before now, ordered by job ID. A finished job's row is
-	// kept but has nothing left to probe.
-	ListProbingJobs(ctx context.Context, workerID string, now time.Time) ([]ProbingJob, error)
+	// ended at or before now, ordered by job ID, and nextEnd, the earliest
+	// ExcludedUntil after now among the worker's rows of unfinished jobs (nil
+	// when there is none): until then no exclusion of the worker can end, so
+	// no further job can start probing it. A finished job's row is kept but
+	// has nothing left to probe.
+	ListProbingJobs(ctx context.Context, workerID string, now time.Time) (probes []ProbingJob, nextEnd *time.Time, err error)
+
+	// ListJobsWithExclusions returns the unfinished jobs holding at least one
+	// row whose ExcludedUntil is set (the exclusion may have ended), ordered
+	// by ID: the jobs whose exclusions a change of retry policy may release.
+	ListJobsWithExclusions(ctx context.Context) ([]ExcludingJob, error)
+
+	// ReleaseJobExclusions releases the exclusions of jobID that a policy
+	// whose worker-failure limit is limit no longer supports, and returns how
+	// many rows it released. Releasing clears a row's ExcludedUntil and keeps
+	// every other field (Failures, WorkerFaults, FirstExcludedAt,
+	// FirstFailedAt, Cooldown), so the row still counts toward its worker's
+	// quarantine but excludes nothing and has nothing to probe. A limit above
+	// 0 releases the rows below it; a limit of 0 or less (protection off)
+	// releases every row and also clears the avoidance of every task of the
+	// job, which only a limit above 0 sets. One transaction, under the job's
+	// anchor. A job that does not exist releases nothing.
+	ReleaseJobExclusions(ctx context.Context, jobID string, limit int) (released int, err error)
 }
 
 // NextExclusion applies p's exclusion rules to row, a row that has just
 // counted a failure at now, and reports whether the exclusion fields changed.
-// Both stores' RecordWorkerJobFailure share it:
+// Both stores' failure counts share it:
 //   - below p.Limit failures (or with no limit) nothing changes;
 //   - a worker not yet excluded is excluded until now + p.Cooldown, and the
 //     first exclusion's time is kept from then on;
@@ -146,4 +156,17 @@ func NextExclusion(row WorkerJobExclusion, p ExclusionPolicy, now time.Time) (Ex
 	until := now.Add(up.Row.Cooldown)
 	up.Row.ExcludedUntil = &until
 	return up, true
+}
+
+// ExcludingJob is an unfinished job holding at least one exclusion row whose
+// ExcludedUntil is set, as [ExclusionStore.ListJobsWithExclusions] returns it.
+type ExcludingJob struct {
+	// Job holds the job's ID, QueueID and FarmID and its five retry overrides
+	// (MaxAttempts, RetryDelaySeconds, FailureLimit, WorkerFailureLimit,
+	// WorkerFailureCooldownSeconds), what its retry policy is resolved from.
+	// Every other field is zero.
+	Job Job
+	// MinFailures is the fewest Failures among those rows: a worker-failure
+	// limit above 0 and at most MinFailures releases none of them.
+	MinFailures int
 }

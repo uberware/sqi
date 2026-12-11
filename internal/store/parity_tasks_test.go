@@ -295,8 +295,8 @@ func TestParity_LatestAttemptProgress(t *testing.T) {
 			first := storetest.Running(t, st, leaseReq(d))
 			recordProgress(t, st, first, 77, "old", t0)
 			now := time.Now().UTC()
-			if _, _, ok, err := st.RecordTaskFailure(ctx, first.ID, d.ID, nil, "", "boom", now); err != nil || !ok {
-				t.Fatalf("RecordTaskFailure = (%v, %v)", ok, err)
+			if res, err := st.RecordTaskFailure(ctx, first.ID, d.ID, nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil || !res.FirstClose {
+				t.Fatalf("RecordTaskFailure = (%v, %v)", res.FirstClose, err)
 			}
 			if ok, err := st.RequeueTaskForRetry(ctx, d.ID, first.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !ok {
 				t.Fatalf("RequeueTaskForRetry = (%v, %v)", ok, err)
@@ -307,8 +307,8 @@ func TestParity_LatestAttemptProgress(t *testing.T) {
 			// not leased again; the closed attempt's snapshot is stale.
 			eFirst := storetest.Running(t, st, leaseReq(e))
 			recordProgress(t, st, eFirst, 55, "stale", t0)
-			if _, _, ok, err := st.RecordTaskFailure(ctx, eFirst.ID, e.ID, nil, "", "boom", now); err != nil || !ok {
-				t.Fatalf("RecordTaskFailure(E) = (%v, %v)", ok, err)
+			if res, err := st.RecordTaskFailure(ctx, eFirst.ID, e.ID, nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil || !res.FirstClose {
+				t.Fatalf("RecordTaskFailure(E) = (%v, %v)", res.FirstClose, err)
 			}
 			if ok, err := st.RequeueTaskForRetry(ctx, e.ID, eFirst.ID, now.Add(-time.Minute), time.Time{}, now); err != nil || !ok {
 				t.Fatalf("RequeueTaskForRetry(E) = (%v, %v)", ok, err)

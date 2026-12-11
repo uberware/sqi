@@ -257,12 +257,19 @@ func (w *leaseWalk) verdict(err error) leaseVerdict {
 // loadProbes reads the jobs whose exclusion of the worker has ended without a
 // success since, which may each give it one task to probe the job: one whose
 // probe is already in flight is refused for the whole walk, and each other is
-// recorded in probing.
+// recorded in probing. It reads nothing while the scheduler knows none of the
+// worker's exclusions can have ended ([probeTimes]).
 func (w *leaseWalk) loadProbes(ctx context.Context) error {
-	probes, err := w.s.store.ListProbingJobs(ctx, w.worker.ID, w.now)
+	times := &w.s.probeTimes
+	if times.skip(w.worker.ID, w.now) {
+		return nil
+	}
+	since := times.generation()
+	probes, nextEnd, err := w.s.store.ListProbingJobs(ctx, w.worker.ID, w.now)
 	if err != nil {
 		return fmt.Errorf("lease: list probing jobs: %w", err)
 	}
+	times.set(w.worker.ID, nextProbeTime(w.now, len(probes) > 0, nextEnd), since)
 	for _, p := range probes {
 		if p.InFlight {
 			w.refuseFor(refuseJob, p.JobID)
@@ -271,6 +278,20 @@ func (w *leaseWalk) loadProbes(ctx context.Context) error {
 		w.probing[p.JobID] = true
 	}
 	return nil
+}
+
+// nextProbeTime is the earliest time after a probe query at now that a lease
+// could find a probe: now when the query found one (it may still be there),
+// else when the next exclusion ends, else never.
+func nextProbeTime(now time.Time, found bool, nextEnd *time.Time) time.Time {
+	switch {
+	case found:
+		return now
+	case nextEnd != nil:
+		return *nextEnd
+	default:
+		return farFuture
+	}
 }
 
 // endProbe refuses row's job and reports true when the job is probing the

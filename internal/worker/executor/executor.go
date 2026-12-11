@@ -49,6 +49,7 @@ import (
 
 	"github.com/uberware/sqi/internal/openjd/logprogress"
 	"github.com/uberware/sqi/internal/worker/cancel"
+	"github.com/uberware/sqi/internal/worker/lease"
 	"github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
@@ -383,12 +384,12 @@ func New(
 // [protocol.MessageWorkerShutdown] so the server reclaims it. Otherwise the rest
 // of a leased batch would enter its environments during the drain. An
 // assignment dispatched while [Config.HealthGate] reports a reason is handed
-// back the same way.
+// back the same way, with [protocol.MessageWorkerUnhealthy]. A hand-back is
+// logged here and returns an error wrapping [ErrHandedBack].
 //
 // A failed session setup is published as a terminal status (see
 // [Executor.publishSetupFailure]), so the server sees the actual reason rather
-// than a lease timeout. Both cases also return an error for the lease loop to
-// log.
+// than a lease timeout, and returns an error for the lease loop to log.
 func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error {
 	// Idempotent: the lease loop normally held the whole batch already. From
 	// here every return that does not start runTask must release the attempt;
@@ -467,24 +468,31 @@ func (e *Executor) failSetup(
 	return wrapped
 }
 
+// ErrHandedBack is wrapped by the error Dispatch returns for an assignment it
+// handed back unstarted, because the worker is stopping or unhealthy. It is
+// [lease.ErrHandedBack], so the lease loop does not log the dispatch again.
+var ErrHandedBack = lease.ErrHandedBack
+
 // refuseStopping ends an assignment dispatched after the worker was told to
 // stop, before anything of it is registered or started: it publishes "failed"
-// with [protocol.MessageWorkerShutdown], releases the held
-// attempt, and returns an error for Dispatch to return.
+// with [protocol.MessageWorkerShutdown], releases the held attempt, and returns
+// an error wrapping [ErrHandedBack] and the stop's cause for Dispatch to
+// return.
 func (e *Executor) refuseStopping(ctx context.Context, msg *protocol.AssignMsg) error {
 	e.logger.InfoContext(
 		ctx, "executor: worker is stopping — not starting task",
 		slog.String("task_id", msg.TaskID),
 		slog.String("attempt_id", msg.AttemptID),
 	)
-	e.handBack(msg)
-	return fmt.Errorf("executor: worker is stopping: %w", context.Cause(ctx))
+	e.handBack(msg, protocol.MessageWorkerShutdown)
+	return fmt.Errorf("executor: worker is stopping: %w: %w", context.Cause(ctx), ErrHandedBack)
 }
 
 // refuseUnhealthy ends an assignment that arrived while the worker is
 // unhealthy (a lease request already waiting on the server when it turned
-// unhealthy) the way [Executor.refuseStopping] does: it is handed back as a
-// reclaim, so the job is not charged for it.
+// unhealthy) the way [Executor.refuseStopping] does, with
+// [protocol.MessageWorkerUnhealthy]: it is handed back as a reclaim, so the job
+// is not charged for it, and the server records why.
 func (e *Executor) refuseUnhealthy(ctx context.Context, msg *protocol.AssignMsg, reason string) error {
 	e.logger.WarnContext(
 		ctx, "executor: worker is unhealthy — handing task back",
@@ -492,15 +500,15 @@ func (e *Executor) refuseUnhealthy(ctx context.Context, msg *protocol.AssignMsg,
 		slog.String("attempt_id", msg.AttemptID),
 		slog.String("reason", reason),
 	)
-	e.handBack(msg)
-	return fmt.Errorf("executor: worker is unhealthy: %s", reason)
+	e.handBack(msg, protocol.MessageWorkerUnhealthy)
+	return fmt.Errorf("executor: worker is unhealthy: %s: %w", reason, ErrHandedBack)
 }
 
-// handBack publishes "failed" with [protocol.MessageWorkerShutdown], which
-// the server treats as a reclaim, for an assignment nothing of which was
-// registered or started, then releases the held attempt.
-func (e *Executor) handBack(msg *protocol.AssignMsg) {
-	e.publishEnded(msg, "", "failed", nil, protocol.MessageWorkerShutdown, nil)
+// handBack publishes "failed" with message, a hand-back message
+// ([protocol.IsHandBack]) the server treats as a reclaim, for an assignment
+// nothing of which was registered or started, then releases the held attempt.
+func (e *Executor) handBack(msg *protocol.AssignMsg, message string) {
+	e.publishEnded(msg, "", "failed", nil, message, nil)
 	// Released only after the status is published, as failSetup does.
 	e.release(msg.AttemptID)
 }

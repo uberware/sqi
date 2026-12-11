@@ -274,11 +274,14 @@ func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, 
 	}
 
 	affectedSteps := make(map[string]struct{})
-	revived := s.reviveLocked(retrySelector(jobID, taskIDs), affectedSteps, now)
+	// The operator's retry clears the avoidance too; the retry of what a
+	// worker failed keeps it.
+	clearAvoidance := !dependents
+	revived := s.reviveLocked(retrySelector(jobID, taskIDs), affectedSteps, clearAvoidance, now)
 	if dependents && len(revived) > 0 {
 		revived = append(revived, s.reviveLocked(func(t store.Task) bool {
 			return t.JobID == jobID && t.Status == store.TaskStatusCanceled && t.FailureReason == store.FailureReasonUpstreamFailed
-		}, affectedSteps, now)...)
+		}, affectedSteps, clearAvoidance, now)...)
 	}
 	if len(revived) == 0 {
 		return nil, nil
@@ -304,8 +307,9 @@ func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, 
 }
 
 // reviveLocked revives every task match selects, adding each one's step to
-// steps, and returns copies of the revived rows. Caller must hold s.mu.
-func (s *Store) reviveLocked(match func(store.Task) bool, steps map[string]struct{}, now time.Time) []store.Task {
+// steps, and returns copies of the revived rows. clearAvoidance also clears
+// each one's avoidance. Caller must hold s.mu.
+func (s *Store) reviveLocked(match func(store.Task) bool, steps map[string]struct{}, clearAvoidance bool, now time.Time) []store.Task {
 	var revived []store.Task
 	for id, t := range s.tasks {
 		if !match(t) {
@@ -316,6 +320,9 @@ func (s *Store) reviveLocked(match func(store.Task) bool, steps map[string]struc
 		t.FailedAttempts = 0
 		t.RetryAfter = nil
 		t.FailureReason = ""
+		if clearAvoidance {
+			t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
+		}
 		t.UpdatedAt = now
 		s.tasks[id] = t
 		steps[t.StepID] = struct{}{}
@@ -729,8 +736,9 @@ func (s *Store) ListWorkerCommitments(_ context.Context, farmID string) (map[str
 }
 
 // RecordTaskFailure implements [store.TaskStore]. Under the store lock it
-// closes the attempt as failed and increments the task's and job's
-// FailedAttempts counters only when the attempt is still running (the first
+// closes the attempt as failed, increments the task's and job's
+// FailedAttempts counters and counts the failure toward the job's exclusion of
+// the attempt's worker, only when the attempt is still running (the first
 // delivery of the failure). A redelivery — whose attempt is already terminal,
 // or whose attempt is unknown — does not re-count; it returns the current
 // counters so the caller's retry/park decision is stable across redeliveries.
@@ -740,32 +748,36 @@ func (s *Store) RecordTaskFailure(
 	attemptID, taskID string,
 	exitCode *int,
 	sessionID, message string,
+	workerFault bool,
+	p store.ExclusionPolicy,
 	now time.Time,
-) (taskFailed, jobFailed int, firstClose bool, err error) {
+) (store.TaskFailureResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
-		return 0, 0, false, err
+		return store.TaskFailureResult{}, err
 	}
 
 	t, ok := s.tasks[taskID]
 	if !ok {
-		return 0, 0, false, store.ErrNotFound
+		return store.TaskFailureResult{}, store.ErrNotFound
 	}
 	j, ok := s.jobs[t.JobID]
 	if !ok {
-		return 0, 0, false, store.ErrNotFound
+		return store.TaskFailureResult{}, store.ErrNotFound
 	}
 
 	// now is the worker's reported time and stamps only the attempt; the rows'
-	// updated_at and the claims' released_at take server time, as SQLite's.
+	// updated_at, the claims' released_at and the exclusion take server time,
+	// as SQLite's.
 	serverNow := time.Now().UTC()
 
-	// Gate the increment on the attempt's running→failed transition. Only the
+	// Gate the counts on the attempt's running→failed transition. Only the
 	// first close of a still-running attempt counts; redeliveries no-op.
+	var out store.TaskFailureResult
 	attempt, ok := s.taskAttempts[attemptID]
 	if ok && attempt.Status == store.AttemptStatusRunning {
-		firstClose = true
+		out.FirstClose = true
 		attempt.Status = store.AttemptStatusFailed
 		endedAt := now
 		attempt.EndedAt = &endedAt
@@ -788,13 +800,16 @@ func (s *Store) RecordTaskFailure(
 		j.FailedAttempts++
 		j.UpdatedAt = jobStamp(j, serverNow)
 		s.jobs[t.JobID] = j
+
+		out.Exclusion = s.recordWorkerJobFailureLocked(t.JobID, attempt.WorkerID, workerFault, p, serverNow)
 	}
 
 	// Invariant I3: a closed attempt holds no claims. Released unconditionally,
 	// like SQLite's, so a redelivery is also safe.
 	s.releaseAttemptClaimsLocked(attemptID, serverNow)
 
-	return t.FailedAttempts, j.FailedAttempts, firstClose, nil
+	out.TaskFailed, out.JobFailed = t.FailedAttempts, j.FailedAttempts
+	return out, nil
 }
 
 // RequeueTaskForRetry implements [store.TaskStore]. It returns the task to

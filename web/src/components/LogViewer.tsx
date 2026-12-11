@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, memo, useLayoutEffect } from 'react'
 import AnsiToHtml from 'ansi-to-html'
 import { Check } from '@/components/icons'
 import { fetchTaskLogs } from '@/api/queries'
-import { useWebSocket } from '@/ws/context'
+import { useMissedPushes, useWebSocket } from '@/ws/context'
 import type { TaskLog, TaskStatus } from '@/api/types'
 import styles from './LogViewer.module.css'
 
@@ -93,6 +93,69 @@ interface TaskLogPush {
   at: string
 }
 
+// ── Stored and live chunks ─────────────────────────────────────────────────
+
+/** A chunk's identity in REST pages and pushes alike; a retry restarts `seq_num`. */
+function chunkKey(chunk: Pick<TaskLog, 'attempt_id' | 'seq_num'>): string {
+  return `${chunk.attempt_id}:${chunk.seq_num}`
+}
+
+interface LogState {
+  /** Chunks read over REST, in the server's order. */
+  stored: TaskLog[]
+  /** Pushed chunks no REST page has returned yet, in arrival order, shown after `stored`. */
+  live: TaskLog[]
+  /** Rendered lines added while auto-scroll was paused (lines, not pushes). */
+  unread: number
+}
+
+const emptyLog: LogState = { stored: [], live: [], unread: 0 }
+
+function lineCount(chunks: TaskLog[]): number {
+  return chunks.reduce((n, chunk) => n + chunkToLines(chunk, 0).length, 0)
+}
+
+/**
+ * Appends REST chunks not yet stored and retires the live copies they replace,
+ * so a chunk whose push was dropped takes its place in the server's order.
+ * With `countUnread`, lines that were not on screen before count as unread.
+ */
+function addStored(log: LogState, items: TaskLog[], countUnread: boolean): LogState {
+  const stored = new Set(log.stored.map(chunkKey))
+  const fresh = items.filter((chunk) => !stored.has(chunkKey(chunk)))
+  if (fresh.length === 0) return log
+  const freshKeys = new Set(fresh.map(chunkKey))
+  const shown = new Set(log.live.map(chunkKey))
+  const unseen = fresh.filter((chunk) => !shown.has(chunkKey(chunk)))
+  return {
+    stored: [...log.stored, ...fresh],
+    live: log.live.filter((chunk) => !freshKeys.has(chunkKey(chunk))),
+    unread: log.unread + (countUnread ? lineCount(unseen) : 0),
+  }
+}
+
+function clearUnread(log: LogState): LogState {
+  return log.unread === 0 ? log : { ...log, unread: 0 }
+}
+
+/** The stream sequence of the last chunk of a REST page, or `cursor` for an empty page. */
+function lastNatsSeq(items: TaskLog[], cursor: number): number {
+  return items[items.length - 1]?.nats_seq ?? cursor
+}
+
+/** Appends a pushed chunk unless it is already shown. */
+function addLive(log: LogState, chunk: TaskLog, countUnread: boolean): LogState {
+  const key = chunkKey(chunk)
+  if (log.stored.some((c) => chunkKey(c) === key) || log.live.some((c) => chunkKey(c) === key)) {
+    return log
+  }
+  return {
+    ...log,
+    live: [...log.live, chunk],
+    unread: log.unread + (countUnread ? lineCount([chunk]) : 0),
+  }
+}
+
 // ── LogViewer ──────────────────────────────────────────────────────────────
 
 const INITIAL_LIMIT = 500
@@ -108,26 +171,33 @@ export default function LogViewer({ taskId, taskStatus }: LogViewerProps) {
   // ── Auto-scroll state — declared first so WS handler can reference ────────
 
   const [autoScroll, setAutoScroll] = useState(true)
-  const [unreadCount, setUnreadCount] = useState(0)
 
   // ── Chunks ────────────────────────────────────────────────────────────────
 
-  const [chunks, setChunks] = useState<TaskLog[]>([])
-  const [afterNatsSeq, setAfterNatsSeq] = useState(0)
+  const [log, setLog] = useState<LogState>(emptyLog)
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
+  const unreadCount = log.unread
+
+  // The stream sequence of the last stored chunk: the next REST page starts after it.
+  const cursorRef = useRef(0)
+  // One REST read past the cursor at a time ("Load more" or a catch-up).
+  const fetchingRef = useRef(false)
+  // Pushes were missed while a catch-up was running: run it again.
+  const catchUpAgainRef = useRef(false)
 
   // Initial fetch: runs whenever taskId changes (component is re-keyed by parent).
   useEffect(() => {
     let canceled = false
+    cursorRef.current = 0
     fetchTaskLogs({ taskId, afterNatsSeq: 0, limit: INITIAL_LIMIT })
       .then((resp) => {
         if (canceled) return
-        setChunks(resp.items)
-        const last = resp.items[resp.items.length - 1]
-        setAfterNatsSeq(last !== undefined ? last.nats_seq : 0)
+        // Keep chunks pushed while the page was in flight that it does not hold.
+        setLog((prev) => addStored({ ...emptyLog, live: prev.live }, resp.items, false))
+        cursorRef.current = lastNatsSeq(resp.items, 0)
         setHasMore(resp.items.length >= INITIAL_LIMIT)
         setLoading(false)
       })
@@ -140,6 +210,16 @@ export default function LogViewer({ taskId, taskStatus }: LogViewerProps) {
       canceled = true
     }
   }, [taskId])
+
+  async function fetchNextPage(): Promise<TaskLog[]> {
+    const resp = await fetchTaskLogs({
+      taskId,
+      afterNatsSeq: cursorRef.current,
+      limit: INITIAL_LIMIT,
+    })
+    cursorRef.current = lastNatsSeq(resp.items, cursorRef.current)
+    return resp.items
+  }
 
   // ── Live log chunks via WebSocket ─────────────────────────────────────────
 
@@ -155,60 +235,75 @@ export default function LogViewer({ taskId, taskStatus }: LogViewerProps) {
     if (!push || typeof push.data !== 'string') return
 
     const liveChunk: TaskLog = {
-      id: `live-${push.seq_num}`,
+      id: `live-${push.attempt_id ?? ''}-${push.seq_num}`,
       task_id: push.task_id,
       attempt_id: push.attempt_id ?? '',
       seq_num: push.seq_num,
-      nats_seq: push.seq_num,
+      // A push carries no stream sequence; the chunk is replaced by its stored copy.
+      nats_seq: 0,
       stream: push.stream === 'stderr' ? 'stderr' : 'stdout',
       data: push.data,
       at: push.at,
       received_at: push.at,
     }
-    const attemptId = push.attempt_id ?? ''
-    setChunks((prev) => {
-      // Dedup by (attempt_id, seq_num) so retries (which reset seq_num to 1)
-      // are not silently dropped.
-      if (prev.some((c) => c.attempt_id === attemptId && c.seq_num === push.seq_num)) return prev
-      return [...prev, liveChunk]
-    })
-    if (!autoScrollRef.current) {
-      // Count rendered lines, not WS messages.
-      const newLineCount = chunkToLines(liveChunk, 0).length
-      setUnreadCount((n) => n + newLineCount)
-    }
+    setLog((prev) => addLive(prev, liveChunk, !autoScrollRef.current))
   })
+
+  // ── Catch up on missed pushes ─────────────────────────────────────────────
+
+  // The server dropped pushes for this log, or the socket reconnected: read
+  // the stored chunks past the cursor. While earlier pages are still unloaded,
+  // "Load more" reaches the missed chunks instead.
+  useMissedPushes(`tasks/${taskId}/logs`, () => {
+    if (!isLive || loading || hasMore) return
+    void catchUp()
+  })
+
+  async function catchUp() {
+    if (fetchingRef.current) {
+      catchUpAgainRef.current = true
+      return
+    }
+    fetchingRef.current = true
+    try {
+      do {
+        catchUpAgainRef.current = false
+        for (;;) {
+          const items = await fetchNextPage()
+          setLog((prev) => addStored(prev, items, !autoScrollRef.current))
+          if (items.length < INITIAL_LIMIT) break
+        }
+      } while (catchUpAgainRef.current)
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load missed logs')
+    } finally {
+      fetchingRef.current = false
+    }
+  }
 
   // ── Load more pages ───────────────────────────────────────────────────────
 
   function loadMore() {
-    if (loadingMore || !hasMore) return
+    if (loadingMore || !hasMore || fetchingRef.current) return
+    fetchingRef.current = true
     setLoadingMore(true)
-    fetchTaskLogs({ taskId, afterNatsSeq, limit: INITIAL_LIMIT })
-      .then((resp) => {
-        setChunks((prev) => {
-          // Dedup against chunks already delivered live via WS so we don't
-          // render duplicate lines after REST and WS both deliver the same seq.
-          const existing = new Set(prev.map((c) => `${c.attempt_id}:${c.nats_seq}`))
-          const fresh = resp.items.filter(
-            (item) => !existing.has(`${item.attempt_id}:${item.nats_seq}`),
-          )
-          return [...prev, ...fresh]
-        })
-        const last = resp.items[resp.items.length - 1]
-        setAfterNatsSeq(last !== undefined ? last.nats_seq : afterNatsSeq)
-        setHasMore(resp.items.length >= INITIAL_LIMIT)
-        setLoadingMore(false)
+    fetchNextPage()
+      .then((items) => {
+        setLog((prev) => addStored(prev, items, false))
+        setHasMore(items.length >= INITIAL_LIMIT)
       })
       .catch((err: unknown) => {
         setLoadError(err instanceof Error ? err.message : 'Failed to load more logs')
+      })
+      .finally(() => {
+        fetchingRef.current = false
         setLoadingMore(false)
       })
   }
 
   // ── Derived log lines ─────────────────────────────────────────────────────
 
-  const lines = chunksToLines(chunks)
+  const lines = chunksToLines([...log.stored, ...log.live])
 
   // ── Scroll behaviour ──────────────────────────────────────────────────────
 
@@ -228,7 +323,7 @@ export default function LogViewer({ taskId, taskStatus }: LogViewerProps) {
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
     if (atBottom && !autoScroll) {
       setAutoScroll(true)
-      setUnreadCount(0)
+      setLog(clearUnread)
     } else if (!atBottom && autoScroll) {
       setAutoScroll(false)
     }
@@ -236,7 +331,7 @@ export default function LogViewer({ taskId, taskStatus }: LogViewerProps) {
 
   function jumpToBottom() {
     setAutoScroll(true)
-    setUnreadCount(0)
+    setLog(clearUnread)
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }
 

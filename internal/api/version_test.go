@@ -20,7 +20,7 @@ func TestGetVersion(t *testing.T) {
 		Commit:          "abc1234",
 		BuildDate:       "2026-06-22T00:00:00Z",
 		GoVersion:       "go1.26.3",
-		ProtocolVersion: "11",
+		ProtocolVersion: "12",
 	}
 	h := newVersionHandler(info)
 
@@ -39,7 +39,7 @@ func TestGetVersion(t *testing.T) {
 	}
 	want := map[string]string{
 		"version": "v1.2.3", "commit": "abc1234", "build_date": "2026-06-22T00:00:00Z",
-		"go_version": "go1.26.3", "protocol_version": "11",
+		"go_version": "go1.26.3", "protocol_version": "12",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("response = %v, want %v", got, want)

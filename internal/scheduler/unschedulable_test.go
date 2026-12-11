@@ -89,7 +89,7 @@ func backdateTaskReady(t *testing.T, st *fake.Store, taskID string, delta time.D
 	t.Helper()
 	at := time.Now().UTC().Add(delta)
 	attempt := storetest.Lease(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: "w-gone", Now: at})
-	if reclaimed, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, taskID, at); err != nil || !reclaimed {
+	if reclaimed, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, taskID, store.FailureReasonWorkerShutdown, at); err != nil || !reclaimed {
 		t.Fatalf("ReclaimTaskAttempt = (%v, %v), want reclaimed", reclaimed, err)
 	}
 	task, err := st.GetTask(t.Context(), taskID)
@@ -269,5 +269,130 @@ func TestSweepUnschedulable_NoStorageRootForAnyWorker(t *testing.T) {
 
 	if got := mustTask(t, st, withLoc.ID).UnschedulableReason; got != "" {
 		t.Errorf("loc task reason after a studioA worker joined = %q, want none", got)
+	}
+}
+
+// seedReadyTasks creates a farm, queue, job and one step holding n ready tasks
+// with no host requirements, and returns the task IDs.
+func seedReadyTasks(t *testing.T, st *fake.Store, n int) []string {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := st.CreateFarm(ctx, store.Farm{ID: "farm-1", Name: "farm"}); err != nil {
+		t.Fatalf("CreateFarm: %v", err)
+	}
+	if _, err := st.CreateQueue(ctx, store.Queue{ID: "queue-1", FarmID: "farm-1", Name: "queue"}); err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+	jobID, stepID := uuid.NewString(), uuid.NewString()
+	tasks := make([]store.Task, n)
+	for i := range tasks {
+		tasks[i] = store.Task{
+			ID: uuid.NewString(), JobID: jobID, StepID: stepID, Name: fmt.Sprintf("t%d", i),
+			Status: store.TaskStatusReady,
+		}
+	}
+	sub := storetest.Submit(t, st, store.JobSubmission{
+		Job: store.Job{
+			ID: jobID, FarmID: "farm-1", QueueID: "queue-1", Name: "j",
+			Status: store.JobStatusRunning, TemplateFormat: store.TemplateFormatJSON,
+		},
+		Steps: []store.Step{{ID: stepID, JobID: jobID, Name: "s", Status: store.StepStatusRunning}},
+		Tasks: tasks,
+	})
+	ids := make([]string, len(sub.Tasks))
+	for i, task := range sub.Tasks {
+		ids[i] = task.ID
+	}
+	return ids
+}
+
+// avoidWorker fails taskID's attempt on workerID and requeues it, ready for a
+// minute already, avoiding workerID until until.
+func avoidWorker(t *testing.T, st *fake.Store, taskID, workerID string, until time.Time) {
+	t.Helper()
+	storetest.AvoidAt(t, st, taskID, workerID, until, time.Now().UTC().Add(-time.Minute))
+}
+
+func TestUnschedulable_AvoidedOnlyWorker(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "farm-1")
+	s.cfg.UnschedulableGrace = time.Millisecond
+
+	ids := seedReadyTasks(t, st, 1)
+	w := seedOnlineWorker(t, st, nil)
+	until := time.Now().UTC().Add(10 * time.Minute)
+	avoidWorker(t, st, ids[0], w.ID, until)
+
+	s.sweepUnschedulable(t.Context())
+
+	want := fmt.Sprintf("waiting for a worker other than %s (until %s UTC)", w.ID, until.Format("15:04"))
+	if got := mustTask(t, st, ids[0]).UnschedulableReason; got != want {
+		t.Fatalf("reason = %q, want %q", got, want)
+	}
+}
+
+func TestUnschedulable_AvoidanceCachePerTask(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "farm-1")
+	s.cfg.UnschedulableGrace = time.Millisecond
+
+	ids := seedReadyTasks(t, st, 2)
+	w := seedOnlineWorker(t, st, nil)
+	avoidWorker(t, st, ids[0], w.ID, time.Now().UTC().Add(10*time.Minute))
+	backdateTaskReady(t, st, ids[1], -time.Minute)
+
+	s.sweepUnschedulable(t.Context())
+
+	if got := mustTask(t, st, ids[0]).UnschedulableReason; !strings.HasPrefix(got, "waiting for a worker other than") {
+		t.Errorf("avoiding task reason = %q, want a waiting reason", got)
+	}
+	if got := mustTask(t, st, ids[1]).UnschedulableReason; got != "" {
+		t.Errorf("sibling task reason = %q, want none", got)
+	}
+}
+
+// TestUnschedulable_AvoidanceSharesVerdict pins that tasks of one step
+// avoiding the same worker until the same minute share one evaluation, so a
+// big step retried off a bad worker costs one job read per sweep.
+func TestUnschedulable_AvoidanceSharesVerdict(t *testing.T) {
+	st := newCheckedFake(t)
+	calls := newLeaseCallCounter(st)
+	s := newMetricsScheduler(calls, &recordBus{}, "farm-1")
+	s.cfg.UnschedulableGrace = time.Millisecond
+
+	ids := seedReadyTasks(t, st, 3)
+	w := seedOnlineWorker(t, st, nil)
+	until := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Minute).Add(30 * time.Second)
+	for i, id := range ids {
+		avoidWorker(t, st, id, w.ID, until.Add(time.Duration(i)*time.Second))
+	}
+	before := calls.snapshot()
+
+	s.sweepUnschedulable(t.Context())
+
+	if n := calls.snapshot()["GetJob"] - before["GetJob"]; n != 1 {
+		t.Errorf("GetJob x%d, want one evaluation for the three tasks", n)
+	}
+	want := fmt.Sprintf("waiting for a worker other than %s (until %s UTC)", w.ID, until.Format("15:04"))
+	for _, id := range ids {
+		if got := mustTask(t, st, id).UnschedulableReason; got != want {
+			t.Errorf("task %s reason = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestUnschedulable_AvoidanceExpired(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "farm-1")
+	s.cfg.UnschedulableGrace = time.Millisecond
+
+	ids := seedReadyTasks(t, st, 1)
+	w := seedOnlineWorker(t, st, nil)
+	avoidWorker(t, st, ids[0], w.ID, time.Now().UTC().Add(-time.Second))
+
+	s.sweepUnschedulable(t.Context())
+
+	if got := mustTask(t, st, ids[0]).UnschedulableReason; got != "" {
+		t.Fatalf("reason = %q, want none", got)
 	}
 }

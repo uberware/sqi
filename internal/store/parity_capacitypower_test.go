@@ -195,7 +195,7 @@ func TestParity_LeavingGroupResetsPowerState(t *testing.T) {
 			if err != nil {
 				t.Fatalf("leave again: %v", err)
 			}
-			if !sameTime(again.PowerStateAt, left.PowerStateAt) {
+			if !timePtrEqual(again.PowerStateAt, left.PowerStateAt) {
 				t.Fatalf("power time after leaving again = %v, want %v unchanged", again.PowerStateAt, left.PowerStateAt)
 			}
 		})
@@ -653,8 +653,8 @@ func TestParity_AbortAndExpireRetirements(t *testing.T) {
 func sameGroupState(t *testing.T, got, want store.CapacityGroupState) {
 	t.Helper()
 	if got.GroupID != want.GroupID || got.Requested != want.Requested || got.DegradedReason != want.DegradedReason ||
-		!sameTime(got.RequestedAt, want.RequestedAt) || !sameTime(got.DegradedAt, want.DegradedAt) ||
-		!sameTime(got.BackoffUntil, want.BackoffUntil) || !got.UpdatedAt.Equal(want.UpdatedAt) {
+		!timePtrEqual(got.RequestedAt, want.RequestedAt) || !timePtrEqual(got.DegradedAt, want.DegradedAt) ||
+		!timePtrEqual(got.BackoffUntil, want.BackoffUntil) || !got.UpdatedAt.Equal(want.UpdatedAt) {
 		t.Fatalf("group state = %+v, want %+v", got, want)
 	}
 }

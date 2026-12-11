@@ -453,6 +453,32 @@ func TestPublisher_RunTerminalAndShutdownBothSent(t *testing.T) {
 	}
 }
 
+// TestPublisher_TerminalHandBackIsShutdownKind pins that every hand-back, a
+// stopping worker's and an unhealthy worker's alike, is sent as the shutdown
+// kind (so it does not de-duplicate against the run's own "failed") and carries
+// its own message.
+func TestPublisher_TerminalHandBackIsShutdownKind(t *testing.T) {
+	for _, message := range []string{protocol.MessageWorkerShutdown, protocol.MessageWorkerUnhealthy} {
+		t.Run(message, func(t *testing.T) {
+			tr := &stubTransport{}
+			p, _ := newPub(tr)
+			code := 1
+
+			p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Now())
+			p.Terminal(assign("a1"), "", "failed", nil, message, "", false, nil, time.Now())
+
+			if tr.countID("a1:failed") != 1 || tr.countID("a1:shutdown") != 1 {
+				t.Fatalf("calls = %+v, want one a1:failed and one a1:shutdown", tr.snapshot())
+			}
+			for _, c := range tr.snapshot() {
+				if c.msgID == "a1:shutdown" && c.msg.Message != message {
+					t.Errorf("hand-back Message = %q, want %q", c.msg.Message, message)
+				}
+			}
+		})
+	}
+}
+
 // A failure no retry can cure drops the report at once, so Flush does not wait
 // out its deadline for it. A closed connection is one: it never reopens.
 func TestPublisher_PermanentErrorDropped(t *testing.T) {

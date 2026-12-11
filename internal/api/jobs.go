@@ -98,6 +98,9 @@ type jobHandler struct {
 // jobResponse is the JSON representation of a job returned by the list and
 // create endpoints.
 type jobResponse struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	ID             string     `json:"id"`
 	FarmID         string     `json:"farm_id"`
 	QueueID        string     `json:"queue_id"`
@@ -119,14 +122,6 @@ type jobResponse struct {
 	FailedAttempts int `json:"failed_attempts"`
 	// ParkReason is set when the failure-limit sweep auto-parked the job.
 	ParkReason string `json:"park_reason,omitempty"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit are the configured
-	// per-job retry-policy overrides. Nil means inherit (queue -> farm ->
-	// server default).
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// EstimatedSeconds is the submitter's estimate of total task run time (not
 	// wall-clock). ProductName and ProductVersion name the product the job was
 	// submitted from.
@@ -299,19 +294,15 @@ type jobListResponse struct {
 // patchJobRequest is the body accepted by PATCH /api/v1/jobs/{id}.
 // Fields are optional; only non-zero/non-nil fields are applied.
 type patchJobRequest struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	// Priority sets the job priority when non-nil. Values ≤ 0 are ignored.
 	Priority *int `json:"priority,omitempty"`
 	// QueueID moves the job to a different queue when non-empty.
 	QueueID string `json:"queue_id,omitempty"`
 	// Action must be "pause" or "resume" when non-empty.
 	Action string `json:"action,omitempty"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit update the job's retry
-	// policy overrides when non-nil.
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// EstimatedSeconds sets the run-time estimate; null clears it, omitting the
 	// key leaves it unchanged.
 	EstimatedSeconds optionalInt `json:"estimated_seconds,omitzero"`
@@ -997,8 +988,7 @@ func (h *jobHandler) validateQueueMove(w http.ResponseWriter, r *http.Request, q
 // override fields and applies the present ones to job. On an out-of-range
 // value it writes the 400 response and reports false.
 func applyRetryOverridePatch(w http.ResponseWriter, r *http.Request, req *patchJobRequest, job *store.Job) bool {
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, nil); problem != "" {
+	if problem := req.validate(nil); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return false
 	}
@@ -1369,17 +1359,18 @@ func toJobResponse(j store.Job) jobResponse {
 		StartedAt:      j.StartedAt,
 		CompletedAt:    j.CompletedAt,
 
-		FailedAttempts:    j.FailedAttempts,
-		ParkReason:        j.ParkReason,
-		MaxAttempts:       j.MaxAttempts,
-		RetryDelaySeconds: j.RetryDelaySeconds,
-		FailureLimit:      j.FailureLimit,
-
-		WorkerFailureLimit:           j.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
-		EstimatedSeconds:             j.EstimatedSeconds,
-		ProductName:                  j.ProductName,
-		ProductVersion:               j.ProductVersion,
+		FailedAttempts: j.FailedAttempts,
+		ParkReason:     j.ParkReason,
+		retryOverridesJSON: retryOverridesJSON{
+			MaxAttempts:                  j.MaxAttempts,
+			RetryDelaySeconds:            j.RetryDelaySeconds,
+			FailureLimit:                 j.FailureLimit,
+			WorkerFailureLimit:           j.WorkerFailureLimit,
+			WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
+		},
+		EstimatedSeconds: j.EstimatedSeconds,
+		ProductName:      j.ProductName,
+		ProductVersion:   j.ProductVersion,
 	}
 }
 

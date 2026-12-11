@@ -83,16 +83,9 @@ func assertTaskUntouched(t *testing.T, st store.Store, before store.Task) {
 	got := mustTask(t, st, before.ID)
 	if got.Status != before.Status || got.AssignedWorkerID != before.AssignedWorkerID ||
 		got.UnschedulableReason != before.UnschedulableReason || !got.UpdatedAt.Equal(before.UpdatedAt) ||
-		!sameTime(got.AssignedAt, before.AssignedAt) {
+		!timePtrEqual(got.AssignedAt, before.AssignedAt) {
 		t.Fatalf("task = %+v, want it left as %+v", got, before)
 	}
-}
-
-func sameTime(a, b *time.Time) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Equal(*b)
 }
 
 // seedStepA seeds a graph whose one ready step, "a", holds tasks in the given

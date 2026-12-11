@@ -624,9 +624,11 @@ expr:
 # While a required path is missing or unreachable, or after fault_limit failures
 # in a row that are the worker's own (a missing account, a session directory it
 # cannot create, a program it cannot start), the worker asks for no work, hands
-# back any assignment that arrives anyway, and reports itself unhealthy with the
-# reason on its heartbeat. It finishes the tasks it already holds, and recovers
-# by itself: when every path passes again, or when fault_cooldown has passed.
+# back any assignment that arrives anyway (as worker_unhealthy: the server
+# returns it to ready, with no retry consumed), and reports itself unhealthy
+# with the reason on its heartbeat. It finishes the tasks it already holds,
+# and recovers by itself: when every path passes again, or when fault_cooldown
+# has passed.
 # health:
 #   # Directories this worker needs, usually the mounts its jobs read and
 #   # write. Each is checked with a stat and a directory read. A stale NFS or

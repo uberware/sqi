@@ -4,11 +4,15 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/store/storetest"
 )
 
 // TestRetryTasks_RevivesReadyUnderAReadyStep pins that retrying a failed
@@ -252,6 +256,70 @@ func TestRetryTasksAndDependents_MoreIDsThanOneStatement(t *testing.T) {
 			}
 			if s := mustStep(t, st, g.Steps["a"].ID).Status; s != store.StepStatusPending {
 				t.Errorf("step = %q, want pending", s)
+			}
+		})
+	}
+}
+
+// failedAvoidingTask seeds a running job with one task that w1 failed and that
+// w2 then failed for good: a failed task still avoiding w1 until until.
+func failedAvoidingTask(t *testing.T, st store.Store, until time.Time) (jobID, taskID string) {
+	t.Helper()
+	farm := mustCreateFarm(t, st, "avoid-retry-"+uuid.NewString()[:8])
+	q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+	_, ids := seedStepTasks(t, st, farm.ID, q, []int{0})
+	storetest.Avoid(t, st, ids[0], "w1", until)
+	storetest.Complete(t, st, storetest.Lease(t, st, store.LeaseRequest{TaskID: ids[0], WorkerID: "w2"}), store.TaskStatusFailed)
+	task := mustTask(t, st, ids[0])
+	if task.Status != store.TaskStatusFailed || task.AvoidWorkerID != "w1" {
+		t.Fatalf("seeded task = %q avoiding %q, want failed avoiding w1", task.Status, task.AvoidWorkerID)
+	}
+	return task.JobID, task.ID
+}
+
+// TestRetryTasks_ClearsAvoidance: an operator's retry gives the task a clean
+// slate, so it no longer avoids the worker that failed it.
+func TestRetryTasks_ClearsAvoidance(t *testing.T) {
+	for name, st := range newStores(t) {
+		for _, named := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/named=%v", name, named), func(t *testing.T) {
+				now := time.Now().UTC()
+				jobID, taskID := failedAvoidingTask(t, st, now.Add(time.Hour))
+				var ids []string
+				if named {
+					ids = []string{taskID}
+				}
+				revived, err := st.RetryTasks(t.Context(), jobID, ids, now)
+				if err != nil || len(revived) != 1 {
+					t.Fatalf("RetryTasks = (%d, %v), want (1, nil)", len(revived), err)
+				}
+				for label, task := range map[string]store.Task{"returned": revived[0], "stored": mustTask(t, st, taskID)} {
+					if task.AvoidWorkerID != "" || task.AvoidWorkerUntil != nil {
+						t.Errorf("%s task avoidance = (%q, %v), want none", label, task.AvoidWorkerID, task.AvoidWorkerUntil)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestRetryTasksAndDependents_KeepsAvoidance: the retry of what a worker
+// failed keeps each task's avoidance, so the retried tasks still keep off the
+// worker that failed them.
+func TestRetryTasksAndDependents_KeepsAvoidance(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().UTC()
+			until := now.Add(time.Hour)
+			jobID, taskID := failedAvoidingTask(t, st, until)
+			revived, err := st.RetryTasksAndDependents(t.Context(), jobID, []string{taskID}, now)
+			if err != nil || len(revived) != 1 {
+				t.Fatalf("RetryTasksAndDependents = (%d, %v), want (1, nil)", len(revived), err)
+			}
+			for label, task := range map[string]store.Task{"returned": revived[0], "stored": mustTask(t, st, taskID)} {
+				if task.AvoidWorkerID != "w1" || task.AvoidWorkerUntil == nil || !task.AvoidWorkerUntil.Equal(until) {
+					t.Errorf("%s task avoidance = (%q, %v), want (w1, %v)", label, task.AvoidWorkerID, task.AvoidWorkerUntil, until)
+				}
 			}
 		})
 	}

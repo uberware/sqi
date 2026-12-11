@@ -52,7 +52,7 @@ func (s *completeBeforeCancelStore) reportTerminal(ctx context.Context) {
 	attemptStatus := store.AttemptStatusSucceeded
 	if s.terminal == store.TaskStatusFailed {
 		exit, attemptStatus = 1, store.AttemptStatusFailed
-		if _, _, _, err := s.RecordTaskFailure(ctx, s.attempt.ID, s.attempt.TaskID, &exit, "", "boom", now); err != nil {
+		if _, err := s.RecordTaskFailure(ctx, s.attempt.ID, s.attempt.TaskID, &exit, "", "boom", false, store.ExclusionPolicy{}, now); err != nil {
 			s.t.Errorf("RecordTaskFailure in hook: %v", err)
 		}
 	}

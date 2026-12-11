@@ -184,7 +184,7 @@ func TestProcessTaskStatus_RunningSnapshot_StaleAttempt(t *testing.T) {
 	s.notifier = n
 	s.ctx = t.Context()
 	_, _, task, attempt := seedStatusFixture(t, st, store.TaskStatusRunning)
-	if ok, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, task.ID, time.Now().UTC()); err != nil || !ok {
+	if ok, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, task.ID, store.FailureReasonWorkerShutdown, time.Now().UTC()); err != nil || !ok {
 		t.Fatalf("ReclaimTaskAttempt = %v, %v", ok, err)
 	}
 
@@ -274,7 +274,7 @@ func TestProcessTaskStatus_RunningSnapshot_ForgedJobID_StaleCancel(t *testing.T)
 	s.notifier = &recordingNotifier{}
 	s.ctx = t.Context()
 	job, _, task, attempt := seedStatusFixture(t, st, store.TaskStatusRunning)
-	if ok, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, task.ID, time.Now().UTC()); err != nil || !ok {
+	if ok, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, task.ID, store.FailureReasonWorkerShutdown, time.Now().UTC()); err != nil || !ok {
 		t.Fatalf("ReclaimTaskAttempt = %v, %v", ok, err)
 	}
 

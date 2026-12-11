@@ -14,6 +14,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -540,6 +541,32 @@ func TestHandleTaskFailed_LostWorkDoesNotCount(t *testing.T) {
 	}
 }
 
+// TestHandleTaskFailed_UnhealthyHandBackReclaims pins that a worker handing a
+// leased task back because it is unhealthy is reclaimed like a shutdown, with
+// no retry used and no job failure counted, and that the attempt records why.
+func TestHandleTaskFailed_UnhealthyHandBackReclaims(t *testing.T) {
+	h := newFailureHarness(t, RetryPolicy{MaxAttempts: 1, RetryDelay: 0, FailureLimit: 1})
+	h.seedRunningTask("j1", "t1", "w1", "t2")
+
+	h.reportFailedWithMessage("t1", protocol.MessageWorkerUnhealthy)
+
+	if got := h.latestAttemptMessage("t1"); got != store.FailureReasonWorkerUnhealthy {
+		t.Fatalf("attempt.message = %q, want %q", got, store.FailureReasonWorkerUnhealthy)
+	}
+	if got := h.taskStatus("t1"); got != store.TaskStatusReady {
+		t.Fatalf("task = %s, want ready", got)
+	}
+	if got := h.taskFailedAttempts("t1"); got != 0 {
+		t.Fatalf("task failed_attempts = %d, want 0", got)
+	}
+	if got := h.jobFailedAttempts("j1"); got != 0 {
+		t.Fatalf("job failed_attempts = %d, want 0", got)
+	}
+	if got := h.jobStatus("j1"); got != store.JobStatusRunning {
+		t.Fatalf("job = %s, want running (not parked)", got)
+	}
+}
+
 // TestHandleTaskFailed_PersistsReason asserts that a worker-reported failure
 // message that goes terminal (max_attempts=1, so the first failure is
 // exhausted, not retried) persists on both the closed attempt's Message and
@@ -631,7 +658,7 @@ func TestHandleTaskFailed_SupersededAttempt_LeavesReleasedTaskAlone(t *testing.T
 	// ReclaimTaskAttempt is the offline reclaim for this one task: it closes
 	// the attempt as failed and returns the task to ready with no worker.
 	stale := h.current["t1"]
-	if reclaimed, err := h.st.ReclaimTaskAttempt(ctx, stale.ID, "t1", now); err != nil || !reclaimed {
+	if reclaimed, err := h.st.ReclaimTaskAttempt(ctx, stale.ID, "t1", store.FailureReasonWorkerShutdown, now); err != nil || !reclaimed {
 		t.Fatalf("ReclaimTaskAttempt = (%v, %v), want reclaimed", reclaimed, err)
 	}
 
@@ -728,8 +755,8 @@ func TestHandleTaskFailed_CrashRecoveryRedelivery_StillRequeues(t *testing.T) {
 	// First half of handleTaskFailed only: the counters committed, then the
 	// server crashed before RequeueTaskForRetry ran.
 	att := h.current["t1"]
-	if _, _, first, err := h.st.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", time.Now().UTC()); err != nil || !first {
-		t.Fatalf("RecordTaskFailure: first=%v err=%v", first, err)
+	if res, err := h.st.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", false, store.ExclusionPolicy{}, time.Now().UTC()); err != nil || !res.FirstClose {
+		t.Fatalf("RecordTaskFailure: first=%v err=%v", res.FirstClose, err)
 	}
 	if got := h.taskStatus("t1"); got != store.TaskStatusRunning {
 		t.Fatalf("fixture: task should still be running pre-redelivery, got %s", got)
@@ -839,5 +866,46 @@ func TestScheduleRetryWake_TimerLifecycle(t *testing.T) {
 	h.s.scheduleRetryWake("queue-1", "", retryAvoidance{}, time.Hour)
 	if got := pending(); got != 0 {
 		t.Fatalf("timer scheduled after shutdown: pending = %d, want 0", got)
+	}
+}
+
+// failingFailureRecord fails every RecordTaskFailure with err.
+type failingFailureRecord struct {
+	store.Store
+
+	err error
+}
+
+func (f *failingFailureRecord) RecordTaskFailure(
+	context.Context, string, string, *int, string, string, bool, store.ExclusionPolicy, time.Time,
+) (store.TaskFailureResult, error) {
+	return store.TaskFailureResult{}, f.err
+}
+
+// TestHandleTaskFailed_ExclusionErrorNaks: the failure and its count toward
+// the job's exclusion of the worker are one store write, so a store error
+// fails the whole report and processTaskStatus returns it, which the consumer
+// Naks for redelivery rather than dropping the count.
+func TestHandleTaskFailed_ExclusionErrorNaks(t *testing.T) {
+	h := newFailureHarness(t, RetryPolicy{MaxAttempts: 3, RetryDelay: 0})
+	h.seedRunningTask("j1", "t1", "w1")
+	boom := errors.New("count failed")
+	h.s.store = &failingFailureRecord{Store: h.st, err: boom}
+
+	att := h.current["t1"]
+	exitCode := 1
+	msg := protocol.TaskStatusMsg{
+		Version: protocol.ProtocolVersion, TaskID: "t1", AttemptID: att.ID,
+		Status: "failed", ExitCode: &exitCode, Message: "boom", At: time.Now().UTC(),
+	}
+	err := h.s.processTaskStatus(t.Context(), att.WorkerID, msg, time.Now().UTC(), time.Now().UTC())
+	if !errors.Is(err, boom) {
+		t.Fatalf("processTaskStatus = %v, want the store error", err)
+	}
+	if errors.Is(err, store.ErrInvalidTransition) {
+		t.Fatal("a store error must not read as an invalid transition, which is acked")
+	}
+	if got := h.taskStatus("t1"); got != store.TaskStatusRunning {
+		t.Fatalf("task = %s after a failed record, want running (nothing written)", got)
 	}
 }

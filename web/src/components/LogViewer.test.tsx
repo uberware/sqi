@@ -557,6 +557,269 @@ describe('LogViewer', () => {
     })
   })
 
+  // ── Catch-up after missed pushes ────────────────────────────────────────────
+
+  describe('catch-up after an overflow', () => {
+    function chunk(seq: number, natsSeq: number, data: string) {
+      return {
+        id: `rest-${seq}`,
+        task_id: 'task-1',
+        attempt_id: 'att-1',
+        seq_num: seq,
+        nats_seq: natsSeq,
+        stream: 'stdout' as const,
+        data: `${data}\n`,
+        at: '2026-01-01T00:00:00Z',
+        received_at: '2026-01-01T00:00:00Z',
+      }
+    }
+
+    function livePush(seq: number, data: string) {
+      return {
+        type: 'push',
+        subject: 'tasks/task-1/logs',
+        payload: {
+          task_id: 'task-1',
+          attempt_id: 'att-1',
+          seq_num: seq,
+          stream: 'stdout',
+          data: `${data}\n`,
+          at: '2026-01-01T00:00:00Z',
+        },
+        seq,
+      }
+    }
+
+    const overflow = { type: 'overflow', subject: 'tasks/task-1/logs', seq: 0 }
+
+    function lineTexts(container: HTMLElement): string[] {
+      return Array.from(container.querySelectorAll('[class*="logText"]')).map(
+        (el) => el.textContent ?? '',
+      )
+    }
+
+    // The stream sequence differs from seq_num, as it does on a real server.
+    it('fetches the chunks after the stored cursor and shows them in order, once', async () => {
+      fetchTaskLogsMock
+        .mockResolvedValueOnce({
+          items: [chunk(1, 101, 'one'), chunk(2, 102, 'two')],
+          after_nats_seq: 0,
+          limit: 500,
+        })
+        .mockResolvedValueOnce({
+          items: [chunk(3, 103, 'three'), chunk(4, 104, 'four')],
+          after_nats_seq: 102,
+          limit: 500,
+        })
+      const { container } = renderViewer('task-1', 'running')
+      await screen.findByText('two')
+
+      act(() => {
+        wsInstance().simulateOpen()
+        // Chunk 3's push was dropped; chunk 4's arrived.
+        wsInstance().simulateMessage(livePush(4, 'four'))
+      })
+      expect(lineTexts(container)).toEqual(['one', 'two', 'four'])
+
+      act(() => {
+        wsInstance().simulateMessage(overflow)
+      })
+      await screen.findByText('three')
+      expect(fetchTaskLogsMock).toHaveBeenLastCalledWith({
+        taskId: 'task-1',
+        afterNatsSeq: 102,
+        limit: 500,
+      })
+      expect(lineTexts(container)).toEqual(['one', 'two', 'three', 'four'])
+    })
+
+    it('pages until it reaches the end of the stored log', async () => {
+      const page = Array.from({ length: 500 }, (_, i) => chunk(i + 3, i + 103, `p-${i + 3}`))
+      fetchTaskLogsMock
+        .mockResolvedValueOnce({
+          items: [chunk(1, 101, 'one'), chunk(2, 102, 'two')],
+          after_nats_seq: 0,
+          limit: 500,
+        })
+        .mockResolvedValueOnce({ items: page, after_nats_seq: 102, limit: 500 })
+        .mockResolvedValueOnce({
+          items: [chunk(503, 603, 'last')],
+          after_nats_seq: 602,
+          limit: 500,
+        })
+      renderViewer('task-1', 'running')
+      await screen.findByText('two')
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(overflow)
+      })
+      await screen.findByText('last')
+      expect(fetchTaskLogsMock).toHaveBeenCalledTimes(3)
+      expect(fetchTaskLogsMock.mock.calls[2]?.[0]).toEqual({
+        taskId: 'task-1',
+        afterNatsSeq: 602,
+        limit: 500,
+      })
+      expect(screen.queryByRole('button', { name: /load more/i })).not.toBeInTheDocument()
+    })
+
+    // "Load more" reaches the rest of the log, dropped chunks included.
+    it('does not fetch while earlier pages are still unloaded', async () => {
+      const page = Array.from({ length: 500 }, (_, i) => chunk(i + 1, i + 101, `p-${i + 1}`))
+      fetchTaskLogsMock.mockResolvedValueOnce({ items: page, after_nats_seq: 0, limit: 500 })
+      renderViewer('task-1', 'running')
+      await screen.findByRole('button', { name: /load more/i })
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(overflow)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(fetchTaskLogsMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not fetch for a task that is no longer live', async () => {
+      fetchTaskLogsMock.mockResolvedValueOnce(makeLogsResponse())
+      renderViewer('task-1', 'succeeded')
+      await screen.findByText('Hello world')
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(overflow)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(fetchTaskLogsMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores an overflow of another subject', async () => {
+      fetchTaskLogsMock.mockResolvedValueOnce(makeLogsResponse())
+      renderViewer('task-1', 'running')
+      await screen.findByText('Hello world')
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(fetchTaskLogsMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs again for an overflow that arrives while it is fetching', async () => {
+      let release: (resp: TaskLogsResponse) => void = () => {}
+      fetchTaskLogsMock
+        .mockResolvedValueOnce({
+          items: [chunk(1, 101, 'one')],
+          after_nats_seq: 0,
+          limit: 500,
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise<TaskLogsResponse>((resolve) => {
+              release = resolve
+            }),
+        )
+        .mockResolvedValueOnce({
+          items: [chunk(3, 103, 'three')],
+          after_nats_seq: 102,
+          limit: 500,
+        })
+      renderViewer('task-1', 'running')
+      await screen.findByText('one')
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(overflow)
+      })
+      await waitFor(() => expect(fetchTaskLogsMock).toHaveBeenCalledTimes(2))
+      act(() => {
+        wsInstance().simulateMessage(overflow)
+      })
+      expect(fetchTaskLogsMock).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        release({ items: [chunk(2, 102, 'two')], after_nats_seq: 101, limit: 500 })
+        await Promise.resolve()
+      })
+      await screen.findByText('three')
+      expect(fetchTaskLogsMock.mock.calls[2]?.[0]).toEqual({
+        taskId: 'task-1',
+        afterNatsSeq: 102,
+        limit: 500,
+      })
+    })
+
+    it('shows an error when the catch-up read fails', async () => {
+      fetchTaskLogsMock
+        .mockResolvedValueOnce(makeLogsResponse())
+        .mockRejectedValueOnce(new Error('logs unavailable'))
+      renderViewer('task-1', 'running')
+      await screen.findByText('Hello world')
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(overflow)
+      })
+      expect(await screen.findByRole('alert')).toHaveTextContent('logs unavailable')
+      expect(screen.getByText('Hello world')).toBeInTheDocument()
+    })
+
+    it('counts only the recovered lines as unread while paused', async () => {
+      const user = userEvent.setup()
+      fetchTaskLogsMock
+        .mockResolvedValueOnce({
+          items: [chunk(1, 101, 'one'), chunk(2, 102, 'two')],
+          after_nats_seq: 0,
+          limit: 500,
+        })
+        .mockResolvedValueOnce({
+          items: [chunk(3, 103, 'three'), chunk(4, 104, 'four')],
+          after_nats_seq: 102,
+          limit: 500,
+        })
+      renderViewer('task-1', 'running')
+      await screen.findByText('two')
+      await user.click(screen.getByRole('button', { name: /pause scroll/i }))
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(livePush(4, 'four'))
+      })
+      expect(await screen.findByLabelText('1 unread lines')).toBeInTheDocument()
+
+      act(() => {
+        wsInstance().simulateMessage(overflow)
+      })
+      await screen.findByText('three')
+      expect(screen.getByLabelText('2 unread lines')).toBeInTheDocument()
+    })
+
+    // Live chunks carry no stream sequence, so loadMore must match on seq_num.
+    it('does not duplicate a live chunk that "Load more" returns with a different nats_seq', async () => {
+      const user = userEvent.setup()
+      const page = Array.from({ length: 500 }, (_, i) => chunk(i + 1, i + 101, `p-${i + 1}`))
+      fetchTaskLogsMock
+        .mockResolvedValueOnce({ items: page, after_nats_seq: 0, limit: 500 })
+        .mockResolvedValueOnce({
+          items: [chunk(501, 601, 'p-501')],
+          after_nats_seq: 600,
+          limit: 500,
+        })
+      renderViewer('task-1', 'running')
+      await screen.findByRole('button', { name: /load more/i })
+
+      act(() => {
+        wsInstance().simulateOpen()
+        wsInstance().simulateMessage(livePush(501, 'p-501'))
+      })
+      await screen.findByText('p-501')
+      await user.click(screen.getByRole('button', { name: /load more/i }))
+
+      await waitFor(() => expect(fetchTaskLogsMock).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(screen.getAllByText('p-501')).toHaveLength(1))
+    })
+  })
+
   // ── Multiline chunks ──────────────────────────────────────────────────────────
 
   describe('multiline chunks', () => {

@@ -30,12 +30,16 @@ type Farm struct {
 	WorkerFailureLimit           *int
 	WorkerFailureCooldownSeconds *int
 	// FailureAlertReason is why the farm's workers are failing across the
-	// board, empty when they are not; FailureAlertAt is when it was raised,
-	// nil when there is none.
+	// board, empty when they are not; FailureAlertAt is when the alert was
+	// last raised or refreshed, nil when there is none.
 	FailureAlertReason string
 	FailureAlertAt     *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// FailureAlertReasonAt is when the reason was last claimed for writing
+	// ([FarmStore.ClaimFarmFailureAlert]), nil when it never was or the alert
+	// cleared since. Internal: not on the API.
+	FailureAlertReasonAt *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 // FarmStore is the persistence interface for [Farm] records.
@@ -62,9 +66,19 @@ type FarmStore interface {
 	// each time it is raised. Returns [ErrNotFound] if the farm does not exist.
 	SetFarmFailureAlert(ctx context.Context, farmID, reason string, now time.Time) error
 
-	// ClearFarmFailureAlert clears the farm's alert when it was last raised
-	// before quietSince, and reports whether it did. A farm with no alert, or
-	// one raised since, is left alone and returns false.
+	// ClaimFarmFailureAlert claims the right to rewrite the farm's alert
+	// reason for a trip at now: it stamps FailureAlertReasonAt with now when it
+	// is nil or at or before refreshBefore, and reports true. Otherwise the
+	// reason was written within the refresh; it moves an alert that is up to
+	// now (never earlier) and reports false. The claim is the throttle: it
+	// lives in the store, so every server, and a new leader, shares it. An
+	// unknown farm reports false.
+	ClaimFarmFailureAlert(ctx context.Context, farmID string, now, refreshBefore time.Time) (claimed bool, err error)
+
+	// ClearFarmFailureAlert clears the farm's alert, and the claim on its
+	// reason, when it was last raised before quietSince, and reports whether
+	// it did. A farm with no alert, or one raised since, is left alone and
+	// returns false.
 	ClearFarmFailureAlert(ctx context.Context, farmID string, quietSince time.Time) (cleared bool, err error)
 
 	// DeleteFarm removes a farm by ID. Returns [ErrNotFound] if it does not

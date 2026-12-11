@@ -539,7 +539,10 @@ func (f *farmView) tasksByKey() map[string][]string {
 
 // reclaimReasons are the messages the server records on an attempt it closes
 // to take its task back from a worker.
-var reclaimReasons = []string{store.FailureReasonWorkerOffline, store.FailureReasonWorkerShutdown, store.FailureReasonWorkerRestarted}
+var reclaimReasons = []string{
+	store.FailureReasonWorkerOffline, store.FailureReasonWorkerShutdown,
+	store.FailureReasonWorkerUnhealthy, store.FailureReasonWorkerRestarted,
+}
 
 // failedAttemptSplit is the farm's attempts that ended failed, split into the
 // server's reclaims and the rest: the attempts that failed on a worker.
@@ -614,9 +617,10 @@ func failedAttemptsResult(failed failedAttemptSplit, err error, bound int) verif
 	return ev.Result(verify.NameFailedAttempts)
 }
 
-// autoDisabledResult judges the workers that can run farmID's work (its own
-// and those of no farm) which the server disabled against the scenario's
-// bound, noting how many it found.
+// autoDisabledResult judges the workers the server disabled with the disable
+// charged to farmID's quarantine cap against the scenario's bound, noting how
+// many it found. A worker of any farm, or of none, disabled through another
+// farm's job is charged to that farm and not counted.
 func autoDisabledResult(ctx context.Context, st store.Store, farmID string, bound int) verify.Result {
 	var ev verify.Evidence
 	workers, err := allPages(func(p store.Pagination) (store.Page[store.Worker], error) {
@@ -628,16 +632,16 @@ func autoDisabledResult(ctx context.Context, st store.Store, farmID string, boun
 	}
 	var auto []string
 	for _, w := range workers {
-		if w.DisabledAuto && (w.FarmID == farmID || w.FarmID == "") {
+		if w.DisabledAuto && w.DisabledFarmID == farmID {
 			auto = append(auto, fmt.Sprintf("worker %s: %s", w.ID, w.DisabledReason))
 		}
 	}
 	if len(auto) > bound {
-		ev.Add(fmt.Sprintf("the server disabled %d workers that can run farm %s's work, over the bound of %d", len(auto), farmID, bound))
+		ev.Add(fmt.Sprintf("the server disabled %d workers charged to farm %s's cap, over the bound of %d", len(auto), farmID, bound))
 		ev.AddAll(auto)
 		return ev.Result(verify.NameAutoDisabled)
 	}
-	ev.Note(fmt.Sprintf("the server disabled %d workers that can run farm %s's work, within the bound of %d", len(auto), farmID, bound))
+	ev.Note(fmt.Sprintf("the server disabled %d workers charged to farm %s's cap, within the bound of %d", len(auto), farmID, bound))
 	for _, a := range auto {
 		ev.Note(a)
 	}

@@ -4,7 +4,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
-import { WebSocketProvider, useWebSocket, useConnectionState } from './context'
+import {
+  OVERFLOW_REFRESH_DELAY_MS,
+  WebSocketProvider,
+  useMissedPushes,
+  useWebSocket,
+  useConnectionState,
+} from './context'
 
 // ── Mock WebSocket ────────────────────────────────────────────────────────────
 
@@ -245,5 +251,97 @@ describe('reconnect refresh', () => {
       instance(2).simulateOpen()
     })
     expect(invalidate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('overflow refresh', () => {
+  function setup() {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    function Wrapper({ children }: { children: ReactNode }) {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <WebSocketProvider url="ws://test">{children}</WebSocketProvider>
+        </QueryClientProvider>
+      )
+    }
+    renderHook(() => useConnectionState(), { wrapper: Wrapper })
+    act(() => {
+      instance(0).simulateOpen()
+    })
+    return invalidate
+  }
+
+  // The server dropped pushes for the subject: refetch what is on screen.
+  it('invalidates live queries after an overflow', () => {
+    const invalidate = setup()
+    act(() => {
+      instance(0).simulateMessage({ type: 'overflow', subject: 'workers', seq: 0 })
+    })
+    act(() => {
+      vi.advanceTimersByTime(OVERFLOW_REFRESH_DELAY_MS)
+    })
+    expect(invalidate).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidates once for a burst of overflows', () => {
+    const invalidate = setup()
+    act(() => {
+      instance(0).simulateMessage({ type: 'overflow', subject: 'workers', seq: 0 })
+      instance(0).simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
+      instance(0).simulateMessage({ type: 'overflow', subject: 'jobs/j1', seq: 0 })
+    })
+    expect(invalidate).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(OVERFLOW_REFRESH_DELAY_MS)
+    })
+    expect(invalidate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      instance(0).simulateMessage({ type: 'overflow', subject: 'workers', seq: 0 })
+      vi.advanceTimersByTime(OVERFLOW_REFRESH_DELAY_MS)
+    })
+    expect(invalidate).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('useMissedPushes', () => {
+  function setup(subject = 'tasks/t1/logs') {
+    const onMissed = vi.fn()
+    renderHook(() => useMissedPushes(subject, onMissed), { wrapper: makeWrapper() })
+    act(() => {
+      instance(0).simulateOpen()
+    })
+    return onMissed
+  }
+
+  it('calls back on an overflow of its subject only', () => {
+    const onMissed = setup()
+    act(() => {
+      instance(0).simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
+    })
+    expect(onMissed).not.toHaveBeenCalled()
+
+    act(() => {
+      instance(0).simulateMessage({ type: 'overflow', subject: 'tasks/t1/logs', seq: 0 })
+    })
+    expect(onMissed).toHaveBeenCalledTimes(1)
+  })
+
+  it('calls back once the socket reconnects after a drop, not on the first connect', () => {
+    const onMissed = setup()
+    expect(onMissed).not.toHaveBeenCalled()
+
+    act(() => {
+      instance(0).simulateClose()
+    })
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(onMissed).not.toHaveBeenCalled()
+    act(() => {
+      instance(1).simulateOpen()
+    })
+    expect(onMissed).toHaveBeenCalledTimes(1)
   })
 })

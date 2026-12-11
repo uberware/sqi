@@ -100,20 +100,48 @@ ORDER BY x.first_excluded_at, x.job_id`
 SELECT COUNT(*) FROM job_worker_exclusions
 WHERE  job_id = ? AND worker_faults > 0 AND worker_id <> ?`
 
-	// sqlListProbingJobs lists a worker's ended exclusions of unfinished jobs
-	// through job_worker_exclusions_worker (worker_id, excluded_until), each
-	// with whether the worker holds an assigned or running task of the job,
-	// which tasks_worker_open answers. Binds: worker ID, now.
+	// sqlListProbingJobs lists a worker's exclusions of unfinished jobs,
+	// ended or not, through job_worker_exclusions_worker (worker_id,
+	// excluded_until), each with its end and whether the worker holds an
+	// assigned or running task of the job, which tasks_worker_open answers.
+	// The caller splits them at now. Binds: worker ID.
 	sqlListProbingJobs = `
-SELECT x.job_id,
+SELECT x.job_id, x.excluded_until,
        EXISTS (SELECT 1 FROM tasks t
                WHERE t.assigned_worker_id = x.worker_id AND t.job_id = x.job_id
                  AND t.status IN ('assigned', 'running'))
 FROM   job_worker_exclusions x
 JOIN   jobs j ON j.id = x.job_id
-WHERE  x.worker_id = ? AND x.excluded_until IS NOT NULL AND x.excluded_until <= ?
+WHERE  x.worker_id = ? AND x.excluded_until IS NOT NULL
   AND  j.status NOT IN ('completed', 'failed', 'canceled')
 ORDER BY x.job_id`
+
+	// sqlListJobsWithExclusions lists the unfinished jobs holding a row with
+	// an exclusion set, with the columns their retry policy is resolved from
+	// and the fewest failures among those rows. Binds: none.
+	sqlListJobsWithExclusions = `
+SELECT j.id, j.queue_id, j.farm_id, j.max_attempts, j.retry_delay_seconds, j.failure_limit,
+       j.worker_failure_limit, j.worker_failure_cooldown_seconds, MIN(x.failures)
+FROM   jobs j
+JOIN   job_worker_exclusions x ON x.job_id = j.id
+WHERE  x.excluded_until IS NOT NULL
+  AND  j.status NOT IN ('completed', 'failed', 'canceled')
+GROUP BY j.id, j.queue_id, j.farm_id, j.max_attempts, j.retry_delay_seconds, j.failure_limit,
+       j.worker_failure_limit, j.worker_failure_cooldown_seconds
+ORDER BY j.id`
+
+	// sqlReleaseJobExclusions clears the exclusion of a job's rows below a
+	// limit, or of every row when the limit is 0 or less. Binds: job ID,
+	// limit, limit.
+	sqlReleaseJobExclusions = `
+UPDATE job_worker_exclusions SET excluded_until = NULL
+WHERE  job_id = ? AND excluded_until IS NOT NULL AND (? <= 0 OR failures < ?)`
+
+	// sqlClearJobAvoidance clears the avoidance of a job's tasks. Binds: job
+	// ID.
+	sqlClearJobAvoidance = `
+UPDATE tasks SET avoid_worker_id = '', avoid_worker_until = NULL
+WHERE  job_id = ? AND (avoid_worker_id <> '' OR avoid_worker_until IS NOT NULL)`
 )
 
 // exclusionRow holds the raw values of one sqlExclusionCols row.
@@ -150,31 +178,6 @@ func (r *exclusionRow) decode() (store.WorkerJobExclusion, error) {
 		return store.WorkerJobExclusion{}, err
 	}
 	return x, nil
-}
-
-// RecordWorkerJobFailure implements [store.ExclusionStore]. Anchor: the job
-// row, which the success delete in CompleteTaskAttempt also holds, so a
-// failure and a success of one (job, worker) never interleave.
-func (s *Store) RecordWorkerJobFailure(
-	ctx context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
-) (store.ExclusionUpdate, error) {
-	return inTxValue(ctx, s, "record worker job failure", func(tx *dbTx) (store.ExclusionUpdate, txOutcome, error) {
-		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
-			return store.ExclusionUpdate{}, txRollback, err
-		}
-		var exists dbBool
-		if err := tx.QueryRowContext(ctx, sqlJobExists, jobID).Scan(&exists); err != nil {
-			return store.ExclusionUpdate{}, txRollback, mapErr(err)
-		}
-		if !exists {
-			return store.ExclusionUpdate{}, txRollback, store.ErrNotFound
-		}
-		up, err := recordWorkerJobFailureTx(ctx, tx, jobID, workerID, workerFault, p, now)
-		if err != nil {
-			return store.ExclusionUpdate{}, txRollback, err
-		}
-		return up, txCommit, nil
-	})
 }
 
 // recordWorkerJobFailureTx counts one failure of jobID on workerID inside a
@@ -267,23 +270,88 @@ func (s *Store) CountJobFaultWorkers(ctx context.Context, jobID, excludeWorkerID
 }
 
 // ListProbingJobs implements [store.ExclusionStore].
-func (s *Store) ListProbingJobs(ctx context.Context, workerID string, now time.Time) ([]store.ProbingJob, error) {
-	rows, err := s.r.QueryContext(ctx, sqlListProbingJobs, workerID, TimeText(now))
+func (s *Store) ListProbingJobs(
+	ctx context.Context, workerID string, now time.Time,
+) (probes []store.ProbingJob, nextEnd *time.Time, err error) {
+	rows, err := s.r.QueryContext(ctx, sqlListProbingJobs, workerID)
 	if err != nil {
-		return nil, mapErr(err)
+		return nil, nil, mapErr(err)
 	}
 	defer rows.Close()
-	var out []store.ProbingJob
 	for rows.Next() {
 		var (
 			p        store.ProbingJob
+			until    string
 			inFlight dbBool
 		)
-		if err := rows.Scan(&p.JobID, &inFlight); err != nil {
-			return nil, mapErr(err)
+		if err := rows.Scan(&p.JobID, &until, &inFlight); err != nil {
+			return nil, nil, mapErr(err)
+		}
+		end, err := textToTime(until)
+		if err != nil {
+			return nil, nil, err
+		}
+		if end.After(now) {
+			if nextEnd == nil || end.Before(*nextEnd) {
+				nextEnd = &end
+			}
+			continue
 		}
 		p.InFlight = bool(inFlight)
-		out = append(out, p)
+		probes = append(probes, p)
 	}
-	return out, mapErr(rows.Err())
+	if err := rows.Err(); err != nil {
+		return nil, nil, mapErr(err)
+	}
+	return probes, nextEnd, nil
+}
+
+// ListJobsWithExclusions implements [store.ExclusionStore].
+func (s *Store) ListJobsWithExclusions(ctx context.Context) ([]store.ExcludingJob, error) {
+	rows, err := s.r.QueryContext(ctx, sqlListJobsWithExclusions)
+	if err != nil {
+		return nil, fmt.Errorf("store: list jobs with exclusions: %w", mapErr(err))
+	}
+	defer rows.Close()
+	var jobs []store.ExcludingJob
+	for rows.Next() {
+		var x store.ExcludingJob
+		var maxAtt, delay, failLim, workerLim, workerCool sql.NullInt64
+		var minFailures int64
+		if err := rows.Scan(&x.Job.ID, &x.Job.QueueID, &x.Job.FarmID, &maxAtt, &delay, &failLim,
+			&workerLim, &workerCool, &minFailures); err != nil {
+			return nil, fmt.Errorf("store: list jobs with exclusions: %w", mapErr(err))
+		}
+		x.Job.MaxAttempts, x.Job.RetryDelaySeconds, x.Job.FailureLimit = intPtr(maxAtt), intPtr(delay), intPtr(failLim)
+		x.Job.WorkerFailureLimit, x.Job.WorkerFailureCooldownSeconds = intPtr(workerLim), intPtr(workerCool)
+		x.MinFailures = int(minFailures)
+		jobs = append(jobs, x)
+	}
+	return jobs, mapErr(rows.Err())
+}
+
+// ReleaseJobExclusions implements [store.ExclusionStore].
+//
+// Anchor: the job row, under which every exclusion and avoidance of the job
+// is written.
+func (s *Store) ReleaseJobExclusions(ctx context.Context, jobID string, limit int) (int, error) {
+	return inTxValue(ctx, s, "release job exclusions", func(tx *dbTx) (int, txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
+			return 0, txRollback, err
+		}
+		res, err := tx.ExecContext(ctx, sqlReleaseJobExclusions, jobID, limit, limit)
+		if err != nil {
+			return 0, txRollback, fmt.Errorf("store: release exclusions of job %s: %w", jobID, mapErr(err))
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, txRollback, fmt.Errorf("store: release exclusions of job %s: %w", jobID, mapErr(err))
+		}
+		if limit <= 0 {
+			if _, err := tx.ExecContext(ctx, sqlClearJobAvoidance, jobID); err != nil {
+				return 0, txRollback, fmt.Errorf("store: clear avoidance of job %s: %w", jobID, mapErr(err))
+			}
+		}
+		return int(n), txCommit, nil
+	})
 }

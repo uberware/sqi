@@ -10,6 +10,13 @@ import (
 	"github.com/uberware/sqi/internal/store"
 )
 
+// farmCols is the column list scanFarm reads, in its order.
+const farmCols = `
+	id, name, description, max_concurrent_tasks,
+	max_attempts, retry_delay_seconds, failure_limit,
+	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
+	failure_alert_reason_at, created_at, updated_at`
+
 const (
 	sqlInsertFarm = `
 INSERT INTO farms (
@@ -18,23 +25,12 @@ INSERT INTO farms (
 	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds,
 	created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, name, description, max_concurrent_tasks,
-	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
-	created_at, updated_at`
+RETURNING` + farmCols
 
-	sqlGetFarm = `
-SELECT id, name, description, max_concurrent_tasks,
-	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
-	created_at, updated_at
+	sqlGetFarm = `SELECT` + farmCols + `
 FROM farms WHERE id = ?`
 
-	sqlListFarms = `
-SELECT id, name, description, max_concurrent_tasks,
-	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
-	created_at, updated_at
+	sqlListFarms = `SELECT` + farmCols + `
 FROM farms ORDER BY name`
 
 	sqlUpdateFarm = `
@@ -43,10 +39,7 @@ SET name = ?, description = ?, max_concurrent_tasks = ?,
 	max_attempts = ?, retry_delay_seconds = ?, failure_limit = ?,
 	worker_failure_limit = ?, worker_failure_cooldown_seconds = ?, stall_timeout_seconds = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, name, description, max_concurrent_tasks,
-	max_attempts, retry_delay_seconds, failure_limit,
-	worker_failure_limit, worker_failure_cooldown_seconds, stall_timeout_seconds, failure_alert_reason, failure_alert_at,
-	created_at, updated_at`
+RETURNING` + farmCols
 
 	sqlDeleteFarm = `DELETE FROM farms WHERE id = ?`
 )
@@ -55,16 +48,17 @@ func scanFarm(row scanner) (store.Farm, error) {
 	var f store.Farm
 	var createdAt, updatedAt string
 	var maxAtt, delay, failLim, workerLim, workerCool, stall sql.NullInt64
-	var alertAt sql.NullString
+	var alertAt, reasonAt sql.NullString
 	if err := row.Scan(&f.ID, &f.Name, &f.Description, &f.MaxConcurrentTasks,
 		&maxAtt, &delay, &failLim, &workerLim, &workerCool, &stall, &f.FailureAlertReason, &alertAt,
-		&createdAt, &updatedAt); err != nil {
+		&reasonAt, &createdAt, &updatedAt); err != nil {
 		return store.Farm{}, err
 	}
 	f.MaxAttempts, f.RetryDelaySeconds, f.FailureLimit = intPtr(maxAtt), intPtr(delay), intPtr(failLim)
 	f.WorkerFailureLimit, f.WorkerFailureCooldownSeconds = intPtr(workerLim), intPtr(workerCool)
 	f.StallTimeoutSeconds = intPtr(stall)
 	f.FailureAlertAt = nullTextToTime(alertAt)
+	f.FailureAlertReasonAt = nullTextToTime(reasonAt)
 	f.CreatedAt = mustTime(createdAt)
 	f.UpdatedAt = mustTime(updatedAt)
 	return f, nil

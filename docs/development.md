@@ -1454,7 +1454,10 @@ type StateSource interface {
 
 3. **Publish status messages** — inject `*status.Publisher` and call
    `Running` and `Terminal` (a task interrupted by shutdown reports `failed` with
-   the message `protocol.MessageWorkerShutdown`). Each is a JetStream publish
+   the message `protocol.MessageWorkerShutdown`, and an assignment handed back
+   unstarted because the worker judges itself unhealthy reports `failed` with
+   `protocol.MessageWorkerUnhealthy`; the server reclaims both at no cost to
+   the task). Each is a JetStream publish
    that waits for the stream's ack and is retried in the background until it
    gets one, so neither call blocks past its first try. Match the
    existing executor's publish points:
@@ -1462,6 +1465,10 @@ type StateSource interface {
    - `Terminal` ("succeeded", "failed", "canceled") after it exits, passing the
      time the task ended with its monotonic clock reading, so the report can
      carry `ended_ago_ms`.
+
+   For a hand-back, `Dispatch` returns an error wrapping `lease.ErrHandedBack`
+   after logging it, so the lease loop does not log it again as a failed
+   dispatch.
 
 4. **Wire it in `cmd/sqi-worker/start.go`** — replace the `executor.New(...)`
    call with your constructor, passing the same status publisher

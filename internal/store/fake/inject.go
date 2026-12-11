@@ -74,3 +74,19 @@ func (s *Store) InjectWorkerPowerState(
 	s.workers[workerID] = w
 	return nil
 }
+
+// InjectWorkerJobFailure counts one failure of jobID on workerID, and one
+// worker fault too when workerFault, under p at now, as the failure count of
+// [Store.RecordTaskFailure] does. Same contract as the SQL stores': a test
+// write that counts a failure at a chosen time without an attempt, not part of
+// store.Store. It returns [store.ErrNotFound] when the job does not exist.
+func (s *Store) InjectWorkerJobFailure(
+	_ context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
+) (store.ExclusionUpdate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.jobs[jobID]; !ok {
+		return store.ExclusionUpdate{}, store.ErrNotFound
+	}
+	return s.recordWorkerJobFailureLocked(jobID, workerID, workerFault, p, now), nil
+}

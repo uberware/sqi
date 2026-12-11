@@ -235,7 +235,7 @@ func TestReclaimTaskAttempt(t *testing.T) {
 			pool := seedPool(t, st, 1)
 			a := leaseClaiming(t, st, running.ID, true, pool)
 
-			if ok, err := st.ReclaimTaskAttempt(ctx, a.ID, running.ID, now); err != nil || !ok {
+			if ok, err := st.ReclaimTaskAttempt(ctx, a.ID, running.ID, store.FailureReasonWorkerShutdown, now); err != nil || !ok {
 				t.Fatalf("ReclaimTaskAttempt = (%v, %v), want (true, nil)", ok, err)
 			}
 			got := mustTask(t, st, running.ID)
@@ -252,7 +252,7 @@ func TestReclaimTaskAttempt(t *testing.T) {
 				t.Fatalf("job failed_attempts = %d, want 0", j.FailedAttempts)
 			}
 			// Again: the attempt is closed, so nothing happens.
-			if ok, err := st.ReclaimTaskAttempt(ctx, a.ID, running.ID, now); err != nil || ok {
+			if ok, err := st.ReclaimTaskAttempt(ctx, a.ID, running.ID, store.FailureReasonWorkerShutdown, now); err != nil || ok {
 				t.Fatalf("second ReclaimTaskAttempt = (%v, %v), want (false, nil)", ok, err)
 			}
 			// A task the user already canceled before it started stays canceled.
@@ -260,7 +260,7 @@ func TestReclaimTaskAttempt(t *testing.T) {
 			if _, ok, err := st.CancelTaskExecution(ctx, canceled.ID, store.FailureReasonCanceledByUser, now); err != nil || !ok {
 				t.Fatalf("CancelTaskExecution(assigned) = (%v, %v), want (true, nil)", ok, err)
 			}
-			if ok, err := st.ReclaimTaskAttempt(ctx, c.ID, canceled.ID, now); err != nil || ok {
+			if ok, err := st.ReclaimTaskAttempt(ctx, c.ID, canceled.ID, store.FailureReasonWorkerShutdown, now); err != nil || ok {
 				t.Fatalf("ReclaimTaskAttempt(canceled) = (%v, %v), want (false, nil)", ok, err)
 			}
 			if got := mustTask(t, st, canceled.ID).Status; got != store.TaskStatusCanceled {
@@ -276,7 +276,7 @@ func TestReclaimTaskAttempt(t *testing.T) {
 			if _, ok, err := st.CancelTaskExecution(ctx, userCanceled.ID, store.FailureReasonCanceledByUser, now); err != nil || !ok {
 				t.Fatalf("CancelTaskExecution = (%v, %v), want (true, nil)", ok, err)
 			}
-			if ok, err := st.ReclaimTaskAttempt(ctx, u.ID, userCanceled.ID, now); err != nil || ok {
+			if ok, err := st.ReclaimTaskAttempt(ctx, u.ID, userCanceled.ID, store.FailureReasonWorkerShutdown, now); err != nil || ok {
 				t.Fatalf("ReclaimTaskAttempt(user-canceled) = (%v, %v), want (false, nil)", ok, err)
 			}
 			if got := mustTask(t, st, userCanceled.ID).Status; got != store.TaskStatusCanceled {
@@ -286,8 +286,38 @@ func TestReclaimTaskAttempt(t *testing.T) {
 				t.Fatalf("user-canceled attempt = %q, want canceled", got)
 			}
 
-			if _, err := st.ReclaimTaskAttempt(ctx, a.ID, "no-such-task", now); !errors.Is(err, store.ErrNotFound) {
+			if _, err := st.ReclaimTaskAttempt(ctx, a.ID, "no-such-task", store.FailureReasonWorkerShutdown, now); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("unknown task: err = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+// TestReclaimTaskAttempt_Reason pins that the reclaimed attempt's message is
+// the reason the caller passes, whichever it is, and that the reclaim costs the
+// task and the job nothing either way.
+func TestReclaimTaskAttempt_Reason(t *testing.T) {
+	reasons := []string{store.FailureReasonWorkerShutdown, store.FailureReasonWorkerUnhealthy}
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx, now := t.Context(), time.Now().UTC()
+			g := seedGraph(t, st, graphOpts{jobStatus: store.JobStatusRunning},
+				stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{store.TaskStatusReady, store.TaskStatusReady}})
+			for i, reason := range reasons {
+				task := g.Tasks["a"][i]
+				a := leaseClaiming(t, st, task.ID, true)
+				if ok, err := st.ReclaimTaskAttempt(ctx, a.ID, task.ID, reason, now); err != nil || !ok {
+					t.Fatalf("ReclaimTaskAttempt(%q) = (%v, %v), want (true, nil)", reason, ok, err)
+				}
+				if at := mustAttempt(t, st, a.ID); at.Status != store.AttemptStatusFailed || at.Message != reason {
+					t.Fatalf("attempt = %s/%q, want failed/%q", at.Status, at.Message, reason)
+				}
+				if got := mustTask(t, st, task.ID); got.Status != store.TaskStatusReady || got.FailedAttempts != 0 {
+					t.Fatalf("task = %s with %d failed attempts, want ready with 0", got.Status, got.FailedAttempts)
+				}
+			}
+			if j := mustJob(t, st, g.Job.ID); j.FailedAttempts != 0 {
+				t.Fatalf("job failed_attempts = %d, want 0", j.FailedAttempts)
 			}
 		})
 	}

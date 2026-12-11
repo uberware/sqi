@@ -271,8 +271,9 @@ type Rework struct {
 
 // Reclaims are the attempts the server closed as failed to take their tasks
 // back from a worker, as the stopped server's store records them: a worker the
-// heartbeat sweep marked offline, one that shut down or stopped reporting the
-// attempt, or one that re-registered from a new process.
+// heartbeat sweep marked offline, one that shut down, handed the attempt back
+// as unhealthy or stopped reporting it, or one that re-registered from a new
+// process.
 type Reclaims struct {
 	Attempts int `json:"attempts"`
 	// ByReason counts them by the message the server recorded.

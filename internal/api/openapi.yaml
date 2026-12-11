@@ -1539,7 +1539,9 @@ components:
         failure_alert_at:
           type: string
           format: date-time
-          description: When the alert was raised; left out with `failure_alert_reason`.
+          description: >-
+            When the alert was last raised or refreshed; left out with
+            `failure_alert_reason`.
 
     CreateFarmRequest:
       type: object

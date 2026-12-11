@@ -172,6 +172,11 @@ type Worker struct {
 	DisabledReason string
 	DisabledAuto   bool
 	DisabledAt     *time.Time
+	// DisabledFarmID is the farm whose quarantine cap an auto-disable is
+	// charged to: the farm of the job whose failure tripped it, empty for a
+	// job with no farm. Empty when the worker is not auto-disabled. Internal:
+	// not part of the API.
+	DisabledFarmID string
 	// HealthReason is what the worker itself reports as wrong, empty while it
 	// reports itself healthy.
 	HealthReason string
@@ -267,9 +272,6 @@ type HeartbeatOutcome struct {
 	Status WorkerStatus
 	// PowerState is the worker's power state after the write.
 	PowerState PowerState
-	// HealthChanged is true when the heartbeat changed the worker's stored
-	// HealthReason (set, cleared or replaced).
-	HealthChanged bool
 }
 
 // EffectiveStatus is the status the API and the worker gauge report:
@@ -391,37 +393,48 @@ type WorkerStore interface {
 	// SetWorkerDisabled sets or clears the worker's [Worker.Disabled] flag,
 	// updates UpdatedAt and returns the stored worker. It is the operator
 	// enable/disable path; it never changes the worker's liveness. Disabling
-	// records reason, clears [Worker.DisabledAuto] and stamps
-	// [Worker.DisabledAt]. Enabling clears all three and deletes the worker's
-	// job exclusions, in one transaction. Setting the value the flag already
-	// holds is not an error; disabling a disabled worker writes nothing, so it
-	// keeps the DisabledAuto, reason and time of the disable it already has.
-	// Returns [ErrNotFound] if the worker does not exist.
+	// records reason, clears [Worker.DisabledAuto] and
+	// [Worker.DisabledFarmID] and stamps [Worker.DisabledAt]. Enabling clears
+	// all four, deletes the worker's job exclusions and clears every task's
+	// avoidance of the worker ([Task.AvoidWorkerID], [Task.AvoidWorkerUntil]),
+	// in one transaction that locks the worker's row and then, in id order,
+	// the rows of the jobs holding an exclusion of the worker or a task
+	// avoiding it, before it writes either. Setting the value the flag already holds is
+	// not an error; disabling a disabled worker writes nothing, so it keeps the
+	// DisabledAuto, reason and time of the disable it already has. Returns
+	// [ErrNotFound] if the worker does not exist.
 	SetWorkerDisabled(ctx context.Context, id string, disabled bool, reason string) (Worker, error)
 
 	// AutoDisableWorker disables workerID on the server's own account, for
-	// reason, stamping [Worker.DisabledAuto] and [Worker.DisabledAt]. It
-	// writes nothing and returns false when the worker is already disabled or
-	// when maxAuto workers that can run farmID's jobs (those of farmID and
-	// those with no farm, which so count toward every farm's cap) are already
-	// auto-disabled, so the cap holds however many callers race. It locks the
-	// worker and then the farm.
+	// reason, stamping [Worker.DisabledAuto] and [Worker.DisabledAt] and
+	// charging the disable to farmID, the farm of the job whose failure
+	// tripped it ([Worker.DisabledFarmID]; "" for a job with no farm). Each
+	// disable is charged to that one farm only, so a worker with no farm
+	// disabled through farm A's job takes a slot of A's cap and none of
+	// another farm's. It writes nothing and returns false when the worker is
+	// already disabled, or when maxAuto workers still auto-disabled are
+	// charged to farmID with [Worker.DisabledAt] at or after since (the start
+	// of the quarantine window): an older auto-disable stays but no longer
+	// holds a slot. It locks the worker and then farmID's row, which every
+	// write that charges farmID also holds, so the cap holds however many
+	// callers race.
 	// Returns [ErrNotFound] if the worker does not exist.
-	AutoDisableWorker(ctx context.Context, workerID, farmID, reason string, maxAuto int, now time.Time) (disabled bool, err error)
+	AutoDisableWorker(
+		ctx context.Context, workerID, farmID, reason string, maxAuto int, since, now time.Time,
+	) (disabled bool, err error)
 
 	// CountQuarantineEligibleWorkers counts the workers a farm's quarantine
 	// cap is a share of: online workers that can run farmID's jobs (those of
-	// farmID and those with no farm, as [Worker.InFarm] reads it) and serve
-	// queueID ([Worker.ServesQueue]), enabled or disabled by the server. A
-	// worker an operator disabled is not counted.
-	CountQuarantineEligibleWorkers(ctx context.Context, farmID, queueID string) (int, error)
+	// farmID and those with no farm, as [Worker.InFarm] reads it), whatever
+	// queues they serve, enabled or disabled by the server. A worker an
+	// operator disabled is not counted.
+	CountQuarantineEligibleWorkers(ctx context.Context, farmID string) (int, error)
 
-	// ListQuarantineCandidates returns, in one query, the enabled online
-	// workers that can run farmID's jobs and serve queueID (as
-	// [WorkerStore.CountQuarantineEligibleWorkers] reads both) and that
+	// ListQuarantineCandidates returns, in one query, the enabled workers of
+	// the population [WorkerStore.CountQuarantineEligibleWorkers] counts that
 	// minJobs or more jobs have excluded since, counted as
 	// [ExclusionStore.ListWorkerExclusionsSince] lists them. Ordered by ID.
-	ListQuarantineCandidates(ctx context.Context, farmID, queueID string, since time.Time, minJobs int) ([]Worker, error)
+	ListQuarantineCandidates(ctx context.Context, farmID string, since time.Time, minJobs int) ([]Worker, error)
 
 	// SetWorkerCapacityGroup makes the worker a member of the capacity group
 	// groupID, marked ephemeral or not, updates UpdatedAt and returns the
@@ -483,8 +496,9 @@ type WorkerStore interface {
 	//
 	// healthReason is what the worker reports as wrong with itself, empty when
 	// it reports nothing. A recorded heartbeat stores it as the worker's
-	// HealthReason, so a later healthy heartbeat clears it, and the outcome's
-	// HealthChanged says whether the stored value changed.
+	// HealthReason, so a later healthy heartbeat clears it. It does not read
+	// the stored reason: the scheduler tracks it (internal/scheduler's
+	// healthCache).
 	UpdateWorkerHeartbeat(
 		ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 	) (HeartbeatOutcome, error)

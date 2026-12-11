@@ -13,7 +13,7 @@ vi.mock('@/api/queries', () => ({
       commit: 'abc1234',
       build_date: '2026-06-22T00:00:00Z',
       go_version: 'go1.26.3',
-      protocol_version: '11',
+      protocol_version: '12',
     },
   }),
 }))

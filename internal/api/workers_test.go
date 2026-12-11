@@ -1198,7 +1198,7 @@ func TestWorkerResponse_HealthAndAutoDisable(t *testing.T) {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	at := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
-	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "failed tasks of 3 jobs in 1h", 5, at); err != nil || !ok {
+	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "failed tasks of 3 jobs in 1h", 5, at.Add(-time.Hour), at); err != nil || !ok {
 		t.Fatalf("AutoDisableWorker = %v, %v", ok, err)
 	}
 
@@ -1260,12 +1260,12 @@ func TestGetWorker_ExcludedJobs(t *testing.T) {
 	firstFailed := now.Add(-5 * time.Minute)
 	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
 	for _, at := range []time.Time{firstFailed, now} {
-		if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, at); err != nil {
+		if _, err := st.InjectWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, at); err != nil {
 			t.Fatalf("record: %v", err)
 		}
 	}
 	// One failure, below the limit: never excluded, so not listed.
-	if _, err := st.RecordWorkerJobFailure(ctx, other.JobID, w.ID, false, pol, now); err != nil {
+	if _, err := st.InjectWorkerJobFailure(ctx, other.JobID, w.ID, false, pol, now); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 
@@ -1312,12 +1312,12 @@ func TestWorker_AutoDisableReasonHidesOtherOwnersJobs(t *testing.T) {
 	for _, name := range secret {
 		task := seedWorkerTaskForJob(t, st, w.ID, name, "alice", store.TaskStatusRunning, "t")
 		for range 2 {
-			if _, err := st.RecordWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, now); err != nil {
+			if _, err := st.InjectWorkerJobFailure(ctx, task.JobID, w.ID, false, pol, now); err != nil {
 				t.Fatalf("record: %v", err)
 			}
 		}
 	}
-	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, scheduler.AutoDisableReason(3, 30*time.Minute), 5, now); err != nil || !ok {
+	if ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, scheduler.AutoDisableReason(3, 30*time.Minute), 5, now.Add(-30*time.Minute), now); err != nil || !ok {
 		t.Fatalf("AutoDisableWorker = %v, %v", ok, err)
 	}
 
@@ -1365,7 +1365,7 @@ func TestGetWorker_ExcludedJobsLeaveOutFinishedJobs(t *testing.T) {
 	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
 	for _, job := range []string{live.JobID, done.JobID} {
 		for range 2 {
-			if _, err := st.RecordWorkerJobFailure(ctx, job, w.ID, false, pol, now); err != nil {
+			if _, err := st.InjectWorkerJobFailure(ctx, job, w.ID, false, pol, now); err != nil {
 				t.Fatalf("record: %v", err)
 			}
 		}

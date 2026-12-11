@@ -70,7 +70,7 @@ func TestRecordWorkerFault_StaleAttemptLeavesNewLease(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, tasks := seedExclusionJob(t, st, 1)
 			old := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w1"})
-			if ok, err := st.ReclaimTaskAttempt(t.Context(), old.ID, old.TaskID, time.Now().UTC()); err != nil || !ok {
+			if ok, err := st.ReclaimTaskAttempt(t.Context(), old.ID, old.TaskID, store.FailureReasonWorkerShutdown, time.Now().UTC()); err != nil || !ok {
 				t.Fatalf("ReclaimTaskAttempt = (%v, %v)", ok, err)
 			}
 			fresh := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w2"})
@@ -147,7 +147,7 @@ func TestRecordWorkerFault_Avoidance(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					_, tasks := seedExclusionJob(t, st, 1)
 					if !tc.prior.IsZero() {
-						avoidTask(t, st, tasks[0], "w1", now, tc.prior)
+						storetest.Avoid(t, st, tasks[0], "w1", tc.prior)
 					}
 					a := storetest.Running(t, st, store.LeaseRequest{TaskID: tasks[0], WorkerID: "w2"})
 					requeued, _, _, err := st.RecordWorkerFault(t.Context(), a.ID, a.TaskID, nil, "", "disk full", exclusionPolicy, tc.fault, now)

@@ -42,15 +42,11 @@ func seedExclusionJob(t *testing.T, st store.Store, n int) (jobID string, taskID
 	return jobID, taskIDs
 }
 
-// recordFailure records one failure of jobID on workerID, failing the test on
-// error.
+// recordFailure counts one failure of jobID on workerID at at, as
+// RecordTaskFailure counts the failure it records, failing the test on error.
 func recordFailure(t *testing.T, st store.Store, jobID, workerID string, fault bool, p store.ExclusionPolicy, at time.Time) store.ExclusionUpdate {
 	t.Helper()
-	up, err := st.RecordWorkerJobFailure(t.Context(), jobID, workerID, fault, p, at)
-	if err != nil {
-		t.Fatalf("RecordWorkerJobFailure(%s, %s): %v", jobID, workerID, err)
-	}
-	return up
+	return storetest.InjectWorkerJobFailure(t, st, jobID, workerID, fault, p, at)
 }
 
 func exclusionRows(t *testing.T, st store.Store, jobID, workerID string) []store.WorkerJobExclusion {
@@ -58,7 +54,8 @@ func exclusionRows(t *testing.T, st store.Store, jobID, workerID string) []store
 	return storetest.ExclusionRows(t, st, jobID, workerID)
 }
 
-func timeEq(a, b *time.Time) bool {
+// timePtrEqual reports whether a and b are both nil or the same instant.
+func timePtrEqual(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -75,7 +72,7 @@ func assertExclusion(t *testing.T, got, want store.WorkerJobExclusion) {
 	t.Helper()
 	if got.JobID != want.JobID || got.WorkerID != want.WorkerID || got.Failures != want.Failures ||
 		got.WorkerFaults != want.WorkerFaults || got.Cooldown != want.Cooldown ||
-		!timeEq(got.ExcludedUntil, want.ExcludedUntil) || !timeEq(got.FirstExcludedAt, want.FirstExcludedAt) ||
+		!timePtrEqual(got.ExcludedUntil, want.ExcludedUntil) || !timePtrEqual(got.FirstExcludedAt, want.FirstExcludedAt) ||
 		!got.FirstFailedAt.Equal(want.FirstFailedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
 		t.Fatalf("row = %s, want %s", fmtExclusion(got), fmtExclusion(want))
 	}
@@ -93,7 +90,7 @@ func fmtExclusion(x store.WorkerJobExclusion) string {
 		ft(x.FirstExcludedAt), x.FirstFailedAt.Format(time.RFC3339Nano), x.UpdatedAt.Format(time.RFC3339Nano))
 }
 
-func TestRecordWorkerJobFailure(t *testing.T) {
+func TestWorkerJobFailureCount(t *testing.T) {
 	type call struct {
 		at    time.Duration // after exclusionNow
 		fault bool
@@ -270,9 +267,9 @@ func TestRecordWorkerJobFailure(t *testing.T) {
 
 	for name, st := range newStores(t) {
 		t.Run("missing job/"+name, func(t *testing.T) {
-			_, err := st.RecordWorkerJobFailure(t.Context(), uuid.NewString(), "w1", false, exclusionPolicy, exclusionNow)
+			_, err := storetest.InjectorFor(t, st).InjectWorkerJobFailure(t.Context(), uuid.NewString(), "w1", false, exclusionPolicy, exclusionNow)
 			if !errors.Is(err, store.ErrNotFound) {
-				t.Fatalf("RecordWorkerJobFailure on a missing job = %v, want ErrNotFound", err)
+				t.Fatalf("InjectWorkerJobFailure on a missing job = %v, want ErrNotFound", err)
 			}
 		})
 	}
@@ -444,7 +441,7 @@ func TestListProbingJobs(t *testing.T) {
 
 			probing := func(at time.Time) []store.ProbingJob {
 				t.Helper()
-				got, err := st.ListProbingJobs(t.Context(), "w1", at)
+				got, _, err := st.ListProbingJobs(t.Context(), "w1", at)
 				if err != nil {
 					t.Fatalf("ListProbingJobs: %v", err)
 				}
@@ -462,7 +459,7 @@ func TestListProbingJobs(t *testing.T) {
 				t.Fatalf("holding a task of the job: %+v, want %+v", got, want)
 			}
 			// Another worker's lease of the job's task is not w1's probe.
-			if got, err := st.ListProbingJobs(t.Context(), "w2", after); err != nil || !slices.Equal(got, []store.ProbingJob{{JobID: jobB}}) {
+			if got, _, err := st.ListProbingJobs(t.Context(), "w2", after); err != nil || !slices.Equal(got, []store.ProbingJob{{JobID: jobB}}) {
 				t.Fatalf("ListProbingJobs(w2) = (%+v, %v), want %s not in flight", got, err, jobB)
 			}
 		})
@@ -485,7 +482,7 @@ func TestListProbingJobs_SkipsFinishedJobs(t *testing.T) {
 			if _, err := st.CancelJobExecution(t.Context(), done, "test", now); err != nil {
 				t.Fatalf("CancelJobExecution: %v", err)
 			}
-			got, err := st.ListProbingJobs(t.Context(), "w1", now.Add(11*time.Minute))
+			got, _, err := st.ListProbingJobs(t.Context(), "w1", now.Add(11*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -496,13 +493,62 @@ func TestListProbingJobs_SkipsFinishedJobs(t *testing.T) {
 	}
 }
 
-// TestRecordWorkerJobFailure_OneFaultStrikePerWindow: worker faults that come
+// TestListProbingJobs_NextEnd: alongside the probes, ListProbingJobs returns
+// the earliest exclusion of the worker still running at now on an unfinished
+// job, the next instant a lease could find a new probe, or nil when none is
+// running. Exclusions of finished jobs and of other workers do not count.
+func TestListProbingJobs_NextEnd(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := exclusionNow
+			if probes, next, err := st.ListProbingJobs(t.Context(), "w1", now); err != nil || len(probes) != 0 || next != nil {
+				t.Fatalf("no rows: (%+v, %v, %v), want nothing", probes, next, err)
+			}
+			jobA, _ := seedExclusionJob(t, st, 1)
+			jobB, _ := seedExclusionJob(t, st, 1)
+			done, _ := seedExclusionJob(t, st, 1)
+			other, _ := seedExclusionJob(t, st, 1)
+			for range 2 {
+				recordFailure(t, st, jobA, "w1", false, exclusionPolicy, now)                      // until +10m
+				recordFailure(t, st, jobB, "w1", false, exclusionPolicy, now.Add(3*time.Minute))   // until +13m
+				recordFailure(t, st, done, "w1", false, exclusionPolicy, now.Add(-5*time.Minute))  // until +5m, finished
+				recordFailure(t, st, other, "w2", false, exclusionPolicy, now.Add(-8*time.Minute)) // until +2m, w2's
+			}
+			if _, err := st.CancelJobExecution(t.Context(), done, "test", now); err != nil {
+				t.Fatalf("CancelJobExecution: %v", err)
+			}
+			at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+			for _, tc := range []struct {
+				name   string
+				at     time.Duration
+				probes []string
+				next   *time.Time
+			}{
+				{"both running", time.Minute, nil, at(10 * time.Minute)},
+				{"A ended", 10*time.Minute + 30*time.Second, []string{jobA}, at(13 * time.Minute)},
+				{"at B's end", 13 * time.Minute, []string{min(jobA, jobB), max(jobA, jobB)}, nil},
+				{"both ended", 14 * time.Minute, []string{min(jobA, jobB), max(jobA, jobB)}, nil},
+			} {
+				probes, next, err := st.ListProbingJobs(t.Context(), "w1", now.Add(tc.at))
+				if err != nil {
+					t.Fatalf("%s: ListProbingJobs: %v", tc.name, err)
+				}
+				got := project(probes, func(p store.ProbingJob) string { return p.JobID })
+				if !slices.Equal(got, tc.probes) || !timePtrEqual(next, tc.next) {
+					t.Errorf("%s: (%v, %v), want (%v, %v)", tc.name, got, next, tc.probes, tc.next)
+				}
+			}
+		})
+	}
+}
+
+// TestWorkerJobFailureCount_OneFaultStrikePerWindow: worker faults that come
 // within the policy's FaultWindow of the row's last counted failure add to
 // WorkerFaults but not to Failures, so one momentary fault on a batch of the
 // job's tasks is one strike, not one per task. The window is anchored at the
 // last counted failure, not the last fault, so a worker that keeps faulting is
 // still excluded after Limit windows; a genuine failure is always counted.
-func TestRecordWorkerJobFailure_OneFaultStrikePerWindow(t *testing.T) {
+func TestWorkerJobFailureCount_OneFaultStrikePerWindow(t *testing.T) {
 	p := exclusionPolicy
 	p.FaultWindow = 30 * time.Second
 	type step struct {
@@ -543,17 +589,316 @@ func TestRecordWorkerJobFailure_OneFaultStrikePerWindow(t *testing.T) {
 					job, _ := seedExclusionJob(t, st, 1)
 					start := time.Now().UTC().Truncate(time.Second)
 					for i, s := range tc.steps {
-						up, err := st.RecordWorkerJobFailure(t.Context(), job, "w1", s.fault, tc.policy, start.Add(s.after))
-						if err != nil {
-							t.Fatalf("step %d: RecordWorkerJobFailure: %v", i, err)
-						}
-						r := up.Row
+						r := recordFailure(t, st, job, "w1", s.fault, tc.policy, start.Add(s.after)).Row
 						if r.Failures != s.failures || r.WorkerFaults != s.faults || (r.ExcludedUntil != nil) != s.excluded {
 							t.Fatalf("step %d (+%v): row = failures %d, faults %d, excluded %v; want %d, %d, %v",
 								i, s.after, r.Failures, r.WorkerFaults, r.ExcludedUntil != nil, s.failures, s.faults, s.excluded)
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+// failTask leases taskID to workerID and records the attempt's failure, with
+// workerFault, under exclusionPolicy, failing the test on error.
+func failTask(t *testing.T, st store.Store, taskID, workerID string, workerFault bool) (store.TaskAttempt, store.TaskFailureResult) {
+	t.Helper()
+	a := storetest.Lease(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: workerID})
+	res, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", workerFault, exclusionPolicy, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("RecordTaskFailure(%s): %v", taskID, err)
+	}
+	return a, res
+}
+
+// TestRecordTaskFailure_CountsExclusion: the failure that closes an attempt
+// counts toward the job's exclusion of the attempt's worker in the same call,
+// at server time.
+func TestRecordTaskFailure_CountsExclusion(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			jobID, tasks := seedExclusionJob(t, st, 2)
+			_, first := failTask(t, st, tasks[0], "w1", false)
+			if !first.FirstClose || first.Exclusion.NewlyExcluded || first.Exclusion.Row.Failures != 1 {
+				t.Fatalf("first failure = %+v, want the first close counting 1 failure", first)
+			}
+			before := time.Now().UTC()
+			_, second := failTask(t, st, tasks[1], "w1", false)
+			after := time.Now().UTC()
+			x := second.Exclusion
+			if !second.FirstClose || !x.NewlyExcluded || x.Row.Failures != 2 || x.Row.JobID != jobID || x.Row.WorkerID != "w1" {
+				t.Fatalf("second failure = %+v, want w1 newly excluded from %s at 2 failures", second, jobID)
+			}
+			if x.Row.ExcludedUntil == nil || x.Row.ExcludedUntil.Before(before.Add(exclusionPolicy.Cooldown).Truncate(time.Second)) ||
+				x.Row.ExcludedUntil.After(after.Add(exclusionPolicy.Cooldown)) {
+				t.Fatalf("excluded until %v, want server time + %v", x.Row.ExcludedUntil, exclusionPolicy.Cooldown)
+			}
+			if rows := exclusionRows(t, st, jobID, "w1"); len(rows) != 1 || rows[0].Failures != 2 || rows[0].ExcludedUntil == nil {
+				t.Fatalf("stored rows = %+v, want one excluding row of 2 failures", rows)
+			}
+		})
+	}
+}
+
+// TestRecordTaskFailure_RedeliveryCountsOnce: a redelivered failure report
+// of the same attempt neither counts the failure again nor reports an
+// exclusion.
+func TestRecordTaskFailure_RedeliveryCountsOnce(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			jobID, tasks := seedExclusionJob(t, st, 1)
+			a, _ := failTask(t, st, tasks[0], "w1", false)
+			again, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", false, exclusionPolicy, time.Now().UTC())
+			if err != nil {
+				t.Fatalf("redelivered RecordTaskFailure: %v", err)
+			}
+			if again.FirstClose || again.Exclusion != (store.ExclusionUpdate{}) {
+				t.Fatalf("redelivery = %+v, want no first close and a zero exclusion", again)
+			}
+			if again.TaskFailed != 1 || again.JobFailed != 1 {
+				t.Fatalf("redelivery counters = task %d, job %d, want 1 and 1", again.TaskFailed, again.JobFailed)
+			}
+			if rows := exclusionRows(t, st, jobID, "w1"); len(rows) != 1 || rows[0].Failures != 1 {
+				t.Fatalf("stored rows = %+v, want one row of 1 failure", rows)
+			}
+		})
+	}
+}
+
+// TestRecordTaskFailure_WorkerFaultFlag: a worker fault charged to the job (a
+// reclassified fault) is counted as a worker fault on the row.
+func TestRecordTaskFailure_WorkerFaultFlag(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			jobID, tasks := seedExclusionJob(t, st, 1)
+			_, res := failTask(t, st, tasks[0], "w1", true)
+			if res.Exclusion.Row.Failures != 1 || res.Exclusion.Row.WorkerFaults != 1 {
+				t.Fatalf("exclusion = %+v, want 1 failure and 1 worker fault", res.Exclusion.Row)
+			}
+			if rows := exclusionRows(t, st, jobID, "w1"); len(rows) != 1 || rows[0].WorkerFaults != 1 {
+				t.Fatalf("stored rows = %+v, want one row of 1 worker fault", rows)
+			}
+		})
+	}
+}
+
+// excludeAt records exclusionPolicy.Limit failures of jobID on workerID at
+// at, which excludes the worker, plus extra more failures.
+func excludeAt(t *testing.T, st store.Store, jobID, workerID string, extra int, at time.Time) {
+	t.Helper()
+	for range exclusionPolicy.Limit + extra {
+		recordFailure(t, st, jobID, workerID, false, exclusionPolicy, at)
+	}
+}
+
+// releaseExclusions calls ReleaseJobExclusions, failing the test on error.
+func releaseExclusions(t *testing.T, st store.Store, jobID string, limit int) int {
+	t.Helper()
+	n, err := st.ReleaseJobExclusions(t.Context(), jobID, limit)
+	if err != nil {
+		t.Fatalf("ReleaseJobExclusions(%s, %d): %v", jobID, limit, err)
+	}
+	return n
+}
+
+// excludedWorkers returns the workers whose exclusion row of jobID has
+// ExcludedUntil set, ordered.
+func excludedWorkers(t *testing.T, st store.Store, jobID string) []string {
+	t.Helper()
+	var out []string
+	for _, x := range exclusionRows(t, st, jobID, "") {
+		if x.ExcludedUntil != nil {
+			out = append(out, x.WorkerID)
+		}
+	}
+	return out
+}
+
+// TestReleaseJobExclusions_LimitZeroReleasesAllAndAvoidance: with protection
+// off, every exclusion of the job is released and its tasks avoid no one;
+// another job keeps both.
+func TestReleaseJobExclusions_LimitZeroReleasesAllAndAvoidance(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().UTC()
+			jobID, tasks := seedExclusionJob(t, st, 2)
+			other, otherTasks := seedExclusionJob(t, st, 1)
+			excludeAt(t, st, jobID, "w1", 0, now)
+			excludeAt(t, st, jobID, "w2", 3, now)
+			recordFailure(t, st, jobID, "w3", false, exclusionPolicy, now) // below the limit
+			excludeAt(t, st, other, "w1", 0, now)
+			until := now.Add(10 * time.Minute)
+			for _, id := range []string{tasks[0], otherTasks[0]} {
+				a, _ := failTask(t, st, id, "w1", false)
+				if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, now, until, now); err != nil || !ok {
+					t.Fatalf("RequeueTaskForRetry(%s) = (%v, %v), want requeued", id, ok, err)
+				}
+			}
+
+			if n := releaseExclusions(t, st, jobID, 0); n != 2 {
+				t.Fatalf("released %d rows, want 2 (w1 and w2)", n)
+			}
+			if got := excludedWorkers(t, st, jobID); len(got) != 0 {
+				t.Fatalf("still excluded from the job: %v, want none", got)
+			}
+			if task := mustTask(t, st, tasks[0]); task.AvoidWorkerID != "" || task.AvoidWorkerUntil != nil {
+				t.Fatalf("task avoidance = (%q, %v), want cleared", task.AvoidWorkerID, task.AvoidWorkerUntil)
+			}
+			if got := excludedWorkers(t, st, other); !slices.Equal(got, []string{"w1"}) {
+				t.Fatalf("other job excludes %v, want [w1]", got)
+			}
+			if task := mustTask(t, st, otherTasks[0]); task.AvoidWorkerID != "w1" || task.AvoidWorkerUntil == nil {
+				t.Fatalf("other job's task avoidance = (%q, %v), want w1 kept", task.AvoidWorkerID, task.AvoidWorkerUntil)
+			}
+		})
+	}
+}
+
+// TestReleaseJobExclusions_RaisedLimitReleasesBelowOnly: a raised limit
+// releases the rows whose failures are below it and keeps the rest, and
+// leaves the tasks' avoidance alone.
+func TestReleaseJobExclusions_RaisedLimitReleasesBelowOnly(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().UTC()
+			jobID, tasks := seedExclusionJob(t, st, 1)
+			excludeAt(t, st, jobID, "w1", 0, now) // 2 failures
+			excludeAt(t, st, jobID, "w2", 1, now) // 3 failures
+			a, _ := failTask(t, st, tasks[0], "w3", false)
+			until := now.Add(10 * time.Minute)
+			if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, now, until, now); err != nil || !ok {
+				t.Fatalf("RequeueTaskForRetry = (%v, %v), want requeued", ok, err)
+			}
+
+			if n := releaseExclusions(t, st, jobID, 3); n != 1 {
+				t.Fatalf("released %d rows, want 1 (w1)", n)
+			}
+			if got := excludedWorkers(t, st, jobID); !slices.Equal(got, []string{"w2"}) {
+				t.Fatalf("still excluded: %v, want [w2]", got)
+			}
+			if task := mustTask(t, st, tasks[0]); task.AvoidWorkerID != "w3" || task.AvoidWorkerUntil == nil {
+				t.Fatalf("task avoidance = (%q, %v), want w3 kept", task.AvoidWorkerID, task.AvoidWorkerUntil)
+			}
+			if n := releaseExclusions(t, st, jobID, 3); n != 0 {
+				t.Fatalf("second release released %d rows, want 0", n)
+			}
+		})
+	}
+}
+
+// TestReleaseJobExclusions_KeepsCounts: a released row keeps its counts and
+// its first exclusion, so it still counts toward the worker's quarantine,
+// but it excludes nothing and has nothing to probe.
+func TestReleaseJobExclusions_KeepsCounts(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			jobID, _ := seedExclusionJob(t, st, 1)
+			recordFailure(t, st, jobID, "w1", true, exclusionPolicy, exclusionNow)
+			recordFailure(t, st, jobID, "w1", false, exclusionPolicy, exclusionNow)
+			before := exclusionRows(t, st, jobID, "w1")
+			if len(before) != 1 || before[0].ExcludedUntil == nil {
+				t.Fatalf("rows before = %+v, want one excluding row", before)
+			}
+			if n := releaseExclusions(t, st, jobID, 0); n != 1 {
+				t.Fatalf("released %d rows, want 1", n)
+			}
+			after := exclusionRows(t, st, jobID, "w1")
+			if len(after) != 1 {
+				t.Fatalf("rows after = %+v, want the row kept", after)
+			}
+			want := before[0]
+			want.ExcludedUntil = nil
+			assertExclusion(t, after[0], want)
+
+			since, err := st.ListWorkerExclusionsSince(t.Context(), "w1", exclusionNow.Add(-time.Minute))
+			if err != nil || len(since) != 1 || since[0].JobID != jobID {
+				t.Fatalf("ListWorkerExclusionsSince = (%+v, %v), want the released row", since, err)
+			}
+			probing, next, err := st.ListProbingJobs(t.Context(), "w1", exclusionNow.Add(time.Hour))
+			if err != nil || len(probing) != 0 || next != nil {
+				t.Fatalf("ListProbingJobs = (%+v, %v, %v), want none", probing, next, err)
+			}
+			if rows, err := st.ListJobExclusions(t.Context(), jobID); err != nil || len(rows) != 0 {
+				t.Fatalf("ListJobExclusions = (%+v, %v), want none", rows, err)
+			}
+		})
+	}
+}
+
+// TestListJobsWithExclusions_SkipsFinishedAndReleased: only unfinished jobs
+// holding a row with an exclusion set are listed, each once, by ID.
+func TestListJobsWithExclusions_SkipsFinishedAndReleased(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().UTC()
+			excluding, _ := seedExclusionJob(t, st, 1)
+			twice, _ := seedExclusionJob(t, st, 1)
+			finished, _ := seedExclusionJob(t, st, 1)
+			below, _ := seedExclusionJob(t, st, 1)
+			released, _ := seedExclusionJob(t, st, 1)
+			ended, _ := seedExclusionJob(t, st, 1)
+			excludeAt(t, st, excluding, "w1", 0, now)
+			excludeAt(t, st, twice, "w1", 0, now)
+			excludeAt(t, st, twice, "w2", 1, now)
+			// A row below the limit holds no exclusion, so its fewer failures
+			// do not count toward MinFailures.
+			recordFailure(t, st, twice, "w3", false, exclusionPolicy, now)
+			excludeAt(t, st, finished, "w1", 0, now)
+			if _, err := st.CancelJobExecution(t.Context(), finished, "test", now); err != nil {
+				t.Fatalf("CancelJobExecution: %v", err)
+			}
+			recordFailure(t, st, below, "w1", false, exclusionPolicy, now)
+			excludeAt(t, st, released, "w1", 0, now)
+			releaseExclusions(t, st, released, 0)
+			// An exclusion that has ended is still set: the policy may still
+			// support it, and its worker is probing.
+			excludeAt(t, st, ended, "w1", 0, now.Add(-time.Hour))
+
+			// The retry overrides are read: the caller resolves the policy.
+			j, err := st.GetJob(t.Context(), excluding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.MaxAttempts, j.RetryDelaySeconds, j.FailureLimit = new(4), new(5), new(6)
+			j.WorkerFailureLimit, j.WorkerFailureCooldownSeconds = new(7), new(8)
+			if _, err := st.UpdateJob(t.Context(), j); err != nil {
+				t.Fatalf("UpdateJob: %v", err)
+			}
+
+			jobs, err := st.ListJobsWithExclusions(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range jobs {
+				if x.Job.ID != excluding {
+					continue
+				}
+				o := []*int{
+					x.Job.MaxAttempts, x.Job.RetryDelaySeconds, x.Job.FailureLimit,
+					x.Job.WorkerFailureLimit, x.Job.WorkerFailureCooldownSeconds,
+				}
+				for i, want := range []int{4, 5, 6, 7, 8} {
+					if o[i] == nil || *o[i] != want {
+						t.Errorf("override %d = %v, want %d", i, o[i], want)
+					}
+				}
+			}
+			got := project(jobs, func(j store.ExcludingJob) string { return j.Job.ID })
+			want := slices.Sorted(slices.Values([]string{excluding, twice, ended}))
+			if !slices.Equal(got, want) {
+				t.Fatalf("ListJobsWithExclusions = %v, want %v", got, want)
+			}
+			for _, j := range jobs {
+				if j.Job.QueueID == "" || j.Job.FarmID == "" {
+					t.Errorf("job %s read without its queue and farm: %+v", j.Job.ID, j)
+				}
+				// twice's w2 holds one failure more than w1 and its w3 is not
+				// excluded: the fewest among excluded rows wins.
+				if j.MinFailures != exclusionPolicy.Limit {
+					t.Errorf("job %s MinFailures = %d, want %d", j.Job.ID, j.MinFailures, exclusionPolicy.Limit)
+				}
 			}
 		})
 	}

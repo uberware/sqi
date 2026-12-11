@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from 'vitest'
-import { isStaleEvent } from './events'
+import { isFarmAlertEvent, isStaleEvent, isWorkerEvent } from './events'
 
 describe('isStaleEvent', () => {
   const current = { updated_at: '2024-01-01T10:05:00Z' }
@@ -18,5 +18,27 @@ describe('isStaleEvent', () => {
 
   it('is never stale when the held timestamp is unparseable', () => {
     expect(isStaleEvent({ updated_at: '2024-01-01T10:01:00Z' }, { updated_at: '' })).toBe(false)
+  })
+})
+
+describe('farm alert events', () => {
+  const alert = { kind: 'farm_alert', farm_id: 'f1', reason: 'r' }
+  const worker = { kind: 'status', worker_id: 'w1', status: 'online' }
+
+  it('isFarmAlertEvent accepts a farm alert, including a cleared one', () => {
+    expect(isFarmAlertEvent(alert)).toBe(true)
+    expect(isFarmAlertEvent({ ...alert, reason: '' })).toBe(true)
+  })
+
+  it('isFarmAlertEvent rejects a worker push and malformed payloads', () => {
+    expect(isFarmAlertEvent(worker)).toBe(false)
+    expect(isFarmAlertEvent({ worker_id: 'w1', status: 'online' })).toBe(false)
+    expect(isFarmAlertEvent({ kind: 'farm_alert', farm_id: 'f1' })).toBe(false)
+    expect(isFarmAlertEvent(null)).toBe(false)
+  })
+
+  it('isWorkerEvent rejects a farm alert and accepts a worker push', () => {
+    expect(isWorkerEvent(alert)).toBe(false)
+    expect(isWorkerEvent(worker)).toBe(true)
   })
 })

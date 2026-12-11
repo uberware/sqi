@@ -341,6 +341,36 @@ func TestExecutor_FailureFault_ShutdownNotObserved(t *testing.T) {
 	}
 }
 
+// unhealthyGate is a health gate that always reports one reason.
+type unhealthyGate string
+
+func (g unhealthyGate) Reason() string { return string(g) }
+
+// TestExecutor_UnhealthyHandBack checks that an assignment refused because the
+// worker is unhealthy is handed back with [protocol.MessageWorkerUnhealthy],
+// that Dispatch returns [ErrHandedBack] so the lease loop does not log it
+// again, and that the executor logs it once, as a warning.
+func TestExecutor_UnhealthyHandBack(t *testing.T) {
+	logs := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	e, rec := faultTestExecutorLogging(t, Config{HealthGate: unhealthyGate("disk full")}, DiscardOutput{}, logger)
+
+	err := e.Dispatch(context.Background(), faultAssign(&protocol.Action{Command: "true"}))
+	if !errors.Is(err, ErrHandedBack) {
+		t.Fatalf("Dispatch error = %v, want ErrHandedBack", err)
+	}
+	m := waitTerminal(t, rec)
+	if m.Status != "failed" || m.Message != protocol.MessageWorkerUnhealthy || m.Fault != "" {
+		t.Fatalf("terminal = %s/%q fault %q, want failed/%q with no fault", m.Status, m.Message, m.Fault, protocol.MessageWorkerUnhealthy)
+	}
+	if n := strings.Count(logs.String(), "level=WARN"); n != 1 {
+		t.Errorf("warnings logged = %d, want 1; logs:\n%s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), "disk full") {
+		t.Errorf("the warning does not name the reason; logs:\n%s", logs.String())
+	}
+}
+
 // TestExecutor_PathSetupFailureIsLogged checks that a staging or path-mapping
 // setup failure logs an error naming the task and attempt before the task is
 // failed, as the other pre-execution failures do.

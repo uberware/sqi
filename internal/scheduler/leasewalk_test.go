@@ -48,6 +48,11 @@ func (c *leaseCallCounter) snapshot() map[string]int {
 	return maps.Clone(c.calls)
 }
 
+func (c *leaseCallCounter) ReleaseJobExclusions(ctx context.Context, jobID string, limit int) (int, error) {
+	c.count("ReleaseJobExclusions")
+	return c.Store.ReleaseJobExclusions(ctx, jobID, limit)
+}
+
 func (c *leaseCallCounter) ListReadySteps(
 	ctx context.Context, farmID string, queueIDs []string, workerID string, now time.Time, after store.ReadyStepCursor, limit int,
 ) ([]store.ReadyStep, error) {

@@ -156,7 +156,7 @@ func TestRegisterWorker_StartedAtMarksTheProcess(t *testing.T) {
 				if err != nil {
 					t.Fatalf("RegisterWorker(%q): %v", instance, err)
 				}
-				if stored := mustWorker(t, st, fixtureWorkerID); !equalTimes(stored.StartedAt, w.StartedAt) {
+				if stored := mustWorker(t, st, fixtureWorkerID); !timePtrEqual(stored.StartedAt, w.StartedAt) {
 					t.Fatalf("RegisterWorker(%q) returned StartedAt %v, GetWorker has %v", instance, w.StartedAt, stored.StartedAt)
 				}
 				return w
@@ -168,7 +168,7 @@ func TestRegisterWorker_StartedAtMarksTheProcess(t *testing.T) {
 				t.Fatalf("first registration: StartedAt = %v, want set to about now", first.StartedAt)
 			}
 			for _, instance := range []string{"i1", ""} {
-				if got := register(instance).StartedAt; !equalTimes(got, first.StartedAt) {
+				if got := register(instance).StartedAt; !timePtrEqual(got, first.StartedAt) {
 					t.Fatalf("registration with instance %q: StartedAt = %v, want %v kept", instance, got, first.StartedAt)
 				}
 			}
@@ -243,16 +243,16 @@ func TestUpdateWorkerHeartbeat_StartedAtFromUptime(t *testing.T) {
 			}
 			at := func(d time.Duration) *time.Time { v := r.Add(d); return &v }
 
-			if got := beat(at(15*time.Second), at(-5*time.Second)); !equalTimes(got, at(-5*time.Second)) {
+			if got := beat(at(15*time.Second), at(-5*time.Second)); !timePtrEqual(got, at(-5*time.Second)) {
 				t.Fatalf("first estimate: StartedAt = %v, want %v", got, at(-5*time.Second))
 			}
-			if got := beat(at(30*time.Second), at(-4*time.Second)); !equalTimes(got, at(-5*time.Second)) {
+			if got := beat(at(30*time.Second), at(-4*time.Second)); !timePtrEqual(got, at(-5*time.Second)) {
 				t.Fatalf("later estimate: StartedAt = %v, want the earlier %v kept", got, at(-5*time.Second))
 			}
-			if got := beat(nil, at(-time.Minute)); !equalTimes(got, at(-5*time.Second)) {
+			if got := beat(nil, at(-time.Minute)); !timePtrEqual(got, at(-5*time.Second)) {
 				t.Fatalf("unstamped heartbeat: StartedAt = %v, want %v kept", got, at(-5*time.Second))
 			}
-			if got := beat(at(31*time.Second), nil); !equalTimes(got, at(-5*time.Second)) {
+			if got := beat(at(31*time.Second), nil); !timePtrEqual(got, at(-5*time.Second)) {
 				t.Fatalf("no estimate: StartedAt = %v, want %v kept", got, at(-5*time.Second))
 			}
 
@@ -263,10 +263,10 @@ func TestUpdateWorkerHeartbeat_StartedAtFromUptime(t *testing.T) {
 			restarted := mustWorker(t, st, fixtureWorkerID).StartedAt
 			// The old process's heartbeat, stamped after the last recorded one
 			// but before the restart's registration, cannot undo the restart.
-			if got := beat(at(45*time.Second), at(-5*time.Second)); !equalTimes(got, restarted) {
+			if got := beat(at(45*time.Second), at(-5*time.Second)); !timePtrEqual(got, restarted) {
 				t.Fatalf("heartbeat stamped before the registration: StartedAt = %v, want %v kept", got, restarted)
 			}
-			if got := beat(at(75*time.Second), at(59*time.Second)); !equalTimes(got, at(59*time.Second)) {
+			if got := beat(at(75*time.Second), at(59*time.Second)); !timePtrEqual(got, at(59*time.Second)) {
 				t.Fatalf("new process's estimate: StartedAt = %v, want %v", got, at(59*time.Second))
 			}
 		})
@@ -284,13 +284,6 @@ func registerAs(t *testing.T, st store.Store, farmID, instance string) store.Wor
 		t.Fatalf("RegisterWorker(%q): %v", instance, err)
 	}
 	return w
-}
-
-func equalTimes(a, b *time.Time) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Equal(*b)
 }
 
 // TestDisabledWorker_StaysDisabledAndIsReclaimed pins the disabled flag's

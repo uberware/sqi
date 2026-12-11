@@ -1092,7 +1092,7 @@ func finishUpstream(t *testing.T, st store.Store, up *openjd.SubmitResult, want 
 		taskStatus, wantStep = store.TaskStatusFailed, store.StepStatusFailed
 		// nil, "", "" are the exit code, session ID and message; each left empty
 		// leaves the attempt's value unchanged.
-		if _, _, _, err := st.RecordTaskFailure(ctx, attempt.ID, task.ID, nil, "", "", now); err != nil {
+		if _, err := st.RecordTaskFailure(ctx, attempt.ID, task.ID, nil, "", "", false, store.ExclusionPolicy{}, now); err != nil {
 			t.Fatalf("RecordTaskFailure: %v", err)
 		}
 	}

@@ -159,7 +159,7 @@ WHERE  id = ? AND status IN ('assigned', 'running')`
 // closed for offlineWorker's reason. As for StartTaskAttempt, no task-row
 // lock is needed for the latest-attempt check: a lease holds the job row FOR
 // SHARE, so none commits between the check and the write.
-func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string, now time.Time) (bool, error) {
+func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID, reason string, now time.Time) (bool, error) {
 	return inTxValue(ctx, s, "reclaim task attempt", func(tx *dbTx) (bool, txOutcome, error) {
 		if _, err := lockTaskJobTx(ctx, tx, taskID); err != nil {
 			return false, txRollback, err
@@ -175,7 +175,7 @@ func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string
 		if _, err := tx.ExecContext(ctx, sqlReclaimOneTask, nowText, taskID); err != nil {
 			return false, txRollback, fmt.Errorf("store: reclaim task %s: %w", taskID, mapErr(err))
 		}
-		if err := closeTaskAttemptsTx(ctx, tx, taskID, store.AttemptStatusFailed, store.FailureReasonWorkerShutdown, nowText); err != nil {
+		if err := closeTaskAttemptsTx(ctx, tx, taskID, store.AttemptStatusFailed, reason, nowText); err != nil {
 			return false, txRollback, err
 		}
 		return true, txCommit, nil

@@ -146,8 +146,8 @@ func jobStampCases() []jobStampCase {
 				// Pausing the job leaves its running task as it is.
 				stampAhead(t, st, g.Job.ID)
 				return g.Job.ID, func(ctx context.Context, now time.Time) error {
-					_, _, first, err := st.RecordTaskFailure(ctx, attempt.ID, task.ID, nil, "", "boom", now)
-					return applied(first, err)
+					res, err := st.RecordTaskFailure(ctx, attempt.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, now)
+					return applied(res.FirstClose, err)
 				}
 			},
 		},

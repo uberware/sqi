@@ -197,7 +197,7 @@ steps:
 		}
 		// A worker that has failed three tasks in a row as its own fault
 		// hands the task back, which records an attempt closed with this reason.
-		if a.Message == store.FailureReasonWorkerShutdown {
+		if a.Message == store.FailureReasonWorkerUnhealthy {
 			continue
 		}
 		if !strings.Contains(a.Message, "staging") {

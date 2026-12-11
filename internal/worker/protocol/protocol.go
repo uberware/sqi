@@ -114,7 +114,10 @@ import (
 //     run for using almost no CPU time and writing no output. An older worker
 //     would ignore the timeout and never kill a stalled run, and an older server
 //     would treat a stall kill as an ordinary failure.
-const ProtocolVersion = "11"
+//   - A worker that hands a leased task back because it is unhealthy reports
+//     [MessageWorkerUnhealthy] in place of [MessageWorkerShutdown]. An older
+//     server would charge it as a failure.
+const ProtocolVersion = "12"
 
 // ── Message type constants ────────────────────────────────────────────────────
 
@@ -141,6 +144,19 @@ const (
 // publishes for each task it abandons on a forced shutdown. The server treats
 // it as a reclaim, not a genuine failure.
 const MessageWorkerShutdown = "worker_shutdown"
+
+// MessageWorkerUnhealthy is the Message of the "failed" TaskStatusMsg a worker
+// publishes for a leased task it hands back, without starting it, because it
+// judges itself unfit for work. The server treats it as a reclaim, as it does
+// [MessageWorkerShutdown], and records the attempt as ended by ill health.
+const MessageWorkerUnhealthy = "worker_unhealthy"
+
+// IsHandBack reports whether message is that of a worker handing a leased task
+// back ([MessageWorkerShutdown] or [MessageWorkerUnhealthy]): the task did
+// nothing wrong, so it costs the task and its job nothing.
+func IsHandBack(message string) bool {
+	return message == MessageWorkerShutdown || message == MessageWorkerUnhealthy
+}
 
 // FaultWorker is the [TaskStatusMsg.Fault] of a failure caused by the worker
 // itself (its environment, disk or tooling) rather than by the task.

@@ -9,6 +9,7 @@ package lease
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -48,6 +49,10 @@ type Registration interface {
 // Gate reports why the worker should take no work, "" when it may.
 type Gate interface {
 	Reason() string
+	// Changed returns a channel closed at the gate's next change of verdict.
+	// A caller takes it before reading Reason, so a change in between is not
+	// missed. A gate that never changes may return nil.
+	Changed() <-chan struct{}
 }
 
 // Transport sends a lease request and returns the server's reply bytes.
@@ -57,10 +62,16 @@ type Transport interface {
 	RequestLease(ctx context.Context, workerID, queueID string, data []byte, timeout time.Duration) ([]byte, error)
 }
 
-// Dispatcher executes one assignment.
+// Dispatcher executes one assignment. An error wrapping [ErrHandedBack] means
+// the dispatcher handed the assignment back to the server unstarted and has
+// already logged why; the loop does not log it again.
 type Dispatcher interface {
 	Dispatch(ctx context.Context, m *protocol.AssignMsg) error
 }
+
+// ErrHandedBack is wrapped by a [Dispatcher]'s error for an assignment it
+// handed back unstarted (the worker is stopping or unhealthy).
+var ErrHandedBack = errors.New("assignment handed back")
 
 // holder is implemented by a Dispatcher that tracks the attempts it holds (the
 // executor). The loop calls Hold for every attempt in a decoded batch before it
@@ -75,10 +86,6 @@ type Loop struct {
 	dispatch  Dispatcher
 	cfg       Config
 	logger    *slog.Logger
-	// gateWait is how long a queue waits before looking at the gate again
-	// while it is closed.
-	gateWait time.Duration
-
 	// gateMu protects gateReason, the gate verdict last logged, and is held
 	// while the gate is read, so a change is logged once however many queues
 	// see it.
@@ -114,7 +121,7 @@ func New(t Transport, d Dispatcher, cfg Config, logger *slog.Logger) *Loop {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Loop{
-		transport: t, dispatch: d, cfg: cfg, logger: logger, gateWait: time.Second,
+		transport: t, dispatch: d, cfg: cfg, logger: logger,
 		reregisterEvery: defaultReregisterEvery, mismatchLogEvery: defaultMismatchLogEvery,
 	}
 }
@@ -144,12 +151,8 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if l.gateClosed(ctx) {
-			// Unhealthy: ask for nothing, look again shortly.
-			if !pause(ctx, l.gateWait) {
-				return
-			}
-			continue
+		if l.waitWhileGated(ctx) {
+			continue // the loop's top returns if ctx ended
 		}
 		data, err := l.transport.RequestLease(ctx, l.cfg.WorkerID, queueID, reqBytes, l.cfg.RequestTimeout)
 		if err != nil {
@@ -177,7 +180,8 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			}
 		}
 		for _, m := range batch {
-			if err := l.dispatch.Dispatch(ctx, m); err != nil {
+			// A hand-back was logged by the dispatcher already.
+			if err := l.dispatch.Dispatch(ctx, m); err != nil && !errors.Is(err, ErrHandedBack) {
 				l.logger.WarnContext(ctx, "lease: dispatch failed", slog.String("task_id", m.TaskID), slog.Any("error", err))
 			}
 		}
@@ -208,6 +212,25 @@ func (l *Loop) decodeBatch(ctx context.Context, raws []json.RawMessage) []*proto
 	return batch
 }
 
+// waitWhileGated waits, when the gate holds the loop back, until its verdict
+// changes or ctx ends, and reports whether it waited. The change channel is
+// taken before the verdict is read, so a change between the two wakes the
+// wait.
+func (l *Loop) waitWhileGated(ctx context.Context) bool {
+	var changed <-chan struct{}
+	if l.cfg.Gate != nil {
+		changed = l.cfg.Gate.Changed()
+	}
+	if !l.gateClosed(ctx) {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	}
+	return true
+}
+
 // pause waits d, returning false early when ctx is done.
 func pause(ctx context.Context, d time.Duration) bool {
 	select {
@@ -235,9 +258,9 @@ func (l *Loop) gateClosed(ctx context.Context) bool {
 	l.gateReason = reason
 	if changed {
 		if reason != "" {
-			l.logger.WarnContext(ctx, "lease: worker is unhealthy, not requesting work", slog.String("reason", reason))
+			l.logger.DebugContext(ctx, "lease: worker is unhealthy, not requesting work", slog.String("reason", reason))
 		} else {
-			l.logger.InfoContext(ctx, "lease: worker is healthy again, requesting work")
+			l.logger.DebugContext(ctx, "lease: worker is healthy again, requesting work")
 		}
 	}
 	return reason != ""

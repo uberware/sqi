@@ -283,7 +283,7 @@ func TestHandoffScenario_ExcludedWorkerPassesOn(t *testing.T) {
 		pool := createPool(t, wc, "license", 1)
 		finishing := runOn(t, wc, "w3", &pool)
 		ids := submitReadyIn(t, wc, "q1", ones(1), &store.StepHostRequirements{UsagePools: []string{"license"}})
-		excludeW1(t, wc, jobOf(t, wc, ids[0]), time.Hour, time.Now().UTC())
+		excludeW1(t, wc.Store, jobOf(t, wc, ids[0]), time.Hour, time.Now().UTC())
 		replies := parkAll(t, s, "w1", "w2")
 		base := wc.walks()
 
@@ -412,7 +412,7 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 func failAndRetry(t *testing.T, st store.Store, a store.TaskAttempt) {
 	t.Helper()
 	now := time.Now().UTC()
-	if _, _, _, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", now); err != nil {
+	if _, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
 	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, now, now.Add(time.Hour), now); err != nil || !ok {

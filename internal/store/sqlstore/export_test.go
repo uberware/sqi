@@ -51,6 +51,7 @@ const (
 	SQLInsertClaim               = sqlInsertClaim
 	SQLDeleteJobAttempts         = sqlDeleteJobAttempts
 	SQLRetryTasksPrefix          = sqlRetryTasksPrefix
+	SQLClearWorkerAvoidanceIn    = sqlClearWorkerAvoidanceIn
 	SQLDeleteUserKeepingAdmin    = sqlDeleteUserKeepingAdmin
 	SQLFinalizeJob               = sqlFinalizeJob
 	SQLReclaimTaskSet            = sqlReclaimTaskSet

@@ -434,8 +434,10 @@ scheduler-synthesized reason for cancellations: `"canceled: upstream step
 failed"` for a cascade-cancel, `"canceled by user"` for an operator-initiated
 one. It is cleared on retry, so a task that is `ready` or `running` again never
 shows a reason from a previous attempt. (Reclaiming a task because its worker
-went offline is not a failure: the reclaim reason lands only on the closed
-attempt, never on the task's durable `failure_reason`.) See
+went offline, restarted, shut down or handed it back while unhealthy is not a
+failure: the reclaim reason, such as `worker went offline` or `worker
+unhealthy`, lands only on the closed attempt, never on the task's durable
+`failure_reason`.) See
 [the task state machine's durable-failure-reason table](architecture.md#5-status-ingestion)
 for the full list of reasons and which code path sets each one.
 

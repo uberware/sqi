@@ -59,15 +59,20 @@ var onLinuxOnly = &store.StepHostRequirements{Attributes: []store.StepAttributeR
 	{Name: "attr.worker.os.family", AnyOf: []string{"linux"}},
 }}
 
-// excludeW1 records two failures of jobID on w1, both at the time at, under a
-// two-failure policy with cooldown, so the job excludes w1 until at + cooldown.
+// excludeW1 is [excludeWorker] of w1.
 func excludeW1(t *testing.T, st store.Store, jobID string, cooldown time.Duration, at time.Time) {
+	t.Helper()
+	excludeWorker(t, st, jobID, "w1", cooldown, at)
+}
+
+// excludeWorker records two failures of jobID on workerID, both at the time
+// at, under a two-failure policy with cooldown, so the job excludes the worker
+// until at + cooldown. st must be a concrete store, not a wrapper.
+func excludeWorker(t *testing.T, st store.Store, jobID, workerID string, cooldown time.Duration, at time.Time) {
 	t.Helper()
 	p := store.ExclusionPolicy{Limit: 2, Cooldown: cooldown, MaxCooldown: 4 * time.Hour}
 	for range p.Limit {
-		if _, err := st.RecordWorkerJobFailure(t.Context(), jobID, "w1", false, p, at); err != nil {
-			t.Fatalf("RecordWorkerJobFailure: %v", err)
-		}
+		storetest.InjectWorkerJobFailure(t, st, jobID, workerID, false, p, at)
 	}
 }
 

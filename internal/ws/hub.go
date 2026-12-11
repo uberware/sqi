@@ -149,18 +149,23 @@ type TaskUpdatePush struct {
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
-// WorkerStatusPush is the TypePush payload for [SubjectWorkers] subscriptions.
-//
-// Its field set and order must mirror [WorkerEvent] exactly: the hub builds the
-// push via the direct struct conversion WorkerStatusPush(e) (see buildEnvelope
-// call in NotifyWorker). Adding or reordering a field here without doing the
-// same in WorkerEvent breaks that conversion at compile time.
+// WorkerStatusPush is the TypePush payload of a [SubjectWorkers] push of kind
+// [WorkerKindStatus], built from a [WorkerEvent].
 type WorkerStatusPush struct {
+	Kind     string `json:"kind"` // WorkerKindStatus
 	WorkerID string `json:"worker_id"`
 	Name     string `json:"name,omitempty"`
 	Hostname string `json:"hostname,omitempty"`
 	FarmID   string `json:"farm_id,omitempty"`
 	Status   string `json:"status"`
+}
+
+// FarmAlertPush is the TypePush payload of a [SubjectWorkers] push of kind
+// [WorkerKindFarmAlert]. Reason is empty when the alert was cleared.
+type FarmAlertPush struct {
+	Kind   string `json:"kind"` // WorkerKindFarmAlert
+	FarmID string `json:"farm_id"`
+	Reason string `json:"reason"`
 }
 
 // TaskLogPush is the TypePush payload for "tasks/{id}/logs" subscriptions.
@@ -812,9 +817,27 @@ func (h *Hub) NotifyWorker(e WorkerEvent) {
 	if !h.watched(SubjectWorkers) {
 		return
 	}
-	env, err := buildEnvelope(SubjectWorkers, WorkerStatusPush(e))
+	env, err := buildEnvelope(SubjectWorkers, WorkerStatusPush{
+		Kind: WorkerKindStatus, WorkerID: e.WorkerID, Name: e.Name, Hostname: e.Hostname, FarmID: e.FarmID, Status: e.Status,
+	})
 	if err != nil {
 		h.logger.WarnContext(context.Background(), "ws: hub: NotifyWorker envelope", slog.Any("error", err))
+		return
+	}
+	h.fanout(SubjectWorkers, env)
+}
+
+// NotifyFarmAlert fans a farm failure alert change to all SubjectWorkers
+// subscribers.
+func (h *Hub) NotifyFarmAlert(e FarmAlertEvent) {
+	if !h.watched(SubjectWorkers) {
+		return
+	}
+	env, err := buildEnvelope(SubjectWorkers, FarmAlertPush{
+		Kind: WorkerKindFarmAlert, FarmID: e.FarmID, Reason: e.Reason,
+	})
+	if err != nil {
+		h.logger.WarnContext(context.Background(), "ws: hub: NotifyFarmAlert envelope", slog.Any("error", err))
 		return
 	}
 	h.fanout(SubjectWorkers, env)

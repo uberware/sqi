@@ -781,7 +781,9 @@ first excluded the worker) and `first_failed_at` (when the worker's current run
 of failures at the job began: the first failure since its last success there,
 before the exclusion). Only rows that reached an exclusion are listed, and an
 entry whose `excluded_until` has passed is probing: the worker may take one task
-of that job. For a caller limited to its own jobs, other owners' jobs are left
+of that job. An exclusion a changed `worker_failure_limit` ended is not listed
+but still counts toward quarantine, so a worker disabled by the server can
+list fewer jobs here than its `disabled_reason` counts. For a caller limited to its own jobs, other owners' jobs are left
 out. The earliest `first_failed_at` is the `since` that retries every failure
 that led to the exclusions (see [Retry a worker's failed
 tasks](#retry-a-workers-failed-tasks)).
@@ -789,6 +791,7 @@ tasks](#retry-a-workers-failed-tasks)).
 A farm carries `failure_alert_reason` and `failure_alert_at` while the farm
 failure alert is raised, and is left without them otherwise (see [What the
 server does by itself](operations.md#what-the-server-does-by-itself)).
+`failure_alert_at` is when the alert was last raised or refreshed.
 
 `worker_failure_limit` (integer, `>= 0`, `0` = off) and
 `worker_failure_cooldown_seconds` (60–86400) are nullable overrides on farms,
@@ -799,7 +802,8 @@ as query parameters of `POST /jobs` (and fields of `POST /products/{name}/jobs`)
 `worker_failure_limit` and `worker_failure_cooldown_seconds`, and
 `excluded_workers`: the workers the job has excluded, each with `worker_id`,
 `worker_name`, `failures` and `excluded_until` (past `excluded_until` the worker
-is probing).
+is probing). An exclusion a changed `worker_failure_limit` ended is not listed
+there either.
 
 `stall_timeout_seconds` is a nullable override on farms and queues only: how
 long, in seconds, a running task may use no CPU time and write no output
@@ -1146,7 +1150,8 @@ connection, once the queue has drained:
 The dropped pushes never arrive, and the `seq` of the next push on the subject
 skips their numbers. A client that needs every event should refetch the
 subject's state over REST when it receives `overflow`. One `overflow` covers
-every push dropped for that subject before it was sent.
+every push dropped for that subject before it was sent. The web UI refetches
+every query on screen when it receives one.
 
 The server also sends `overflow` on `jobs/{job-id}` and `jobs` when it changed a
 job but could not read the job back to build its push. No push for that change
@@ -1161,7 +1166,7 @@ a client that cannot see the job; it carries no job data.
 | `jobs/{job-id}` | One job's own status, estimate and note changes, with no task updates (those are on `jobs/{job-id}/tasks`). Authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
 | `jobs/{job-id}/tasks` | Task-level state transitions and progress for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, progress, status_text, kind, updated_at` |
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
-| `workers` | Worker registration and heartbeat events | `worker_id, name, hostname, farm_id, status` |
+| `workers` | Worker registration and heartbeat events, and farm failure alert changes (two payload shapes, below) | worker status: `kind, worker_id, name, hostname, farm_id, status`; farm alert: `kind, farm_id, reason` |
 | `diagnostics` | Diagnostic (operational) log records from the server and every worker | `component, level, msg, attrs, at` |
 
 A `tasks/{task-id}/logs` push carries a `seq_num` and the chunk content but —
@@ -1173,6 +1178,14 @@ principal without it gets a rejected `ack` carrying
 `forbidden: diagnostics requires diagnostics.read`. `component` is `server` or
 `worker:<worker-id>`, and `attrs` is omitted when the record carries no
 structured attributes.
+
+A `workers` push is one of two shapes, told apart by `kind`. `status` is a
+worker's status change. `farm_alert` reports that a farm's failure alert was
+raised, changed its reason or cleared: it carries `farm_id` and `reason`, and
+`reason` is empty when the alert was cleared (the reason is also on
+`GET /farms` as `failure_alert_reason`). A payload with no `kind` is a worker
+status push. Ignore a `kind` you do not know. Anyone who may subscribe to
+`workers` sees the alert reason, which names workers.
 
 On the `jobs`, `jobs/{job-id}` and `workers` subjects a `status` of `removed` is a
 synthetic value (not a persisted job/worker status) meaning the row was

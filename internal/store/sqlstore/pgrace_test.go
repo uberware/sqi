@@ -1290,10 +1290,10 @@ func TestPGRace_PutCapacityGroupStateForAGroupDeletedMeanwhile(t *testing.T) {
 	assertPausedAt(t, p, sqlstore.SQLPutCapacityGroupState)
 }
 
-// TestPGRace_ExclusionFailureAndSuccess races a recorded failure of a job on a
-// worker against that worker's success at a task of the job, each paused
-// after it took the job anchor, at its write to the exclusion row, while the
-// other runs. Both take the job row, so the other must wait for it, and they
+// TestPGRace_ExclusionFailureAndSuccess races a recorded failure of a job's
+// task on a worker against that worker's success at another task of the job,
+// each paused after it took the job anchor, at its write to the exclusion row,
+// while the other runs. Both take the job row, so the other must wait for it, and they
 // serialize: the success's delete either removes the row the failure counted
 // into, or comes first and the failure starts a new row. The row is absent or
 // holds the one failure recorded after the delete, never the two a lost
@@ -1303,13 +1303,18 @@ func TestPGRace_ExclusionFailureAndSuccess(t *testing.T) {
 	for _, pauseFailure := range []bool{true, false} {
 		t.Run(fmt.Sprintf("pause failure=%v", pauseFailure), func(t *testing.T) {
 			st, p := pgRace(t)
-			w := seedWorld(t, st, 1, "w1")
-			if _, err := st.RecordWorkerJobFailure(t.Context(), w.JobID, "w1", false, policy, time.Now().UTC()); err != nil {
-				t.Fatalf("RecordWorkerJobFailure: %v", err)
+			w := seedWorld(t, st, 3, "w1")
+			earlier := storetest.Lease(t, st, leaseReq(w.Tasks[2], "w1"))
+			if _, err := st.RecordTaskFailure(t.Context(), earlier.ID, earlier.TaskID, nil, "", "boom", false, policy, time.Now().UTC()); err != nil {
+				t.Fatalf("RecordTaskFailure: %v", err)
 			}
 			a := storetest.Lease(t, st, leaseReq(w.Tasks[0], "w1"))
+			failing := storetest.Lease(t, st, leaseReq(w.Tasks[1], "w1"))
 			record := func() error {
-				_, err := st.RecordWorkerJobFailure(t.Context(), w.JobID, "w1", false, policy, time.Now().UTC())
+				res, err := st.RecordTaskFailure(t.Context(), failing.ID, failing.TaskID, nil, "", "boom", false, policy, time.Now().UTC())
+				if err == nil && !res.FirstClose {
+					err = fmt.Errorf("failure not the first close: %+v", res)
+				}
 				return err
 			}
 			succeed := func() error {
@@ -1362,11 +1367,11 @@ func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 			var first, second bool
 			ferr, serr, waited := interleave(t, p,
 				func() (err error) {
-					first, err = st.AutoDisableWorker(t.Context(), "w1", farmID, "r", 1, time.Now().UTC())
+					first, err = st.AutoDisableWorker(t.Context(), "w1", farmID, "r", 1, time.Now().UTC().Add(-time.Hour), time.Now().UTC())
 					return
 				},
 				func() (err error) {
-					second, err = st.AutoDisableWorker(t.Context(), "w2", farmID, "r", 1, time.Now().UTC())
+					second, err = st.AutoDisableWorker(t.Context(), "w2", farmID, "r", 1, time.Now().UTC().Add(-time.Hour), time.Now().UTC())
 					return
 				})
 			if ferr != nil || serr != nil {
@@ -1377,6 +1382,175 @@ func TestRace_AutoDisableHoldsTheFarmCap(t *testing.T) {
 			}
 			if !first || second {
 				t.Errorf("first disabled = %v, second = %v, want true and false", first, second)
+			}
+		})
+	}
+}
+
+// TestPGRace_AutoDisableSameFarmCap: two quarantines of workers with no farm,
+// both charged to farm A with a cap of one, disable exactly one. The first is
+// paused after it counted the disables charged to A (zero) and before it
+// writes its own; the second holds no worker row in common with it, so only
+// farm A's row can make it wait, and it must then count the first's charge
+// and refuse. Were the charge not taken under the farm row, both would read
+// zero and A would end one over its cap.
+func TestPGRace_AutoDisableSameFarmCap(t *testing.T) {
+	st, p := pgRace(t)
+	farmID, _ := seedFarmQueueRace(t, st)
+	registerOnline(t, st, "", "u1", "u2")
+	now := time.Now().UTC()
+	since := now.Add(-30 * time.Minute)
+	p.atStatement("SET disabled = ?, disabled_auto")
+	var first, second bool
+	ferr, serr, waited := interleave(t, p,
+		func() (err error) {
+			first, err = st.AutoDisableWorker(t.Context(), "u1", farmID, "r", 1, since, now)
+			return
+		},
+		func() (err error) {
+			second, err = st.AutoDisableWorker(t.Context(), "u2", farmID, "r", 1, since, now)
+			return
+		})
+	assertPausedAt(t, p, "SET disabled = ?, disabled_auto")
+	if ferr != nil || serr != nil {
+		t.Fatalf("errors: first %v, second %v", ferr, serr)
+	}
+	if !waited {
+		t.Error("the competitor did not wait for the paused quarantine: farm A's row was not held")
+	}
+	if !first || second {
+		t.Errorf("first disabled = %v, second = %v, want true and false", first, second)
+	}
+	var charged int
+	for _, id := range []string{"u1", "u2"} {
+		w, err := st.GetWorker(t.Context(), id)
+		if err != nil {
+			t.Fatalf("GetWorker %s: %v", id, err)
+		}
+		if w.Disabled && w.DisabledAuto && w.DisabledFarmID == farmID {
+			charged++
+		}
+	}
+	if charged != 1 {
+		t.Errorf("%d workers charged to farm A, want 1: its cap", charged)
+	}
+}
+
+// TestPGRace_EnableClearsOnlyTheAvoidanceOfJobsItLocked: re-enabling a worker
+// clears the avoidance of the jobs whose rows it locked. A task of another job
+// that the worker held from before its disable, failed and requeued while the
+// enable is between its lock and its clear, takes no lock the enable holds and
+// keeps its avoidance: the clear does not write a job's tasks without its
+// anchor.
+func TestPGRace_EnableClearsOnlyTheAvoidanceOfJobsItLocked(t *testing.T) {
+	st, p := pgRace(t)
+	farmID, queueID := seedFarmQueueRace(t, st)
+	registerOnline(t, st, farmID, "w1")
+	now := time.Now().UTC()
+	until := now.Add(time.Hour)
+	storetest.NewJob("job-ea", farmID, queueID).As(store.JobStatusRunning).
+		Step("step-ea", store.StepStatusReady).Task("job-ea-t", "step-ea", store.TaskStatusReady).Submit(t, st)
+	storetest.NewJob("job-eb", farmID, queueID).As(store.JobStatusRunning).
+		Step("step-eb", store.StepStatusReady).Task("job-eb-t", "step-eb", store.TaskStatusReady).Submit(t, st)
+	failed := storetest.Lease(t, st, store.LeaseRequest{TaskID: "job-ea-t", WorkerID: "w1"})
+	if _, err := st.RecordTaskFailure(t.Context(), failed.ID, "job-ea-t", nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil {
+		t.Fatalf("RecordTaskFailure: %v", err)
+	}
+	if ok, err := st.RequeueTaskForRetry(t.Context(), "job-ea-t", failed.ID, now.Add(-time.Minute), until, now); err != nil || !ok {
+		t.Fatalf("RequeueTaskForRetry = (%v, %v), want requeued", ok, err)
+	}
+	held := storetest.Lease(t, st, store.LeaseRequest{TaskID: "job-eb-t", WorkerID: "w1"})
+	if _, err := st.SetWorkerDisabled(t.Context(), "w1", true, "operator"); err != nil {
+		t.Fatal(err)
+	}
+
+	p.atStatement(sqlstore.SQLClearWorkerAvoidanceIn) // the enable holds w1's row and job-ea's, has not cleared
+	eerr, ferr, waited := interleave(t, p,
+		func() error { _, err := st.SetWorkerDisabled(t.Context(), "w1", false, ""); return err },
+		func() error {
+			if _, err := st.RecordTaskFailure(t.Context(), held.ID, "job-eb-t", nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil {
+				return err
+			}
+			_, err := st.RequeueTaskForRetry(t.Context(), "job-eb-t", held.ID, now.Add(-time.Minute), until, now)
+			return err
+		})
+	assertPausedAt(t, p, sqlstore.SQLClearWorkerAvoidanceIn)
+	if eerr != nil || ferr != nil {
+		t.Fatalf("enable err %v, failure err %v", eerr, ferr)
+	}
+	if waited {
+		t.Error("the failure of job-eb's task waited on a lock the enable held")
+	}
+	for id, want := range map[string]string{"job-ea-t": "", "job-eb-t": "w1"} {
+		task, err := st.GetTask(t.Context(), id)
+		if err != nil {
+			t.Fatalf("GetTask %s: %v", id, err)
+		}
+		if task.AvoidWorkerID != want {
+			t.Errorf("task %s avoids %q after the enable, want %q", id, task.AvoidWorkerID, want)
+		}
+	}
+}
+
+// TestPGRace_EnableDoesNotDeadlockWithAReportOfTheWorker: re-enabling a
+// worker deletes its exclusion rows only under the anchors of their jobs. A
+// failure or success the worker reports at a task of such a job, run while the
+// enable is parked before it locks the job's row, takes that row and writes
+// the job's exclusion row with no wait on the enable; the resumed enable then
+// takes the job's row after it. Were the rows deleted under the worker's
+// anchor alone, the report would wait on the deleted row while holding the
+// job's row, which the enable then waits for: a deadlock.
+func TestPGRace_EnableDoesNotDeadlockWithAReportOfTheWorker(t *testing.T) {
+	for _, report := range []string{"failure", "success"} {
+		t.Run(report, func(t *testing.T) {
+			st, p := pgRace(t)
+			farmID, queueID := seedFarmQueueRace(t, st)
+			registerOnline(t, st, farmID, "w1")
+			job := "job-" + uuid.NewString()[:8]
+			storetest.NewJob(job, farmID, queueID).As(store.JobStatusRunning).Step(job+"-s", store.StepStatusReady).
+				Task(job+"-avoid", job+"-s", store.TaskStatusReady).Task(job+"-held", job+"-s", store.TaskStatusReady).Submit(t, st)
+			now := time.Now().UTC()
+			storetest.Avoid(t, st, job+"-avoid", "w1", now.Add(time.Hour)) // an exclusion row and an avoidance of w1
+			held := storetest.Lease(t, st, store.LeaseRequest{TaskID: job + "-held", WorkerID: "w1"})
+			if _, err := st.SetWorkerDisabled(t.Context(), "w1", true, "operator"); err != nil {
+				t.Fatal(err)
+			}
+			reportHeld := func() error {
+				if report == "failure" {
+					res, err := st.RecordTaskFailure(t.Context(), held.ID, held.TaskID, nil, "", "boom", false, store.ExclusionPolicy{}, now)
+					if err == nil && !res.FirstClose {
+						err = fmt.Errorf("failure not the first close: %+v", res)
+					}
+					return err
+				}
+				res, err := st.CompleteTaskAttempt(t.Context(), store.AttemptCompletion{
+					AttemptID: held.ID, TaskID: held.TaskID, TaskStatus: store.TaskStatusSucceeded,
+					AttemptStatus: store.AttemptStatusSucceeded, EndedAt: now,
+				})
+				if err == nil && !res.Applied {
+					err = fmt.Errorf("completion not applied: %+v", res)
+				}
+				return err
+			}
+
+			p.atAnchor("jobs", job)
+			eerr, rerr, waited := interleave(t, p,
+				func() error { _, err := st.SetWorkerDisabled(t.Context(), "w1", false, ""); return err },
+				reportHeld)
+			if got, want := p.matched(), "anchor jobs/"+job; got != want {
+				t.Fatalf("paused at %q, want %q", got, want)
+			}
+			if eerr != nil || rerr != nil {
+				t.Fatalf("enable err %v, %s err %v", eerr, report, rerr)
+			}
+			if waited {
+				t.Errorf("the %s waited on a lock the enable took before the job's row", report)
+			}
+			if rows := storetest.ExclusionRows(t, st, job, "w1"); len(rows) != 0 {
+				t.Errorf("exclusion rows of w1 after the enable = %+v, want none", rows)
+			}
+			if task := mustTask(t, st, job+"-avoid"); task.AvoidWorkerID != "" {
+				t.Errorf("task avoids %q after the enable, want none", task.AvoidWorkerID)
 			}
 		})
 	}
