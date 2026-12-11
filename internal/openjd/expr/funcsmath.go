@@ -15,7 +15,7 @@ var mathFuncs = map[string][]Shape{
 	// Section 2.2.3's round(). Three rows, and the two-argument row's return
 	// type is a union because RFC 0006 makes it depend on the value of ndigits:
 	// int when ndigits <= 0, float when positive. The declared type names
-	// both; roundDigitsRet narrows it when ndigits is known and x is not, and
+	// both; roundDigitsRet can narrow it when ndigits is known and x is not, and
 	// the runtime picks when both are known.
 	//
 	// This diverges from the reference implementation, which
