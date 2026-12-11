@@ -18,13 +18,15 @@ from typing import TYPE_CHECKING, TextIO
 
 from ..errors import (
     NotFoundError,
+    RateLimitError,
+    ServerError,
     SqiAuthError,
     SqiConnectionError,
     SqiError,
     SqiSubscriptionError,
     SqiTimeoutError,
 )
-from ..watch import _TRANSIENT_READ_ERRORS, JobStatusEvent, JobWatchEvent
+from ..watch import JobStatusEvent, JobWatchEvent
 from . import ExitCode
 from .summary import FailureReport, failure_report_json, format_failure_report, read_failure_report
 
@@ -221,9 +223,8 @@ def _classify(exc: SqiError, job_id: str, *, server: str, started: bool) -> Stop
         return Stop(ExitCode.CANNOT_START, f"cannot watch job {job_id}: {exc.reason}")
     # Failures a restarted watch can get past once the job has been read: the
     # server or the network is briefly unavailable (a restart, an HA leader
-    # change). It is the set the SDK watch retries a confirming read on. A
-    # request timeout is one of these; the --timeout deadline is not.
-    if isinstance(exc, _TRANSIENT_READ_ERRORS):
+    # change). A request timeout is one of these; the --timeout deadline is not.
+    if isinstance(exc, (SqiConnectionError, SqiTimeoutError, ServerError, RateLimitError)):
         if started:
             return None
         if isinstance(exc, (SqiConnectionError, SqiTimeoutError)):

@@ -42,7 +42,8 @@ _READ_INTERVAL = 2.0
 # A task status not worth a line: the worker has the task but has not started it.
 _ASSIGNED = "assigned"
 
-_RUNNING = "running"
+# The kind of a task update that only carries progress.
+_PROGRESS = "progress"
 
 
 def _utcnow() -> datetime:
@@ -201,7 +202,7 @@ class _Printer:
         if event.name:
             self._task_names[event.task_id] = event.name
         previous = self._task_status.get(event.task_id)
-        if previous is None and _is_snapshot(event):
+        if previous is None and event.kind == _PROGRESS:
             # A task already running when the watch started: where it stands,
             # not a change.
             self._task_status[event.task_id] = event.status
@@ -283,15 +284,6 @@ class _Printer:
     def _emit(self, line: str) -> None:
         print(line, file=self._out)
         self._out.flush()
-
-
-def _is_snapshot(event: TaskStatusEvent) -> bool:
-    """Whether ``event`` is a progress snapshot: ``running`` with no name.
-
-    A snapshot may carry no progress (a task that reported only a status
-    text). A task's start can carry progress too, but it names the task.
-    """
-    return event.status == _RUNNING and not event.name
 
 
 def _stamp(at: datetime) -> str:

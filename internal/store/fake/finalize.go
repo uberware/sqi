@@ -111,7 +111,7 @@ func (s *Store) FinalizeJob(ctx context.Context, id string, now time.Time) (stor
 		out = store.JobStatusCanceled
 	}
 	at := now.UTC() // SQLite stores sqlstore.TimeText(now.UTC())
-	j.Status, j.CompletedAt, j.UpdatedAt = out, &at, at
+	j.Status, j.CompletedAt, j.UpdatedAt = out, &at, jobStamp(j, at)
 	s.jobs[id] = j
 	return out, true, nil
 }
@@ -261,7 +261,7 @@ func (s *Store) ReleaseBlockedJob(ctx context.Context, id string, now time.Time)
 			return false, nil
 		}
 	}
-	j.Status, j.UpdatedAt = store.JobStatusPending, now.UTC() // SQLite stores UTC.
+	j.Status, j.UpdatedAt = store.JobStatusPending, jobStamp(j, now)
 	j.DependencyHold = false
 	s.jobs[id] = j
 	return true, nil
@@ -283,7 +283,7 @@ func (s *Store) CancelBlockedJob(ctx context.Context, id, reason string, now tim
 	}
 	now = now.UTC() // SQLite stores UTC; keep the fake's times in the same zone.
 	at := now
-	j.Status, j.CompletedAt, j.UpdatedAt = store.JobStatusCanceled, &at, now
+	j.Status, j.CompletedAt, j.UpdatedAt = store.JobStatusCanceled, &at, jobStamp(j, now)
 	s.jobs[id] = j
 	for sid, st := range s.steps {
 		if st.JobID == id && !st.Status.IsTerminal() {
@@ -315,7 +315,7 @@ func (s *Store) PromoteJobRunning(ctx context.Context, id string, now time.Time)
 		at := now
 		j.StartedAt = &at
 	}
-	j.Status, j.UpdatedAt = store.JobStatusRunning, now
+	j.Status, j.UpdatedAt = store.JobStatusRunning, jobStamp(j, now)
 	s.jobs[id] = j
 	return true, nil
 }
@@ -336,7 +336,7 @@ func (s *Store) PauseJob(ctx context.Context, id string, now time.Time) error {
 	default:
 		return store.ErrConflict
 	}
-	j.Status, j.UpdatedAt = store.JobStatusPaused, now.UTC() // SQLite stores UTC.
+	j.Status, j.UpdatedAt = store.JobStatusPaused, jobStamp(j, now)
 	s.jobs[id] = j
 	return nil
 }

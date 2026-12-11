@@ -20,7 +20,18 @@ type TaskEvent struct {
 	Progress   *int
 	StatusText string
 	UpdatedAt  time.Time
+	// Kind is TaskKindStatus or TaskKindProgress; empty is sent as
+	// TaskKindStatus.
+	Kind string
 }
+
+// TaskKindStatus is the [TaskEvent.Kind] of an event that reports a task's
+// status, whether or not it changed.
+const TaskKindStatus = "status"
+
+// TaskKindProgress is the [TaskEvent.Kind] of an event that only carries a
+// progress snapshot of a task already running.
+const TaskKindProgress = "progress"
 
 // WorkerStatusRemoved is a synthetic WorkerEvent.Status value (not a persisted
 // [store.WorkerStatus]) signaling that a worker row was hard-deleted — by a
@@ -68,10 +79,9 @@ type JobEvent struct {
 	Status    string // store.JobStatus value
 	UpdatedAt time.Time
 	// Change is empty for a status change. JobChangeEstimate and
-	// JobChangeNote mark an event sent because only the job's estimate or
-	// note changed: Status is then the job's status when the event was built,
-	// not a transition, so a subscriber should refetch the job rather than
-	// apply it.
+	// JobChangeNote mark an event sent because the job's estimate or note
+	// changed. Status and UpdatedAt come from one committed job row, so
+	// Status is the job's status as of UpdatedAt.
 	Change string
 }
 
@@ -79,8 +89,7 @@ type JobEvent struct {
 const JobChangeEstimate = "estimate"
 
 // JobChangeNote is the [JobEvent.Change] of an event sent because only the
-// job's note changed. As with [JobChangeEstimate], Status is the status when
-// the event was built, so a subscriber should refetch the job.
+// job's note changed.
 const JobChangeNote = "note"
 
 // DiagEvent is published when a diagnostic log record is ingested (from the
@@ -104,6 +113,10 @@ type Notifier interface {
 	NotifyWorker(e WorkerEvent)
 	NotifyLog(e LogEvent)
 	NotifyJob(e JobEvent)
+	// NotifyJobMissed reports a write to job jobID whose event could not be
+	// built: every subscriber of the job's subject and of [SubjectJobs] gets
+	// an overflow for that subject and re-reads.
+	NotifyJobMissed(jobID string)
 	NotifyDiag(e DiagEvent)
 }
 
@@ -122,6 +135,9 @@ func (NoopNotifier) NotifyLog(LogEvent) {}
 
 // NotifyJob discards the event.
 func (NoopNotifier) NotifyJob(JobEvent) {}
+
+// NotifyJobMissed does nothing.
+func (NoopNotifier) NotifyJobMissed(string) {}
 
 // NotifyDiag discards the event.
 func (NoopNotifier) NotifyDiag(DiagEvent) {}

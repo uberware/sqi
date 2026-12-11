@@ -167,7 +167,7 @@ func (s *Store) cancelJobRowLocked(jobID string, now time.Time) {
 		return
 	}
 	at := now
-	j.Status, j.CompletedAt, j.UpdatedAt = store.JobStatusCanceled, &at, now
+	j.Status, j.CompletedAt, j.UpdatedAt = store.JobStatusCanceled, &at, jobStamp(j, now)
 	s.jobs[jobID] = j
 }
 

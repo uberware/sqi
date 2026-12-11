@@ -26,10 +26,13 @@ import (
 type jobRecordingNotifier struct {
 	ws.NoopNotifier
 
-	jobs []ws.JobEvent
+	jobs   []ws.JobEvent
+	missed []string
 }
 
 func (n *jobRecordingNotifier) NotifyJob(e ws.JobEvent) { n.jobs = append(n.jobs, e) }
+
+func (n *jobRecordingNotifier) NotifyJobMissed(jobID string) { n.missed = append(n.missed, jobID) }
 
 // hasJobStatus reports whether the notifier recorded a JobEvent for jobID with
 // the given status — mirrors the status-check pattern used by workerRecordingNotifier.
@@ -570,19 +573,23 @@ func TestSweepThenDemote_StalledJobReturnsToPending(t *testing.T) {
 // transaction fails.
 type partialDemoteSt struct {
 	store.Store
-
-	demoted []string
 }
 
-func (s *partialDemoteSt) DemoteStalledJobs(context.Context, time.Time) ([]string, error) {
-	return s.demoted, errors.New("store unavailable")
+func (s *partialDemoteSt) DemoteStalledJobs(ctx context.Context, now time.Time) ([]string, error) {
+	demoted, err := s.Store.DemoteStalledJobs(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	return demoted, errors.New("store unavailable")
 }
 
 // TestDemoteStalledJobs_AnnouncesJobsDemotedBeforeAnError: a sweep that fails
 // after committing some demotions must still tell the UI about those jobs;
 // they are pending now and no later sweep lists them again.
 func TestDemoteStalledJobs_AnnouncesJobsDemotedBeforeAnError(t *testing.T) {
-	st := &partialDemoteSt{Store: newCheckedFake(t), demoted: []string{"j1", "j2"}}
+	base := newCheckedFake(t)
+	j1, _, _ := seedCancelJob(t, base, cancelTask{status: store.TaskStatusReady})
+	st := &partialDemoteSt{Store: base}
 	s := newMetricsScheduler(st, &recordBus{}, "farm-1")
 	notifier := &jobRecordingNotifier{}
 	s.notifier = notifier
@@ -596,8 +603,9 @@ func TestDemoteStalledJobs_AnnouncesJobsDemotedBeforeAnError(t *testing.T) {
 		}
 		got = append(got, e.JobID)
 	}
-	if !slices.Equal(got, []string{"j1", "j2"}) {
-		t.Fatalf("announced jobs = %v, want [j1 j2]", got)
+	want := []string{j1.ID}
+	if !slices.Equal(got, want) {
+		t.Fatalf("announced jobs = %v, want %v", got, want)
 	}
 }
 

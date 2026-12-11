@@ -1886,3 +1886,282 @@ func TestNotifyJob_JobsSubjectUnchanged(t *testing.T) {
 		t.Error("ring created for an unwatched jobs/j1")
 	}
 }
+
+// ── overflow marks ────────────────────────────────────────────────────────────
+
+// fillSendBuf subscribes clientID to subject without replay and pushes
+// exactly enough events on it to fill the client's send buffer.
+func fillSendBuf(t *testing.T, h *Hub, clientID, jobID string) string {
+	t.Helper()
+	subject := fmt.Sprintf(SubjectJobFmt, jobID)
+	if err := h.Subscribe(clientID, subject, noReplaySeq); err != nil {
+		t.Fatalf("subscribe %s: %v", subject, err)
+	}
+	for range clientSendBuf {
+		h.NotifyJob(JobEvent{JobID: jobID, Status: "running"})
+	}
+	return subject
+}
+
+func signaled(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestOverflow_MarkedOnDrop(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	sig := h.OverflowSignal("c1")
+	if sig == nil {
+		t.Fatal("OverflowSignal returned nil for a registered client")
+	}
+	subject := fillSendBuf(t, h, "c1", "j1")
+	if err := h.Subscribe("c1", SubjectWorkers, noReplaySeq); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := h.TakeOverflow("c1"); len(got) != 0 {
+		t.Fatalf("TakeOverflow before any drop = %v, want none", got)
+	}
+	if signaled(sig) {
+		t.Fatal("overflow signaled before any drop")
+	}
+
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "running"})
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "running"})
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+
+	if !signaled(sig) {
+		t.Fatal("no overflow signal after a drop")
+	}
+	if got, want := h.TakeOverflow("c1"), []string{subject, SubjectWorkers}; !slices.Equal(got, want) {
+		t.Fatalf("TakeOverflow = %v, want %v", got, want)
+	}
+	if got := h.TakeOverflow("c1"); len(got) != 0 {
+		t.Fatalf("second TakeOverflow = %v, want none", got)
+	}
+}
+
+func TestOverflow_MarkedOnReplayDrop(t *testing.T) {
+	h := newTestHub()
+	h.Register("primer", Scope{All: true})
+	if err := h.Subscribe("primer", SubjectWorkers, noReplaySeq); err != nil {
+		t.Fatal(err)
+	}
+	for i := range clientSendBuf + 10 {
+		h.NotifyWorker(WorkerEvent{WorkerID: fmt.Sprintf("w%d", i), Status: "online"})
+	}
+
+	h.Register("late", Scope{All: true})
+	if err := h.Subscribe("late", SubjectWorkers, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !signaled(h.OverflowSignal("late")) {
+		t.Fatal("no overflow signal after a replay drop")
+	}
+	if got := h.TakeOverflow("late"); !slices.Equal(got, []string{SubjectWorkers}) {
+		t.Fatalf("TakeOverflow = %v, want [%s]", got, SubjectWorkers)
+	}
+}
+
+func TestOverflow_ClearedOnUnsubscribe(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	subject := fillSendBuf(t, h, "c1", "j1")
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "running"})
+
+	h.Unsubscribe("c1", subject)
+
+	if got := h.TakeOverflow("c1"); len(got) != 0 {
+		t.Fatalf("TakeOverflow after unsubscribe = %v, want none", got)
+	}
+}
+
+func TestOverflow_UnknownClient(t *testing.T) {
+	h := newTestHub()
+	if got := h.TakeOverflow("nope"); got != nil {
+		t.Errorf("TakeOverflow(unknown) = %v, want nil", got)
+	}
+	if got := h.OverflowSignal("nope"); got != nil {
+		t.Error("OverflowSignal(unknown) is not nil")
+	}
+
+	h.Register("c1", Scope{All: true})
+	fillSendBuf(t, h, "c1", "j1")
+	h.NotifyJob(JobEvent{JobID: "j1", Status: "running"})
+	h.Deregister("c1")
+	if got := h.TakeOverflow("c1"); got != nil {
+		t.Errorf("TakeOverflow after deregister = %v, want nil", got)
+	}
+}
+
+// ── task push kind ────────────────────────────────────────────────────────────
+
+func TestTaskPush_Kind(t *testing.T) {
+	const jobID = "job-kind"
+	taskSubject := fmt.Sprintf(SubjectJobTasksFmt, jobID)
+	pct := 10
+
+	tests := []struct {
+		name string
+		ev   TaskEvent
+		want string
+	}{
+		{"unset is status", TaskEvent{JobID: jobID, TaskID: "t1", Status: "running"}, TaskKindStatus},
+		{"status", TaskEvent{JobID: jobID, TaskID: "t1", Status: "succeeded", Kind: TaskKindStatus}, TaskKindStatus},
+		{"progress", TaskEvent{JobID: jobID, TaskID: "t1", Status: "running", Progress: &pct, Kind: TaskKindProgress}, TaskKindProgress},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub()
+			jobsCh := h.Register("c-jobs", Scope{All: true})
+			taskCh := h.Register("c-tasks", Scope{All: true})
+			if err := h.Subscribe("c-jobs", SubjectJobs, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Subscribe("c-tasks", taskSubject, 0); err != nil {
+				t.Fatal(err)
+			}
+			h.NotifyTask(tc.ev)
+			for name, ch := range map[string]<-chan Envelope{"jobs": jobsCh, "tasks": taskCh} {
+				env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+				if !ok {
+					t.Fatalf("%s subscriber got nothing", name)
+				}
+				var p struct {
+					Kind *string `json:"kind"`
+				}
+				if err := json.Unmarshal(env.Payload, &p); err != nil {
+					t.Fatal(err)
+				}
+				if p.Kind == nil || *p.Kind != tc.want {
+					t.Errorf("%s payload = %s, want kind %q", name, env.Payload, tc.want)
+				}
+			}
+		})
+	}
+
+	t.Run("job push has no kind", func(t *testing.T) {
+		h := newTestHub()
+		ch := h.Register("c1", Scope{All: true})
+		if err := h.Subscribe("c1", SubjectJobs, 0); err != nil {
+			t.Fatal(err)
+		}
+		h.NotifyJob(JobEvent{JobID: jobID, Status: "running"})
+		env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+		if !ok {
+			t.Fatal("no push")
+		}
+		if strings.Contains(string(env.Payload), `"kind"`) {
+			t.Errorf("job push payload = %s, want no kind", env.Payload)
+		}
+	})
+}
+
+// ── live subscribe cursor ─────────────────────────────────────────────────────
+
+func TestSubscribePayload_Cursor(t *testing.T) {
+	tests := []struct {
+		name    string
+		p       SubscribePayload
+		want    uint64
+		wantErr bool
+	}{
+		{"default replays all", SubscribePayload{}, 0, false},
+		{"since_seq", SubscribePayload{SinceSeq: 7}, 7, false},
+		{"live replays nothing", SubscribePayload{Live: true}, noReplaySeq, false},
+		{"live with since_seq", SubscribePayload{Live: true, SinceSeq: 7}, 0, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.p.Cursor()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && got != tc.want {
+				t.Errorf("cursor = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNotifyJobMissed_MarksSubscribers checks that a job event the server could
+// not build reaches every subscriber of the job's subject and of the job list
+// as an overflow, signaled at once, and that no one else is marked.
+func TestNotifyJobMissed_MarksSubscribers(t *testing.T) {
+	h := newTestHub()
+	subscribe := func(id string, subjects ...string) <-chan struct{} {
+		t.Helper()
+		h.Register(id, Scope{All: true})
+		for _, subject := range subjects {
+			if err := h.Subscribe(id, subject, noReplaySeq); err != nil {
+				t.Fatalf("subscribe %s %s: %v", id, subject, err)
+			}
+		}
+		return h.OverflowSignal(id)
+	}
+	jobSubject := fmt.Sprintf(SubjectJobFmt, "j1")
+	both := subscribe("both", jobSubject, SubjectJobs)
+	job := subscribe("job", jobSubject)
+	list := subscribe("list", SubjectJobs)
+	other := subscribe("other", fmt.Sprintf(SubjectJobFmt, "j2"), SubjectWorkers)
+
+	h.NotifyJobMissed("j1")
+
+	for _, tc := range []struct {
+		id   string
+		sig  <-chan struct{}
+		want []string
+	}{
+		{"both", both, []string{SubjectJobs, jobSubject}},
+		{"job", job, []string{jobSubject}},
+		{"list", list, []string{SubjectJobs}},
+		{"other", other, nil},
+	} {
+		if got := signaled(tc.sig); got != (tc.want != nil) {
+			t.Errorf("%s: signaled = %v, want %v", tc.id, got, tc.want != nil)
+		}
+		if got := h.TakeOverflow(tc.id); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: TakeOverflow = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+}
+
+// TestNotifyJobMissed_SkipsDeregisteredClient checks that a client that has
+// gone is not marked or signaled.
+func TestNotifyJobMissed_SkipsDeregisteredClient(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectJobs, noReplaySeq); err != nil {
+		t.Fatal(err)
+	}
+	h.Deregister("c1")
+	h.NotifyJobMissed("j1") // must not panic or mark a closed client
+	if got := h.TakeOverflow("c1"); got != nil {
+		t.Errorf("TakeOverflow after deregister = %v, want nil", got)
+	}
+}
+
+// TestTakeOverflow_FiltersHeld checks that subjects passed back as held are
+// merged with new marks, without repeats, and dropped once the client no
+// longer holds them.
+func TestTakeOverflow_FiltersHeld(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	for _, subject := range []string{SubjectJobs, SubjectWorkers} {
+		if err := h.Subscribe("c1", subject, noReplaySeq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.NotifyJobMissed("j1") // marks SubjectJobs
+	h.Unsubscribe("c1", SubjectWorkers)
+
+	got := h.TakeOverflow("c1", SubjectJobs, SubjectWorkers, "jobs/never-held")
+	if want := []string{SubjectJobs}; !slices.Equal(got, want) {
+		t.Fatalf("TakeOverflow = %v, want %v", got, want)
+	}
+}

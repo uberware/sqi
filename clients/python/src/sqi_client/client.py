@@ -1957,7 +1957,8 @@ class SqiClient:
         with self.events() as stream:
             stream.subscribe(subject, since_seq=from_seq)
             for event in stream:
-                if event.subject == subject:
+                # An overflow's dropped chunks are not recovered.
+                if event.subject == subject and event.type == "push":
                     yield LogChunk.from_dict(event.payload)
 
     # ── High-level conveniences ───────────────────────────────────────────────
@@ -1971,28 +1972,27 @@ class SqiClient:
         ping_interval: float = 60.0,
         on_idle: Callable[[], None] | None = None,
         idle_interval: float = 1.0,
-        confirm_interval: float = 30.0,
     ) -> Iterator[JobWatchEvent]:
         """Follow a job over the live event stream until it ends.
 
-        Subscribes to ``jobs/{job_id}`` (and ``jobs/{job_id}/tasks`` when
+        Subscribes live to ``jobs/{job_id}`` (and ``jobs/{job_id}/tasks`` when
         ``tasks``), waits for the server to acknowledge, then reads the job and
         yields its current status as a
         :class:`~sqi_client.watch.JobStatusEvent` — so a job that ended before
         the subscription is reported at once. It then yields a
         :class:`~sqi_client.watch.JobStatusEvent` for each status change
-        (estimate and note changes are skipped) and, with ``tasks``, a
+        (a push reporting only an estimate or note change is skipped unless
+        it carries a new status) and, with ``tasks``, a
         :class:`~sqi_client.watch.TaskStatusEvent` for every task push. The
         iterator ends after yielding a terminal status (``completed``,
         ``failed`` or ``canceled``).
 
         A lost connection is retried for as long as the watch runs, with capped
-        backoff; after each reconnect the job is read again and yielded if its
-        status changed, since pushes sent while disconnected can be lost. The
-        job is also read again whenever ``confirm_interval`` passes with no
-        push for it, since the server drops pushes to a client that falls
-        behind, so a lost push cannot stall the watch. Task pushes missed
-        either way are not recovered. Requires the ``ws`` extra.
+        backoff. The job is read again after each reconnect, and after the
+        server reports pushes dropped because the client fell behind (an
+        ``overflow``), and yielded if its status changed, so its status is
+        never missed. Task pushes missed either way are not recovered.
+        Requires the ``ws`` extra.
 
         Args:
             job_id: The job to watch.
@@ -2006,8 +2006,6 @@ class SqiClient:
                 yielded, so a caller can do periodic work between events.
             idle_interval: Seconds of quiet between ``on_idle`` calls
                 (default 1).
-            confirm_interval: Seconds with no push for the job after which it
-                is read over REST (default 30).
 
         Yields:
             :class:`~sqi_client.watch.JobStatusEvent` and
@@ -2033,7 +2031,6 @@ class SqiClient:
             ping_interval=ping_interval,
             on_idle=on_idle,
             idle_interval=idle_interval,
-            confirm_interval=confirm_interval,
         )
 
     def wait_for_job(

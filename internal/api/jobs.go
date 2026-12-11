@@ -900,31 +900,23 @@ func (h *jobHandler) patchJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !equalIntPtr(prevEstimate, updated.EstimatedSeconds) {
-		h.notifyJobChanged(updated, ws.JobChangeEstimate)
+		h.announceJob(r.Context(), updated.ID, ws.JobChangeEstimate)
 	}
 
 	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
-// notifyJobChanged tells other sessions that a job's estimate or note changed,
-// so they refetch the job. change ([ws.JobChangeEstimate] or
-// [ws.JobChangeNote]) marks the event as not a status change: its status is
-// the one the handler read, the scheduler may finish the job before the event
-// goes out, and a subscriber applying that status would move a finished job
-// back. The event carries neither the estimate nor the note.
-func (h *jobHandler) notifyJobChanged(job store.Job, change string) {
+// announceJob announces the committed row of job jobID with
+// [scheduler.AnnounceJob]. change is [ws.JobChangeEstimate] or
+// [ws.JobChangeNote] for an event sent because the estimate or note changed,
+// and empty for a status change. Either way the event's status and stamp come
+// from that one committed row, so a status the scheduler committed after the
+// handler's write travels with the stamp that covers it.
+func (h *jobHandler) announceJob(ctx context.Context, jobID, change string) {
 	if h.notifier == nil {
 		return
 	}
-	h.notifier.NotifyJob(ws.JobEvent{
-		JobID:     job.ID,
-		Name:      job.Name,
-		Owner:     job.Owner,
-		QueueID:   job.QueueID,
-		Status:    string(job.Status),
-		UpdatedAt: time.Now().UTC(),
-		Change:    change,
-	})
+	scheduler.AnnounceJob(ctx, h.store, h.notifier, h.logger, jobID, change)
 }
 
 // ── PUT /api/v1/jobs/{id}/note ────────────────────────────────────────────────
@@ -962,7 +954,7 @@ func (h *jobHandler) putJobNote(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, r, err, h.logger, "jobs: set note failed", id)
 		return
 	}
-	h.notifyJobChanged(updated, ws.JobChangeNote)
+	h.announceJob(r.Context(), updated.ID, ws.JobChangeNote)
 	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
@@ -1109,27 +1101,12 @@ func (h *jobHandler) applyStatusChange(
 	if action == "resume" {
 		// Announced before the reconcile, which announces any release or
 		// cancel of its own after it.
-		h.notifyJobStatus(job, job.ResumeStatus())
+		h.announceJob(r.Context(), id, "")
 		return h.resumedJob(r.Context(), job), nil
 	}
 	job.Status = newStatus
-	h.notifyJobStatus(job, newStatus)
+	h.announceJob(r.Context(), id, "")
 	return job, nil
-}
-
-// notifyJobStatus announces that the handler moved job to status.
-func (h *jobHandler) notifyJobStatus(job store.Job, status store.JobStatus) {
-	if h.notifier == nil {
-		return
-	}
-	h.notifier.NotifyJob(ws.JobEvent{
-		JobID:     job.ID,
-		Name:      job.Name,
-		Owner:     job.Owner,
-		QueueID:   job.QueueID,
-		Status:    string(status),
-		UpdatedAt: time.Now().UTC(),
-	})
 }
 
 // resumedJob reconciles a just-resumed job and returns it as stored. A job

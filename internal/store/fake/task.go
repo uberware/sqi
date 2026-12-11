@@ -381,7 +381,7 @@ func (s *Store) retryResetJobLocked(jobID string, now time.Time) {
 	job.FailedAttempts = 0
 	job.DependencyHold = false
 	job.ParkReason = ""
-	job.UpdatedAt = now
+	job.UpdatedAt = jobStamp(job, now)
 	s.jobs[jobID] = job
 }
 
@@ -786,7 +786,7 @@ func (s *Store) RecordTaskFailure(
 		s.tasks[taskID] = t
 
 		j.FailedAttempts++
-		j.UpdatedAt = serverNow
+		j.UpdatedAt = jobStamp(j, serverNow)
 		s.jobs[t.JobID] = j
 	}
 
