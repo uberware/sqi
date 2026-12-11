@@ -906,29 +906,17 @@ func (h *jobHandler) patchJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
-// announceJob pushes a job event built from the job's committed row, read
-// after the write it announces. The store stamps updated_at as at least one
-// nanosecond past the previous stamp, so the row's stamp can be later than the
-// handler's clock, and a subscriber keeps an event only when its UpdatedAt is
-// later than the last it saw. A job that is gone, or a row that cannot be
-// read, sends nothing. change is [ws.JobEvent.Change]: [ws.JobChangeEstimate]
-// or [ws.JobChangeNote] mark an event sent because the estimate or note
-// changed, and it is empty for a status change. Either way the event's status
-// and stamp come from that one committed row, so a status the scheduler
-// committed after the handler's write travels with the stamp that covers it.
+// announceJob announces the committed row of job jobID with
+// [scheduler.AnnounceJob]. change is [ws.JobChangeEstimate] or
+// [ws.JobChangeNote] for an event sent because the estimate or note changed,
+// and empty for a status change. Either way the event's status and stamp come
+// from that one committed row, so a status the scheduler committed after the
+// handler's write travels with the stamp that covers it.
 func (h *jobHandler) announceJob(ctx context.Context, jobID, change string) {
 	if h.notifier == nil {
 		return
 	}
-	job, err := h.store.GetJob(ctx, jobID)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			h.logger.WarnContext(ctx, "jobs: get job for notify failed",
-				slog.String("id", jobID), slog.Any("error", err))
-		}
-		return
-	}
-	h.notifier.NotifyJob(scheduler.JobEventFor(job, change))
+	scheduler.AnnounceJob(ctx, h.store, h.notifier, h.logger, jobID, change)
 }
 
 // ── PUT /api/v1/jobs/{id}/note ────────────────────────────────────────────────

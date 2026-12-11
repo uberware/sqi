@@ -2088,3 +2088,80 @@ func TestSubscribePayload_Cursor(t *testing.T) {
 		})
 	}
 }
+
+// TestNotifyJobMissed_MarksSubscribers checks that a job event the server could
+// not build reaches every subscriber of the job's subject and of the job list
+// as an overflow, signaled at once, and that no one else is marked.
+func TestNotifyJobMissed_MarksSubscribers(t *testing.T) {
+	h := newTestHub()
+	subscribe := func(id string, subjects ...string) <-chan struct{} {
+		t.Helper()
+		h.Register(id, Scope{All: true})
+		for _, subject := range subjects {
+			if err := h.Subscribe(id, subject, noReplaySeq); err != nil {
+				t.Fatalf("subscribe %s %s: %v", id, subject, err)
+			}
+		}
+		return h.OverflowSignal(id)
+	}
+	jobSubject := fmt.Sprintf(SubjectJobFmt, "j1")
+	both := subscribe("both", jobSubject, SubjectJobs)
+	job := subscribe("job", jobSubject)
+	list := subscribe("list", SubjectJobs)
+	other := subscribe("other", fmt.Sprintf(SubjectJobFmt, "j2"), SubjectWorkers)
+
+	h.NotifyJobMissed("j1")
+
+	for _, tc := range []struct {
+		id   string
+		sig  <-chan struct{}
+		want []string
+	}{
+		{"both", both, []string{SubjectJobs, jobSubject}},
+		{"job", job, []string{jobSubject}},
+		{"list", list, []string{SubjectJobs}},
+		{"other", other, nil},
+	} {
+		if got := signaled(tc.sig); got != (tc.want != nil) {
+			t.Errorf("%s: signaled = %v, want %v", tc.id, got, tc.want != nil)
+		}
+		if got := h.TakeOverflow(tc.id); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: TakeOverflow = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+}
+
+// TestNotifyJobMissed_SkipsDeregisteredClient checks that a client that has
+// gone is not marked or signaled.
+func TestNotifyJobMissed_SkipsDeregisteredClient(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectJobs, noReplaySeq); err != nil {
+		t.Fatal(err)
+	}
+	h.Deregister("c1")
+	h.NotifyJobMissed("j1") // must not panic or mark a closed client
+	if got := h.TakeOverflow("c1"); got != nil {
+		t.Errorf("TakeOverflow after deregister = %v, want nil", got)
+	}
+}
+
+// TestTakeOverflow_FiltersHeld checks that subjects passed back as held are
+// merged with new marks, without repeats, and dropped once the client no
+// longer holds them.
+func TestTakeOverflow_FiltersHeld(t *testing.T) {
+	h := newTestHub()
+	h.Register("c1", Scope{All: true})
+	for _, subject := range []string{SubjectJobs, SubjectWorkers} {
+		if err := h.Subscribe("c1", subject, noReplaySeq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.NotifyJobMissed("j1") // marks SubjectJobs
+	h.Unsubscribe("c1", SubjectWorkers)
+
+	got := h.TakeOverflow("c1", SubjectJobs, SubjectWorkers, "jobs/never-held")
+	if want := []string{SubjectJobs}; !slices.Equal(got, want) {
+		t.Fatalf("TakeOverflow = %v, want %v", got, want)
+	}
+}

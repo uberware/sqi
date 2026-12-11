@@ -1072,7 +1072,7 @@ Message types by direction:
 | `push` | server → client | A subscribed event (payload shape varies by subject) |
 | `error` | server → client | Protocol-level error (payload = `{code, message}`) |
 | `pong` | server → client | Reply to a client `ping` |
-| `overflow` | server → client | Pushes for `subject` were dropped because this connection fell behind (no payload; `seq` is 0) |
+| `overflow` | server → client | Pushes for `subject` were dropped because this connection fell behind, or a job push could not be built (no payload; `seq` is 0) |
 
 `seq` on a server `push` is the subject's sequence number. While the server
 keeps a subject's replay buffer, consecutive pushes on that subject get
@@ -1147,6 +1147,11 @@ The dropped pushes never arrive, and the `seq` of the next push on the subject
 skips their numbers. A client that needs every event should refetch the
 subject's state over REST when it receives `overflow`. One `overflow` covers
 every push dropped for that subject before it was sent.
+
+The server also sends `overflow` on `jobs/{job-id}` and `jobs` when it changed a
+job but could not read the job back to build its push. No push for that change
+arrives, and the frame is the same. On `jobs` with auth enabled, this can reach
+a client that cannot see the job; it carries no job data.
 
 ### Available subjects
 

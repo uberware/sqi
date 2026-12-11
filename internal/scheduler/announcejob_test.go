@@ -3,7 +3,10 @@
 package scheduler
 
 import (
+	"context"
+	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,7 +66,77 @@ func TestAnnounceJob_DeletedJobSendsNothing(t *testing.T) {
 	n := &jobRecordingNotifier{}
 	s := newAnnounceScheduler(fake.New(), n)
 	s.announceJob(t.Context(), "no-such-job", "")
+	if len(n.jobs) != 0 || len(n.missed) != 0 {
+		t.Errorf("got %d events and %d missed for a missing job, want none", len(n.jobs), len(n.missed))
+	}
+}
+
+// failingGetJob is a store whose GetJob fails with err.
+type failingGetJob struct {
+	store.Store
+
+	err error
+}
+
+func (f failingGetJob) GetJob(context.Context, string) (store.Job, error) {
+	return store.Job{}, f.err
+}
+
+// ctxGetJob is a store whose GetJob fails once its context is done, as a
+// database read does.
+type ctxGetJob struct{ store.Store }
+
+func (c ctxGetJob) GetJob(ctx context.Context, id string) (store.Job, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Job{}, err
+	}
+	return c.Store.GetJob(ctx, id)
+}
+
+// TestAnnounceJob_ReadFailureMarksMissed checks that a job whose row cannot be
+// read after a write is reported as missed, so its subscribers re-read it.
+func TestAnnounceJob_ReadFailureMarksMissed(t *testing.T) {
+	t.Parallel()
+	n := &jobRecordingNotifier{}
+	s := newAnnounceScheduler(failingGetJob{Store: fake.New(), err: errors.New("connection reset")}, n)
+	s.announceJob(t.Context(), "j1", "")
 	if len(n.jobs) != 0 {
-		t.Errorf("got %d events for a missing job, want 0", len(n.jobs))
+		t.Errorf("got %d events, want 0", len(n.jobs))
+	}
+	if !slices.Equal(n.missed, []string{"j1"}) {
+		t.Errorf("missed = %v, want [j1]", n.missed)
+	}
+}
+
+// TestAnnounceJob_CanceledContextStillAnnounces checks that a caller whose
+// context ends after its write, such as an HTTP client that disconnected,
+// still announces the committed row.
+func TestAnnounceJob_CanceledContextStillAnnounces(t *testing.T) {
+	t.Parallel()
+	st := fake.New()
+	job, _, _ := seedCancelJob(t, st)
+	n := &jobRecordingNotifier{}
+	s := newAnnounceScheduler(ctxGetJob{st}, n)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.announceJob(ctx, job.ID, "")
+	if len(n.jobs) != 1 || n.jobs[0].JobID != job.ID {
+		t.Fatalf("events = %+v, want one for %s", n.jobs, job.ID)
+	}
+	if len(n.missed) != 0 {
+		t.Errorf("missed = %v, want none", n.missed)
+	}
+}
+
+// TestAnnounceJobCanceled_ReadFailureMarksMissed checks the cancel path: when
+// the row cannot be read to see whether the cancel moved it, subscribers are
+// told they missed an event.
+func TestAnnounceJobCanceled_ReadFailureMarksMissed(t *testing.T) {
+	t.Parallel()
+	n := &jobRecordingNotifier{}
+	s := newAnnounceScheduler(failingGetJob{Store: fake.New(), err: errors.New("connection reset")}, n)
+	s.announceJobCanceled(t.Context(), "j1")
+	if len(n.jobs) != 0 || !slices.Equal(n.missed, []string{"j1"}) {
+		t.Errorf("events = %d, missed = %v; want 0 and [j1]", len(n.jobs), n.missed)
 	}
 }

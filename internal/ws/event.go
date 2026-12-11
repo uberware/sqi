@@ -113,6 +113,10 @@ type Notifier interface {
 	NotifyWorker(e WorkerEvent)
 	NotifyLog(e LogEvent)
 	NotifyJob(e JobEvent)
+	// NotifyJobMissed reports a write to job jobID whose event could not be
+	// built: every subscriber of the job's subject and of [SubjectJobs] gets
+	// an overflow for that subject and re-reads.
+	NotifyJobMissed(jobID string)
 	NotifyDiag(e DiagEvent)
 }
 
@@ -131,6 +135,9 @@ func (NoopNotifier) NotifyLog(LogEvent) {}
 
 // NotifyJob discards the event.
 func (NoopNotifier) NotifyJob(JobEvent) {}
+
+// NotifyJobMissed does nothing.
+func (NoopNotifier) NotifyJobMissed(string) {}
 
 // NotifyDiag discards the event.
 func (NoopNotifier) NotifyDiag(DiagEvent) {}

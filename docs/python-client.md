@@ -442,14 +442,16 @@ with sqi.events() as stream:
         event = stream.next_event(timeout=1.0)
         if event is None:
             continue  # nothing within the second
+        if event.type != "push":
+            continue  # an overflow, which has no payload
         print(event.payload["status"])
 ```
 
 Each `Event` has `subject`, `seq`, `payload` and `type`. `type` is `"push"` for
 an event, or `"overflow"` when the server dropped one or more events for
-`subject` because the client read too slowly (it then has `seq` 0 and an empty
-`payload`). The dropped events never arrive; refetch the subject's state over
-REST if you need it.
+`subject` because the client read too slowly, or could not build a job event
+(it then has `seq` 0 and an empty `payload`). The missing events never arrive;
+refetch the subject's state over REST if you need it.
 
 `events()` takes these keyword arguments:
 
@@ -510,8 +512,9 @@ The server stamps each job event with the job's `updated_at`, which increases
 with every write to the job, so a job event stamped no later than the state
 already known (the last read or job event) is ignored without a read. A lost
 connection is retried with capped backoff for as long as the watch runs, and
-the job is read again after each reconnect and after an `overflow` (the server
-drops events to a client that falls behind), so its status is never missed;
+the job is read again after each reconnect and after an `overflow` (sent when
+the server drops events to a client that falls behind, or cannot build a job
+event), so its status is never missed;
 task updates lost either way are not recovered. `on_idle` is
 called each time `idle_interval` seconds pass with nothing yielded. Errors:
 `ImportError` without the extra, `SqiConnectionError` when the first

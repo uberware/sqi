@@ -5795,7 +5795,7 @@ paths:
         | `ack`    | Acknowledges a client message. Payload: `{ "client_seq": N, "error": "...", "replay_gap": true }`; `error` is omitted on success and `replay_gap` when false. |
         | `error`  | Protocol-level error. Payload: `{ "code": "...", "message": "..." }`. |
         | `pong`   | Reply to `ping`. No payload; `seq` is 0. |
-        | `overflow` | Pushes for `subject` were dropped because this connection's send queue was full. Sent once the queue has drained, after every push queued before it. No payload; `seq` is 0. |
+        | `overflow` | Pushes for `subject` were dropped because this connection's send queue was full, or a job push could not be built. Sent once the queue has drained, after every push queued before it. No payload; `seq` is 0. |
 
         ## Sequence numbers and resumable subscriptions
 
@@ -5831,7 +5831,9 @@ paths:
         `overflow` message per subject that lost a push, once the queue has
         drained and after every push queued before it.  The dropped pushes
         never arrive; refetch the subject's state over REST if you need
-        every event.
+        every event.  The server also sends `overflow` on `jobs/{job_id}`
+        and `jobs` when it changed a job but could not read the job back to
+        build its push.
 
         ## Task push kind
 

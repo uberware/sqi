@@ -36,7 +36,8 @@
 //          and the subject is marked on the client. The connection takes the
 //          marks with [Hub.TakeOverflow] once its queue drains and sends one
 //          TypeOverflow message for each (see [Hub.OverflowSignal]). A replay
-//          dropped by [Hub.Replay] is marked the same way.
+//          dropped by [Hub.Replay] is marked the same way, and so is a job
+//          event the server could not build ([Hub.NotifyJobMissed]).
 //
 //  4. [Hub.Deregister] removes the client from all subscriptions and closes its
 //     send channel so the send goroutine exits cleanly; its overflow marks go
@@ -250,6 +251,15 @@ func (c *hubClient) markOverflowLocked(subject string) {
 	select {
 	case c.overflowSig <- struct{}{}:
 	default:
+	}
+}
+
+// markOverflow marks subject as overflowed unless the client has gone.
+func (c *hubClient) markOverflow(subject string) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if !c.closed {
+		c.markOverflowLocked(subject)
 	}
 }
 
@@ -667,10 +677,11 @@ func (h *Hub) Replay(j Joined) {
 	)
 }
 
-// TakeOverflow returns, sorted, the subjects clientID still holds for which a
-// push to it was dropped because its send buffer was full since the last call,
-// and clears them. It returns nil for a client that is not registered.
-func (h *Hub) TakeOverflow(clientID string) []string {
+// TakeOverflow returns, sorted and without repeats, the subjects among held
+// and those for which a push to clientID was dropped because its send buffer
+// was full since the last call, keeping only subjects the client still holds,
+// and clears the marks. It returns nil for a client that is not registered.
+func (h *Hub) TakeOverflow(clientID string, held ...string) []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	c, ok := h.clients[clientID]
@@ -678,16 +689,20 @@ func (h *Hub) TakeOverflow(clientID string) []string {
 		return nil
 	}
 	marked := c.takeOverflow()
-	subjects := make([]string, 0, len(marked))
+	subjects := make([]string, 0, len(marked)+len(held))
 	for subject := range marked {
-		// A push fanned out before an unsubscribe can be dropped after it;
-		// only a subject the client still holds is reported.
-		if _, held := c.replayCeil[subject]; held {
-			subjects = append(subjects, subject)
-		}
+		subjects = append(subjects, subject)
 	}
+	subjects = append(subjects, held...)
+	// A push fanned out before an unsubscribe can be dropped after it, and a
+	// held subject can be unsubscribed before it is written; only a subject
+	// the client still holds is reported.
+	subjects = slices.DeleteFunc(subjects, func(subject string) bool {
+		_, holds := c.replayCeil[subject]
+		return !holds
+	})
 	slices.Sort(subjects)
-	return subjects
+	return slices.Compact(subjects)
 }
 
 // OverflowSignal returns clientID's overflow signal: a channel with capacity 1
@@ -880,6 +895,22 @@ func (h *Hub) NotifyJob(e JobEvent) {
 			return
 		}
 		h.fanout(jobSubject, env)
+	}
+}
+
+// NotifyJobMissed implements [Notifier]: it marks the job's subject and
+// [SubjectJobs] as overflowed on every client subscribed to them, so each gets
+// an overflow once the pushes already queued for it are written. The overflow
+// carries no job data, so a job-list subscriber that cannot see the job learns
+// only that it should re-read.
+func (h *Hub) NotifyJobMissed(jobID string) {
+	for _, subject := range []string{fmt.Sprintf(SubjectJobFmt, jobID), SubjectJobs} {
+		h.mu.RLock()
+		clients := h.subscribersLocked(subject)
+		h.mu.RUnlock()
+		for _, c := range clients {
+			c.markOverflow(subject)
+		}
 	}
 }
 

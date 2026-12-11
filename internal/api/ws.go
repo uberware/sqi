@@ -69,7 +69,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,16 +339,15 @@ func (wc *wsConn) sendLoop(ctx context.Context, sendCh <-chan internalws.Envelop
 	}
 }
 
-// flushOverflow takes the hub's overflow marks, adds them to held and writes a
-// TypeOverflow message for each subject, unless a push was queued while it
-// took them: that push may have been the one dropped, or queued ahead of it,
-// so the subjects are returned to be written once the queue is empty again.
+// flushOverflow takes the hub's overflow marks together with held, keeping
+// the subjects the client still holds, and writes a TypeOverflow message for
+// each, unless a push was queued while it took them: that push may have been
+// the one dropped, or queued ahead of it, so the subjects are returned to be
+// written once the queue is empty again.
 // The caller has seen sendCh empty, and only the send loop reads it, so
 // everything queued before that has been written.
 func (wc *wsConn) flushOverflow(ctx context.Context, sendCh <-chan internalws.Envelope, held []string) []string {
-	held = append(held, wc.hub.TakeOverflow(wc.id)...)
-	slices.Sort(held)
-	held = slices.Compact(held)
+	held = wc.hub.TakeOverflow(wc.id, held...)
 	if len(sendCh) > 0 {
 		return held
 	}

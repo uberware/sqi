@@ -15,9 +15,8 @@ export interface WsJobEvent {
   status: JobStatus | typeof JOB_REMOVED_STATUS
   /**
    * Set when the event is not a status change: `estimate` when only the job's
-   * estimate moved, `note` when only its note changed. `status` is then the
-   * status the server read, which may already be stale; refetch the job
-   * instead of applying it.
+   * estimate moved, `note` when only its note changed. `status` is still the
+   * job's status in the row the event was read from.
    */
   change?: 'estimate' | 'note'
   updated_at: string
