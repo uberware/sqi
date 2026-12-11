@@ -170,6 +170,104 @@ def test_reconnect_resumes_from_last_seen_seq() -> None:
     assert since_seqs == [0, 2]
 
 
+def test_subscribe_live_sends_live_flag() -> None:
+    payloads: list[dict[str, Any]] = []
+
+    def handler(ws: ServerConnection) -> None:
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] == "subscribe":
+                payloads.append(frame["payload"])
+                ws.send(_ack(frame["seq"]))
+
+    with connected_stream(handler, reconnect=False) as stream:
+        stream.subscribe("jobs/j1", live=True)
+        stream.subscribe_and_wait("jobs/j1/tasks", live=True, timeout=2.0)
+        stream.subscribe_and_wait("workers", timeout=2.0)
+
+    assert payloads == [{"live": True}, {"live": True}, {"since_seq": 0}]
+
+
+@pytest.mark.parametrize("method", ["subscribe", "subscribe_and_wait"])
+def test_subscribe_live_with_since_seq_raises(method: str) -> None:
+    stream = SqiEventStream("ws://localhost:1/api/v1/ws")
+    with pytest.raises(ValueError, match="live"):
+        getattr(stream, method)("jobs/j1", 3, live=True)
+    assert stream._subscriptions == {}
+
+
+def _resubscribes(first: Callable[[ServerConnection, str], None]) -> list[dict[str, Any]]:
+    """Subscribe ``jobs/j1`` live, drop the connection, return each subscribe payload.
+
+    The first connection acks the subscribe, runs ``first`` and closes; the
+    second acks the resubscribe and sends a push the client reads to finish.
+    """
+    payloads: list[dict[str, Any]] = []
+    connections = {"n": 0}
+
+    def handler(ws: ServerConnection) -> None:
+        connections["n"] += 1
+        conn_num = connections["n"]
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] != "subscribe":
+                continue
+            payloads.append(frame["payload"])
+            ws.send(_ack(frame["seq"]))
+            if conn_num == 1:
+                first(ws, frame["subject"])
+                return
+            ws.send(_push(frame["subject"], 9, data="after"))
+
+    with connected_stream(
+        handler, reconnect=True, reconnect_attempts=3, reconnect_backoff=0.0
+    ) as stream:
+        stream.subscribe("jobs/j1", live=True)
+        for event in stream:
+            if event.seq == 9:
+                break
+    return payloads
+
+
+def test_live_subscription_resubscribes_live_until_a_push() -> None:
+    # No push before the drop: a replay would deliver history, so stay live.
+    payloads = _resubscribes(lambda ws, subject: None)
+
+    assert payloads == [{"live": True}, {"live": True}]
+
+
+def test_live_subscription_resubscribes_since_seq_after_a_push() -> None:
+    def first(ws: ServerConnection, subject: str) -> None:
+        ws.send(_push(subject, 4, data="seen"))
+
+    payloads = _resubscribes(first)
+
+    # Pushes after the last one seen are wanted: resume from it.
+    assert payloads == [{"live": True}, {"since_seq": 4}]
+
+
+def test_next_event_returns_overflow() -> None:
+    def handler(ws: ServerConnection) -> None:
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] == "subscribe":
+                ws.send(_ack(frame["seq"]))
+                ws.send(_push(frame["subject"], 5, data="a"))
+                ws.send(json.dumps({"type": "overflow", "subject": frame["subject"], "seq": 0}))
+
+    with connected_stream(handler, reconnect=False) as stream:
+        stream.subscribe_and_wait("jobs/j1", timeout=2.0)
+        push = stream.next_event(2.0)
+        overflow = stream.next_event(2.0)
+        # An overflow is no push: the resume cursor stays at the last push.
+        cursor = stream._subscriptions["jobs/j1"]
+
+    assert push == Event(subject="jobs/j1", seq=5, payload={"data": "a"})
+    assert push is not None and push.type == "push"
+    assert overflow == Event(subject="jobs/j1", seq=0, payload={}, type="overflow")
+    assert cursor == 5
+
+
 def test_unsubscribe_sends_frame() -> None:
     received: list[dict[str, Any]] = []
     got_unsubscribe = threading.Event()
@@ -326,6 +424,10 @@ def test_tail_task_logs_live_yields_log_chunks() -> None:
             if frame["type"] == "subscribe":
                 ws.send(_ack(frame["seq"]))
                 for seq, data in [(1, "line one\n"), (2, "line two\n")]:
+                    if seq == 2:
+                        # Lost chunks are not recovered; the tail goes on.
+                        overflow = {"type": "overflow", "subject": frame["subject"], "seq": 0}
+                        ws.send(json.dumps(overflow))
                     ws.send(
                         _push(
                             frame["subject"],

@@ -366,6 +366,7 @@ func (s *Scheduler) handleRunningSnapshot(
 			Progress:   p.Progress,
 			StatusText: p.StatusText,
 			UpdatedAt:  time.Now().UTC(),
+			Kind:       ws.TaskKindProgress,
 		})
 		return true, nil
 	case store.ProgressNotLive:
@@ -411,11 +412,7 @@ func (s *Scheduler) maybePromoteJobRunning(ctx context.Context, jobID string) {
 	if !promoted {
 		return
 	}
-	s.notifier.NotifyJob(ws.JobEvent{
-		JobID:     jobID,
-		Status:    string(store.JobStatusRunning),
-		UpdatedAt: now,
-	})
+	s.announceJob(ctx, jobID, "")
 }
 
 // handleTaskTerminal handles a terminal TaskStatusMsg (succeeded/failed/canceled):
@@ -652,11 +649,7 @@ func (s *Scheduler) completeJob(ctx context.Context, jobID string) (bool, error)
 		)
 
 		// Notify WebSocket hub of the job completion event.
-		s.notifier.NotifyJob(ws.JobEvent{
-			JobID:     jobID,
-			Status:    string(status),
-			UpdatedAt: time.Now().UTC(),
-		})
+		s.announceJob(ctx, jobID, "")
 	}
 
 	// Release or cancel any jobs blocked on this one now that it is terminal.

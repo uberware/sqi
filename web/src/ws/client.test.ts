@@ -383,6 +383,18 @@ describe('malformed message handling', () => {
     expect(spy).not.toHaveBeenCalled()
   })
 
+  it('ignores an overflow message without logging an error or calling a handler', () => {
+    const [client, ws] = makeConnected()
+    const handler = vi.fn()
+    client.subscribe('jobs', handler)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    ws.simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
+
+    expect(spy).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
   it('ignores push messages that have no subject', () => {
     const [client, ws] = makeConnected()
     const handler = vi.fn()

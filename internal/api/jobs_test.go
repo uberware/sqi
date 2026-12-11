@@ -2579,3 +2579,47 @@ func TestGetJob_NoExcludedWorkersIsEmptyArray(t *testing.T) {
 		t.Errorf("excluded_workers = %v, want []", m["excluded_workers"])
 	}
 }
+
+// TestJobHandler_PatchStatus_AnnouncesCommittedRow pins that a pause pushes the
+// row's updated_at, not the handler's clock: the job is stamped in the future,
+// so the store's strictly-increasing stamp lands ahead of the handler's time.
+func TestJobHandler_PatchStatus_AnnouncesCommittedRow(t *testing.T) {
+	t.Parallel()
+	st := fake.New()
+	j := seedJob(t, st, store.JobStatusPending)
+	future := time.Now().UTC().Add(time.Hour)
+	if err := st.PauseJob(t.Context(), j.ID, future); err != nil {
+		t.Fatalf("PauseJob: %v", err)
+	}
+	if err := st.ResumeJob(t.Context(), j.ID, future); err != nil {
+		t.Fatalf("ResumeJob: %v", err)
+	}
+
+	notifier := &recordingJobNotifier{}
+	h := newJobHandler(st, openjd.NewSubmitter(st), &fakeScheduler{}, notifier, newTestLogger(), testRetryDefaults, false, 0)
+	r := chi.NewRouter()
+	r.Patch("/api/v1/jobs/{id}", h.patchJob)
+
+	req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, jsonBody(t, patchJobRequest{Action: "pause"}))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PATCH status = %d; body=%s", rr.Code, rr.Body)
+	}
+
+	stored, err := st.GetJob(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if len(notifier.events) != 1 {
+		t.Fatalf("NotifyJob called %d times, want 1", len(notifier.events))
+	}
+	got := notifier.events[0]
+	if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.Status != string(store.JobStatusPaused) {
+		t.Errorf("event = {%s %v}, want {paused %v}", got.Status, got.UpdatedAt, stored.UpdatedAt)
+	}
+	if !got.UpdatedAt.After(future) {
+		t.Errorf("event UpdatedAt %v is not past the future stamp: the handler's clock was used", got.UpdatedAt)
+	}
+}

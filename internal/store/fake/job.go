@@ -338,7 +338,7 @@ func (s *Store) UpdateJob(ctx context.Context, job store.Job) (store.Job, error)
 	job.DependencyHold = existing.DependencyHold
 	// The note is written by SetJobNote only, not on sqlUpdateJob's SET list.
 	job.Note = existing.Note
-	job.UpdatedAt = time.Now()
+	job.UpdatedAt = jobStamp(existing, time.Now())
 	s.jobs[job.ID] = job
 	return job, nil
 }
@@ -397,7 +397,7 @@ func (s *Store) DemoteStalledJobs(ctx context.Context, now time.Time) ([]string,
 			continue
 		}
 		job.Status = store.JobStatusPending
-		job.UpdatedAt = now
+		job.UpdatedAt = jobStamp(job, now)
 		s.jobs[id] = job
 		demoted = append(demoted, id)
 	}
@@ -611,7 +611,7 @@ func (s *Store) ParkJob(ctx context.Context, jobID, reason string, now time.Time
 	}
 	j.Status = store.JobStatusPaused
 	j.ParkReason = reason
-	j.UpdatedAt = now
+	j.UpdatedAt = jobStamp(j, now)
 	s.jobs[jobID] = j
 	return nil
 }
@@ -640,7 +640,7 @@ func (s *Store) ResumeJob(ctx context.Context, jobID string, now time.Time) erro
 		j.FailedAttempts = 0
 	}
 	j.ParkReason = ""
-	j.UpdatedAt = now
+	j.UpdatedAt = jobStamp(j, now)
 	s.jobs[jobID] = j
 	return nil
 }

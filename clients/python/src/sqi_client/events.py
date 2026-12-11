@@ -10,12 +10,13 @@ streaming.
 
 The protocol matches the server's WebSocket contract (``internal/ws`` /
 ``docs/api.md``): every frame is a JSON envelope ``{type, subject, payload,
-seq}``. The client sends ``subscribe`` (with ``since_seq`` inside ``payload``)
-and ``unsubscribe`` frames; the server replies with an ``ack`` and then streams
-``push`` frames, plus ``error`` frames for protocol failures. Each ``push``
-carries a per-subject ``seq`` the client tracks so it can resume — passing the
-last seen ``seq`` as ``since_seq`` — across a reconnect, replaying the events the
-server still buffers.
+seq}``. The client sends ``subscribe`` (with ``since_seq``, or ``live``, inside
+``payload``) and ``unsubscribe`` frames; the server replies with an ``ack`` and
+then streams ``push`` frames, plus ``error`` frames for protocol failures and an
+``overflow`` frame when it dropped pushes for a subject because the client fell
+behind. Each ``push`` carries a per-subject ``seq`` the client tracks so it can
+resume — passing the last seen ``seq`` as ``since_seq`` — across a reconnect,
+replaying the events the server still buffers.
 
 The client keeps an otherwise quiet connection alive by sending a protocol
 ``ping`` frame (answered with ``pong``) whenever ``ping_interval`` passes without
@@ -47,20 +48,26 @@ _WS_EXTRA_HINT = (
 
 @dataclass(frozen=True)
 class Event:
-    """One server push event, parsed from a ``push`` envelope.
+    """One server event, parsed from a ``push`` or ``overflow`` envelope.
 
     Attributes:
         subject: The subscription subject that generated the event (e.g.
             ``jobs``, ``jobs/{id}/tasks``, ``tasks/{id}/logs``, ``workers``).
         seq: The per-subject sequence number; pass the last seen value as
-            ``since_seq`` to resume after a reconnect.
+            ``since_seq`` to resume after a reconnect. 0 on an ``overflow``.
         payload: The decoded event payload. Its shape depends on ``subject``
-            (see ``docs/api.md`` for the documented push payloads).
+            (see ``docs/api.md`` for the documented push payloads); empty on
+            an ``overflow``.
+        type: ``push`` for an event, or ``overflow`` when the server dropped
+            one or more pushes for ``subject`` because the client fell behind.
+            The dropped pushes never arrive; refetch the subject's state over
+            REST if you need it.
     """
 
     subject: str
     seq: int
     payload: dict[str, Any]
+    type: str = "push"
 
 
 def _load_ws_connect() -> Any:
@@ -135,11 +142,14 @@ class SqiEventStream:
     The stream tracks the last ``seq`` seen per subject and, when ``reconnect``
     is true (the default), automatically reconnects and re-subscribes with
     ``since_seq`` set to that value after an idle disconnect or server restart,
-    so the server replays the events it still buffers. Events can still be
-    missed across the gap: the server keeps only a subject's last 256 events,
-    keeps none for most subjects while nobody is subscribed, and loses its
-    buffer on a restart. Refetch current state over REST after a reconnect (see
-    ``on_reconnect``) if you need every event.
+    so the server replays the events it still buffers. A subject subscribed
+    ``live`` that has had no push yet is resubscribed ``live`` again. Events
+    can still be missed across the gap: the server keeps only a subject's last
+    256 events, keeps none for most subjects while nobody is subscribed, and
+    loses its buffer on a restart. Events are also dropped for a client that
+    reads too slowly, which the stream reports with an ``overflow``
+    :class:`Event`. Refetch current state over REST after a reconnect (see
+    ``on_reconnect``) or an ``overflow`` if you need every event.
 
     Args:
         ws_url: Full WebSocket endpoint URL, e.g.
@@ -193,6 +203,8 @@ class SqiEventStream:
         # subject → last seen seq (the resume cursor). Seeded with the caller's
         # since_seq at subscribe time, then advanced to each push's seq.
         self._subscriptions: dict[str, int] = {}
+        # Subjects subscribed live: resubscribed live while their cursor is 0.
+        self._live: set[str] = set()
         # Client-chosen seq echoed by the server's ack, for correlation.
         self._client_seq = 0
         # client_seq → subject of each subscribe sent on this connection and
@@ -277,7 +289,7 @@ class SqiEventStream:
 
     # ── Subscriptions ─────────────────────────────────────────────────────────
 
-    def subscribe(self, subject: str, since_seq: int = 0) -> None:
+    def subscribe(self, subject: str, since_seq: int = 0, *, live: bool = False) -> None:
         """Subscribe to ``subject``, replaying buffered events after ``since_seq``.
 
         Returns at once; a refusal surfaces as a
@@ -286,16 +298,27 @@ class SqiEventStream:
 
         Args:
             subject: The subscription subject (``jobs``, ``jobs/{id}``,
-                ``jobs/{id}/tasks``, ``tasks/{id}/logs``, or ``workers``).
+                ``jobs/{id}/tasks``, ``tasks/{id}/logs``, ``workers``, or
+                ``diagnostics``).
             since_seq: Replay buffered events with ``seq`` greater than this
                 before streaming live ones (default 0 replays every event the
                 server still buffers for the subject).
+            live: Replay nothing: only events pushed after the subscription
+                arrive, for a caller that reads the subject's current state
+                over REST right after subscribing. After a reconnect the
+                subject resumes from the last push seen, or subscribes live
+                again when there has been none.
+
+        Raises:
+            ValueError: ``live`` with a non-zero ``since_seq``.
         """
-        self._subscriptions[subject] = since_seq
+        self._record_subscription(subject, since_seq, live)
         if self._conn is not None:
             self._send_subscribe(subject, since_seq)
 
-    def subscribe_and_wait(self, subject: str, since_seq: int = 0, timeout: float = 10.0) -> None:
+    def subscribe_and_wait(
+        self, subject: str, since_seq: int = 0, timeout: float = 10.0, *, live: bool = False
+    ) -> None:
         """Subscribe to ``subject`` and block until the server acknowledges it.
 
         Pushes that arrive before the acknowledgement are kept and returned, in
@@ -306,15 +329,17 @@ class SqiEventStream:
             since_seq: Replay buffered events after this seq, as for
                 :meth:`subscribe`.
             timeout: Seconds to wait for the acknowledgement (default 10).
+            live: Replay nothing, as for :meth:`subscribe`.
 
         Raises:
+            ValueError: ``live`` with a non-zero ``since_seq``.
             SqiSubscriptionError: The server refused the subscription.
             SqiConnectionError: No acknowledgement arrived within ``timeout``,
                 or the connection closed first.
             SqiError: The stream is not connected, or the server sent an
                 ``error`` frame.
         """
-        self._subscriptions[subject] = since_seq
+        self._record_subscription(subject, since_seq, live)
         if self._conn is None:
             raise SqiError("event stream is not connected; call connect() first")
         client_seq = self._send_subscribe(subject, since_seq)
@@ -351,21 +376,36 @@ class SqiEventStream:
 
     def unsubscribe(self, subject: str) -> None:
         """Cancel a subscription and stop receiving its events."""
-        self._subscriptions.pop(subject, None)
+        self._forget(subject)
         if self._conn is not None:
             self._client_seq += 1
             self._send({"type": "unsubscribe", "subject": subject, "seq": self._client_seq})
 
+    def _record_subscription(self, subject: str, since_seq: int, live: bool) -> None:
+        if live and since_seq:
+            raise ValueError("a live subscription replays nothing, so since_seq must be 0")
+        self._subscriptions[subject] = since_seq
+        if live:
+            self._live.add(subject)
+        else:
+            self._live.discard(subject)
+
+    def _forget(self, subject: str) -> None:
+        self._subscriptions.pop(subject, None)
+        self._live.discard(subject)
+
     def _send_subscribe(self, subject: str, since_seq: int) -> int:
+        """Send a subscribe resuming after ``since_seq``, or a live one.
+
+        A live subject with no push seen yet has nothing to resume from, and a
+        replay from 0 would deliver history it never wanted, so it is sent live.
+        """
         self._client_seq += 1
         self._unacked[self._client_seq] = subject
+        live = subject in self._live and since_seq == 0
+        payload: dict[str, Any] = {"live": True} if live else {"since_seq": since_seq}
         self._send(
-            {
-                "type": "subscribe",
-                "subject": subject,
-                "payload": {"since_seq": since_seq},
-                "seq": self._client_seq,
-            }
+            {"type": "subscribe", "subject": subject, "payload": payload, "seq": self._client_seq}
         )
         return self._client_seq
 
@@ -479,7 +519,7 @@ class SqiEventStream:
                     return _TIMEOUT
 
     def _handle(self, message: Any) -> Event | None:
-        """Decode one frame, returning an :class:`Event` for pushes else ``None``.
+        """Decode one frame: an :class:`Event` for a push or overflow, else ``None``.
 
         Raises:
             SqiSubscriptionError: An ``ack`` reported a refused subscription.
@@ -502,6 +542,12 @@ class SqiEventStream:
                 self._subscriptions[subject] = seq
             return Event(subject=subject, seq=seq, payload=payload)
 
+        if frame_type == "overflow":
+            # Not a push: the resume cursor stays at the last one received.
+            subject = env.get("subject")
+            subject = subject if isinstance(subject, str) else ""
+            return Event(subject=subject, seq=0, payload={}, type="overflow")
+
         if frame_type == "error":
             raise SqiError(
                 f"server error [{payload.get('code', 'unknown')}]: "
@@ -515,7 +561,7 @@ class SqiEventStream:
             if err:
                 # The server holds no subscription for a refused subject, so do
                 # not resend it on a reconnect.
-                self._subscriptions.pop(subject, None)
+                self._forget(subject)
                 raise SqiSubscriptionError(subject, str(err))
             return None
 

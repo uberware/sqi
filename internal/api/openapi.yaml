@@ -5783,7 +5783,7 @@ paths:
 
         | `type`        | Description |
         |---------------|-------------|
-        | `subscribe`   | Request push events for `subject`. Payload: `{ "since_seq": N }` |
+        | `subscribe`   | Request push events for `subject`. Payload: `{ "since_seq": N }`, or `{ "live": true }` to replay nothing |
         | `unsubscribe` | Cancel subscription for `subject`. No payload. |
         | `ping`        | Keep-alive. Server replies with `pong`. No payload; `seq` is 0. |
 
@@ -5795,6 +5795,7 @@ paths:
         | `ack`    | Acknowledges a client message. Payload: `{ "client_seq": N, "error": "...", "replay_gap": true }`; `error` is omitted on success and `replay_gap` when false. |
         | `error`  | Protocol-level error. Payload: `{ "code": "...", "message": "..." }`. |
         | `pong`   | Reply to `ping`. No payload; `seq` is 0. |
+        | `overflow` | Pushes for `subject` were dropped because this connection's send queue was full, or a job push could not be built. Sent once the queue has drained, after every push queued before it. No payload; `seq` is 0. |
 
         ## Sequence numbers and resumable subscriptions
 
@@ -5817,6 +5818,29 @@ paths:
         every event.  While a subject has no subscriber the server buffers
         only `tasks/{task_id}/logs` events, and `jobs` events when auth is
         enabled.
+
+        `"live": true` in the `subscribe` payload replays nothing: only
+        events pushed after the subscription arrive.  A subscribe carrying
+        both `live` and a non-zero `since_seq` is refused with a non-empty
+        `error` in the `ack`.
+
+        ## Overflow
+
+        Each connection has a send queue of 64 frames.  When it is full the
+        server drops further pushes for that connection, then sends one
+        `overflow` message per subject that lost a push, once the queue has
+        drained and after every push queued before it.  The dropped pushes
+        never arrive; refetch the subject's state over REST if you need
+        every event.  The server also sends `overflow` on `jobs/{job_id}`
+        and `jobs` when it changed a job but could not read the job back to
+        build its push.
+
+        ## Task push kind
+
+        A task push (on `jobs/{job_id}/tasks`, and on `jobs`, where it
+        carries a `task_id`) has a `kind`: `progress` when it only carries a
+        progress snapshot of a running task, `status` otherwise.  A job push
+        on `jobs` has no `kind`.
 
         ## Subscription limit
 

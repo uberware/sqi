@@ -35,6 +35,36 @@ func TestPromoteJobRunning(t *testing.T) {
 	}
 }
 
+// TestPromoteJobRunning_RunningJobIsNotWritten pins that promoting a job
+// that is already running leaves its row as it was, updated_at included, so
+// every running report after the first writes nothing.
+func TestPromoteJobRunning_RunningJobIsNotWritten(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			g := seedGraph(t, st, graphOpts{jobStatus: store.JobStatusPending})
+			if ok, err := st.PromoteJobRunning(t.Context(), g.Job.ID, time.Now().UTC()); err != nil || !ok {
+				t.Fatalf("first PromoteJobRunning = %v, %v, want true, nil", ok, err)
+			}
+			before := mustJob(t, st, g.Job.ID)
+
+			ok, err := st.PromoteJobRunning(t.Context(), g.Job.ID, time.Now().UTC().Add(time.Hour))
+			if err != nil || ok {
+				t.Fatalf("PromoteJobRunning(running) = %v, %v, want false, nil", ok, err)
+			}
+			after := mustJob(t, st, g.Job.ID)
+			if after.Status != store.JobStatusRunning {
+				t.Fatalf("status = %q, want running", after.Status)
+			}
+			if !after.UpdatedAt.Equal(before.UpdatedAt) {
+				t.Fatalf("updated_at %v -> %v, want unchanged", before.UpdatedAt, after.UpdatedAt)
+			}
+			if after.StartedAt == nil || !after.StartedAt.Equal(*before.StartedAt) {
+				t.Fatalf("started_at %v -> %v, want unchanged", before.StartedAt, after.StartedAt)
+			}
+		})
+	}
+}
+
 func TestPromoteJobRunning_MissingJobIsNotPromoted(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {

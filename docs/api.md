@@ -525,8 +525,8 @@ curl -s -X PUT "$BASE/jobs/$JOB_ID/note" \
 
 The response is the job, with `note` omitted once it is cleared. Clients
 subscribed to the `jobs` or `jobs/{job-id}` WebSocket subject receive an event with
-`change: "note"`; its `status` may be stale, so refetch the job rather than
-apply it.
+`change: "note"`, carrying the job's `status` and `updated_at` from one read of
+the job made after the note was saved.
 
 ---
 
@@ -1054,7 +1054,7 @@ All frames, in both directions, are JSON objects with this shape:
 
 ```json
 {
-  "type": "subscribe | unsubscribe | ping | push | ack | error | pong",
+  "type": "subscribe | unsubscribe | ping | push | ack | error | pong | overflow",
   "subject": "<subject-string>",
   "payload": { ... },
   "seq": 42
@@ -1065,13 +1065,14 @@ Message types by direction:
 
 | Type | Direction | Purpose |
 |---|---|---|
-| `subscribe` | client → server | Register for a subject's pushes (payload = `{since_seq}`) |
+| `subscribe` | client → server | Register for a subject's pushes (payload = `{since_seq, live}`) |
 | `unsubscribe` | client → server | Cancel a subscription |
 | `ping` | client → server | Application-level keep-alive (server replies `pong`) |
 | `ack` | server → client | Confirms a `subscribe`/`unsubscribe` (payload = `{client_seq, error, replay_gap}`; `error` is omitted on success, `replay_gap` when false) |
 | `push` | server → client | A subscribed event (payload shape varies by subject) |
 | `error` | server → client | Protocol-level error (payload = `{code, message}`) |
 | `pong` | server → client | Reply to a client `ping` |
+| `overflow` | server → client | Pushes for `subject` were dropped because this connection fell behind, or a job push could not be built (no payload; `seq` is 0) |
 
 `seq` on a server `push` is the subject's sequence number. While the server
 keeps a subject's replay buffer, consecutive pushes on that subject get
@@ -1105,6 +1106,15 @@ The acknowledgement (sent before any replayed pushes):
 A non-empty `ack.error` (e.g. an unknown subject) means the subscription was
 rejected; treat it like an `error` frame.
 
+`"live": true` in the payload subscribes without any replay: only events pushed
+after the subscription arrive. Use it when you read the subject's current state
+over REST right after subscribing and need no catch-up. A subscribe carrying
+both `live` and a non-zero `since_seq` is refused with an `ack.error`.
+
+```json
+{"type": "subscribe", "subject": "jobs/{job-id}", "payload": {"live": true}, "seq": 2}
+```
+
 One connection may hold at most
 [`http.websocket.max_subscriptions`](configuration.md#httpwebsocketmax_subscriptions)
 subjects at once (default 64). A `subscribe` to one more is refused with an
@@ -1121,13 +1131,35 @@ eviction. While a subject has no subscriber, the server buffers only
 replay that follows has whatever is still buffered. If you need every event,
 refetch the current state over REST.
 
+### Overflow
+
+Each connection has a send queue of 64 frames. When it is full, because the
+client reads more slowly than events arrive, the server drops further pushes
+for that connection rather than wait. It then sends one `overflow` frame for
+each subject that lost a push, after every push already queued for the
+connection, once the queue has drained:
+
+```json
+{"type": "overflow", "subject": "jobs/{job-id}", "seq": 0}
+```
+
+The dropped pushes never arrive, and the `seq` of the next push on the subject
+skips their numbers. A client that needs every event should refetch the
+subject's state over REST when it receives `overflow`. One `overflow` covers
+every push dropped for that subject before it was sent.
+
+The server also sends `overflow` on `jobs/{job-id}` and `jobs` when it changed a
+job but could not read the job back to build its push. No push for that change
+arrives, and the frame is the same. On `jobs` with auth enabled, this can reach
+a client that cannot see the job; it carries no job data.
+
 ### Available subjects
 
 | Subject | Description | `push` payload fields |
 |---|---|---|
-| `jobs` | Aggregate job summary changes | `job_id, task_id, name, owner, queue_id, status, updated_at` |
+| `jobs` | Aggregate job summary changes | `job_id, task_id, name, owner, queue_id, status, progress, status_text, change, kind, updated_at` |
 | `jobs/{job-id}` | One job's own status, estimate and note changes, with no task updates (those are on `jobs/{job-id}/tasks`). Authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
-| `jobs/{job-id}/tasks` | Task-level state transitions for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, updated_at` |
+| `jobs/{job-id}/tasks` | Task-level state transitions and progress for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, progress, status_text, kind, updated_at` |
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
 | `workers` | Worker registration and heartbeat events | `worker_id, name, hostname, farm_id, status` |
 | `diagnostics` | Diagnostic (operational) log records from the server and every worker | `component, level, msg, attrs, at` |
@@ -1147,8 +1179,25 @@ synthetic value (not a persisted job/worker status) meaning the row was
 hard-deleted — drop it from your view rather than updating it in place.
 
 On `jobs` and `jobs/{job-id}`, `change` is `estimate` or `note` on an event
-sent because only the job's estimate or note changed; its `status` may then be
-stale. It is omitted for a status change.
+sent because the job's estimate or note changed. It is omitted for a status
+change. Every job event but `removed` takes its `status` and `updated_at`
+from one committed job row, read after the write it announces, so an event
+with a `change` still carries the job's status as of its `updated_at`.
+
+A job event's `updated_at` (on `jobs/{job-id}`, and on `jobs` when it carries
+no `task_id`; not on `removed`) is the job row's `updated_at`, the same value
+`GET /jobs/{id}` returns. It moves strictly later, by at least a nanosecond, on
+every write to the job except a note edit, which leaves it unchanged. So a
+client can drop a job event without a `change: "note"` whose `updated_at` is not
+later than the newest it has seen for that job, from an event or a read,
+without reading the job. A `change: "note"` event carries the `updated_at` of
+the job's last other write, so it cannot be dropped by its stamp. Compare the
+full nanosecond value: two writes can be less than a microsecond apart.
+
+A task event (on `jobs/{job-id}/tasks`, and on `jobs`, where it carries a
+`task_id`) has a `kind`: `progress` when it only carries a progress snapshot
+(`progress`, `status_text`) of a task already running, `status` otherwise. A
+job event on `jobs` has no `kind`.
 
 Example `push` frame:
 

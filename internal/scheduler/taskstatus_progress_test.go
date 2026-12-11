@@ -11,6 +11,7 @@ import (
 
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
+	"github.com/uberware/sqi/internal/ws"
 )
 
 // countingStore wraps a store, counting the calls a progress snapshot must not
@@ -88,7 +89,7 @@ func TestProcessTaskStatus_RunningSnapshot_Recorded(t *testing.T) {
 	}
 	e := n.tasks[0]
 	if e.JobID != job.ID || e.TaskID != task.ID || e.Status != "running" ||
-		e.Progress == nil || *e.Progress != 42 || e.StatusText != "frame 3" {
+		e.Progress == nil || *e.Progress != 42 || e.StatusText != "frame 3" || e.Kind != ws.TaskKindProgress {
 		t.Errorf("event = %+v", e)
 	}
 	if len(b.cancels) != 0 {
@@ -169,8 +170,9 @@ func TestProcessTaskStatus_RunningSnapshot_AssignedTask(t *testing.T) {
 	if len(n.tasks) != 1 {
 		t.Fatalf("events = %d, want 1", len(n.tasks))
 	}
-	if e := n.tasks[0]; e.Progress == nil || *e.Progress != 7 || e.StatusText != "warming" {
-		t.Errorf("event = %+v, want progress fields", e)
+	// Starting the task is a status change, so the event's kind is status.
+	if e := n.tasks[0]; e.Progress == nil || *e.Progress != 7 || e.StatusText != "warming" || e.Kind == ws.TaskKindProgress {
+		t.Errorf("event = %+v, want progress fields and kind status", e)
 	}
 }
 
