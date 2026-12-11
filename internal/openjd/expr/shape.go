@@ -24,24 +24,28 @@ type Shape struct {
 	Ret Type
 	// RetOf, when set, computes the declared result from the match's variable
 	// bindings and the arguments instead of substituting the bindings into
-	// Ret. It is asked only when some argument is unresolved; an argument that
+	// Ret. It is asked when a call returns a placeholder instead of running:
+	// usually because some argument is unresolved, and then the arguments are
+	// as written, not yet coerced to Params; on a HostPathFormat row before the
+	// host is known they are coerced and may all have values. An argument that
 	// has a value can still decide the type.
 	//
-	// It exists for two kinds of result type. The first is a unification of
-	// the operands rather
-	// than a copy of one of them. List concatenation is the case: its two
-	// element variables are independent (they must be, or "[1] + [2.0]" would
-	// not match at all), so no substitution into Ret can say what section
+	// It exists for two kinds of result type. The first is a unification of the
+	// operands rather than a copy of one of them. List concatenation is the case:
+	// its two element variables are independent (they must be, or "[1] + [2.0]"
+	// would not match at all), so no substitution into Ret can say what section
 	// 2.1.3's "common type" of the two is — "[] + list[int]" reads the left
-	// variable and answers list[nulltype], and "list[int] + []" answers
-	// list[int], for the same concatenation. concatLists computes the real
-	// answer from the values, which is no help on the path where there are no
-	// values; this is that same computation over types.
+	// variable and answers list[nulltype], and "list[int] + []" answers list[int],
+	// for the same concatenation. concatLists computes the real answer from the
+	// values, which is no help on the path where there are no values; this is that
+	// same computation over types.
 	//
 	// The second is a result type that depends on an argument's value rather
-	// than its type: round(x, ndigits) returns int when ndigits <= 0 and float
-	// when it is positive, so a known ndigits narrows the declared
-	// float | int even while x is unresolved (section 2.2.3).
+	// than its type. round(x, ndigits) returns int when ndigits <= 0 and
+	// float when it is positive (section 2.2.3), and int ** int returns int
+	// for a non-negative exponent and float for a negative one (section
+	// 2.1.1), so a known ndigits or exponent can narrow the declared
+	// float | int even while the other operand is unresolved.
 	RetOf func(b bindings, args []Value) Type
 	// Fn computes the result. It is called only with arguments that matched
 	// Params, so it may use the payload accessors without checking.

@@ -286,10 +286,11 @@ var binaryShapes = map[Op][]Shape{
 		{Params: []Type{TFloat, TFloat}, Ret: TFloat, Fn: shapeBinary(modFloats)},
 	},
 	// int ** int is int for a non-negative exponent and float for a negative one,
-	// so its declared return is the union the spec writes: float | int.
+	// so its declared return is the union the spec writes: float | int, which
+	// powIntsRet narrows when the exponent is known and the base is not.
 	// Rule 1 only for both rows: scalar arithmetic, same as the operators above.
 	OpPow: {
-		{Params: []Type{TInt, TInt}, Ret: UnionOf(TInt, TFloat), Fn: shapeBinary(powInts)},
+		{Params: []Type{TInt, TInt}, Ret: UnionOf(TInt, TFloat), RetOf: powIntsRet, Fn: shapeBinary(powInts)},
 		{Params: []Type{TFloat, TFloat}, Ret: TFloat, Fn: shapeBinary(powFloats)},
 	},
 
@@ -511,7 +512,11 @@ func applyBinary(ec evalCtx, op Op, l, r Value) (Value, error) {
 		if err := ec.m.charge(1); err != nil {
 			return Value{}, err
 		}
-		return unresolvedResult(s, b, []Value{l, r}), nil
+		var args []Value // built only for RetOf, so the common path does not allocate
+		if s.RetOf != nil {
+			args = []Value{l, r}
+		}
+		return unresolvedResult(s, b, args), nil
 	}
 	return callShape(ec, s, b, []Value{l, r})
 }
@@ -531,7 +536,11 @@ func applyUnary(ec evalCtx, op Op, v Value) (Value, error) {
 		if err := ec.m.charge(1); err != nil {
 			return Value{}, err
 		}
-		return unresolvedResult(s, b, []Value{v}), nil
+		var args []Value // built only for RetOf, so the common path does not allocate
+		if s.RetOf != nil {
+			args = []Value{v}
+		}
+		return unresolvedResult(s, b, args), nil
 	}
 	return callShape(ec, s, b, []Value{v})
 }
@@ -544,8 +553,7 @@ func applyUnary(ec evalCtx, op Op, v Value) (Value, error) {
 // by the operand types, so a type error is still caught here; this path makes
 // an expression checkable, not unconditionally valid.
 //
-// A shape whose result is a unification of its operands rather than a copy of
-// one of them supplies RetOf and is asked instead; see Shape.RetOf.
+// A shape that supplies RetOf is asked instead; see Shape.RetOf.
 func unresolvedResult(s Shape, b bindings, args []Value) Value {
 	if s.RetOf != nil {
 		return Unresolved(s.RetOf(b, args))
@@ -1285,6 +1293,20 @@ func concatLists(l, r Value) (Value, error) {
 		}
 	}
 	return List(elem, out), nil
+}
+
+// powIntsRet is the result type of int ** int when an operand is unresolved:
+// int for a known non-negative exponent, float for a known negative one, and
+// the declared float | int while the exponent is unknown.
+func powIntsRet(_ bindings, args []Value) Type {
+	exp := args[1]
+	if exp.IsUnresolved() {
+		return UnionOf(TInt, TFloat)
+	}
+	if exp.AsInt() < 0 {
+		return TFloat
+	}
+	return TInt
 }
 
 // concatRet is the generic list concatenation shape's RetOf: the type

@@ -569,15 +569,21 @@ func sumInt64s(ints []int64) (Value, error) {
 }
 
 // roundDigitsRet is the result type of round(x: float, ndigits: int) when an
-// argument is unresolved: int for a known ndigits <= 0, float for a known
-// positive one, and the declared float | int while ndigits is unknown.
+// argument is unresolved. A known ndigits <= 0 gives int, whatever x is. A
+// known positive ndigits gives float only when x can only be a float: an x
+// typed float | int matches this row too, and if it is an int at run time the
+// (int, int) row runs and returns an int. Anything else keeps the declared
+// float | int.
 func roundDigitsRet(_ bindings, args []Value) Type {
-	ndigits := args[1]
+	x, ndigits := args[0], args[1]
 	if ndigits.IsUnresolved() {
 		return UnionOf(TInt, TFloat)
 	}
 	if ndigits.AsInt() <= 0 {
 		return TInt
 	}
-	return TFloat
+	if unwrapUnresolved(x.Type).Equal(TFloat) {
+		return TFloat
+	}
+	return UnionOf(TInt, TFloat)
 }
