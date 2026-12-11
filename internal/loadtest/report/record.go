@@ -43,6 +43,9 @@ const (
 	// HistFirstLease is the time from a job's submission to its first task's
 	// lease; driver.Metrics.FirstLease. A sweep's knee reads its p95.
 	HistFirstLease = "first_lease"
+	// HistFirstLeasePrefix prefixes the key of HistFirstLease for one job
+	// class; driver.Metrics.FirstLeaseByClass.
+	HistFirstLeasePrefix = "first_lease."
 	// HistTaskE2E is one simulated attempt from its lease reaching the worker
 	// to the worker publishing its terminal status. It holds the scenario's
 	// sampled task duration, so it describes the input as much as the server.

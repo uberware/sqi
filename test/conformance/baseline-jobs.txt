@@ -37,9 +37,6 @@ base/jobs/2.2--path-uri-without-expr.test.yaml  # multi-line onRun argument with
 base/jobs/2.2--path-value-relative-joined-with-cwd.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/2.2--path-value-walkup-allowed.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 
-# U7: round(x, ndigits) is typed float | int, so a known ndigits cannot be used where an int is required (openjd-specifications#218).
-EXPR/jobs/expr2.2.2--round-ndigits-int-use.test.yaml  # round(x, ndigits) with a known ndigits is not typed int
-
 # D45: environment onEnter/onExit output never reaches the task log (the worker writes it only to its debug log), so output a fixture expects from an environment action is missing.
 EXPR/jobs/3.6--let-step-bindings-in-step-env.test.yaml  # environment action output is not in the task log
 EXPR/jobs/7.3--env-file-expr-properties.test.yaml  # environment action output is not in the task log

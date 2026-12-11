@@ -230,6 +230,9 @@ func histograms(m *driver.Metrics) map[string]*measure.Histogram {
 		report.HistJobE2E:         m.JobE2E,
 		report.HistWSLag:          m.WSLag,
 	}
+	for class, ch := range m.FirstLeaseByClass {
+		h[report.HistFirstLeasePrefix+class] = ch
+	}
 	for name, rh := range m.REST {
 		h[report.HistRESTPrefix+name] = rh
 	}
@@ -243,8 +246,9 @@ func histograms(m *driver.Metrics) map[string]*measure.Histogram {
 // lease reaching the worker to the worker publishing its terminal status
 // (succeeded, failed or canceled), so it holds the task's sampled duration; a
 // crash or a shutdown give-up does not end a task. Real workers keep no
-// ledger, so work only they ran is not counted. It returns the slowest first
-// leases (report.KeepSlowest).
+// ledger, so work only they ran is not counted. Each first lease is also
+// recorded under its job's class in FirstLeaseByClass. It returns the slowest
+// first leases (report.KeepSlowest).
 func ledgerHistograms(events []simworker.Event, jobs []driver.SubmittedJob, m *driver.Metrics) []report.SlowFirstLease {
 	firstLease := map[string]simworker.Event{}
 	leasedAt := map[string]time.Time{}
@@ -267,13 +271,22 @@ func ledgerHistograms(events []simworker.Event, jobs []driver.SubmittedJob, m *d
 	}
 	var leases []report.SlowFirstLease
 	for _, j := range jobs {
-		if e, ok := firstLease[j.ID]; ok {
-			m.FirstLease.Record(max(e.At.Sub(j.SubmittedAt), 0))
-			leases = append(leases, report.SlowFirstLease{
-				JobID: j.ID, Class: j.Class, SubmittedAt: j.SubmittedAt, AcceptedAt: j.AcceptedAt,
-				AssignedAt: e.AssignedAt, LeasedAt: e.At, WorkerID: e.WorkerID,
-			})
+		e, ok := firstLease[j.ID]
+		if !ok {
+			continue
 		}
+		wait := max(e.At.Sub(j.SubmittedAt), 0)
+		m.FirstLease.Record(wait)
+		ch := m.FirstLeaseByClass[j.Class]
+		if ch == nil {
+			ch = measure.NewHistogram()
+			m.FirstLeaseByClass[j.Class] = ch
+		}
+		ch.Record(wait)
+		leases = append(leases, report.SlowFirstLease{
+			JobID: j.ID, Class: j.Class, SubmittedAt: j.SubmittedAt, AcceptedAt: j.AcceptedAt,
+			AssignedAt: e.AssignedAt, LeasedAt: e.At, WorkerID: e.WorkerID,
+		})
 	}
 	return report.KeepSlowest(leases)
 }

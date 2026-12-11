@@ -314,10 +314,10 @@ func summaryLatency(b *strings.Builder, r *Record) {
 	for _, k := range slices.Sorted(maps.Keys(r.Histograms)) {
 		h := r.Histograms[k]
 		if h == nil || h.Count() == 0 {
-			fmt.Fprintf(b, "| %s | 0 | - | - | - | - |\n", k)
+			fmt.Fprintf(b, "| %s | 0 | - | - | - | - |\n", cellReplacer.Replace(k))
 			continue
 		}
-		fmt.Fprintf(b, "| %s | %d | %s | %s | %s | %s |\n", k, h.Count(),
+		fmt.Fprintf(b, "| %s | %d | %s | %s | %s | %s |\n", cellReplacer.Replace(k), h.Count(),
 			fmtDur(h.Quantile(0.5)), fmtDur(h.Quantile(0.95)), fmtDur(h.Quantile(0.99)), fmtDur(h.Max()))
 	}
 	b.WriteString("\n")
