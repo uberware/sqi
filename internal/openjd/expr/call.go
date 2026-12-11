@@ -173,7 +173,7 @@ func callFunction(ec evalCtx, name string, args []Value, methodStyle bool) (Valu
 			if err := ec.m.charge(1); err != nil {
 				return Value{}, err
 			}
-			return unresolvedResult(s, b), nil
+			return unresolvedResult(s, b, args), nil
 		}
 	}
 	return callShape(ec, s, b, args)

@@ -511,7 +511,7 @@ func applyBinary(ec evalCtx, op Op, l, r Value) (Value, error) {
 		if err := ec.m.charge(1); err != nil {
 			return Value{}, err
 		}
-		return unresolvedResult(s, b), nil
+		return unresolvedResult(s, b, []Value{l, r}), nil
 	}
 	return callShape(ec, s, b, []Value{l, r})
 }
@@ -531,7 +531,7 @@ func applyUnary(ec evalCtx, op Op, v Value) (Value, error) {
 		if err := ec.m.charge(1); err != nil {
 			return Value{}, err
 		}
-		return unresolvedResult(s, b), nil
+		return unresolvedResult(s, b, []Value{v}), nil
 	}
 	return callShape(ec, s, b, []Value{v})
 }
@@ -546,9 +546,9 @@ func applyUnary(ec evalCtx, op Op, v Value) (Value, error) {
 //
 // A shape whose result is a unification of its operands rather than a copy of
 // one of them supplies RetOf and is asked instead; see Shape.RetOf.
-func unresolvedResult(s Shape, b bindings) Value {
+func unresolvedResult(s Shape, b bindings, args []Value) Value {
 	if s.RetOf != nil {
-		return Unresolved(s.RetOf(b))
+		return Unresolved(s.RetOf(b, args))
 	}
 	return Unresolved(substitute(s.Ret, b))
 }
@@ -586,7 +586,7 @@ func callShape(ec evalCtx, s Shape, b bindings, args []Value) (Value, error) {
 		return Value{}, err
 	}
 	if s.HostPathFormat && ec.hostPathFormatUnknown {
-		return unresolvedResult(s, b), nil
+		return unresolvedResult(s, b, args), nil
 	}
 	var (
 		out Value
@@ -1301,7 +1301,7 @@ func concatLists(l, r Value) (Value, error) {
 // common type is one concatLists would reject — but a declared return type is
 // read on the path where nothing executes, so it must still answer something,
 // and the left operand's list type is the conservative one.
-func concatRet(b bindings) Type {
+func concatRet(b bindings, _ []Value) Type {
 	left, leftOK := b.get(CodeVarT)
 	right, rightOK := b.get(CodeVarT1)
 	if !leftOK || !rightOK {

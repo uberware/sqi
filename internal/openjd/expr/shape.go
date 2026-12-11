@@ -23,9 +23,12 @@ type Shape struct {
 	// __pow__(int, int) -> float | int is one.
 	Ret Type
 	// RetOf, when set, computes the declared result from the match's variable
-	// bindings instead of substituting them into Ret.
+	// bindings and the arguments instead of substituting the bindings into
+	// Ret. It is asked only when some argument is unresolved; an argument that
+	// has a value can still decide the type.
 	//
-	// It exists for a result type that is a unification of the operands rather
+	// It exists for two kinds of result type. The first is a unification of
+	// the operands rather
 	// than a copy of one of them. List concatenation is the case: its two
 	// element variables are independent (they must be, or "[1] + [2.0]" would
 	// not match at all), so no substitution into Ret can say what section
@@ -34,7 +37,12 @@ type Shape struct {
 	// list[int], for the same concatenation. concatLists computes the real
 	// answer from the values, which is no help on the path where there are no
 	// values; this is that same computation over types.
-	RetOf func(b bindings) Type
+	//
+	// The second is a result type that depends on an argument's value rather
+	// than its type: round(x, ndigits) returns int when ndigits <= 0 and float
+	// when it is positive, so a known ndigits narrows the declared
+	// float | int even while x is unresolved (section 2.2.3).
+	RetOf func(b bindings, args []Value) Type
 	// Fn computes the result. It is called only with arguments that matched
 	// Params, so it may use the payload accessors without checking.
 	Fn func(args []Value) (Value, error)

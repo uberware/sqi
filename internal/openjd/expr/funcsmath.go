@@ -14,8 +14,9 @@ import (
 var mathFuncs = map[string][]Shape{
 	// Section 2.2.3's round(). Three rows, and the two-argument row's return
 	// type is a union because RFC 0006 makes it depend on the value of ndigits:
-	// int when ndigits <= 0, float when positive. That cannot be decided
-	// statically, so the declared type names both and the runtime picks.
+	// int when ndigits <= 0, float when positive. The declared type names
+	// both; roundDigitsRet narrows it when ndigits is known and x is not, and
+	// the runtime picks when both are known.
 	//
 	// This diverges from the reference implementation, which
 	// returns 1230.0 typed float for round(1234.5, -1). RFC 0006's signature
@@ -44,7 +45,7 @@ var mathFuncs = map[string][]Shape{
 			}
 			return Int(n), nil
 		}},
-		{Params: []Type{TFloat, TInt}, Ret: UnionOf(TInt, TFloat), Fn: func(args []Value) (Value, error) {
+		{Params: []Type{TFloat, TInt}, Ret: UnionOf(TInt, TFloat), RetOf: roundDigitsRet, Fn: func(args []Value) (Value, error) {
 			return roundToDigits(args[0].AsFloat(), args[1].AsInt())
 		}},
 		{Params: []Type{TInt, TInt}, Ret: TInt, Fn: func(args []Value) (Value, error) {
@@ -565,4 +566,18 @@ func sumInt64s(ints []int64) (Value, error) {
 		total = next
 	}
 	return Int(total), nil
+}
+
+// roundDigitsRet is the result type of round(x: float, ndigits: int) when an
+// argument is unresolved: int for a known ndigits <= 0, float for a known
+// positive one, and the declared float | int while ndigits is unknown.
+func roundDigitsRet(_ bindings, args []Value) Type {
+	ndigits := args[1]
+	if ndigits.IsUnresolved() {
+		return UnionOf(TInt, TFloat)
+	}
+	if ndigits.AsInt() <= 0 {
+		return TInt
+	}
+	return TFloat
 }
