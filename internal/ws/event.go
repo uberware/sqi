@@ -80,7 +80,7 @@ type JobEvent struct {
 	UpdatedAt time.Time
 	// Change is empty for a status change. JobChangeEstimate and
 	// JobChangeNote mark an event sent because the job's estimate or note
-	// changed. Status and UpdatedAt still come from one committed job row, so
+	// changed. Status and UpdatedAt come from one committed job row, so
 	// Status is the job's status as of UpdatedAt.
 	Change string
 }

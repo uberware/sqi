@@ -677,8 +677,8 @@ def test_wait_for_job_times_out_on_events() -> None:
 
 # ── Push stamps ─────────────────────────────────────────────────────
 #
-# Every job push carries the committed job row's updated_at, which strictly
-# increases with each write. A job push stamped no later than the state
+# Every job push carries the committed job row's updated_at, which increases
+# with each write except a note edit. A job push stamped no later than the state
 # already known (the last REST read or job push) tells nothing new.
 
 

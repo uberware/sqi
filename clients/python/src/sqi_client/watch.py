@@ -9,18 +9,18 @@ history, reads the job over REST once the subscriptions are acknowledged (so a
 job that ended before them is seen at once), then yields each status change
 the server pushes.
 
-Every job push carries the committed job row's ``updated_at``, which strictly
-increases with each write to the job, by as little as a nanosecond, so stamps
-are compared at full nanosecond precision rather than as datetimes, which keep
-microseconds. So a job push stamped later than the job
-state already known (the last REST read or job push) is news: it is yielded
-when it changes the status, and ignored when it repeats the status, but either
-way it moves the known time on. A push reporting an estimate or note change is
-judged the same way, since its status and stamp come from the same committed
-row. A job push stamped no later than that time describes a write the known
-state already includes, and is ignored without a REST read. A job push whose
-stamp cannot be read cannot be placed against the known state, so the job is
-read over REST instead.
+Every job push carries the committed job row's ``updated_at``. It increases
+with every write to the job except a note edit, by as little as a nanosecond,
+so stamps are compared at full nanosecond precision, not as datetimes, which
+keep microseconds. A job push stamped later than the job state already known
+(the last REST read or job push) is news: it is yielded when it changes the
+status, and ignored when it repeats the status, but either way it moves the
+known time on. A push reporting an estimate or note change is judged the same
+way, since its status and stamp come from the same committed row. A job push
+stamped no later than the known time describes a write the known state already
+includes, and is ignored without a REST read. A job push whose stamp cannot be
+read cannot be placed against the known state, so the job is read over REST
+instead.
 
 Task pushes travel on their own subject, in no fixed order relative to the
 job's, so they are yielded as they arrive, whatever their stamp.
