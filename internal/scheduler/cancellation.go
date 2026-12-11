@@ -106,7 +106,7 @@ func (s *Scheduler) announceJobCanceled(ctx context.Context, jobID string) {
 	if job.Status != store.JobStatusCanceled {
 		return
 	}
-	s.announceJob(ctx, jobID, "")
+	s.notifier.NotifyJob(JobEventFor(job, ""))
 }
 
 // CancelTask cancels a single task, closes its running attempt and releases

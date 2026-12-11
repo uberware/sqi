@@ -928,15 +928,7 @@ func (h *jobHandler) announceJob(ctx context.Context, jobID, change string) {
 		}
 		return
 	}
-	h.notifier.NotifyJob(ws.JobEvent{
-		JobID:     job.ID,
-		Name:      job.Name,
-		Owner:     job.Owner,
-		QueueID:   job.QueueID,
-		Status:    string(job.Status),
-		UpdatedAt: job.UpdatedAt,
-		Change:    change,
-	})
+	h.notifier.NotifyJob(scheduler.JobEventFor(job, change))
 }
 
 // ── PUT /api/v1/jobs/{id}/note ────────────────────────────────────────────────

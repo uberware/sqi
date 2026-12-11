@@ -413,3 +413,14 @@ type ListJobsOptions struct {
 	// Pagination — call Pagination.Validate() before use.
 	Pagination Pagination
 }
+
+// NextStamp returns now in UTC, or prev plus a nanosecond when now is not after
+// prev, so stamps taken in sequence strictly increase even when the clock does
+// not.
+func NextStamp(prev, now time.Time) time.Time {
+	now = now.UTC()
+	if !now.After(prev) {
+		now = prev.Add(time.Nanosecond).UTC()
+	}
+	return now
+}

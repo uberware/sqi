@@ -182,7 +182,7 @@ func (s *Store) FinalizeJob(ctx context.Context, id string, now time.Time) (stor
 		case errors.Is(err, sql.ErrNoRows):
 			// As in FinalizeStep, nothing was written.
 			var current string
-			if err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, id).Scan(&current); err != nil {
+			if err := tx.QueryRowContext(ctx, sqlJobStatusByID, id).Scan(&current); err != nil {
 				return result{}, txRollback, mapErr(err)
 			}
 			if store.JobStatus(current).IsTerminal() {
@@ -507,7 +507,7 @@ const (
 UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?
 WHERE id = ? AND status = 'pending'`
 
-	// sqlJobStatusByID reads a job's status without a lock.
+	// sqlJobStatusByID reads a job's status.
 	sqlJobStatusByID = `SELECT status FROM jobs WHERE id = ?`
 
 	// sqlPauseJob is the I1 guard for an administrative pause: only a pending
@@ -535,26 +535,16 @@ func (s *Store) PromoteJobRunning(ctx context.Context, id string, now time.Time)
 	if store.JobStatus(status) != store.JobStatusPending {
 		return false, nil
 	}
-	return inTxValue(ctx, s, "promote job running", func(tx *dbTx) (bool, txOutcome, error) {
-		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
-			return false, txRollback, err
-		}
-		stamp, err := stampJobTx(ctx, tx, id, now)
-		if errors.Is(err, store.ErrNotFound) {
-			return false, txRollback, nil
-		}
-		if err != nil {
-			return false, txRollback, fmt.Errorf("store: promote job %s running: %w", id, err)
-		}
-		n, err := execRowsTx(ctx, tx, sqlPromoteJobRunning, TimeText(now.UTC()), stamp, id)
-		if err != nil {
-			return false, txRollback, fmt.Errorf("store: promote job %s running: %w", id, err)
-		}
-		if n == 0 {
-			return false, txRollback, nil
-		}
-		return true, txCommit, nil
-	})
+	promoted, err := s.writeJobGuarded(ctx, "promote job running", id, now, func(tx *dbTx, stamp string) (int64, error) {
+		return execRowsTx(ctx, tx, sqlPromoteJobRunning, TimeText(now.UTC()), stamp, id)
+	}, nil)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: promote job %s running: %w", id, err)
+	}
+	return promoted, nil
 }
 
 // PauseJob implements [store.JobStore]. The guarded UPDATE does the work,
@@ -562,21 +552,12 @@ func (s *Store) PromoteJobRunning(ctx context.Context, id string, now time.Time)
 // stamp read, [stampJobTx]), and a zero-row result means a job in another
 // status, [store.ErrConflict].
 func (s *Store) PauseJob(ctx context.Context, id string, now time.Time) error {
-	return s.inTx(ctx, "pause job", func(tx *dbTx) (txOutcome, error) {
-		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
-			return txRollback, err
-		}
-		stamp, err := stampJobTx(ctx, tx, id, now)
-		if err != nil {
-			return txRollback, err
-		}
+	_, err := s.writeJobGuarded(ctx, "pause job", id, now, func(tx *dbTx, stamp string) (int64, error) {
 		n, err := execRowsTx(ctx, tx, sqlPauseJob, stamp, id)
 		if err != nil {
-			return txRollback, fmt.Errorf("store: pause job %s: %w", id, err)
+			return 0, fmt.Errorf("store: pause job %s: %w", id, err)
 		}
-		if n == 0 {
-			return txRollback, store.ErrConflict
-		}
-		return txCommit, nil
-	})
+		return n, nil
+	}, func(*dbTx) error { return store.ErrConflict })
+	return err
 }

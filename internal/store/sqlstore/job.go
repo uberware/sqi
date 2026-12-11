@@ -363,7 +363,7 @@ func checkUpstreamsTx(ctx context.Context, tx *dbTx, upstreams []string, lock bo
 	}
 	for _, up := range ids {
 		var status string
-		err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, up).Scan(&status)
+		err := tx.QueryRowContext(ctx, sqlJobStatusByID, up).Scan(&status)
 		if errors.Is(err, sql.ErrNoRows) {
 			return &store.DependencyUnsatisfiableError{UpstreamID: up}
 		}
@@ -799,30 +799,19 @@ func (s *Store) SetJobNote(ctx context.Context, id, note string) (store.Job, err
 //   - completed or failed → [store.ErrConflict]
 func (s *Store) CancelJobStatus(ctx context.Context, id string) error {
 	now := time.Now().UTC()
-	return s.inTx(ctx, "cancel job", func(tx *dbTx) (txOutcome, error) {
-		if err := tx.lockAnchors(ctx, jobAnchor(id)); err != nil {
-			return txRollback, err
-		}
-		stamp, err := stampJobTx(ctx, tx, id, now)
-		if err != nil {
-			return txRollback, err
-		}
-		n, err := execRowsTx(ctx, tx, sqlCancelJobStatus, TimeText(now), stamp, id)
-		if err != nil {
-			return txRollback, err
-		}
-		if n > 0 {
-			return txCommit, nil // successfully transitioned to canceled
-		}
+	_, err := s.writeJobGuarded(ctx, "cancel job", id, now, func(tx *dbTx, stamp string) (int64, error) {
+		return execRowsTx(ctx, tx, sqlCancelJobStatus, TimeText(now), stamp, id)
+	}, func(tx *dbTx) error {
 		status, err := jobStatusTx(ctx, tx, id)
 		if err != nil {
-			return txRollback, err
+			return err
 		}
 		if status == store.JobStatusCanceled {
-			return txRollback, nil // already canceled — idempotent
+			return nil // already canceled — idempotent
 		}
-		return txRollback, store.ErrConflict // completed or failed — cannot cancel
+		return store.ErrConflict // completed or failed — cannot cancel
 	})
+	return err
 }
 
 // execRowsTx runs a write in tx and returns how many rows it affected.
@@ -837,7 +826,7 @@ func execRowsTx(ctx context.Context, tx *dbTx, query string, args ...any) (int64
 // jobStatusTx reads job id's status in tx; a missing job is [store.ErrNotFound].
 func jobStatusTx(ctx context.Context, tx *dbTx, id string) (store.JobStatus, error) {
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, id).Scan(&status); err != nil {
+	if err := tx.QueryRowContext(ctx, sqlJobStatusByID, id).Scan(&status); err != nil {
 		return "", mapErr(err)
 	}
 	return store.JobStatus(status), nil
@@ -1106,9 +1095,10 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 // ([store.ErrNotFound]); a zero-row UPDATE then means the job is already
 // terminal, a legitimate no-op (nil).
 func (s *Store) ParkJob(ctx context.Context, jobID, reason string, now time.Time) error {
-	return s.writeJobGuarded(ctx, "park job", jobID, now, func(tx *dbTx, stamp string) (int64, error) {
+	_, err := s.writeJobGuarded(ctx, "park job", jobID, now, func(tx *dbTx, stamp string) (int64, error) {
 		return execRowsTx(ctx, tx, sqlParkJob, reason, stamp, jobID)
-	})
+	}, nil)
+	return err
 }
 
 // ResumeJob implements [store.JobStore].
@@ -1116,33 +1106,41 @@ func (s *Store) ParkJob(ctx context.Context, jobID, reason string, now time.Time
 // As in [Store.ParkJob], a missing job is [store.ErrNotFound], and a zero-row
 // UPDATE (the job is no longer paused) is a legitimate no-op (nil).
 func (s *Store) ResumeJob(ctx context.Context, jobID string, now time.Time) error {
-	return s.writeJobGuarded(ctx, "resume job", jobID, now, func(tx *dbTx, stamp string) (int64, error) {
+	_, err := s.writeJobGuarded(ctx, "resume job", jobID, now, func(tx *dbTx, stamp string) (int64, error) {
 		return execRowsTx(ctx, tx, sqlResumeJob, stamp, jobID)
-	})
+	}, nil)
+	return err
 }
 
 // writeJobGuarded runs write, one guarded UPDATE of job jobID's row, under the
-// job's anchor with the stamp [stampJobTx] gives now. A missing job is
-// [store.ErrNotFound]; a write that matches no row writes nothing and is not
-// an error.
+// job's anchor with the stamp [stampJobTx] gives now, and reports whether it
+// changed a row. A missing job is [store.ErrNotFound]. When write matches no
+// row, noRow, if not nil, runs in the same transaction and its error is
+// returned; otherwise matching no row is not an error.
 func (s *Store) writeJobGuarded(
-	ctx context.Context, op, jobID string, now time.Time, write func(tx *dbTx, stamp string) (int64, error),
-) error {
-	return s.inTx(ctx, op, func(tx *dbTx) (txOutcome, error) {
+	ctx context.Context, op, jobID string, now time.Time,
+	write func(tx *dbTx, stamp string) (int64, error), noRow func(tx *dbTx) error,
+) (bool, error) {
+	return inTxValue(ctx, s, op, func(tx *dbTx) (bool, txOutcome, error) {
 		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
-			return txRollback, err
+			return false, txRollback, err
 		}
 		stamp, err := stampJobTx(ctx, tx, jobID, now)
 		if err != nil {
-			return txRollback, err
+			return false, txRollback, err
 		}
 		n, err := write(tx, stamp)
 		if err != nil {
-			return txRollback, err
+			return false, txRollback, err
 		}
-		if n == 0 {
-			return txRollback, nil
+		if n > 0 {
+			return true, txCommit, nil
 		}
-		return txCommit, nil
+		if noRow != nil {
+			if err := noRow(tx); err != nil {
+				return false, txRollback, err
+			}
+		}
+		return false, txRollback, nil
 	})
 }

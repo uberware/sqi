@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/uberware/sqi/internal/store"
 )
 
 // errJobNotAnchored marks a job stamp asked for in a transaction that does not
@@ -37,9 +39,5 @@ func stampJobTx(ctx context.Context, tx *dbTx, jobID string, now time.Time) (str
 	if err != nil {
 		return "", fmt.Errorf("store: read job %s updated_at: %w", jobID, err)
 	}
-	now = now.UTC()
-	if !now.After(prev) {
-		now = prev.Add(time.Nanosecond)
-	}
-	return TimeText(now), nil
+	return TimeText(store.NextStamp(prev, now)), nil
 }

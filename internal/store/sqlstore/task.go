@@ -1282,7 +1282,7 @@ func (s *Store) retryTasks(ctx context.Context, jobID string, taskIDs []string, 
 // between this read and the revive.
 func refuseCanceledJobTx(ctx context.Context, tx *dbTx, jobID string) error {
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&status); err != nil {
+	if err := tx.QueryRowContext(ctx, sqlJobStatusByID, jobID).Scan(&status); err != nil {
 		return fmt.Errorf("store: read job %s: %w", jobID, mapErr(err))
 	}
 	if store.JobStatus(status) == store.JobStatusCanceled {

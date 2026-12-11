@@ -306,3 +306,29 @@ func sqlstoreJobStampStatements(t *testing.T) []string {
 	slices.Sort(out)
 	return out
 }
+
+func TestNextStamp(t *testing.T) {
+	prev := time.Date(2026, 12, 10, 12, 0, 0, 500, time.UTC)
+	east := time.FixedZone("east", 3600)
+	tests := []struct {
+		name string
+		prev time.Time
+		now  time.Time
+		want time.Time
+	}{
+		{"now after prev", prev, prev.Add(time.Second), prev.Add(time.Second)},
+		{"now equal to prev", prev, prev, prev.Add(time.Nanosecond)},
+		{"now before prev", prev, prev.Add(-time.Second), prev.Add(time.Nanosecond)},
+		{"zero prev", time.Time{}, prev, prev},
+		{"now in another zone", prev, prev.Add(time.Second).In(east), prev.Add(time.Second)},
+		{"prev in another zone", prev.In(east), prev, prev.Add(time.Nanosecond)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := store.NextStamp(tt.prev, tt.now)
+			if !got.Equal(tt.want) || got.Location() != time.UTC {
+				t.Fatalf("NextStamp(%v, %v) = %v, want %v in UTC", tt.prev, tt.now, got, tt.want)
+			}
+		})
+	}
+}

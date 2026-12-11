@@ -28,7 +28,13 @@ func (s *Scheduler) announceJob(ctx context.Context, jobID, change string) {
 		}
 		return
 	}
-	s.notifier.NotifyJob(ws.JobEvent{
+	s.notifier.NotifyJob(JobEventFor(job, change))
+}
+
+// JobEventFor builds the job event for job's committed row. change is
+// [ws.JobEvent.Change], empty for a status change.
+func JobEventFor(job store.Job, change string) ws.JobEvent {
+	return ws.JobEvent{
 		JobID:     job.ID,
 		Name:      job.Name,
 		Owner:     job.Owner,
@@ -36,5 +42,5 @@ func (s *Scheduler) announceJob(ctx context.Context, jobID, change string) {
 		Status:    string(job.Status),
 		UpdatedAt: job.UpdatedAt,
 		Change:    change,
-	})
+	}
 }
