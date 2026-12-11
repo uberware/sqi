@@ -629,6 +629,7 @@ p50, p95, p99 and max:
 | `submit_latency` | The HTTP round trip of a job submission. |
 | `submit_lag` | How late a paced submission left the generator. |
 | `first_lease` | A job's submission to its first task's lease. A sweep's knee reads its p95. |
+| `first_lease.<class>` | `first_lease` for one job class. Compare the classes' tails to see whose queueing fills `first_lease`'s tail; the dispatch order is described under [`priority`](api.md#submit-a-job). |
 | `task_e2e` | One simulated attempt, from its lease reaching the worker to the worker publishing its terminal status. It holds the scenario's sampled task duration, so it describes the scenario's input as much as the server; read `terminal_ingest` and `first_lease` for the server. |
 | `terminal_ingest` | How long the server took to store a task's final status: the task's `updated_at` once terminal minus the moment the simulated worker published that status. One sample per task that ended succeeded or failed with a matching simulated report, read during the invariant checks. A clock difference between the generator and an attached server shifts it; a negative value counts as 0. |
 | `job_e2e` | A job's submission to its terminal status. |
@@ -1139,7 +1140,7 @@ cores or less.
   tasks (200 workers less the mean idle count over the window) times the
   interceptor's one-per-2 s throttle (the dispatcher test sees 5 to 7
   snapshots in 10 s of 1 s progress writes).
-- **Lease latency:** `first_lease` is the only dispatch-latency histogram (a
+- **Lease latency:** `first_lease` is the dispatch-latency histogram (a
   lease request's own reply time is idle wait and is not reported). It has one
   sample per job, 72 or 73 per run, so its p99 is close to its maximum and a
   single run's ratio is noisy. p99 with progress is 1.10 times the p99 without

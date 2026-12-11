@@ -159,6 +159,10 @@ func TestRunner_Smoke(t *testing.T) {
 	if n := rec.Histograms[report.HistJobE2E].Count(); n != 50 {
 		t.Errorf("job_e2e has %d samples, want one per job (50)", n)
 	}
+	// The smoke scenario has one job class, so its histogram holds every first lease.
+	if h, all := rec.Histograms[report.HistFirstLeasePrefix+"shot"], rec.Histograms[report.HistFirstLease]; h == nil || h.Count() != all.Count() {
+		t.Errorf("first_lease.shot = %v, want the same %d samples as first_lease", h, all.Count())
+	}
 	if len(rec.Series) == 0 {
 		t.Error("no series were recorded")
 	}
@@ -353,6 +357,15 @@ func TestLedgerHistograms(t *testing.T) {
 	}
 	if lo, hi := m.FirstLease.Min(), m.FirstLease.Max(); !near(lo, 2*time.Second) || !near(hi, 4*time.Second) {
 		t.Errorf("first_lease min %s max %s, want 2s and 4s", lo, hi)
+	}
+	// Each class has its own job's first lease: render j1 (2 s), comp j2 (4 s).
+	if len(m.FirstLeaseByClass) != 2 {
+		t.Errorf("first leases are split into %d classes, want 2 (render and comp)", len(m.FirstLeaseByClass))
+	}
+	for class, want := range map[string]time.Duration{"render": 2 * time.Second, "comp": 4 * time.Second} {
+		if h := m.FirstLeaseByClass[class]; h == nil || h.Count() != 1 || !near(h.Max(), want) {
+			t.Errorf("first_lease.%s = %v, want one sample of %s", class, h, want)
+		}
 	}
 	// Task e2e: a1 (2 s, succeeded) and a3 (1 s, canceled); a crash and a
 	// shutdown give-up are not ends of a task.

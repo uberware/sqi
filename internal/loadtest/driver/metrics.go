@@ -39,6 +39,9 @@ type Metrics struct {
 	// runner from the worker ledger and the server's task and job lists; the
 	// driver only declares them.
 	FirstLease, TaskE2E, TerminalIngest, JobE2E *measure.Histogram
+	// FirstLeaseByClass splits FirstLease by job class. The runner adds a
+	// class's histogram when it records the class's first sample.
+	FirstLeaseByClass map[string]*measure.Histogram
 	// WSLag is receive time minus the event time the push payload carries.
 	// A push stamped after it was received (clock skew between hosts) is not
 	// recorded; it is counted in WSLagNegative instead.
@@ -67,15 +70,16 @@ type Metrics struct {
 // and for every standard endpoint.
 func NewMetrics(endpoints []string) *Metrics {
 	m := &Metrics{
-		SubmitLatency:  measure.NewHistogram(),
-		SubmitLag:      measure.NewHistogram(),
-		FirstLease:     measure.NewHistogram(),
-		TaskE2E:        measure.NewHistogram(),
-		TerminalIngest: measure.NewHistogram(),
-		JobE2E:         measure.NewHistogram(),
-		WSLag:          measure.NewHistogram(),
-		REST:           make(map[string]*measure.Histogram),
-		byStatus:       make(map[int]*atomic.Int64),
+		SubmitLatency:     measure.NewHistogram(),
+		SubmitLag:         measure.NewHistogram(),
+		FirstLease:        measure.NewHistogram(),
+		FirstLeaseByClass: make(map[string]*measure.Histogram),
+		TaskE2E:           measure.NewHistogram(),
+		TerminalIngest:    measure.NewHistogram(),
+		JobE2E:            measure.NewHistogram(),
+		WSLag:             measure.NewHistogram(),
+		REST:              make(map[string]*measure.Histogram),
+		byStatus:          make(map[int]*atomic.Int64),
 	}
 	for _, e := range StandardEndpoints {
 		m.REST[e] = measure.NewHistogram()

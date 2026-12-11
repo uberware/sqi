@@ -215,6 +215,17 @@ completes (see [`docs/architecture.md`](architecture.md#job-lifecycle-data-flow)
 The same `depends_on` field is accepted in the JSON body when submitting from
 a product (below).
 
+`priority` sets the order in which the job's tasks are dispatched. When a
+worker asks for work, the scheduler walks the ready tasks by highest job
+priority first, then the oldest job, then the earliest step, and leases each
+task the worker can run whose cores fit what is free and whose queue, farm and
+usage-pool limits have room. A job submitted while a queue, farm or pool limit
+is full therefore waits behind the older jobs of its priority that are waiting
+on the same limit. A task that does not fit is skipped rather than waited for,
+so a newer job's smaller task, or one that needs no full pool, can be leased
+first. To run a job ahead of older work, raise its priority (`PATCH /jobs/{id}`
+with `{"priority": N}`; see [Pause and resume a job](#pause-and-resume-a-job)).
+
 `note` sets the job's note: free text for keeping track of a submission, shown
 in the web UI's job list and job page and editable later with
 [`PUT /jobs/{id}/note`](#edit-a-jobs-note). Line endings become newlines and
