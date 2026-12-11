@@ -72,7 +72,7 @@ func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAtte
 		workerFault, exclusionPolicy(policy), at)
 	if err != nil {
 		// The write may have committed an exclusion that no redelivery will
-		// report (it is no longer the first close).
+		// report (a redelivery is not the first close).
 		s.probeTimes.forget(attempt.WorkerID)
 		return err
 	}
@@ -254,7 +254,7 @@ type policyReader struct {
 }
 
 // newPolicyReader returns a policyReader with empty memos and the server
-// defaults as they are now.
+// defaults as they stand.
 func (s *Scheduler) newPolicyReader() *policyReader {
 	return &policyReader{s: s, queues: map[string]store.Queue{}, farms: map[string]store.Farm{}, def: s.RetryDefaults()}
 }

@@ -278,7 +278,7 @@ func failedAvoidingTask(t *testing.T, st store.Store, until time.Time) (jobID, t
 }
 
 // TestRetryTasks_ClearsAvoidance: an operator's retry gives the task a clean
-// slate, so it no longer avoids the worker that failed it.
+// slate, so it avoids no worker.
 func TestRetryTasks_ClearsAvoidance(t *testing.T) {
 	for name, st := range newStores(t) {
 		for _, named := range []bool{true, false} {

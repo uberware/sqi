@@ -1,15 +1,15 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
 -- +goose Up
--- Leftovers of bad-worker protection.
+-- Schema additions for bad-worker protection.
 --
 -- workers.disabled_farm_id is the farm whose quarantine cap an auto-disable was
 -- charged to: the farm of the job whose failures tripped it. Empty otherwise.
--- For workers already auto-disabled the backfill is a best guess, the worker's
--- own farm.
+-- Workers already auto-disabled get their own farm, which may differ from the
+-- farm that was charged.
 --
--- farms.failure_alert_reason_at is when the farm's failure alert reason last
--- changed, NULL when no alert has been raised.
+-- farms.failure_alert_reason_at is when the farm's failure alert reason was
+-- last claimed for writing, NULL when it never was or the alert has cleared.
 --
 -- idx_tasks_avoid_worker_id lets the lease walk find the tasks held away from a
 -- worker without scanning every task; most rows have no avoided worker, so the

@@ -212,7 +212,7 @@ func TestQuarantine_ThreeWorkerFarmCapIsOne(t *testing.T) {
 }
 
 // TestQuarantine_StaleAutoDisableFreesSlot: an auto-disable older than the
-// quarantine window stays, but no longer holds a slot of the farm's cap, so a
+// quarantine window stays, but holds no slot of the farm's cap, so a
 // new trip in a two-worker farm (a cap of one) is disabled rather than
 // alerted.
 func TestQuarantine_StaleAutoDisableFreesSlot(t *testing.T) {

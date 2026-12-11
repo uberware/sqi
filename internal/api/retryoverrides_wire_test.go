@@ -8,12 +8,13 @@ import (
 	"testing"
 )
 
-// TestRetryOverridesJSON_FlatWire pins that the five retry overrides stay flat
-// keys of the object that carries them and that
-// an unset override is absent rather than null.
+// TestRetryOverridesJSON_FlatWire pins that the five retry overrides are flat
+// keys of the object that carries them and that an unset override is absent
+// rather than null.
 func TestRetryOverridesJSON_FlatWire(t *testing.T) {
-	// Pre-refactor farm response bytes. Embedding moves the five overrides to
-	// the front of the object; the set of keys and values must not change.
+	// A farm response with the overrides in the order of the farm's own fields.
+	// Embedding puts the five overrides first in the encoded object; the set of
+	// keys and values is the same.
 	const legacyFull = `{"id":"f1","name":"farm","max_concurrent_tasks":4,` +
 		`"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z",` +
 		`"max_attempts":3,"retry_delay_seconds":10,"failure_limit":5,` +
@@ -41,7 +42,7 @@ func TestRetryOverridesJSON_FlatWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			if string(got) != c.golden {
-				t.Fatalf("wire changed\n got: %s\nwant: %s", got, c.golden)
+				t.Fatalf("wire differs\n got: %s\nwant: %s", got, c.golden)
 			}
 			var gm, lm map[string]any
 			if err := json.Unmarshal(got, &gm); err != nil {
@@ -51,7 +52,7 @@ func TestRetryOverridesJSON_FlatWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(gm, lm) {
-				t.Fatalf("keys or values differ from the pre-refactor response\n got: %v\nwant: %v", gm, lm)
+				t.Fatalf("keys or values differ from the response with the overrides in field order\n got: %v\nwant: %v", gm, lm)
 			}
 		})
 	}

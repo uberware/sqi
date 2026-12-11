@@ -1200,8 +1200,8 @@ lingered in `assigned` past the stale-assigned reaper's timeout is returned to
 `ready` — it never consumes any of the task's `max_attempts` and never counts
 toward the job's `failure_limit` (a hand-back report is routed to
 `ReclaimTaskAttempt` before the failure policy is consulted), nor toward the
-worker's exclusion from the job. Only a *genuine* worker-reported failure
-counts. A rolling restart of the farm's workers
+worker's exclusion from the job. Only a task failure the worker reports
+counts, and a hand-back is not one. A rolling restart of the farm's workers
 therefore cannot park jobs, and a worker's `worker_shutdown` report and its
 deregister end in the same task, claim and counter state whichever the server
 applies first (only the closed attempt's `message` differs: `worker shut down`

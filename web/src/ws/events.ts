@@ -65,7 +65,7 @@ export const WORKER_REMOVED_STATUS = 'removed'
 
 /** Payload received on the "workers" subject when a worker status changes. */
 export interface WsWorkerEvent {
-  /** Absent on a push from a server older than the farm alert push. */
+  /** `status` on every worker status push; a farm alert push on this subject is a {@link WsFarmAlertEvent}. */
   kind?: 'status'
   worker_id: string
   name?: string
