@@ -1054,13 +1054,8 @@
 //   - This package imports internal/openjd/intrange for range_expr's
 //     grammar, section 3.4.1.1.1's <IntRangeExpr>. internal/openjd expands
 //     the same grammar for a different purpose, a step's task parameter
-//     space, with its own divergences from both this package and the spec:
-//     it orders values first-seen rather than increasing, rejects a range
-//     whose start exceeds its end where the spec yields a single value, and
-//     rejects a negative step the spec permits. Both callers share intrange's
-//     Range type but use different entry points (Parse here, ParseWithPolicy
-//     there) because they disagree about what to accept; see the intrange
-//     package doc for the full comparison.
+//     space, through the same intrange.Parse and to the same increasing,
+//     de-duplicated values.
 //
 //   - Test coverage. The OpenJD conformance suite's EXPR/job_templates group
 //     is scored by make test-conformance. The protected-fixture tests

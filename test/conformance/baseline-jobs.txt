@@ -89,20 +89,15 @@ EXPR/jobs/expr1.3.2--scalar-string-coercion.test.yaml  # EXPR float value loses 
 EXPR/jobs/expr1.3.4--float-passthrough.test.yaml  # EXPR float value loses its source spelling
 EXPR/jobs/expr2.1.1--int64-float-large.test.yaml  # EXPR float value loses its source spelling
 
-# D54: a negative range step is refused: internal/openjd requires a positive step and start <= end by design (intrange.Policy{PositiveStepOnly, AscendingOnly}), where §3.4.1 defines both.
-base/jobs/3.4.1--adv-negative-range-negative-step.test.yaml  # negative range step refused (by design)
-base/jobs/3.4.1--descending-range-negative-step.test.yaml  # negative range step refused (by design)
-base/jobs/3.4.1--range-with-negative-step.test.yaml  # negative range step refused (by design)
-
-# D57: a value set with openjd_redacted_env prints as <redacted>, where the spec's runtime prints ********.
-base/jobs/4--openjd-redacted-env.test.yaml  # redacted value printed as <redacted>, not ********
+# D57: a value set with openjd_redacted_env prints as <redacted>. The specification asks only that the value "shall be redacted with a fixed length string", which <redacted> is; the fixture expects the reference runtime's ********.
+base/jobs/4--openjd-redacted-env.test.yaml  # conforms: <redacted> is a fixed-length string; the fixture expects the reference runtime's ********
 
 # D58: Job.Name in an EXPR expression is the template's unresolved name, not the job's name after substitution (§7.3.1).
 EXPR/jobs/7.3.1--job-name-in-job-environment.test.yaml  # Job.Name resolves to the unsubstituted template name in a job environment's variables (its onEnter/onExit output is also D45)
 EXPR/jobs/7.3.1--job-name-step-name.test.yaml  # Job.Name resolves to the unsubstituted template name
 
-# D59: sqi's default openjd.expr_operation_limit is 10,000, where §1.3.10's default is 10,000,000, so a template within the spec's default is refused at submission.
-EXPR/jobs/expr1.3.10--string-path-operation-counting.test.yaml  # over sqi's 10,000-operation default, under the spec's 10,000,000
+# D59: sqi's default openjd.expr_operation_limit is 10,000, where §1.3.10 recommends 10,000,000. The fixture's one expression spends 9,996,002 operations and holds ~7.5 MB, about 14 s of server CPU, so passing it takes raised expr_operation_limit, expr_memory_limit and expr_submission_deadline (docs/configuration.md).
+EXPR/jobs/expr1.3.10--string-path-operation-counting.test.yaml  # over sqi's 10,000-operation default, under the spec's recommended 10,000,000
 
 # D60: comprehension typing (§1.3.7, openjd-specifications#201): a comprehension over a value validation cannot know is not typed list[T | nulltype], and a failing filter or element expression is a submission error rather than a run-time one.
 EXPR/jobs/expr1.3.7--comprehension-result-type.test.yaml  # comprehension over an unresolved value refused at submission

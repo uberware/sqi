@@ -112,10 +112,8 @@ func (v Value) AsRangeExpr() string { v.mustBe(CodeRangeExpr); return v.s }
 
 // rangeInts expands a range_expr to its integers, in increasing order and
 // de-duplicated, which is what section 3.4.1.1.1 specifies ("combined to form a
-// list of values in increasing order").
-//
-// internal/openjd expands the same grammar in first-seen order instead. Keep
-// that divergence; see the intrange package doc.
+// list of values in increasing order"), as internal/openjd's parseIntRangeExpr
+// does for task parameters.
 //
 // The base spec forbids overlapping elements (section 3.4.1.1.1:
 // "1-9:2,2-10:2" is an error, since the elements' spans intersect). That

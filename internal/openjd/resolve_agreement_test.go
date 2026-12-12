@@ -478,30 +478,23 @@ func TestRangeCheckerResolverAgreement_PerType(t *testing.T) {
 
 // TestRangeCheckerResolverAgreement_LoneRangeExprPolicy pins that a lone
 // {{ range_expr(...) }} whole-field expression is section 1.3.12's extended
-// form, evaluated as a value under internal/openjd/expr's policy (the zero
-// intrange.Policy) and never re-parsed as literal <IntRangeExpr> text under
-// internal/openjd's stricter one. Both texts below are cases where the two
-// policies diverge. resolve_test.go's
+// form, evaluated as a value and never re-parsed as literal <IntRangeExpr>
+// text. resolve_test.go's
 // TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy and
-// TestResolveParameterSpaceParams_LiteralIntRangeKeepsOpenJDPolicy pin the
-// resolver alone; this test pins that the checker accepts the same lone
-// expression and that the expanded result is the expr-policy answer:
+// TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec pin the resolver
+// alone; this test pins that the checker accepts the same lone expression and
+// that the expanded result is section 3.4.1.1.1's answer:
 //
-//   - range_expr("5-1"): start > end is legal under expr's policy (section
-//     3.4.1.1.1's formula collapses it to the single value [5]); the literal
-//     text "5-1" is rejected under internal/openjd's policy ("must be ≤ end").
-//   - range_expr("10-15:2,1-5"): expr's policy orders the result increasing
-//     ([1,2,3,4,5,10,12,14]); the literal text orders first-seen
-//     ([10,12,14,1,2,3,4,5]) under internal/openjd's policy.
+//   - range_expr("10-15:2,1-5"): the result is in increasing order
+//     ([1,2,3,4,5,10,12,14]).
 func TestRangeCheckerResolverAgreement_LoneRangeExprPolicy(t *testing.T) {
 	tests := []struct {
 		name string
 		call string
 		want []string
 	}{
-		{name: "start > end collapses to [start]", call: `range_expr("5-1")`, want: []string{"5"}},
 		{
-			name: "overlapping sub-ranges order INCREASING, not first-seen",
+			name: "out-of-order elements expand in increasing order",
 			call: `range_expr("10-15:2,1-5")`,
 			want: []string{"1", "2", "3", "4", "5", "10", "12", "14"},
 		},
@@ -577,21 +570,17 @@ func TestRangeCheckerResolverAgreement_NonLoneRangeString(t *testing.T) {
 	})
 }
 
-// TestRangeCheckerResolverAgreement_EmbeddedRangeExprReorder pins the
-// embedded range_expr() case: a non-lone whole-field RangeString whose
-// embedded reference evaluates to a range_expr value. resolveRangeExprField's
-// doc comment explains why the reorder is intended.
+// TestRangeCheckerResolverAgreement_EmbeddedRangeExprSorted pins the embedded
+// range_expr() case: a non-lone whole-field RangeString whose embedded
+// reference evaluates to a range_expr value.
 //
 // {{ range_expr("10-15:2,1-5") }},7 composes to the literal text
 // "1-5,10-14:2,7": Value.String() renders the embedded range_expr value in its
 // canonical form (Template Schemas §3.4.1.1.1), and the composed result is
-// ordinary base-spec range syntax, so it is parsed by internal/openjd's
-// parseIntRangeExpr (first-seen order), not internal/openjd/expr's
-// (increasing order), and the trailing 7 lands last. The embedded values keep
-// the order TestRangeCheckerResolverAgreement_LoneRangeExprPolicy gives the
-// same call as the whole field; only the trailing 7 shows the first-seen
-// order.
-func TestRangeCheckerResolverAgreement_EmbeddedRangeExprReorder(t *testing.T) {
+// ordinary base-spec range syntax, parsed by internal/openjd's
+// parseIntRangeExpr, which combines its elements in increasing order, so the
+// trailing 7 lands between 5 and 10.
+func TestRangeCheckerResolverAgreement_EmbeddedRangeExprSorted(t *testing.T) {
 	tmpl := buildRangeAgreementTemplate(TaskParamTypeInt, nil, new(`{{ range_expr("10-15:2,1-5") }},7`), nil)
 	resolved, rows := assertRowAccepted(t, tmpl, nil)
 
@@ -599,7 +588,7 @@ func TestRangeCheckerResolverAgreement_EmbeddedRangeExprReorder(t *testing.T) {
 	if def.RangeExpr == nil || *def.RangeExpr != "1-5,10-14:2,7" {
 		t.Fatalf("RangeExpr = %v, want \"1-5,10-14:2,7\"", def.RangeExpr)
 	}
-	want := []string{"1", "2", "3", "4", "5", "10", "12", "14", "7"}
+	want := []string{"1", "2", "3", "4", "5", "7", "10", "12", "14"}
 	if len(rows) != len(want) {
 		t.Fatalf("expanded %d rows, want %d: %v", len(rows), len(want), rows)
 	}

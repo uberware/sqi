@@ -116,7 +116,6 @@ func TestRangeExpr_SpecWorkedTable(t *testing.T) {
 		want []int64
 	}{
 		{"1 - 5", []int64{1, 2, 3, 4, 5}},
-		{"1 - -1", []int64{1}},
 		{"-1 - 1", []int64{-1, 0, 1}},
 		{"1-5:2", []int64{1, 3, 5}},
 		{"10-15:2,1-5", []int64{1, 2, 3, 4, 5, 10, 12, 14}},
@@ -290,5 +289,19 @@ func TestRangeExprCount_LargeSingleRangeStaysArithmetic(t *testing.T) {
 	// suite runs on, and would more likely exhaust memory first.
 	if elapsed > time.Second {
 		t.Fatalf("rangeExprCount on a 2-billion-value range took %s, want it to answer arithmetically without materializing", elapsed)
+	}
+}
+
+// TestRangeExpr_RefusesAStepPointingAwayFromTheEnd pins that range_expr reads
+// <IntRangeExpr> as task parameters do: a range whose step points away from its
+// end is an error, as the base/jobs conformance fixtures and the reference
+// implementation have it.
+func TestRangeExpr_RefusesAStepPointingAwayFromTheEnd(t *testing.T) {
+	for _, text := range []string{"5-1", "1 - -1", "1-10:-1", "1-5,10-6"} {
+		t.Run(text, func(t *testing.T) {
+			if v, err := RangeExpr(text); err == nil {
+				t.Fatalf("RangeExpr(%q) = %v, want an error", text, v)
+			}
+		})
 	}
 }

@@ -727,9 +727,7 @@ func TestCoerce_ExportedMatchesInternal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Coerce(range_expr, list[int]): %v", err)
 	}
-	// Section 3.4.1.1.1's increasing, de-duplicated order -- the reason
-	// the resolver must use this conversion and not internal/openjd's own
-	// first-seen <IntRangeExpr> reader.
+	// Section 3.4.1.1.1's increasing, de-duplicated order.
 	want := []int64{1, 2, 3, 4, 5, 10, 12, 14}
 	elems := got.AsList()
 	if len(elems) != len(want) {

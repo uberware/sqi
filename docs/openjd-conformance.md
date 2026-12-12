@@ -220,12 +220,9 @@ types:
   accepting lowercase unconditionally would widen what the base spec admits.
 - **`BOOL`**, with the RFC's accepted-values table (`true`/`1`/`1.0`/`yes`/
   `on` and their negatives) and its explicit prohibition on `allowedValues`.
-- **`RANGE_EXPR`**, validated against the `<IntRangeExpr>` grammar under the
-  specification's permissive policy rather than `internal/openjd`'s
-  stricter one, as documented on `validateRangeExprParamConstraints`: the
-  fixture declares `"10-1:-1"` and `"-1--10:-1"`, which the strict policy
-  rejects, and the permissive policy is what the value meets downstream anyway.
-  Literal base-spec range text keeps the strict policy.
+- **`RANGE_EXPR`**, validated against the `<IntRangeExpr>` grammar, which
+  allows a start past the end and a negative step: the fixture declares
+  `"10-1:-1"` and `"-1--10:-1"`.
 - **Six `LIST[*]` types** with nested `item:` constraints, one level deep.
   A list default is stored as canonical JSON in the existing `Default` field;
   element checking is by JSON type, which is what the RFC's `<string>` /

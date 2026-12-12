@@ -5,6 +5,7 @@ package openjd
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/uberware/sqi/internal/openjd/intrange"
@@ -26,17 +27,8 @@ const maxRangeValues = 10_000_000
 // other error from internal/openjd/intrange, which are likewise bare phrases.
 var errRangeTooLarge = errors.New("expands to too many values")
 
-// intRange is the shared range element type. internal/openjd accepts less
-// than the base specification (see openjdRangePolicy), and that strictness
-// must be kept: relaxing it would start accepting templates this package
-// rejects.
+// intRange is the shared range element type.
 type intRange = intrange.Range
-
-// openjdRangePolicy is this package's acceptance rule: a step must be
-// positive and a range must not run backwards. The specification permits
-// both; see the intrange package doc. Expansion also keeps first-seen order
-// rather than the specification's increasing order.
-var openjdRangePolicy = intrange.Policy{PositiveStepOnly: true, AscendingOnly: true}
 
 // parseIntRangeExpr parses an OpenJD integer range expression string.
 //
@@ -45,14 +37,16 @@ var openjdRangePolicy = intrange.Policy{PositiveStepOnly: true, AscendingOnly: t
 //	<RangeExpr>  ::= <Element> (',' <Element>)*
 //	<Element>    ::= <Number> | <Number>'-'<Number> | <Number>'-'<Number>':'<Step>
 //	<Number>     ::= optional sign + decimal digits
-//	<Step>       ::= non-zero positive decimal integer
+//	<Step>       ::= non-zero decimal integer, positive or negative
 //
-// Example inputs: "1", "1-100", "1-100:2", "1,5,10", "1-10,20-30", "0-100:5,200".
+// Example inputs: "1", "1-100", "1-100:2", "1,5,10", "1-10,20-30", "0-100:5,200",
+// "10-1:-1".
 //
 // Before materializing, the arithmetic value count is summed across all
 // elements; if it exceeds [maxRangeValues] an error is returned without
-// allocating the result slice. Values are de-duplicated and kept in
-// first-seen order.
+// allocating the result slice. Template Schemas §3.4.1.1.1 combines the
+// elements "to form a list of values in increasing order", so the result is
+// sorted and de-duplicated however the elements are written.
 func parseIntRangeExpr(expr string) ([]int, error) {
 	ranges, err := parseIntRangeElements(expr)
 	if err != nil {
@@ -65,17 +59,12 @@ func parseIntRangeExpr(expr string) ([]int, error) {
 		return nil, fmt.Errorf("openjd: range expression %q: %w (limit %d)", expr, errRangeTooLarge, maxRangeValues)
 	}
 
-	seen := make(map[int]struct{}, total)
 	result := make([]int, 0, total)
 	for _, r := range ranges {
-		for _, v := range r.Iterate() {
-			if _, dup := seen[v]; !dup {
-				seen[v] = struct{}{}
-				result = append(result, v)
-			}
-		}
+		result = append(result, r.Iterate()...)
 	}
-	return result, nil
+	slices.Sort(result)
+	return slices.Compact(result), nil
 }
 
 // sumRangeCounts sums the arithmetic value counts of every sub-range, returning
@@ -141,8 +130,8 @@ func intRangeHasOverlap(expr string) (overlap bool, err error) {
 }
 
 // parseIntRangeElements parses an INT range expression into its sub-ranges
-// without materializing the integers, applying openjdRangePolicy. It returns at
-// least one sub-range, each holding at least one value, or an error.
+// without materializing the integers. It returns at least one sub-range, each
+// holding at least one value, or an error.
 //
 // A wholly empty (or whitespace-only) expression reports "openjd: range
 // expression is empty" without quoting it, the string
@@ -152,7 +141,7 @@ func parseIntRangeElements(expr string) ([]intRange, error) {
 	if strings.TrimSpace(expr) == "" {
 		return nil, errors.New("openjd: range expression is empty")
 	}
-	ranges, err := intrange.ParseWithPolicy(expr, openjdRangePolicy)
+	ranges, err := intrange.Parse(expr)
 	if err != nil {
 		return nil, fmt.Errorf("openjd: range expression %q: %w", expr, err)
 	}

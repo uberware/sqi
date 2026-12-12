@@ -4,20 +4,9 @@
 // grammar (2023-09 Template Schemas, section 3.4.1.1.1): the succinct
 // "1,3,7-10:2" form used for frame ranges.
 //
-// It is a leaf shared by two callers that disagree about what to accept, which
-// is why Parse is spec-faithful and ParseWithPolicy exists:
-//
-//   - internal/openjd/expr (the EXPR extension) needs the spec's behavior, and
-//     uses Parse.
-//   - internal/openjd (task-parameter expansion) is stricter than the spec in
-//     two ways: it rejects a range whose start
-//     exceeds its end (the spec makes "1 - -1" the single value [1]) and it
-//     rejects a negative step (the spec's set formula defines one). It also
-//     orders values first-seen rather than increasing, which it does in its own
-//     expansion code rather than here.
-//
-// Keep those divergences: changing them changes which job templates are
-// accepted and the order in which tasks are generated.
+// It is a leaf shared by internal/openjd (task-parameter expansion) and
+// internal/openjd/expr (the EXPR extension's range_expr values), which read the
+// grammar the same way.
 package intrange
 
 import (
@@ -34,15 +23,6 @@ type Range struct {
 	Start int
 	End   int
 	Step  int
-}
-
-// Policy narrows what ParseWithPolicy accepts below what the specification
-// permits. The zero Policy accepts everything the specification does.
-type Policy struct {
-	// PositiveStepOnly rejects a zero or negative step.
-	PositiveStepOnly bool
-	// AscendingOnly rejects an element whose start exceeds its end.
-	AscendingOnly bool
 }
 
 // String renders the range in the grammar's own notation, for test names and
@@ -144,13 +124,11 @@ func (r Range) Iterate() []int {
 	return out
 }
 
-// Parse reads a range expression into its elements, accepting everything the
-// specification permits. It does not expand them; a caller decides its own
-// ordering, de-duplication and size bound.
-func Parse(s string) ([]Range, error) { return ParseWithPolicy(s, Policy{}) }
-
-// ParseWithPolicy is Parse, restricted by p.
-func ParseWithPolicy(s string, p Policy) ([]Range, error) {
+// Parse reads a range expression into its elements. A range may count down
+// with a negative step ("10-1:-1"), but its step must point from its start
+// toward its end. It does not expand the elements; a caller decides its own
+// de-duplication and size bound.
+func Parse(s string) ([]Range, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, errors.New("range expression is empty")
 	}
@@ -161,7 +139,7 @@ func ParseWithPolicy(s string, p Policy) ([]Range, error) {
 			// Section 3.4.1's grammar has no empty <Element>.
 			return nil, errors.New("empty element (two commas in a row, or a comma at the start or end)")
 		}
-		r, err := parseElement(part, p)
+		r, err := parseElement(part)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +150,7 @@ func ParseWithPolicy(s string, p Policy) ([]Range, error) {
 
 // parseElement reads one comma-separated element: a bare integer, a range, or a
 // range with a step.
-func parseElement(s string, p Policy) (Range, error) {
+func parseElement(s string) (Range, error) {
 	stepText := ""
 	if idx := strings.LastIndex(s, ":"); idx >= 0 {
 		stepText = s[idx+1:]
@@ -192,33 +170,34 @@ func parseElement(s string, p Policy) (Range, error) {
 		}
 		return Range{Start: start, End: start, Step: 1}, nil
 	}
-	step, err := parseStep(stepText, p)
+	step, err := parseStep(stepText)
 	if err != nil {
 		return Range{}, err
 	}
-	if p.AscendingOnly && start > end {
-		return Range{}, fmt.Errorf("range start (%d) must be ≤ end (%d)", start, end)
+	// The step must point from the start toward the end. The conformance
+	// fixtures (base/jobs/3.4.1--simple-range-descending.invalid,
+	// --wrong-step-direction.invalid) and the reference implementation refuse a
+	// range that steps away from its end, although section 3.4.1.1.1's formula
+	// and its "1 - -1" example would make it the start alone.
+	switch {
+	case start > end && step > 0:
+		return Range{}, fmt.Errorf("range %s counts down, so its step must be negative", strings.TrimSpace(s))
+	case start < end && step < 0:
+		return Range{}, fmt.Errorf("range %s counts up, so its step must be positive", strings.TrimSpace(s))
 	}
 	return Range{Start: start, End: end, Step: step}, nil
 }
 
-// parseStep reads an element's step suffix. The error strings reach users
-// verbatim through internal/openjd/range.go; intrange_test.go's
-// TestParseWithPolicy_ReproducesOpenJDStrictness and internal/openjd's
-// TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged pin them.
-func parseStep(stepText string, p Policy) (int, error) {
+// parseStep reads an element's step suffix. The error string reaches users
+// verbatim through internal/openjd/range.go;
+// TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged pins it.
+func parseStep(stepText string) (int, error) {
 	if stepText == "" {
 		return 1, nil
 	}
 	step, err := strconv.Atoi(strings.TrimSpace(stepText))
-	switch {
-	case err != nil, step == 0:
-		if p.PositiveStepOnly {
-			return 0, fmt.Errorf("invalid step %q: must be a positive integer", stepText)
-		}
+	if err != nil || step == 0 {
 		return 0, fmt.Errorf("invalid step %q: must be a non-zero integer", stepText)
-	case p.PositiveStepOnly && step < 0:
-		return 0, fmt.Errorf("invalid step %q: must be a positive integer", stepText)
 	}
 	return step, nil
 }

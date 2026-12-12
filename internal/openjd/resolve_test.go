@@ -378,33 +378,18 @@ func TestResolveParameterSpaceParams_WholeFieldListExpression(t *testing.T) {
 
 // TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy pins that a
 // range_expr value (from range_expr(), which, unlike range() in the "INT
-// list[int] result" case above, produces expr.CodeRangeExpr) expands under
-// internal/openjd/expr's policy (the zero intrange.Policy: start may exceed
-// end, a step may be negative, and section 3.4.1.1.1's worked table orders
-// the result), never internal/openjd's stricter one
-// (Policy{PositiveStepOnly, AscendingOnly}, range.go's openjdRangePolicy).
-// See evalRangeExprField's doc comment.
-//
-// Each row is a case internal/openjd's parseIntRangeExpr rejects or orders
-// differently; TestResolveParameterSpaceParams_LiteralIntRangeKeepsOpenJDPolicy
-// below pins the same three texts written as literal <IntRangeExpr> strings.
-// If the resolver rendered the evaluated value with .String() and passed the
-// text back through RangeExpr, the other tests in this file would still pass
-// (range(1,4) round-trips as "1-3" and expands to [1,2,3] either way), but
-// this one would fail: "5-1" and "10-1:-2" would be rejected instead of
-// expanding to [5] and [2,4,6,8,10], and "10-15:2,1-5" would come back
-// first-seen ([10,12,14,1,2,3,4,5]) instead of increasing
-// ([1,2,3,4,5,10,12,14]).
+// list[int] result" case above, produces expr.CodeRangeExpr) is converted to a
+// RangeList by the value path and never re-parsed as text (see
+// evalRangeExprField's doc comment): start may exceed end, a step may be
+// negative, and section 3.4.1.1.1's worked table orders the result.
+// TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec below pins the
+// same texts written as literal <IntRangeExpr> strings, which expand to the
+// same values by the text path.
 func TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, call string
 		want       []string
 	}{
-		{
-			name: "start > end: legal under expr's policy, [start] per section 3.4.1.1.1",
-			call: `range_expr("5-1")`,
-			want: []string{"5"},
-		},
 		{
 			name: "negative step: legal under expr's policy",
 			call: `range_expr("10-1:-2")`,
@@ -448,28 +433,27 @@ func TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy(t *testing.T
 	}
 }
 
-// TestResolveParameterSpaceParams_LiteralIntRangeKeepsOpenJDPolicy is
+// TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec is
 // TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy's
-// counterpart: the same three range texts, written as literal <IntRangeExpr>
+// counterpart: the same range texts, written as literal <IntRangeExpr>
 // strings (no {{...}}, so resolveRangeExprField's base-spec branch runs even
-// though EXPR is declared on tmpl), fail or reorder under internal/openjd's
-// stricter policy (range.go's parseIntRangeExpr, called from expand.go's
-// expandTaskParam; resolve.go only substitutes {{...}} references in a
-// literal range's text). Together the two tests show the two policies are
-// separate code paths reached by different inputs.
-func TestResolveParameterSpaceParams_LiteralIntRangeKeepsOpenJDPolicy(t *testing.T) {
+// though EXPR is declared on tmpl), pass through resolve.go as text and are
+// expanded by range.go's parseIntRangeExpr (from expand.go's expandTaskParam)
+// to the values section 3.4.1.1.1 gives them, the same values the expression
+// path produces; "5-1", whose step points away from its end, is refused.
+func TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec(t *testing.T) {
 	tmpl := &openjd.JobTemplate{Extensions: []string{"EXPR"}}
 
 	for _, tc := range []struct {
 		name, literal, wantErr string
 		want                   []string
 	}{
-		{name: "start > end", literal: "5-1", wantErr: "must be ≤ end"},
-		{name: "negative step", literal: "10-1:-2", wantErr: "must be a positive integer"},
+		{name: "counts down with a positive step: refused", literal: "5-1", wantErr: "counts down, so its step must be negative"},
+		{name: "negative step", literal: "10-1:-2", want: []string{"2", "4", "6", "8", "10"}},
 		{
-			name:    "overlapping sub-ranges: openjd orders FIRST-SEEN",
+			name:    "out-of-order elements: increasing order",
 			literal: "10-15:2,1-5",
-			want:    []string{"10", "12", "14", "1", "2", "3", "4", "5"},
+			want:    []string{"1", "2", "3", "4", "5", "10", "12", "14"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -485,8 +469,8 @@ func TestResolveParameterSpaceParams_LiteralIntRangeKeepsOpenJDPolicy(t *testing
 			}
 			// The literal text passes through resolve.go untouched although
 			// EXPR is declared: RangeExpr holds the exact literal and
-			// RangeList is empty. The policy difference is enforced
-			// downstream, in ExpandParameterSpace.
+			// RangeList is empty. Expansion happens downstream, in
+			// ExpandParameterSpace.
 			def := resolved.TaskParameterDefinitions[0]
 			if def.RangeExpr == nil || *def.RangeExpr != tc.literal {
 				t.Fatalf("RangeExpr = %v, want %q (a literal range must pass through resolve.go unresolved)", def.RangeExpr, tc.literal)
@@ -1181,11 +1165,9 @@ func TestResolveParameterSpaceParams_NonLoneRangeExprMetered(t *testing.T) {
 // pins what happens when an embedded reference in a non-lone whole-field
 // RangeExpr evaluates to a range_expr value. Value.String()
 // renders it in its canonical form (Template Schemas §3.4.1.1.1): ascending,
-// positive steps, de-duplicated. So the composed text is ordinary base-spec
-// range syntax that internal/openjd's stricter parser accepts, even when the
-// expression was written with start > end or a negative step, which that
-// parser would reject as literal text. Its first-seen order shows only
-// through the literal that follows the embedded value.
+// positive steps, de-duplicated. The composed text is ordinary base-spec range
+// syntax, which expands in increasing order like any other, so a literal that
+// follows the embedded value is sorted in among its values.
 //
 // All three cases are an embedded range_expr(...) call followed by a literal
 // ",<n>". fmtstring.LoneRef requires the whole field to be one reference, so
@@ -1201,14 +1183,6 @@ func TestResolveParameterSpaceParams_NonLoneRangeExprEmbeddedRangeExprValue(t *t
 		wantExpandRows []string // checked only when wantExpandErr == ""
 	}{
 		{
-			// range_expr("5-1") is the single value 5 (§3.4.1.1.1: the set
-			// always holds its start), written "5".
-			name:           "start > end: the embedded value is written as its one value",
-			rangeExprText:  `{{ range_expr("5-1") }},7`,
-			wantResolved:   "5,7",
-			wantExpandRows: []string{"5", "7"},
-		},
-		{
 			// A negative step names the same values as the positive one, and
 			// the canonical form writes them ascending.
 			name:           "negative step: the embedded value is written ascending",
@@ -1217,13 +1191,12 @@ func TestResolveParameterSpaceParams_NonLoneRangeExprEmbeddedRangeExprValue(t *t
 			wantExpandRows: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "99"},
 		},
 		{
-			// The embedded value is written in ascending order, but the
-			// composed text is still parsed in internal/openjd's first-seen
-			// order, so the trailing 7 comes after 14.
-			name:           "out-of-order elements: canonical within the value, first-seen across the text",
+			// The composed text expands in increasing order, so the trailing 7
+			// lands between 5 and 10.
+			name:           "out-of-order elements: the composed text expands in increasing order",
 			rangeExprText:  `{{ range_expr("10-15:2,1-5") }},7`,
 			wantResolved:   "1-5,10-14:2,7",
-			wantExpandRows: []string{"1", "2", "3", "4", "5", "10", "12", "14", "7"},
+			wantExpandRows: []string{"1", "2", "3", "4", "5", "7", "10", "12", "14"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

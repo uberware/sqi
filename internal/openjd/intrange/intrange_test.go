@@ -28,7 +28,6 @@ func TestParse_SpecTable(t *testing.T) {
 		want []int
 	}{
 		{"1 - 5", []int{1, 2, 3, 4, 5}},
-		{"1 - -1", []int{1}},
 		{"-1 - 1", []int{-1, 0, 1}},
 		{"1-5:2", []int{1, 3, 5}},
 		// Per-element concatenation in expression order, not the spec table's
@@ -42,7 +41,7 @@ func TestParse_SpecTable(t *testing.T) {
 		{"1,5,10", []int{1, 5, 10}},
 		{" 1 , 2 ", []int{1, 2}},
 		{"10-2:-3", []int{10, 7, 4}},
-		{"1-10:-2", []int{1}},
+		{"5-5:-1", []int{5}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.expr, func(t *testing.T) {
@@ -76,32 +75,27 @@ func TestParse_Errors(t *testing.T) {
 	}
 }
 
-func TestParseWithPolicy_ReproducesOpenJDStrictness(t *testing.T) {
+// TestParse_AcceptsNegativeSteps pins that a range counting down with a
+// negative step is valid (base/jobs/3.4.1--descending-range-negative-step).
+func TestParse_AcceptsNegativeSteps(t *testing.T) {
 	tests := []struct {
-		expr    string
-		wantErr string
+		expr string
+		want intrange.Range
 	}{
-		{"5-1", `range start (5) must be ≤ end (1)`},
-		{"1-10:-2", `invalid step "-2": must be a positive integer`},
-		{"1-10: -2 ", `invalid step " -2": must be a positive integer`},
+		{"10-1:-1", intrange.Range{Start: 10, End: 1, Step: -1}},
+		{"10-1: -2 ", intrange.Range{Start: 10, End: 1, Step: -2}},
+		{"-5--14:-2", intrange.Range{Start: -5, End: -14, Step: -2}},
 	}
-	policy := intrange.Policy{PositiveStepOnly: true, AscendingOnly: true}
 	for _, tc := range tests {
 		t.Run(tc.expr, func(t *testing.T) {
-			_, err := intrange.ParseWithPolicy(tc.expr, policy)
-			if err == nil {
-				t.Fatalf("ParseWithPolicy(%q) = nil error, want %q", tc.expr, tc.wantErr)
+			got, err := intrange.Parse(tc.expr)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v, want nil (the spec permits it)", tc.expr, err)
 			}
-			if err.Error() != tc.wantErr {
-				t.Fatalf("ParseWithPolicy(%q) error = %q, want %q", tc.expr, err.Error(), tc.wantErr)
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("Parse(%q) = %v, want [%v]", tc.expr, got, tc.want)
 			}
 		})
-	}
-	// The same inputs are accepted without the policy.
-	for _, tc := range tests {
-		if _, err := intrange.Parse(tc.expr); err != nil {
-			t.Fatalf("Parse(%q) = %v, want nil (the spec permits it)", tc.expr, err)
-		}
 	}
 }
 
@@ -165,6 +159,34 @@ func TestRange_CountSaturatesOnOverflow(t *testing.T) {
 		t.Run(r.String(), func(t *testing.T) {
 			if got := r.Count(); got != math.MaxInt {
 				t.Fatalf("Count() = %d, want math.MaxInt (%d) as the saturated value", got, math.MaxInt)
+			}
+		})
+	}
+}
+
+// TestParse_RefusesAStepPointingAwayFromTheEnd pins the conformance fixtures'
+// rule (base/jobs/3.4.1--simple-range-descending.invalid,
+// --wrong-step-direction.invalid, --adv-*-descending.invalid), which the
+// reference implementation shares: a range whose step points away from its end
+// is an error, not the start alone.
+func TestParse_RefusesAStepPointingAwayFromTheEnd(t *testing.T) {
+	tests := []struct {
+		expr, wantErr string
+	}{
+		{"5-1", "range 5-1 counts down, so its step must be negative"},
+		{"1 - -1", "range 1 - -1 counts down, so its step must be negative"},
+		{"10-6:2", "range 10-6 counts down, so its step must be negative"},
+		{"1-10:-1", "range 1-10 counts up, so its step must be positive"},
+		{"1-5,10-6", "range 10-6 counts down, so its step must be negative"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			_, err := intrange.Parse(tc.expr)
+			if err == nil {
+				t.Fatalf("Parse(%q) = nil error, want %q", tc.expr, tc.wantErr)
+			}
+			if err.Error() != tc.wantErr {
+				t.Fatalf("Parse(%q) error = %q, want %q", tc.expr, err.Error(), tc.wantErr)
 			}
 		})
 	}

@@ -239,6 +239,12 @@ A STRING, PATH or FLOAT `range` must be a YAML list. The succinct
 decoded into `RangeExpr`, which `expand.go` never reads for those types, so the
 template validates and then fails at submission with `range list is empty`.
 
+An `<IntRangeExpr>` expands to its values in increasing order, however its
+elements are written: `"10-15:2,1-5"` gives tasks 1, 2, 3, 4, 5, 10, 12, 14.
+A range can count down with a negative step (`"10-1:-1"`, the same ten tasks
+as `"1-10"`), but its step must point from its start toward its end, so
+`"5-1"` and `"1-10:-1"` are refused at submission.
+
 ### 2d. Mixed combination
 
 Zip one pair, then cross it with a third range:

@@ -306,7 +306,7 @@ func TestTaskSymbols_ChunkIntTaskParam(t *testing.T) {
 // checks what an EXPR template computes from it (husk-usd-render takes min()
 // and len() of its chunk). The shapes are a CONTIGUOUS "a-b" and a
 // NONCONTIGUOUS compact <IntRangeExpr> with steps, listed pairs, negative
-// frames, or values in first-seen rather than increasing order.
+// frames, or values listed out of increasing order (a range list chunk).
 func TestTaskSymbols_ChunkIntTaskParam_EveryChunkShape(t *testing.T) {
 	tests := []struct {
 		chunk         string

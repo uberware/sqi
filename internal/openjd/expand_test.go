@@ -210,8 +210,8 @@ func TestExpand_ChunkContiguousNeverSpansAGap(t *testing.T) {
 // requires. The list of values is split from the left into runs of
 // a constant difference, and a run shorter than three is written one value at
 // a time, so [1,2,4,6] is "1,2-6:2" rather than "1,2,4,6". The canonical form
-// is determined by the chunk's values alone, so a chunk whose values came out
-// of a first-seen range in another order is written ascending (the last row).
+// is determined by the chunk's values alone, and the range is expanded in
+// increasing order before it is chunked (the last row).
 func TestExpand_ChunkNoncontiguousIsCompact(t *testing.T) {
 	tests := []struct {
 		rangeExpr string
@@ -232,7 +232,9 @@ func TestExpand_ChunkNoncontiguousIsCompact(t *testing.T) {
 		{"2,4,5,6,8,10,12", 7, []string{"2,4-6,8-12:2"}},
 		{"1,2,4,6", 4, []string{"1,2-6:2"}},
 		{"1-30:5,31,32,33", 20, []string{"1-31:5,32,33"}},
-		{"10-15:2,1-5", 4, []string{"1,10-14:2", "2-5"}},
+		// Expanded in increasing order first, so the chunks split
+		// [1,2,3,4,5,10,12,14], not the elements as written.
+		{"10-15:2,1-5", 4, []string{"1-4", "5,10-14:2"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.rangeExpr, func(t *testing.T) {

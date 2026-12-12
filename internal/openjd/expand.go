@@ -364,9 +364,9 @@ func formatContiguousChunk(vals []int) string {
 // run one value at a time. So "1-8" at 3 is "1-3", "4-6", "7,8", and [1,2,4,6]
 // is "1,2-6:2".
 //
-// The canonical form is determined by the chunk's values alone, so values that
-// came out of a first-seen range such as "10-15:2,1-5" in another order are
-// written ascending: [10,12,14,1] is "1,10-14:2".
+// The canonical form is determined by the chunk's values alone, so values from
+// a range list written in another order are written ascending: [10,12,14,1] is
+// "1,10-14:2".
 func formatNoncontiguousChunk(vals []int) string { return intrange.CanonicalValues(vals) }
 
 // DeriveChunkBounds adds "<name>.Start" and "<name>.End" keys to every row in
