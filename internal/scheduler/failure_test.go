@@ -464,7 +464,9 @@ func TestHandleTaskFailed_SkewedWorkerClock_StampsServerTime(t *testing.T) {
 
 			workerAt := time.Now().UTC().Add(time.Hour)
 			h.reportFailedAt("t1", "", workerAt)
-			after := time.Now().UTC()
+			// The latest server time a stamp may carry: a write inside the
+			// clock tick of the one before it stamps a nanosecond past it.
+			after := time.Now().UTC().Add(storetest.StampSlack)
 
 			task, err := h.st.GetTask(t.Context(), "t1")
 			if err != nil {

@@ -25,6 +25,14 @@ import (
 	"github.com/uberware/sqi/internal/store"
 )
 
+// StampSlack is how far past a clock reading taken after a write a store stamp
+// may fall. [store.NextStamp] adds a nanosecond when the clock has not moved
+// past the previous stamp, so a run of writes inside one clock tick (100 ns on
+// Windows) stamps a few nanoseconds past the time a test reads afterwards. A
+// test that compares a stamp with such a reading allows this much; it is far
+// below any skew a test uses to tell one clock from another.
+const StampSlack = time.Microsecond
+
 // Submit creates sub through [store.JobStore.CreateJobSubmission], failing the
 // test on error. Every status and field the submission carries is written as
 // given; only created_at and updated_at are stamped by the store.

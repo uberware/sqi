@@ -65,7 +65,9 @@ func TestCancelJobExecution_CancelsTheJobRow(t *testing.T) {
 			t.Run(string(status)+"/"+name, func(t *testing.T) {
 				g := seedGraph(t, st, graphOpts{jobStatus: status},
 					stepSpec{name: "a", status: store.StepStatusPending, tasks: []store.TaskStatus{store.TaskStatusPending}})
-				now := time.Now().UTC().Round(0)
+				// Ahead of the seeded stamp, so the job's stamp lands on now
+				// rather than a nanosecond past the stored one (see stampJobTx).
+				now := time.Now().UTC().Add(time.Minute).Round(0)
 				if _, err := st.CancelJobExecution(t.Context(), g.Job.ID, store.FailureReasonCanceledByUser, now); err != nil {
 					t.Fatalf("CancelJobExecution: %v", err)
 				}
