@@ -1453,13 +1453,14 @@ type StateSource interface {
    sends heartbeats without `attempts_reported`, and the server never reconciles that worker's attempts.
 
 3. **Publish status messages** — inject `*status.Publisher` and call
-   `Running` and `Terminal` (a task interrupted by shutdown reports `failed` with
-   the message `protocol.MessageWorkerShutdown`, and an assignment handed back
-   unstarted because the worker judges itself unhealthy reports `failed` with
-   `protocol.MessageWorkerUnhealthy`; the server reclaims both at no cost to
-   the task). Each is a JetStream publish
-   that waits for the stream's ack and is retried in the background until it
-   gets one, so neither call blocks past its first try. Match the
+   `Running` and `Terminal`, or `HandBack` to give an attempt back: a task
+   interrupted by shutdown is handed back with `protocol.MessageWorkerShutdown`,
+   and an assignment handed back unstarted because the worker judges itself
+   unhealthy with `protocol.MessageWorkerUnhealthy`; the server reclaims both at
+   no cost to the task. It reads only the `hand_back` field, never `Terminal`'s
+   failure reason, which can be a task's own `openjd_fail:` text. Each is a
+   JetStream publish that waits for the stream's ack and is retried in the
+   background until it gets one, so neither call blocks past its first try. Match the
    existing executor's publish points:
    - `Running` immediately after the workload starts.
    - `Terminal` ("succeeded", "failed", "canceled") after it exits, passing the

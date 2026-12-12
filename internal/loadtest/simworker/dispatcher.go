@@ -422,7 +422,7 @@ func (d *Dispatcher) finish(t *simTask, reason endReason, lines int) {
 		d.st.Terminal(m, "", OutcomeFailed, &code, msg, "", false, nil, now)
 		d.record(m, KindTerminal, OutcomeFailed, lines, now)
 	case endShutdown:
-		d.st.Terminal(m, "", "failed", nil, protocol.MessageWorkerShutdown, "", false, nil, now)
+		d.st.HandBack(m, "", protocol.MessageWorkerShutdown, now)
 		d.record(m, KindTerminal, protocol.MessageWorkerShutdown, lines, now)
 	default: // endCrashed: nothing is published
 		d.record(m, KindCrashed, "", lines, now)

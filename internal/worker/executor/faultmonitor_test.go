@@ -110,7 +110,7 @@ func TestObserveOutcome_HandBackIgnored(t *testing.T) {
 			e := &Executor{cfg: Config{FaultObserver: mon}}
 			e.observeOutcome("failed", "stage-in failed", counted)
 			e.observeOutcome("failed", "stage-in failed", counted)
-			e.observeOutcome("failed", message, nil)
+			e.observeOutcome(handBackOutcome(message))
 			if got := mon.Reason(); got != "" {
 				t.Fatalf("Reason() after the hand-back = %q, want healthy (a hand-back is not a fault)", got)
 			}

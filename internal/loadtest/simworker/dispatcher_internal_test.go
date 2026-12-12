@@ -4,6 +4,7 @@ package simworker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
@@ -18,9 +19,12 @@ import (
 	"github.com/uberware/sqi/internal/worker/status"
 )
 
+// countingConn counts every status report and log chunk it is handed, and
+// keeps the status reports.
 type countingConn struct {
-	mu sync.Mutex
-	n  int
+	mu       sync.Mutex
+	n        int
+	statuses []protocol.TaskStatusMsg
 }
 
 func (c *countingConn) add() {
@@ -29,10 +33,30 @@ func (c *countingConn) add() {
 	c.mu.Unlock()
 }
 
-// PublishAcked counts a status report and acknowledges it.
-func (c *countingConn) PublishAcked(context.Context, string, []byte, string) error {
-	c.add()
+// PublishAcked counts and keeps a status report and acknowledges it.
+func (c *countingConn) PublishAcked(_ context.Context, _ string, data []byte, _ string) error {
+	var m protocol.TaskStatusMsg
+	if err := json.Unmarshal(data, &m); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.n++
+	c.statuses = append(c.statuses, m)
+	c.mu.Unlock()
 	return nil
+}
+
+// terminalStatuses returns the status reports kept that are not "running".
+func (c *countingConn) terminalStatuses() []protocol.TaskStatusMsg {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []protocol.TaskStatusMsg
+	for _, m := range c.statuses {
+		if m.Status != "running" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // logConn is the log publisher's view of a countingConn: it counts each
@@ -124,6 +148,30 @@ func TestDispatcher_ShutdownLeavesNoGoroutines(t *testing.T) {
 				t.Error("late dispatch was not recorded as crashed, or left an attempt held")
 			}
 		})
+	}
+}
+
+// TestDispatcher_GracefulShutdownHandsBack pins that a task a graceful stop
+// gave up on is reported as the real worker reports it: a "failed" flagged as
+// a [protocol.MessageWorkerShutdown] hand-back, which the server reclaims for
+// free. Sent as an ordinary failure, it would spend one of the task's attempts.
+func TestDispatcher_GracefulShutdownHandsBack(t *testing.T) {
+	d, conn, _ := newInternalDispatcher(TaskPlan{Duration: 10 * time.Second, Outcome: OutcomeHang})
+	if err := d.Dispatch(context.Background(), &protocol.AssignMsg{TaskID: "t1", AttemptID: "a1", JobID: "j"}); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	d.shutdown(endShutdown)
+	if !d.wait(t.Context()) {
+		t.Fatal("wait returned before the task goroutine did")
+	}
+
+	terminal := conn.terminalStatuses()
+	if len(terminal) != 1 {
+		t.Fatalf("terminal reports = %+v, want one", terminal)
+	}
+	if m := terminal[0]; m.Status != "failed" || m.HandBack != protocol.MessageWorkerShutdown {
+		t.Errorf("terminal = %s, hand-back %q; want a failed %q hand-back", m.Status, m.HandBack, protocol.MessageWorkerShutdown)
 	}
 }
 

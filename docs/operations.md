@@ -2273,9 +2273,9 @@ run-as account the worker cannot log on as, since a bad job causes those on
 every worker; the server still sees them as worker faults and decides, as
 below, whose they are. An unhealthy worker asks for no work, hands back an
 assignment that arrives anyway, finishes the tasks it holds and reports the
-reason on its heartbeat. A hand-back (`failed` with the message
-`worker_unhealthy`) costs the task and its job nothing: the task returns to
-`ready` and the attempt closes as `worker unhealthy`. The reason shows on the
+reason on its heartbeat. A hand-back (`failed` flagged
+`hand_back: worker_unhealthy`) costs the task and its job nothing: the task
+returns to `ready` and the attempt closes as `worker unhealthy`. The reason shows on the
 worker page and as `health_reason` in the API: the failing path and its error,
 or `3 worker faults in a row`. The fault reason quotes no fault's message,
 since everyone who may read workers sees it; the last fault's message is the

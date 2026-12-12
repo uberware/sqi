@@ -114,9 +114,12 @@ import (
 //     run for using almost no CPU time and writing no output. An older worker
 //     would ignore the timeout and never kill a stalled run, and an older server
 //     would treat a stall kill as an ordinary failure.
-//   - A worker that hands a leased task back because it is unhealthy reports
-//     [MessageWorkerUnhealthy] in place of [MessageWorkerShutdown]. An older
-//     server would charge it as a failure.
+//   - A worker that hands an attempt back flags the report with
+//     [TaskStatusMsg.HandBack] ([MessageWorkerShutdown], or
+//     [MessageWorkerUnhealthy] for a leased task it hands back because it is
+//     unhealthy), and the server reclaims only a flagged report, never one by
+//     its Message. An older server would charge a hand-back as a failure, and
+//     an older worker's hand-backs would be charged as failures here.
 const ProtocolVersion = "12"
 
 // ── Message type constants ────────────────────────────────────────────────────
@@ -140,23 +143,16 @@ const (
 	TypeTaskCancel = "task_cancel" // server → worker
 )
 
-// MessageWorkerShutdown is the Message of the "failed" TaskStatusMsg a worker
-// publishes for each task it abandons on a forced shutdown. The server treats
-// it as a reclaim, not a genuine failure.
+// MessageWorkerShutdown is the [TaskStatusMsg.HandBack] of the
+// "failed" TaskStatusMsg a worker publishes for each task it abandons on a
+// forced shutdown. The server treats it as a reclaim, not a genuine failure.
 const MessageWorkerShutdown = "worker_shutdown"
 
-// MessageWorkerUnhealthy is the Message of the "failed" TaskStatusMsg a worker
-// publishes for a leased task it hands back, without starting it, because it
-// judges itself unfit for work. The server treats it as a reclaim, as it does
+// MessageWorkerUnhealthy is the [TaskStatusMsg.HandBack] of the "failed"
+// TaskStatusMsg a worker publishes for a leased task it hands back, without
+// starting it, because it judges itself unfit for work. The server treats it as a reclaim, as it does
 // [MessageWorkerShutdown], and records the attempt as ended by ill health.
 const MessageWorkerUnhealthy = "worker_unhealthy"
-
-// IsHandBack reports whether message is that of a worker handing a leased task
-// back ([MessageWorkerShutdown] or [MessageWorkerUnhealthy]): the task did
-// nothing wrong, so it costs the task and its job nothing.
-func IsHandBack(message string) bool {
-	return message == MessageWorkerShutdown || message == MessageWorkerUnhealthy
-}
 
 // FaultWorker is the [TaskStatusMsg.Fault] of a failure caused by the worker
 // itself (its environment, disk or tooling) rather than by the task.
@@ -930,6 +926,23 @@ type TaskStatusMsg struct {
 	// CPU time and wrote no output for its stall timeout. Set only with Status
 	// "failed".
 	Stalled bool `json:"stalled,omitempty"`
+
+	// HandBack is set, with Status "failed", when the worker gives the attempt
+	// back rather than the task failing: [MessageWorkerShutdown] or
+	// [MessageWorkerUnhealthy]. The server reclaims such an attempt for free.
+	// Only the worker sets it, never from task output, so a task that prints
+	// a hand-back message as its own failure reason ([TaskStatusMsg.Message])
+	// still fails.
+	HandBack string `json:"hand_back,omitempty"`
+}
+
+// IsHandBack reports whether m is flagged as a worker handing a leased task
+// back ([TaskStatusMsg.HandBack] is [MessageWorkerShutdown] or
+// [MessageWorkerUnhealthy]): the task did nothing wrong, so it costs the task
+// and its job nothing. m's Message, which a task can set to anything, never
+// makes it one.
+func (m *TaskStatusMsg) IsHandBack() bool {
+	return m.HandBack == MessageWorkerShutdown || m.HandBack == MessageWorkerUnhealthy
 }
 
 // ── LogChunkMsg ───────────────────────────────────────────────────────────────

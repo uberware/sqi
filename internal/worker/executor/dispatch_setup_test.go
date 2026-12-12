@@ -114,16 +114,17 @@ func wantWorkerShutdown(t *testing.T, nc *stubNATS) {
 	wantHandBack(t, nc, protocol.MessageWorkerShutdown)
 }
 
-// wantHandBack fails the test unless the last status published is "failed"
-// with message, one of the hand-back messages.
+// wantHandBack fails the test unless the last status published is a "failed"
+// flagged as a hand-back with message, one of the hand-back messages, and
+// carrying no Message.
 func wantHandBack(t *testing.T, nc *stubNATS, message string) {
 	t.Helper()
 	msgs := nc.statusMsgs()
 	if len(msgs) == 0 {
 		t.Fatal("no status was published")
 	}
-	if last := msgs[len(msgs)-1]; last.Status != "failed" || last.Message != message {
-		t.Errorf("terminal status = %q (%q), want failed (%q)", last.Status, last.Message, message)
+	if last := msgs[len(msgs)-1]; last.Status != "failed" || last.Message != "" || last.HandBack != message {
+		t.Errorf("terminal status = %q (%q, hand-back %q), want a failed %q hand-back", last.Status, last.Message, last.HandBack, message)
 	}
 }
 

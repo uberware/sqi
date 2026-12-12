@@ -682,7 +682,7 @@ func (r *stressRun) shutdownOne(n int) {
 	m := protocol.TaskStatusMsg{
 		Version: protocol.ProtocolVersion, Type: protocol.TypeTaskStatus,
 		TaskID: attempt.TaskID, AttemptID: attempt.ID, JobID: r.fx.jobID, At: time.Now().UTC(),
-		Status: "failed", ExitCode: &one, Message: protocol.MessageWorkerShutdown,
+		Status: "failed", ExitCode: &one, HandBack: protocol.MessageWorkerShutdown,
 	}
 	if err := r.s.processTaskStatus(ctx, attempt.WorkerID, m, time.Now().UTC(), time.Now().UTC()); err != nil && !errors.Is(err, store.ErrInvalidTransition) {
 		r.expect("processTaskStatus (shutdown)", err)

@@ -200,7 +200,7 @@ func TestRequeueAfterReleaseLeavesTheNewLease(t *testing.T) {
 }
 
 // TestShutdownReportAndDeregisterAgreeInEitherOrder pins that a
-// forced shutdown's "failed"/"worker_shutdown" report and the worker's
+// forced shutdown's worker_shutdown hand-back and the worker's
 // deregister leave the same state whichever the server applies first, and
 // neither counts a genuine failure.
 func TestShutdownReportAndDeregisterAgreeInEitherOrder(t *testing.T) {
@@ -219,7 +219,7 @@ func TestShutdownReportAndDeregisterAgreeInEitherOrder(t *testing.T) {
 				s := New(cfg, st, nil, metrics.New(), slog.New(slog.DiscardHandler), ws.NoopNotifier{}, nil)
 				s.ctx = t.Context()
 
-				msg := terminalReport(t, task, attempt, "failed", protocol.MessageWorkerShutdown)
+				msg := statusReport(t, task, attempt, "failed", "", protocol.MessageWorkerShutdown)
 				report := func() { s.handleTaskStatusMessage(msg) }
 				deregister := func() {
 					if _, _, err := st.OfflineWorker(t.Context(), statusTestWorkerID, "", time.Now().UTC()); err != nil {

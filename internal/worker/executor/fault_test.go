@@ -46,13 +46,32 @@ func (r *recordingObserver) all() []observedOutcome {
 	return append([]observedOutcome(nil), r.seen...)
 }
 
-// failingOutput is an output handler whose every task has self-reported
-// failure with openjd_fail.
-type failingOutput struct{ DiscardOutput }
+// waitObserved returns what r has seen once it holds at least n outcomes, or
+// what it holds after a few seconds. The executor reports an outcome just after
+// it publishes the terminal status, so a test that has seen the status must
+// wait for the outcome.
+func (r *recordingObserver) waitObserved(n int) []observedOutcome {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		seen := r.all()
+		if len(seen) >= n || time.Now().After(deadline) {
+			return seen
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
-func (failingOutput) RegisterTask(string, string, string, string, context.CancelFunc) {}
-func (failingOutput) Deregister(string)                                               {}
-func (failingOutput) TakeFailReason(string) (string, bool)                            { return "nope", true }
+// failReasonOutput is an output handler whose every task has self-reported
+// failure with `openjd_fail: <reason>`.
+type failReasonOutput struct {
+	DiscardOutput
+
+	reason string
+}
+
+func (failReasonOutput) RegisterTask(string, string, string, string, context.CancelFunc) {}
+func (failReasonOutput) Deregister(string)                                               {}
+func (o failReasonOutput) TakeFailReason(string) (string, bool)                          { return o.reason, true }
 
 func faultTestExecutor(t *testing.T, cfg Config, handler OutputHandler, mgrOpts ...session.ManagerOption) (*Executor, *ackRecorder) {
 	t.Helper()
@@ -245,7 +264,7 @@ func TestExecutor_FailureFault(t *testing.T) {
 		},
 		{
 			name:       "openjd_fail (job)",
-			handler:    failingOutput{},
+			handler:    failReasonOutput{reason: "nope"},
 			msg:        func() *protocol.AssignMsg { return faultAssign(sh("true")) },
 			wantStatus: "failed",
 		},
@@ -302,13 +321,14 @@ func TestExecutor_FailureFault(t *testing.T) {
 			if !strings.Contains(m.Message, tt.wantMsg) {
 				t.Fatalf("terminal message = %q, want it to contain %q", m.Message, tt.wantMsg)
 			}
-			seen := obs.all()
 			if tt.ambiguous {
+				seen := obs.all()
 				if len(seen) != 0 {
 					t.Fatalf("observer saw %+v for an ambiguous fault, want nothing", seen)
 				}
 				return
 			}
+			seen := obs.waitObserved(1)
 			if len(seen) != 1 {
 				t.Fatalf("observer saw %d outcomes, want 1: %+v", len(seen), seen)
 			}
@@ -333,11 +353,35 @@ func TestExecutor_FailureFault_ShutdownNotObserved(t *testing.T) {
 		t.Log("Dispatch accepted a stopped context")
 	}
 	m := waitTerminal(t, rec)
-	if m.Message != protocol.MessageWorkerShutdown || m.Fault != "" {
-		t.Fatalf("terminal = %+v, want a shutdown reclaim with no fault", m)
+	if m.Message != "" || m.HandBack != protocol.MessageWorkerShutdown || m.Fault != "" {
+		t.Fatalf("terminal = %+v, want a shutdown hand-back with no fault", m)
 	}
 	if seen := obs.all(); len(seen) != 0 {
 		t.Errorf("observer saw %+v for a shutdown reclaim", seen)
+	}
+}
+
+// TestExecutor_TaskFailReasonIsNeverAHandBack pins that a task whose
+// `openjd_fail:` reason is a hand-back message is reported as an ordinary
+// failure, not flagged as a hand-back, and counts as an outcome: otherwise the
+// server would reclaim it for free and lease it again forever.
+func TestExecutor_TaskFailReasonIsNeverAHandBack(t *testing.T) {
+	for _, reason := range []string{protocol.MessageWorkerShutdown, protocol.MessageWorkerUnhealthy} {
+		t.Run(reason, func(t *testing.T) {
+			obs := &recordingObserver{}
+			e, rec := faultTestExecutor(t, Config{FaultObserver: obs}, failReasonOutput{reason: reason})
+
+			if err := e.Dispatch(context.Background(), faultAssign(&protocol.Action{Command: "true"})); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			m := waitTerminal(t, rec)
+			if m.Status != "failed" || m.Message != reason || m.HandBack != "" {
+				t.Fatalf("terminal = %s/%q hand-back %q, want failed/%q with no hand-back", m.Status, m.Message, m.HandBack, reason)
+			}
+			if seen := obs.waitObserved(1); len(seen) != 1 || seen[0].workerFault {
+				t.Errorf("observer saw %+v, want one outcome that is not the worker's fault", seen)
+			}
+		})
 	}
 }
 
@@ -360,8 +404,9 @@ func TestExecutor_UnhealthyHandBack(t *testing.T) {
 		t.Fatalf("Dispatch error = %v, want ErrHandedBack", err)
 	}
 	m := waitTerminal(t, rec)
-	if m.Status != "failed" || m.Message != protocol.MessageWorkerUnhealthy || m.Fault != "" {
-		t.Fatalf("terminal = %s/%q fault %q, want failed/%q with no fault", m.Status, m.Message, m.Fault, protocol.MessageWorkerUnhealthy)
+	if m.Status != "failed" || m.Message != "" || m.HandBack != protocol.MessageWorkerUnhealthy || m.Fault != "" {
+		t.Fatalf("terminal = %s/%q hand-back %q fault %q, want a failed %q hand-back with no message or fault",
+			m.Status, m.Message, m.HandBack, m.Fault, protocol.MessageWorkerUnhealthy)
 	}
 	if n := strings.Count(logs.String(), "level=WARN"); n != 1 {
 		t.Errorf("warnings logged = %d, want 1; logs:\n%s", n, logs.String())
