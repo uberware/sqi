@@ -19,7 +19,7 @@ const workerCols = `
 	last_heartbeat_at, registered_at, updated_at, instance_id, disabled, registration_broker_at,
 	heartbeat_broker_at, capacity_group_id, ephemeral,
 	power_state, power_state_at, power_reason, interfaces, cloud_instance_id, started_at,
-	health_reason, disabled_reason, disabled_auto, disabled_at`
+	health_reason, disabled_reason, disabled_auto, disabled_at, disabled_farm_id`
 
 // sqlWorkerHasWorkInFlight is true when the worker row's id holds an assigned
 // or running task. It is a fragment for a WHERE clause over workers.
@@ -106,14 +106,37 @@ RETURNING ` + workerCols
 	// registration with: the instance it last came from and its broker stamp.
 	sqlGetWorkerRegistration = `SELECT instance_id, registration_broker_at, power_state, power_state_at FROM workers WHERE id = ?`
 
-	// sqlSetWorkerDisabled writes an operator's disable or enable. Binds:
-	// disabled, disabled_auto, reason, disabled_at, updated_at, worker ID.
+	// sqlSetWorkerDisabled writes an operator's disable or enable, which
+	// leaves no quarantine charge. Binds: disabled, disabled_auto, reason,
+	// disabled_at, updated_at, worker ID.
 	sqlSetWorkerDisabled = `
-UPDATE workers SET disabled = ?, disabled_auto = ?, disabled_reason = ?, disabled_at = ?, updated_at = ? WHERE id = ?
+UPDATE workers SET disabled = ?, disabled_auto = ?, disabled_reason = ?, disabled_at = ?, disabled_farm_id = '',
+       updated_at = ? WHERE id = ?
 RETURNING ` + workerCols
 
 	// sqlDeleteWorkerExclusions deletes every job exclusion of a worker.
 	sqlDeleteWorkerExclusions = `DELETE FROM job_worker_exclusions WHERE worker_id = ?`
+
+	// sqlReenableJobIDs lists, without repeats, the jobs holding an exclusion
+	// row of a worker or a task that avoids it: the job rows a re-enable
+	// anchors before it deletes those rows and clears that avoidance. The
+	// "<> ''" term lets the partial index idx_tasks_avoid_worker_id serve a
+	// bound worker ID. Binds: worker ID, worker ID.
+	sqlReenableJobIDs = `
+SELECT job_id FROM job_worker_exclusions WHERE worker_id = ?
+UNION
+SELECT job_id FROM tasks WHERE avoid_worker_id = ? AND avoid_worker_id <> ''`
+
+	// sqlDeleteWorkerExclusionsOfJobsIn deletes a worker's exclusion rows of the
+	// jobs whose IDs complete its IN list (closed with ")").
+	sqlDeleteWorkerExclusionsOfJobsIn = `
+DELETE FROM job_worker_exclusions WHERE worker_id = ? AND job_id IN (`
+
+	// sqlClearWorkerAvoidanceIn clears a worker's avoidance on the tasks of the
+	// jobs whose IDs complete its IN list (closed with ")").
+	sqlClearWorkerAvoidanceIn = `
+UPDATE tasks SET avoid_worker_id = '', avoid_worker_until = NULL
+WHERE  avoid_worker_id = ? AND avoid_worker_id <> '' AND job_id IN (`
 
 	// sqlDeleteWorkersExclusionsIn deletes every job exclusion of the workers
 	// whose IDs complete its IN list.
@@ -144,8 +167,6 @@ WHERE id = ? AND (heartbeat_broker_at IS NULL OR heartbeat_broker_at <= COALESCE
 RETURNING status, power_state`
 
 	sqlWorkerExists = `SELECT 1 FROM workers WHERE id = ?`
-
-	sqlWorkerHealthReason = `SELECT health_reason FROM workers WHERE id = ?`
 
 	// sqlListStaleWorkers lists the heartbeat sweep's candidates: online
 	// workers, disabled or not, whose heartbeat is older than the cutoff.
@@ -248,7 +269,7 @@ func scanWorker(row scanner) (store.Worker, error) {
 		&lastHeartbeat, &registeredAt, &updatedAt, &w.InstanceID, &disabled, &registrationBroker,
 		&heartbeatBroker, &capacityGroupID, &ephemeral,
 		&powerState, &powerAt, &w.PowerReason, &ifaceJSON, &w.CloudInstanceID, &startedAt,
-		&w.HealthReason, &w.DisabledReason, &disabledAuto, &disabledAt,
+		&w.HealthReason, &w.DisabledReason, &disabledAuto, &disabledAt, &w.DisabledFarmID,
 	); err != nil {
 		return store.Worker{}, err
 	}
@@ -573,13 +594,50 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool,
 			return store.Worker{}, txRollback, mapErr(err)
 		}
 		if !disabled {
-			if _, err := tx.ExecContext(ctx, sqlDeleteWorkerExclusions, id); err != nil {
-				return store.Worker{}, txRollback, fmt.Errorf("store: delete exclusions of worker %s: %w", id, mapErr(err))
+			if err := clearWorkerExclusionsTx(ctx, tx, id); err != nil {
+				return store.Worker{}, txRollback, err
 			}
 		}
 		return w, txCommit, nil
 	})
 	return w, err
+}
+
+// clearWorkerExclusionsTx deletes workerID's exclusion rows and clears every
+// task's avoidance of it. The caller holds the worker's anchor; the rows of
+// the jobs holding either are locked after it, in id order, because both are
+// written under the job's anchor: a failure or success the worker reports
+// takes its job's row before it writes the job's exclusion row, so deleting
+// that row first would make the report wait on it while holding the job's
+// row, which the delete's transaction then waits for. The delete and the
+// clear are limited to the jobs locked. A failure takes no worker anchor, so
+// a job can gain an exclusion row or an avoidance of the worker after the
+// read (a failure of a task it held before it was disabled), and that row or
+// avoidance is kept, as if it had followed the enable.
+func clearWorkerExclusionsTx(ctx context.Context, tx *dbTx, workerID string) error {
+	jobIDs, err := queryIDs(ctx, &tx.dbConn, sqlReenableJobIDs, workerID, workerID)
+	if err != nil {
+		return fmt.Errorf("store: list jobs excluding or avoiding worker %s: %w", workerID, err)
+	}
+	anchors, jobIDs := jobAnchors(jobIDs)
+	if err := tx.lockAnchors(ctx, anchors...); err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk(jobIDs, retryChunkSize) {
+		placeholders := qmarks(len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, workerID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx, sqlDeleteWorkerExclusionsOfJobsIn+placeholders+")", args...); err != nil {
+			return fmt.Errorf("store: delete exclusions of worker %s: %w", workerID, mapErr(err))
+		}
+		if _, err := tx.ExecContext(ctx, sqlClearWorkerAvoidanceIn+placeholders+")", args...); err != nil {
+			return fmt.Errorf("store: clear avoidance of worker %s: %w", workerID, mapErr(err))
+		}
+	}
+	return nil
 }
 
 // UpdateWorkerHeartbeat implements [store.WorkerStore].
@@ -600,21 +658,12 @@ func (s *Store) UpdateWorkerHeartbeat(
 	err := s.write(ctx, "update worker heartbeat", func(w writer) error {
 		out, unknown = store.HeartbeatOutcome{}, false
 		var status, power string
-		// Read in the same write, just before it, so the outcome can say
-		// whether the reason changed without a second round trip from the
-		// caller. A concurrent heartbeat for the same worker can make the
-		// answer stale; the only consequence is a missed or repeated push.
-		var prior string
-		if err := w.QueryRowContext(ctx, sqlWorkerHealthReason, id).Scan(&prior); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
 		err := w.Stmt(ctx, s.stmtUpdateWorkerHeartbeat).
 			QueryRowContext(ctx, beat, now, stamp, stamp, start, start, healthReason, id, stamp).
 			Scan(&status, &power)
 		if err == nil {
 			out = store.HeartbeatOutcome{
 				Recorded: true, Status: store.WorkerStatus(status), PowerState: store.PowerState(power),
-				HealthChanged: prior != healthReason,
 			}
 			return nil
 		}

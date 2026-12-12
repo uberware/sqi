@@ -34,8 +34,8 @@ func TestMigration00054_BackfillsFirstFailedAt(t *testing.T) {
 	last := first.Add(5 * time.Minute)
 	p := store.ExclusionPolicy{Limit: 2, Cooldown: 10 * time.Minute}
 	for _, at := range []time.Time{first, last} {
-		if _, err := st.RecordWorkerJobFailure(ctx, "j1", "w1", false, p, at); err != nil {
-			t.Fatalf("RecordWorkerJobFailure: %v", err)
+		if _, err := st.InjectWorkerJobFailure(ctx, "j1", "w1", false, p, at); err != nil {
+			t.Fatalf("InjectWorkerJobFailure: %v", err)
 		}
 	}
 	if err := st.Close(); err != nil {

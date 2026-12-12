@@ -15,6 +15,12 @@ function buildWsUrl(): string {
   return `${wsProtocol}//${host}/api/v1/ws`
 }
 
+/**
+ * How long the provider waits after an `overflow` before refetching, so the
+ * overflows of one drained send queue (one per subject) cost one refetch.
+ */
+export const OVERFLOW_REFRESH_DELAY_MS = 100
+
 interface WsContextValue {
   client: WebSocketClient
   state: ConnectionState
@@ -30,7 +36,9 @@ function useWsContext(): WsContextValue {
 
 /**
  * Provides a single {@link WebSocketClient} to the React tree and tracks its
- * connection state. Connects on mount and disconnects on unmount.
+ * connection state. Connects on mount and disconnects on unmount. Live queries
+ * are refetched after a reconnect and after an `overflow`, since pushes missed
+ * then are not replayed.
  *
  * @param url - Optional explicit WebSocket URL; defaults to `/api/v1/ws` on the
  *   current origin (with `ws`/`wss` chosen from the page protocol).
@@ -54,9 +62,22 @@ export function WebSocketProvider({ children, url }: { children: ReactNode; url?
       }
       setState(next)
     })
+    // An overflow means the server dropped pushes for a subject. Which queries
+    // a subject feeds is known only to the views, so refetch everything on
+    // screen, as after a reconnect, once per burst.
+    let overflowTimer: ReturnType<typeof setTimeout> | null = null
+    const offOverflow = client.onOverflow(() => {
+      if (overflowTimer !== null) return
+      overflowTimer = setTimeout(() => {
+        overflowTimer = null
+        void queryClient.invalidateQueries()
+      }, OVERFLOW_REFRESH_DELAY_MS)
+    })
     client.connect()
     return () => {
       off()
+      offOverflow()
+      if (overflowTimer !== null) clearTimeout(overflowTimer)
       client.disconnect()
     }
   }, [client, queryClient])
@@ -87,6 +108,42 @@ export function useWebSocket(subject: string, handler: MessageHandler): void {
     client.subscribe(subject, stableHandler)
     return () => {
       client.unsubscribe(subject, stableHandler)
+    }
+  }, [client, subject])
+}
+
+/**
+ * Call `onMissed` whenever pushes for `subject` may have been missed: the
+ * server sent an `overflow` for it, or the socket reconnected after a drop.
+ * The provider already refetches the query cache then; a component that
+ * appends pushes to state of its own uses this to catch up over REST.
+ *
+ * @param subject - Subject whose pushes the component keeps (e.g. `tasks/{id}/logs`).
+ * @param onMissed - Invoked once per overflow or reconnect; stabilised like
+ *   {@link useWebSocket}'s handler.
+ */
+export function useMissedPushes(subject: string, onMissed: () => void): void {
+  const { client } = useWsContext()
+  const onMissedRef = useRef(onMissed)
+  useLayoutEffect(() => {
+    onMissedRef.current = onMissed
+  })
+
+  useEffect(() => {
+    let dropped = false
+    const offState = client.onStateChange((next) => {
+      if (next === 'reconnecting') dropped = true
+      if (next === 'connected' && dropped) {
+        dropped = false
+        onMissedRef.current()
+      }
+    })
+    const offOverflow = client.onOverflow((overflowed) => {
+      if (overflowed === subject) onMissedRef.current()
+    })
+    return () => {
+      offState()
+      offOverflow()
     }
   }, [client, subject])
 }

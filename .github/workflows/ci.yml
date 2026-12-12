@@ -1235,6 +1235,11 @@ jobs:
             TestPGRace_LeaseVersusBeginRetirement/retirement_first
             TestPGRace_PutCapacityGroupStateForAGroupDeletedMeanwhile
             TestPGRace_FinalizeJobReportsTheStatusUnderTheLock
+            TestPGRace_AutoDisableSameFarmCap
+            TestPGRace_EnableClearsOnlyTheAvoidanceOfJobsItLocked
+            TestPGRace_EnableDoesNotDeadlockWithAReportOfTheWorker
+            TestPGRace_EnableDoesNotDeadlockWithAReportOfTheWorker/failure
+            TestPGRace_EnableDoesNotDeadlockWithAReportOfTheWorker/success
             TestPGRace_LeaseEnforcesTheCapUnderTheLock
             TestPGRace_LeaseRefusesAJobMovedBeforeItsLock
             TestPGRace_LeaseRefusesAWorkerDisabledBeforeItsLock

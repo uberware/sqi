@@ -267,14 +267,21 @@ func TestControlResponder_StopUnsubscribesBeforeWaiting(t *testing.T) {
 	}
 }
 
-// A reregister accepted while one is running is answered but starts no second
-// registration: one registration answers every request made before it lands.
+// A reregister accepted while one is running is answered, and no two
+// registrations run at once. The controller starts a registration after it
+// replies, so the second request's may reach the gate only once the first has
+// landed and then run on its own; the gate's own tests pin that a call made
+// while one runs starts nothing.
 func TestControlResponder_OneRegistrationAtATime(t *testing.T) {
 	nc := startNATS(t)
 	release := make(chan struct{})
-	var registrations atomic.Int64
+	var registrations, active, overlaps atomic.Int64
 	r := subscribeTestControl(t, nc, func(context.Context) error {
 		registrations.Add(1)
+		if active.Add(1) > 1 {
+			overlaps.Add(1)
+		}
+		defer active.Add(-1)
 		<-release
 		return nil
 	})
@@ -287,8 +294,11 @@ func TestControlResponder_OneRegistrationAtATime(t *testing.T) {
 	}
 	close(release)
 	r.stop()
-	if n := registrations.Load(); n != 1 {
-		t.Errorf("registrations = %d, want 1", n)
+	if n := overlaps.Load(); n != 0 {
+		t.Errorf("registrations running at once: %d overlaps, want none", n)
+	}
+	if n := registrations.Load(); n > 2 {
+		t.Errorf("registrations = %d, want at most one per request", n)
 	}
 }
 
@@ -306,5 +316,35 @@ func TestReregisterGate_AfterStopStartsNothing(t *testing.T) {
 	}
 	if n := registrations.Load(); n != 0 {
 		t.Errorf("registrations = %d, want 0", n)
+	}
+}
+
+// A reregister that reaches the gate while a registration runs returns at once
+// and starts none: one registration answers every request made before it lands.
+func TestReregisterGate_CallWhileRunningStartsNothing(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var registrations atomic.Int64
+	g := reregisterGate{register: func(context.Context) error {
+		registrations.Add(1)
+		close(started)
+		<-release
+		return nil
+	}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := g.reregister(t.Context()); err != nil {
+			t.Errorf("first reregister: %v", err)
+		}
+	}()
+	<-started
+	if err := g.reregister(t.Context()); err != nil {
+		t.Fatalf("reregister while one runs: %v", err)
+	}
+	close(release)
+	<-done
+	if n := registrations.Load(); n != 1 {
+		t.Errorf("registrations = %d, want 1", n)
 	}
 }

@@ -498,20 +498,6 @@ func TestListReadyTasksInStep_Eligibility(t *testing.T) {
 	}
 }
 
-// avoidTask leases taskID to workerID, fails the attempt and requeues the
-// task, backed off until a minute before now and avoiding workerID until
-// until: a task workerID failed, as a worker-fault retry leaves it.
-func avoidTask(t *testing.T, st store.Store, taskID, workerID string, now, until time.Time) {
-	t.Helper()
-	a := storetest.Lease(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: workerID})
-	if _, _, first, err := st.RecordTaskFailure(t.Context(), a.ID, taskID, nil, "", "boom", now); err != nil || !first {
-		t.Fatalf("RecordTaskFailure %s = (first %v, %v), want the first close", taskID, first, err)
-	}
-	if ok, err := st.RequeueTaskForRetry(t.Context(), taskID, a.ID, now.Add(-time.Minute), until, now); err != nil || !ok {
-		t.Fatalf("RequeueTaskForRetry %s = (%v, %v), want requeued", taskID, ok, err)
-	}
-}
-
 // readyStepsFor reads the first page of limit steps for workerID.
 func readyStepsFor(t *testing.T, st store.Store, farmID, workerID string, now time.Time, limit int) []store.ReadyStep {
 	t.Helper()
@@ -577,10 +563,10 @@ func TestListReadySteps_AvoidedStepNotListed(t *testing.T) {
 			now := time.Now().UTC()
 			until := now.Add(time.Hour)
 			avoided, avoidedTasks := seedStepTasks(t, st, farm.ID, q, []int{0})
-			avoidTask(t, st, avoidedTasks[0], "w1", now, until)
+			storetest.Avoid(t, st, avoidedTasks[0], "w1", until)
 			time.Sleep(20 * time.Millisecond)
 			mixed, mixedTasks := seedStepTasks(t, st, farm.ID, q, []int{2, 4})
-			avoidTask(t, st, mixedTasks[0], "w1", now, until)
+			storetest.Avoid(t, st, mixedTasks[0], "w1", until)
 
 			type row struct {
 				step  string
@@ -619,7 +605,7 @@ func TestListReadyTasksInStep_AvoidWorker(t *testing.T) {
 			stepID, ids := seedStepTasks(t, st, farm.ID, q, make([]int, 61))
 			now := time.Now().UTC()
 			for _, id := range ids[:60] {
-				avoidTask(t, st, id, "w1", now, now.Add(time.Hour))
+				storetest.Avoid(t, st, id, "w1", now.Add(time.Hour))
 			}
 			for _, tc := range []struct{ worker, want string }{{"w1", ids[60]}, {"w2", ids[0]}, {"", ids[0]}} {
 				got, err := st.ListReadyTasksInStep(t.Context(), stepID, 0, tc.worker, now, store.TaskCursor{}, 1)
@@ -642,7 +628,7 @@ func TestRequeueTaskForRetry_SetsAvoidance(t *testing.T) {
 			_, ids := seedStepTasks(t, st, farm.ID, q, []int{0})
 			now := time.Now().UTC()
 			until := now.Add(time.Hour)
-			avoidTask(t, st, ids[0], "w1", now, until)
+			storetest.Avoid(t, st, ids[0], "w1", until)
 			got := mustTask(t, st, ids[0])
 			if got.AvoidWorkerID != "w1" || got.AvoidWorkerUntil == nil || !got.AvoidWorkerUntil.Equal(until) {
 				t.Fatalf("avoidance = (%q, %v), want (w1, %v)", got.AvoidWorkerID, got.AvoidWorkerUntil, until)

@@ -923,9 +923,9 @@ type reclaimCountingStore struct {
 	reclaims atomic.Int32
 }
 
-func (s *reclaimCountingStore) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string, now time.Time) (bool, error) {
+func (s *reclaimCountingStore) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID, reason string, now time.Time) (bool, error) {
 	s.reclaims.Add(1)
-	return s.Store.ReclaimTaskAttempt(ctx, attemptID, taskID, now)
+	return s.Store.ReclaimTaskAttempt(ctx, attemptID, taskID, reason, now)
 }
 
 func TestReconcileAttempts_FencedStops(t *testing.T) {

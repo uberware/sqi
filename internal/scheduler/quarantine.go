@@ -17,23 +17,24 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/ws"
 )
 
 // maxQuarantineNames bounds the job and worker names a reason lists.
 const maxQuarantineNames = 5
 
 // farmAlertRefreshInterval is the least time between two writes of one
-// farm's failure alert.
+// farm's failure alert reason.
 const farmAlertRefreshInterval = time.Minute
 
 // onNewExclusion is called once for each job that newly excludes workerID,
 // last being the failure report's message. When the worker is now excluded
-// from QuarantineJobs distinct jobs within QuarantineWindow it is disabled, or,
-// when that would take more of the workers that can run the job's farm's work
-// than QuarantineMaxFraction allows, the farm's failure alert is raised
-// instead. It runs after the exclusion's transaction committed and holds no
-// job anchor, which the worker-then-farm locks of
-// [store.WorkerStore.AutoDisableWorker] require.
+// from QuarantineJobs distinct jobs within QuarantineWindow it is disabled and
+// the disable charged to the job's farm, or, when the farm's disables within
+// QuarantineWindow would then exceed QuarantineMaxFraction of the workers that
+// can run its work, the farm's failure alert is raised instead. It runs after
+// the exclusion's transaction committed and holds no job anchor, which the
+// worker-then-farm locks of [store.WorkerStore.AutoDisableWorker] require.
 func (s *Scheduler) onNewExclusion(ctx context.Context, job store.Job, workerID, last string) {
 	if s.cfg.QuarantineJobs <= 0 {
 		return
@@ -60,7 +61,7 @@ func (s *Scheduler) onNewExclusion(ctx context.Context, job store.Job, workerID,
 	}
 	maxAuto := max(1, int(s.cfg.QuarantineMaxFraction*float64(eligible)))
 	reason := AutoDisableReason(len(counted), s.cfg.QuarantineWindow)
-	disabled, err := s.store.AutoDisableWorker(ctx, workerID, job.FarmID, reason, maxAuto, now)
+	disabled, err := s.store.AutoDisableWorker(ctx, workerID, job.FarmID, reason, maxAuto, since, now)
 	if err != nil {
 		s.warnUnlessStopped(ctx, err, "scheduler: auto-disable worker failed", slog.String("worker_id", workerID))
 		return
@@ -94,18 +95,25 @@ func (s *Scheduler) announceAutoDisabled(ctx context.Context, farmID string, w s
 
 // raiseFarmFailureAlert records that job's farm has more workers meeting the
 // quarantine threshold than the cap lets the scheduler disable, naming them.
-// current is the worker whose trip raised it. A farm's alert is written at
-// most once every farmAlertRefresh; a raise inside that is dropped, the alert
-// it would have refreshed already being up.
+// current is the worker whose trip raised it. Every trip moves the alert's
+// time to now, so it clears a whole window after the last trip. The reason,
+// and the candidate read behind it, are rewritten at most once every
+// farmAlertRefresh: the store's claim decides, so the throttle holds across
+// servers and leader changes. A failed write is not retried until the next
+// trip after the refresh.
 func (s *Scheduler) raiseFarmFailureAlert(ctx context.Context, job store.Job, current store.Worker, maxAuto int, now time.Time) {
 	farmID := job.FarmID
-	if !s.claimAlertWrite(farmID, now) {
+	claimed, err := s.store.ClaimFarmFailureAlert(ctx, farmID, now, now.Add(-s.farmAlertRefresh))
+	if err != nil {
+		s.warnUnlessStopped(ctx, err, "scheduler: claim farm failure alert failed", slog.String("farm_id", farmID))
 		return
 	}
+	if !claimed {
+		return // written within the refresh; the claim moved its time to now
+	}
 	since := now.Add(-s.cfg.QuarantineWindow)
-	candidates, err := s.store.ListQuarantineCandidates(ctx, farmID, job.QueueID, since, s.cfg.QuarantineJobs)
+	candidates, err := s.store.ListQuarantineCandidates(ctx, farmID, since, s.cfg.QuarantineJobs)
 	if err != nil {
-		s.releaseAlertWrite(farmID)
 		s.warnUnlessStopped(ctx, err, "scheduler: list quarantine candidates failed", slog.String("farm_id", farmID))
 		return
 	}
@@ -120,34 +128,14 @@ func (s *Scheduler) raiseFarmFailureAlert(ctx context.Context, job store.Job, cu
 	reason := fmt.Sprintf("farm-wide failures: %d workers would be disabled (cap %d): %s",
 		len(names), maxAuto, strings.Join(names[:min(len(names), maxQuarantineNames)], ", "))
 	if err := s.store.SetFarmFailureAlert(ctx, farmID, reason, now); err != nil {
-		s.releaseAlertWrite(farmID)
 		s.warnUnlessStopped(ctx, err, "scheduler: set farm failure alert failed", slog.String("farm_id", farmID))
 		return
 	}
+	// The alert is up with its reason rewritten, the same reason or not.
+	s.notifier.NotifyFarmAlert(ws.FarmAlertEvent{FarmID: farmID, Reason: reason})
 	s.metrics.FarmFailureAlert.WithLabelValues(farmID).Set(1)
 	s.logger.WarnContext(ctx, "scheduler: farm-wide failures, not disabling more workers",
 		slog.String("farm_id", farmID), slog.String("reason", reason))
-}
-
-// claimAlertWrite reports whether farmID's failure alert may be written at
-// now, and if so records now as its last write. A farm with no write recorded
-// (its first raise, or one after the alert cleared) may always be written.
-func (s *Scheduler) claimAlertWrite(farmID string, now time.Time) bool {
-	s.alertMu.Lock()
-	defer s.alertMu.Unlock()
-	if last, ok := s.alertWritten[farmID]; ok && now.Sub(last) < s.farmAlertRefresh {
-		return false
-	}
-	s.alertWritten[farmID] = now
-	return true
-}
-
-// releaseAlertWrite forgets farmID's last alert write: one that failed, or an
-// alert that cleared, so the next raise is written.
-func (s *Scheduler) releaseAlertWrite(farmID string) {
-	s.alertMu.Lock()
-	defer s.alertMu.Unlock()
-	delete(s.alertWritten, farmID)
 }
 
 // workerLabel is how a worker is named in a reason: its name, else its ID.
@@ -160,11 +148,12 @@ func workerLabel(w store.Worker) string {
 
 // quarantineEligible counts the workers a farm-wide cap is a share of: the
 // online workers that can run job's farm's work (its own and those with no
-// farm) in the job's queue, enabled or disabled by quarantine, current among
-// them. A quarantined worker stays in the count, so the cap does not shrink as
-// it is used; only a worker an operator disabled is left out.
+// farm), whatever queues they serve, enabled or disabled by quarantine,
+// current among them. A quarantined worker stays in the count, so the cap
+// does not shrink as it is used; only a worker an operator disabled is left
+// out.
 func (s *Scheduler) quarantineEligible(ctx context.Context, job store.Job, current store.Worker) (int, error) {
-	n, err := s.store.CountQuarantineEligibleWorkers(ctx, job.FarmID, job.QueueID)
+	n, err := s.store.CountQuarantineEligibleWorkers(ctx, job.FarmID)
 	if err != nil {
 		return 0, err
 	}
@@ -197,10 +186,10 @@ func CompactDuration(d time.Duration) string {
 }
 
 // sweepFarmFailureAlerts clears each farm's failure alert once no worker has
-// tripped quarantine for a whole window (each trip refreshes the alert's
-// time), and sets the alert gauge to match: 1 for an alert that stays, 0 for
-// one that cleared. Run on every sweep tick, it also restores the gauge after
-// a restart.
+// tripped quarantine for a whole window (each trip moves the alert's time to
+// the trip), and sets the alert gauge to match: 1 for an alert that stays, 0
+// for one that cleared. Run on every sweep tick, it also restores the gauge
+// after a restart.
 func (s *Scheduler) sweepFarmFailureAlerts(ctx context.Context) {
 	farms, err := s.store.ListFarms(ctx)
 	if err != nil {
@@ -224,7 +213,8 @@ func (s *Scheduler) sweepFarmFailureAlerts(ctx context.Context) {
 			continue
 		}
 		if cleared {
-			s.releaseAlertWrite(f.ID)
+			// The alert is down.
+			s.notifier.NotifyFarmAlert(ws.FarmAlertEvent{FarmID: f.ID})
 			s.metrics.FarmFailureAlert.WithLabelValues(f.ID).Set(0)
 			s.logger.InfoContext(ctx, "scheduler: farm failure alert cleared", slog.String("farm_id", f.ID))
 			continue

@@ -364,21 +364,17 @@ func (h *productHandler) deleteProduct(w http.ResponseWriter, r *http.Request) {
 
 // submitProductRequest is the JSON body accepted by POST /api/v1/products/{name}/jobs.
 type submitProductRequest struct {
-	FarmID            string            `json:"farm_id"`
-	QueueID           string            `json:"queue_id"`
-	Owner             string            `json:"owner"`
-	Submitter         string            `json:"submitter"`
-	Priority          int               `json:"priority"`
-	Project           string            `json:"project"`
-	Note              string            `json:"note"`
-	Name              string            `json:"name"`
-	Parameters        map[string]string `json:"parameters"`
-	MaxAttempts       *int              `json:"max_attempts"`
-	RetryDelaySeconds *int              `json:"retry_delay_seconds"`
-	FailureLimit      *int              `json:"failure_limit"`
+	retryOverridesJSON
 
-	WorkerFailureLimit           *int `json:"worker_failure_limit"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds"`
+	FarmID     string            `json:"farm_id"`
+	QueueID    string            `json:"queue_id"`
+	Owner      string            `json:"owner"`
+	Submitter  string            `json:"submitter"`
+	Priority   int               `json:"priority"`
+	Project    string            `json:"project"`
+	Note       string            `json:"note"`
+	Name       string            `json:"name"`
+	Parameters map[string]string `json:"parameters"`
 
 	EstimatedSeconds *int     `json:"estimated_seconds"`
 	DependsOn        []string `json:"depends_on"`
@@ -409,8 +405,7 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusBadRequest, "farm_id and queue_id are required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, nil); problem != "" {
+	if problem := req.validate(nil); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}

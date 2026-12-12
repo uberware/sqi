@@ -412,12 +412,12 @@ func TestRecordTaskFailure_ReleasesClaims(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			task, a, pool := seedRunningTask(t, st, store.TaskStatusRunning)
-			taskFailed, _, firstClose, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", time.Now().UTC())
+			res, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, time.Now().UTC())
 			if err != nil {
 				t.Fatalf("RecordTaskFailure: %v", err)
 			}
-			if !firstClose || taskFailed != 1 {
-				t.Fatalf("RecordTaskFailure = (taskFailed %d, firstClose %v), want (1, true)", taskFailed, firstClose)
+			if !res.FirstClose || res.TaskFailed != 1 {
+				t.Fatalf("RecordTaskFailure = (taskFailed %d, firstClose %v), want (1, true)", res.TaskFailed, res.FirstClose)
 			}
 			if n := activeClaims(t, st, pool.ID); n != 0 {
 				t.Fatalf("active claims = %d, want 0", n)
@@ -427,9 +427,9 @@ func TestRecordTaskFailure_ReleasesClaims(t *testing.T) {
 			}
 
 			// A redelivery neither re-counts nor errors.
-			taskFailed, _, firstClose, err = st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", time.Now().UTC())
-			if err != nil || firstClose || taskFailed != 1 {
-				t.Fatalf("redelivery = (taskFailed %d, firstClose %v, %v), want (1, false, nil)", taskFailed, firstClose, err)
+			res, err = st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, time.Now().UTC())
+			if err != nil || res.FirstClose || res.TaskFailed != 1 {
+				t.Fatalf("redelivery = (taskFailed %d, firstClose %v, %v), want (1, false, nil)", res.TaskFailed, res.FirstClose, err)
 			}
 		})
 	}
@@ -444,7 +444,7 @@ func TestRecordTaskFailure_StampsRowsWithServerTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			task, a, _ := seedRunningTask(t, st, store.TaskStatusRunning)
 			workerAt := time.Now().UTC().Add(time.Hour)
-			if _, _, _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", workerAt); err != nil {
+			if _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, workerAt); err != nil {
 				t.Fatalf("RecordTaskFailure: %v", err)
 			}
 			after := time.Now().UTC()
@@ -474,7 +474,7 @@ func TestRecordTaskFailure_UnknownTask(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			_, a, pool := seedRunningTask(t, st, store.TaskStatusRunning)
-			_, _, _, err := st.RecordTaskFailure(t.Context(), a.ID, "no-such-task", nil, "", "boom", time.Now().UTC())
+			_, err := st.RecordTaskFailure(t.Context(), a.ID, "no-such-task", nil, "", "boom", false, store.ExclusionPolicy{}, time.Now().UTC())
 			if !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("RecordTaskFailure(unknown task) = %v, want ErrNotFound", err)
 			}

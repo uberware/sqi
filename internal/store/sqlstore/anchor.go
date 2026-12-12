@@ -5,6 +5,7 @@ package sqlstore
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // The anchor constructors name the rows an invariant-guarding transaction must
@@ -24,6 +25,19 @@ import (
 // lock would add nothing.
 
 func jobAnchor(id string) Anchor { return Anchor{Table: "jobs", ID: id, Mode: LockUpdate} }
+
+// jobAnchors returns the anchors of ids in the lock order (by id, each once).
+// It sorts ids in place and returns them deduplicated, for the caller to
+// write the same jobs it locked.
+func jobAnchors(ids []string) (anchors []Anchor, sorted []string) {
+	slices.Sort(ids)
+	sorted = slices.Compact(ids)
+	anchors = make([]Anchor, len(sorted))
+	for i, id := range sorted {
+		anchors[i] = jobAnchor(id)
+	}
+	return anchors, sorted
+}
 
 // The capacity anchors a lease takes (a capped queue and farm, each requested
 // pool) are LockNoKeyUpdate rather than LockUpdate. They still serialize two

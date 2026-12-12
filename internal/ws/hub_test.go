@@ -2165,3 +2165,45 @@ func TestTakeOverflow_FiltersHeld(t *testing.T) {
 		t.Fatalf("TakeOverflow = %v, want %v", got, want)
 	}
 }
+
+// ── worker push kind and farm alert push ──────────────────────────────────────
+
+func TestHub_NotifyWorker_KindStatus(t *testing.T) {
+	h := newTestHub()
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	h.NotifyWorker(WorkerEvent{WorkerID: "w1", Status: "online"})
+
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("did not receive worker push")
+	}
+	if !strings.Contains(string(env.Payload), `"kind":"status"`) {
+		t.Errorf("worker push payload = %s, want kind status", env.Payload)
+	}
+}
+
+func TestHub_NotifyFarmAlert(t *testing.T) {
+	h := newTestHub()
+	ch := h.Register("c1", Scope{All: true})
+	if err := h.Subscribe("c1", SubjectWorkers, 0); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	h.NotifyFarmAlert(FarmAlertEvent{FarmID: "f1", Reason: "r"})
+
+	env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+	if !ok {
+		t.Fatal("did not receive farm alert push")
+	}
+	if env.Subject != SubjectWorkers {
+		t.Fatalf("subject = %q, want %q", env.Subject, SubjectWorkers)
+	}
+	const want = `{"kind":"farm_alert","farm_id":"f1","reason":"r"}`
+	if string(env.Payload) != want {
+		t.Errorf("payload = %s, want %s", env.Payload, want)
+	}
+}

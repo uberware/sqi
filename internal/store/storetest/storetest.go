@@ -7,8 +7,9 @@
 // backend.
 //
 // States production cannot reach — an open attempt on a terminal task, a claim
-// on a closed attempt — come from the backend's injectors, reached through
-// [InjectAttempt], [InjectClaim] and [InjectorFor]. Never use an injector for a
+// on a closed attempt, a failure counted at a time other than now — come from
+// the backend's injectors, reached through [InjectAttempt], [InjectClaim],
+// [InjectWorkerJobFailure] and [InjectorFor]. Never use an injector for a
 // state a production write can produce: a fixture that bypasses the real path
 // drifts from it unnoticed.
 package storetest
@@ -151,16 +152,43 @@ func Complete(t testing.TB, st store.Store, attempt store.TaskAttempt, status st
 
 // FailAndRequeue leases req.TaskID, which must be ready, records the attempt as
 // failed and requeues the task to run again at retryAfter: one failed attempt
-// behind a ready task, the way a worker-reported failure leaves it. It returns
-// the failed attempt.
+// behind a ready task, the way a worker-reported failure leaves it. The
+// failure is counted toward the job's exclusion of the worker under a policy
+// that never excludes. It returns the failed attempt.
 func FailAndRequeue(t testing.TB, st store.Store, req store.LeaseRequest, retryAfter time.Time) store.TaskAttempt {
 	t.Helper()
-	a := Lease(t, st, req)
+	return failAndRequeue(t, st, req, retryAfter, time.Time{}, time.Now().UTC())
+}
+
+// Avoid leases taskID to workerID, records the attempt as failed and requeues
+// the task, ready at once and avoiding workerID until until: a task workerID
+// failed, as a worker-fault retry leaves it. The failure is counted under a
+// policy that never excludes.
+func Avoid(t testing.TB, st store.Store, taskID, workerID string, until time.Time) {
+	t.Helper()
 	now := time.Now().UTC()
-	if _, _, first, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", now); err != nil || !first {
-		t.Fatalf("RecordTaskFailure %s = (first %v, %v), want the first close", a.ID, first, err)
+	failAndRequeue(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: workerID}, now.Add(-time.Minute), until, now)
+}
+
+// AvoidAt is [Avoid] with every write stamped at, the lease included, so the
+// task has been ready since at.
+func AvoidAt(t testing.TB, st store.Store, taskID, workerID string, until, at time.Time) {
+	t.Helper()
+	failAndRequeue(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: workerID, Now: at}, at, until, at)
+}
+
+// failAndRequeue leases req, records the attempt as failed under a policy that
+// never excludes and requeues the task ready at retryAfter, avoiding the
+// worker until avoidUntil (zero for none), stamping both writes now.
+func failAndRequeue(
+	t testing.TB, st store.Store, req store.LeaseRequest, retryAfter, avoidUntil, now time.Time,
+) store.TaskAttempt {
+	t.Helper()
+	a := Lease(t, st, req)
+	if res, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", false, store.ExclusionPolicy{}, now); err != nil || !res.FirstClose {
+		t.Fatalf("RecordTaskFailure %s = (first %v, %v), want the first close", a.ID, res.FirstClose, err)
 	}
-	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, retryAfter, time.Time{}, now); err != nil || !ok {
+	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, retryAfter, avoidUntil, now); err != nil || !ok {
 		t.Fatalf("RequeueTaskForRetry %s = (%v, %v), want requeued", a.TaskID, ok, err)
 	}
 	return a
@@ -178,6 +206,11 @@ type Injector interface {
 	// InjectWorkerPowerState sets a registered worker's power state, time and
 	// reason as given, with no transition checks.
 	InjectWorkerPowerState(ctx context.Context, workerID string, state store.PowerState, at time.Time, reason string) error
+	// InjectWorkerJobFailure counts one failure of jobID on workerID, and one
+	// worker fault too when workerFault, under p at now, as
+	// [store.TaskStore.RecordTaskFailure] counts the failure it records. It
+	// returns [store.ErrNotFound] when the job does not exist.
+	InjectWorkerJobFailure(ctx context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time) (store.ExclusionUpdate, error)
 }
 
 // InjectorFor returns st's injectors, failing the test when st has none. A
@@ -249,6 +282,22 @@ func InjectWorkerPower(t testing.TB, st store.Store, id string, state store.Powe
 	if err := InjectorFor(t, st).InjectWorkerPowerState(t.Context(), id, state, time.Now().UTC(), reason); err != nil {
 		t.Fatalf("InjectWorkerPowerState %s: %v", id, err)
 	}
+}
+
+// InjectWorkerJobFailure counts one failure of jobID on workerID (and one
+// worker fault too when workerFault) under p at at, through st's injector,
+// failing the test on error. Production counts a failure only as it closes a
+// failed attempt, at server time; this counts one at a chosen time, for tests
+// of the exclusion rules and of what reads them.
+func InjectWorkerJobFailure(
+	t testing.TB, st store.Store, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, at time.Time,
+) store.ExclusionUpdate {
+	t.Helper()
+	up, err := InjectorFor(t, st).InjectWorkerJobFailure(t.Context(), jobID, workerID, workerFault, p, at)
+	if err != nil {
+		t.Fatalf("InjectWorkerJobFailure(%s, %s): %v", jobID, workerID, err)
+	}
+	return up
 }
 
 // InvariantChecker runs a backend's diagnostic for invariant I3 ("an active

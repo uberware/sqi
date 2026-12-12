@@ -51,6 +51,7 @@ func (s *Store) RegisterWorker(ctx context.Context, worker store.Worker) (store.
 	worker = cloneWorker(worker)
 	worker.Disabled = existing.Disabled // false for a new worker
 	worker.DisabledReason, worker.DisabledAuto, worker.DisabledAt = existing.DisabledReason, existing.DisabledAuto, existing.DisabledAt
+	worker.DisabledFarmID = existing.DisabledFarmID
 	worker.HealthReason = ""                              // a fresh registration clears what the last process reported
 	worker.CapacityGroupID = existing.CapacityGroupID     // empty for a new worker
 	worker.Ephemeral = existing.Ephemeral                 // false for a new worker
@@ -155,12 +156,13 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool,
 	}
 	now := time.Now().UTC()
 	worker.Disabled = disabled
-	worker.DisabledAuto = false
+	worker.DisabledAuto, worker.DisabledFarmID = false, ""
 	worker.DisabledReason, worker.DisabledAt = "", nil
 	if disabled {
 		worker.DisabledReason, worker.DisabledAt = reason, &now
 	} else {
 		s.deleteWorkerExclusionsLocked(id)
+		s.clearWorkerAvoidanceLocked(id)
 	}
 	worker.UpdatedAt = now
 	s.workers[id] = worker
@@ -168,10 +170,21 @@ func (s *Store) SetWorkerDisabled(ctx context.Context, id string, disabled bool,
 	return worker, nil
 }
 
+// clearWorkerAvoidanceLocked clears every task's avoidance of workerID.
+// Caller must hold s.mu.
+func (s *Store) clearWorkerAvoidanceLocked(workerID string) {
+	for id, t := range s.tasks {
+		if t.AvoidWorkerID == workerID && workerID != "" {
+			t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
+			s.tasks[id] = t
+		}
+	}
+}
+
 // AutoDisableWorker implements [store.WorkerStore]. The store lock stands in
 // for the worker and farm anchors.
 func (s *Store) AutoDisableWorker(
-	ctx context.Context, workerID, farmID, reason string, maxAuto int, now time.Time,
+	ctx context.Context, workerID, farmID, reason string, maxAuto int, since, now time.Time,
 ) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,7 +200,7 @@ func (s *Store) AutoDisableWorker(
 	}
 	held := 0
 	for _, w := range s.workers {
-		if w.InFarm(farmID) && w.Disabled && w.DisabledAuto {
+		if w.Disabled && w.DisabledAuto && w.DisabledFarmID == farmID && w.DisabledAt != nil && !w.DisabledAt.Before(since) {
 			held++
 		}
 	}
@@ -195,7 +208,7 @@ func (s *Store) AutoDisableWorker(
 		return false, nil
 	}
 	at := now.UTC()
-	worker.Disabled, worker.DisabledAuto = true, true
+	worker.Disabled, worker.DisabledAuto, worker.DisabledFarmID = true, true, farmID
 	worker.DisabledReason, worker.DisabledAt = reason, &at
 	worker.UpdatedAt = at
 	s.workers[workerID] = worker
@@ -338,12 +351,9 @@ func (s *Store) UpdateWorkerHeartbeat(
 	worker.StartedAt = heartbeatStartedAt(worker, brokerAt, startedAt)
 	worker.LastHeartbeatAt = &at
 	worker.UpdatedAt = time.Now()
-	changed := worker.HealthReason != healthReason
 	worker.HealthReason = healthReason
 	s.workers[id] = worker
-	return store.HeartbeatOutcome{
-		Recorded: true, Status: worker.Status, PowerState: worker.PowerState, HealthChanged: changed,
-	}, nil
+	return store.HeartbeatOutcome{Recorded: true, Status: worker.Status, PowerState: worker.PowerState}, nil
 }
 
 // heartbeatBefore reports whether w's last heartbeat is strictly older than
@@ -578,18 +588,18 @@ func heartbeatStartedAt(w store.Worker, brokerAt, startedAt *time.Time) *time.Ti
 }
 
 // inQuarantinePopulation reports whether w is an online worker that can run
-// farmID's jobs in queueID.
-func inQuarantinePopulation(w store.Worker, farmID, queueID string) bool {
-	return w.InFarm(farmID) && w.Status == store.WorkerStatusOnline && w.ServesQueue(queueID)
+// farmID's jobs, whatever queues it serves.
+func inQuarantinePopulation(w store.Worker, farmID string) bool {
+	return w.InFarm(farmID) && w.Status == store.WorkerStatusOnline
 }
 
 // CountQuarantineEligibleWorkers implements [store.WorkerStore].
-func (s *Store) CountQuarantineEligibleWorkers(_ context.Context, farmID, queueID string) (int, error) {
+func (s *Store) CountQuarantineEligibleWorkers(_ context.Context, farmID string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for _, w := range s.workers {
-		if inQuarantinePopulation(w, farmID, queueID) && (!w.Disabled || w.DisabledAuto) {
+		if inQuarantinePopulation(w, farmID) && (!w.Disabled || w.DisabledAuto) {
 			n++
 		}
 	}
@@ -598,7 +608,7 @@ func (s *Store) CountQuarantineEligibleWorkers(_ context.Context, farmID, queueI
 
 // ListQuarantineCandidates implements [store.WorkerStore].
 func (s *Store) ListQuarantineCandidates(
-	_ context.Context, farmID, queueID string, since time.Time, minJobs int,
+	_ context.Context, farmID string, since time.Time, minJobs int,
 ) ([]store.Worker, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -611,7 +621,7 @@ func (s *Store) ListQuarantineCandidates(
 	var out []store.Worker
 	for id, n := range counts {
 		w, ok := s.workers[id]
-		if ok && n >= minJobs && !w.Disabled && inQuarantinePopulation(w, farmID, queueID) {
+		if ok && n >= minJobs && !w.Disabled && inQuarantinePopulation(w, farmID) {
 			out = append(out, cloneWorker(w))
 		}
 	}

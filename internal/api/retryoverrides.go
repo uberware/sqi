@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/scheduler"
+	"github.com/uberware/sqi/internal/store"
 )
 
 // Bounds of worker_failure_cooldown_seconds and of a non-zero
@@ -81,4 +82,33 @@ func parseOptionalIntsQuery(q url.Values, params ...intQueryParam) string {
 		*p.dst = &n
 	}
 	return ""
+}
+
+// retryOverridesJSON is the five optional retry-policy and worker-failure
+// overrides a farm, queue or job carries. It is embedded, so the keys stay
+// flat in every request and response. Nil means inherit.
+type retryOverridesJSON struct {
+	MaxAttempts                  *int `json:"max_attempts,omitempty"`
+	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
+	FailureLimit                 *int `json:"failure_limit,omitempty"`
+	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
+	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
+}
+
+// validate checks the overrides with validateRetryOverrides; stallTimeoutSeconds
+// is nil where the caller has no stall field.
+func (o retryOverridesJSON) validate(stallTimeoutSeconds *int) string {
+	return validateRetryOverrides(o.MaxAttempts, o.RetryDelaySeconds, o.FailureLimit,
+		o.WorkerFailureLimit, o.WorkerFailureCooldownSeconds, stallTimeoutSeconds)
+}
+
+// applyFarm and applyQueue copy the overrides onto a row being written.
+func (o retryOverridesJSON) applyFarm(f *store.Farm) {
+	f.MaxAttempts, f.RetryDelaySeconds, f.FailureLimit = o.MaxAttempts, o.RetryDelaySeconds, o.FailureLimit
+	f.WorkerFailureLimit, f.WorkerFailureCooldownSeconds = o.WorkerFailureLimit, o.WorkerFailureCooldownSeconds
+}
+
+func (o retryOverridesJSON) applyQueue(q *store.Queue) {
+	q.MaxAttempts, q.RetryDelaySeconds, q.FailureLimit = o.MaxAttempts, o.RetryDelaySeconds, o.FailureLimit
+	q.WorkerFailureLimit, q.WorkerFailureCooldownSeconds = o.WorkerFailureLimit, o.WorkerFailureCooldownSeconds
 }

@@ -287,7 +287,8 @@ func TestRecordTaskFailure_CountsEachAttempt(t *testing.T) {
 	s, ctx, now := recordFailureFixture(t)
 
 	a1 := leaseTask(t, s, "t1", "w1")
-	tf, jf, first, err := s.RecordTaskFailure(ctx, a1.ID, "t1", nil, "", "", now)
+	res, err := s.RecordTaskFailure(ctx, a1.ID, "t1", nil, "", "", false, store.ExclusionPolicy{}, now)
+	tf, jf, first := res.TaskFailed, res.JobFailed, res.FirstClose
 	if err != nil || tf != 1 || jf != 1 || !first {
 		t.Fatalf("first attempt: tf=%d jf=%d first=%v err=%v", tf, jf, first, err)
 	}
@@ -297,7 +298,8 @@ func TestRecordTaskFailure_CountsEachAttempt(t *testing.T) {
 		t.Fatalf("RequeueTaskForRetry: requeued=%v err=%v", requeued, err)
 	}
 	a2 := leaseTask(t, s, "t1", "w1")
-	tf, jf, first, err = s.RecordTaskFailure(ctx, a2.ID, "t1", nil, "", "", now)
+	res, err = s.RecordTaskFailure(ctx, a2.ID, "t1", nil, "", "", false, store.ExclusionPolicy{}, now)
+	tf, jf, first = res.TaskFailed, res.JobFailed, res.FirstClose
 	if err != nil || tf != 2 || jf != 2 || !first {
 		t.Fatalf("second attempt: tf=%d jf=%d first=%v err=%v", tf, jf, first, err)
 	}
@@ -333,7 +335,8 @@ func TestRecordTaskFailure_IdempotentPerAttempt(t *testing.T) {
 	sess := "sess-1"
 
 	// First delivery: closes the attempt as failed and counts once.
-	tf, jf, first, err := s.RecordTaskFailure(ctx, att.ID, "t1", &exit, sess, "", now)
+	res, err := s.RecordTaskFailure(ctx, att.ID, "t1", &exit, sess, "", false, store.ExclusionPolicy{}, now)
+	tf, jf, first := res.TaskFailed, res.JobFailed, res.FirstClose
 	if err != nil || tf != 1 || jf != 1 || !first {
 		t.Fatalf("first delivery: tf=%d jf=%d first=%v err=%v", tf, jf, first, err)
 	}
@@ -358,7 +361,8 @@ func TestRecordTaskFailure_IdempotentPerAttempt(t *testing.T) {
 	// Redelivery: the attempt is already terminal, so the counts must not move
 	// and firstClose must be false; the caller uses it to withhold the
 	// retry/park actions from stale reports.
-	tf, jf, first, err = s.RecordTaskFailure(ctx, att.ID, "t1", &exit, sess, "", now.Add(time.Second))
+	res, err = s.RecordTaskFailure(ctx, att.ID, "t1", &exit, sess, "", false, store.ExclusionPolicy{}, now.Add(time.Second))
+	tf, jf, first = res.TaskFailed, res.JobFailed, res.FirstClose
 	if err != nil || tf != 1 || jf != 1 || first {
 		t.Fatalf("redelivery: tf=%d jf=%d first=%v err=%v (want 1,1,false — no re-count)", tf, jf, first, err)
 	}
@@ -386,7 +390,7 @@ func TestRecordTaskFailure_NotFound(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	_, _, _, err := s.RecordTaskFailure(ctx, "missing-attempt", "missing", nil, "", "", time.Now().UTC())
+	_, err := s.RecordTaskFailure(ctx, "missing-attempt", "missing", nil, "", "", false, store.ExclusionPolicy{}, time.Now().UTC())
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
@@ -573,7 +577,7 @@ func TestResumeJob_AutoParked_ClearsParkStateAndCounter(t *testing.T) {
 
 	// One genuine failure gives the job a nonzero counter, then park it.
 	att := leaseTask(t, s, "t1", "w1")
-	if _, _, _, err := s.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", now); err != nil {
+	if _, err := s.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", false, store.ExclusionPolicy{}, now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
 	if err := s.ParkJob(ctx, "j1", "failure limit reached (1)", now); err != nil {
@@ -606,7 +610,7 @@ func TestResumeJob_ManualPause_KeepsCounter(t *testing.T) {
 	s, ctx, now := recordFailureFixture(t)
 
 	att := leaseTask(t, s, "t1", "w1")
-	if _, _, _, err := s.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", now); err != nil {
+	if _, err := s.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", false, store.ExclusionPolicy{}, now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
 	if err := s.PauseJob(ctx, "j1", now); err != nil {
@@ -664,7 +668,7 @@ func TestRetryTasks_UnparksAutoParkedJob(t *testing.T) {
 	s, ctx, now := recordFailureFixture(t)
 
 	att := leaseTask(t, s, "t1", "w1")
-	if _, _, _, err := s.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", now); err != nil {
+	if _, err := s.RecordTaskFailure(ctx, att.ID, "t1", nil, "", "", false, store.ExclusionPolicy{}, now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
 	// The tripping task went terminal-failed and the job parked.

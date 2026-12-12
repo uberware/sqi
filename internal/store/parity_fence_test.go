@@ -515,7 +515,8 @@ var fenceReadOnly = []string{
 	"RunningProgressByJob",
 	"RunningProgressByJobs", "RunningProgressByJobSteps",
 	"JobTimings", "QueueJobTimings",
-	"CountJobFaultWorkers", "ListJobExclusions", "ListProbingJobs", "ListWorkerExclusions", "ListWorkerExclusionsSince",
+	"CountJobFaultWorkers", "ListJobExclusions", "ListJobsWithExclusions", "ListProbingJobs", "ListWorkerExclusions",
+	"ListWorkerExclusionsSince",
 	"CountQuarantineEligibleWorkers", "ListQuarantineCandidates",
 }
 
@@ -879,7 +880,7 @@ var fenceMutators = map[string]fenceMutator{
 		g := fenceLiveJob(t, st, store.TaskStatusRunning)
 		task := g.Tasks["a"][0]
 		return func(ctx context.Context) error {
-			ok, err := st.ReclaimTaskAttempt(ctx, g.Attempts[task.ID].ID, task.ID, time.Now().UTC())
+			ok, err := st.ReclaimTaskAttempt(ctx, g.Attempts[task.ID].ID, task.ID, store.FailureReasonWorkerShutdown, time.Now().UTC())
 			if err == nil && !ok {
 				return errors.New("ReclaimTaskAttempt reclaimed nothing")
 			}
@@ -903,8 +904,8 @@ var fenceMutators = map[string]fenceMutator{
 		g := fenceLiveJob(t, st, store.TaskStatusRunning)
 		task := g.Tasks["a"][0]
 		return func(ctx context.Context) error {
-			_, _, first, err := st.RecordTaskFailure(ctx, g.Attempts[task.ID].ID, task.ID, nil, "", "boom", time.Now().UTC())
-			if err == nil && !first {
+			res, err := st.RecordTaskFailure(ctx, g.Attempts[task.ID].ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, time.Now().UTC())
+			if err == nil && !res.FirstClose {
 				return errors.New("RecordTaskFailure was not the first close")
 			}
 			return err
@@ -937,6 +938,15 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"ReleaseJobExclusions": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusReady)
+		p := store.ExclusionPolicy{Limit: 1, Cooldown: time.Hour}
+		storetest.InjectWorkerJobFailure(t, st, g.Job.ID, "w-"+uuid.NewString(), false, p, time.Now().UTC())
+		return func(ctx context.Context) error {
+			_, err := st.ReleaseJobExclusions(ctx, g.Job.ID, 0)
+			return err
+		}
+	},
 	"ReleaseStep": func(t *testing.T, st store.Store) func(context.Context) error {
 		g := seedGraph(t, st, graphOpts{jobStatus: store.JobStatusRunning},
 			stepSpec{name: "a", status: store.StepStatusPending, tasks: []store.TaskStatus{store.TaskStatusPending}})
@@ -960,20 +970,12 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
-	"RecordWorkerJobFailure": func(t *testing.T, st store.Store) func(context.Context) error {
-		g := fenceLiveJob(t, st, store.TaskStatusReady)
-		p := store.ExclusionPolicy{Limit: 2, Cooldown: time.Minute}
-		return func(ctx context.Context) error {
-			_, err := st.RecordWorkerJobFailure(ctx, g.Job.ID, fixtureWorkerID, true, p, time.Now().UTC())
-			return err
-		}
-	},
 	"RequeueTaskForRetry": func(t *testing.T, st store.Store) func(context.Context) error {
 		g := fenceLiveJob(t, st, store.TaskStatusReady)
 		task := g.Tasks["a"][0]
 		a := storetest.Lease(t, st, leaseReq(task))
-		if _, _, first, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", time.Now().UTC()); err != nil || !first {
-			t.Fatalf("RecordTaskFailure = (first %v, %v)", first, err)
+		if res, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, time.Now().UTC()); err != nil || !res.FirstClose {
+			t.Fatalf("RecordTaskFailure = (first %v, %v)", res.FirstClose, err)
 		}
 		return func(ctx context.Context) error {
 			ok, err := st.RequeueTaskForRetry(ctx, task.ID, a.ID, time.Now().UTC(), time.Time{}, time.Now().UTC())
@@ -1082,7 +1084,7 @@ var fenceMutators = map[string]fenceMutator{
 	"AutoDisableWorker": func(t *testing.T, st store.Store) func(context.Context) error {
 		w := fenceWorker(t, st, store.WorkerStatusOnline, time.Now())
 		return func(ctx context.Context) error {
-			ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "fenced", 5, time.Now().UTC())
+			ok, err := st.AutoDisableWorker(ctx, w.ID, w.FarmID, "fenced", 5, time.Now().UTC().Add(-time.Hour), time.Now().UTC())
 			if err == nil && !ok {
 				return errors.New("AutoDisableWorker disabled nothing")
 			}
@@ -1093,6 +1095,17 @@ var fenceMutators = map[string]fenceMutator{
 		farm := fenceFarm(t, st)
 		return func(ctx context.Context) error {
 			return st.SetFarmFailureAlert(ctx, farm.ID, "fenced", time.Now().UTC())
+		}
+	},
+	"ClaimFarmFailureAlert": func(t *testing.T, st store.Store) func(context.Context) error {
+		farm := fenceFarm(t, st)
+		return func(ctx context.Context) error {
+			now := time.Now().UTC()
+			ok, err := st.ClaimFarmFailureAlert(ctx, farm.ID, now, now.Add(-time.Minute))
+			if err == nil && !ok {
+				return errors.New("ClaimFarmFailureAlert claimed nothing")
+			}
+			return err
 		}
 	},
 	"ClearFarmFailureAlert": func(t *testing.T, st store.Store) func(context.Context) error {

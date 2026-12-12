@@ -125,7 +125,7 @@ func (m *Monitor) startCheck(p *pathState) <-chan struct{} {
 		p.overran = false
 		change := pathUnchanged
 		if !overran || failure != "" {
-			change = setFailureLocked(p, failure)
+			change = m.setFailureLocked(p, failure)
 		}
 		m.mu.Unlock()
 		m.logChange(p.path, failure, change)
@@ -140,7 +140,7 @@ func (m *Monitor) markTimedOut(p *pathState) {
 	change := pathUnchanged
 	if p.inFlight {
 		p.overran = true
-		change = setFailureLocked(p, failure)
+		change = m.setFailureLocked(p, failure)
 	}
 	m.mu.Unlock()
 	m.logChange(p.path, failure, change)
@@ -155,11 +155,14 @@ const (
 	pathRecovered            // passing after a failure
 )
 
-// setFailureLocked records p's verdict and reports what changed. Monitor.mu
-// must be held.
-func setFailureLocked(p *pathState, failure string) pathChange {
+// setFailureLocked records p's verdict, signals [Monitor.Changed] when it
+// differs from the last, and reports what changed. Monitor.mu must be held.
+func (m *Monitor) setFailureLocked(p *pathState, failure string) pathChange {
 	wasChecked, was := p.checked, p.failure
 	p.checked, p.failure = true, failure
+	if !wasChecked || failure != was {
+		m.signalLocked()
+	}
 	switch {
 	case failure != "" && failure != was:
 		return pathFailed

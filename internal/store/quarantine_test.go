@@ -11,30 +11,17 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/store/storetest"
 )
-
-// quarantineWorker registers an online worker in farmID and returns its ID.
-func quarantineWorker(t *testing.T, st store.Store, farmID string) string {
-	t.Helper()
-	now := time.Now().UTC()
-	w, _, err := st.RegisterWorker(t.Context(), store.Worker{
-		ID: "w-" + uuid.NewString()[:8], FarmID: farmID, Hostname: "node",
-		Status: store.WorkerStatusOnline, LastHeartbeatAt: &now,
-	})
-	if err != nil {
-		t.Fatalf("RegisterWorker: %v", err)
-	}
-	return w.ID
-}
 
 func TestAutoDisableWorker(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
-			w1, w2, w3 := quarantineWorker(t, st, farm.ID), quarantineWorker(t, st, farm.ID), quarantineWorker(t, st, farm.ID)
+			w1, w2, w3 := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID}), registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID}), registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
 
-			ok, err := st.AutoDisableWorker(ctx, w1, farm.ID, "why", 1, exclusionNow)
+			ok, err := st.AutoDisableWorker(ctx, w1, farm.ID, "why", 1, quarantineSince, exclusionNow)
 			if err != nil || !ok {
 				t.Fatalf("first AutoDisableWorker = (%v, %v), want true", ok, err)
 			}
@@ -46,17 +33,17 @@ func TestAutoDisableWorker(t *testing.T) {
 				t.Errorf("worker = disabled %v auto %v reason %q at %v", w.Disabled, w.DisabledAuto, w.DisabledReason, w.DisabledAt)
 			}
 			// The cap of 1 holds: a second worker is refused and untouched.
-			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "why", 1, exclusionNow); err != nil || ok {
+			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "why", 1, quarantineSince, exclusionNow); err != nil || ok {
 				t.Errorf("second AutoDisableWorker = (%v, %v), want false at the cap", ok, err)
 			}
 			if got, err := st.GetWorker(ctx, w2); err != nil || got.Disabled {
 				t.Errorf("a worker refused by the cap was disabled (err %v)", err)
 			}
 			// A raised cap admits it; an already-disabled worker is a no-op.
-			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "again", 2, exclusionNow); err != nil || !ok {
+			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "again", 2, quarantineSince, exclusionNow); err != nil || !ok {
 				t.Errorf("AutoDisableWorker with cap 2 = (%v, %v), want true", ok, err)
 			}
-			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "third", 5, exclusionNow); err != nil || ok {
+			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "third", 5, quarantineSince, exclusionNow); err != nil || ok {
 				t.Errorf("AutoDisableWorker of a disabled worker = (%v, %v), want false", ok, err)
 			}
 			if got, err := st.GetWorker(ctx, w2); err != nil || got.DisabledReason != "again" {
@@ -66,11 +53,11 @@ func TestAutoDisableWorker(t *testing.T) {
 			if _, err := st.SetWorkerDisabled(ctx, w3, true, "operator"); err != nil {
 				t.Fatal(err)
 			}
-			w4 := quarantineWorker(t, st, farm.ID)
-			if ok, err := st.AutoDisableWorker(ctx, w4, farm.ID, "x", 3, exclusionNow); err != nil || !ok {
+			w4 := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
+			if ok, err := st.AutoDisableWorker(ctx, w4, farm.ID, "x", 3, quarantineSince, exclusionNow); err != nil || !ok {
 				t.Errorf("AutoDisableWorker = (%v, %v), want true: only the 2 auto-disabled count", ok, err)
 			}
-			if _, err := st.AutoDisableWorker(ctx, "nope", farm.ID, "x", 9, exclusionNow); !errors.Is(err, store.ErrNotFound) {
+			if _, err := st.AutoDisableWorker(ctx, "nope", farm.ID, "x", 9, quarantineSince, exclusionNow); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("AutoDisableWorker(unknown) = %v, want ErrNotFound", err)
 			}
 		})
@@ -82,7 +69,7 @@ func TestSetWorkerDisabled_ReasonAndExclusions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
-			id := quarantineWorker(t, st, farm.ID)
+			id := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
 			job, _ := seedExclusionJob(t, st, 1)
 			for range 2 {
 				recordFailure(t, st, job, id, false, exclusionPolicy, exclusionNow)
@@ -121,8 +108,8 @@ func TestSetWorkerDisabled_KeepsAnAutoDisable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
-			id := quarantineWorker(t, st, farm.ID)
-			if ok, err := st.AutoDisableWorker(ctx, id, farm.ID, "auto reason", 1, exclusionNow); err != nil || !ok {
+			id := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
+			if ok, err := st.AutoDisableWorker(ctx, id, farm.ID, "auto reason", 1, quarantineSince, exclusionNow); err != nil || !ok {
 				t.Fatalf("AutoDisableWorker = (%v, %v)", ok, err)
 			}
 			got, err := st.SetWorkerDisabled(ctx, id, true, "operator reason")
@@ -136,8 +123,8 @@ func TestSetWorkerDisabled_KeepsAnAutoDisable(t *testing.T) {
 				}
 			}
 			// The auto-disable still holds the farm's cap of 1.
-			other := quarantineWorker(t, st, farm.ID)
-			if ok, err := st.AutoDisableWorker(ctx, other, farm.ID, "x", 1, exclusionNow); err != nil || ok {
+			other := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
+			if ok, err := st.AutoDisableWorker(ctx, other, farm.ID, "x", 1, quarantineSince, exclusionNow); err != nil || ok {
 				t.Errorf("AutoDisableWorker(other) = (%v, %v), want false at the cap", ok, err)
 			}
 			// An operator's disable of an operator-disabled worker keeps its reason too.
@@ -164,7 +151,7 @@ func TestDeleteWorkerIfRemovable_DeletesExclusions(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
-			id := quarantineWorker(t, st, farm.ID)
+			id := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
 			job, _ := seedExclusionJob(t, st, 1)
 			for range 2 {
 				recordFailure(t, st, job, id, false, exclusionPolicy, exclusionNow)
@@ -226,6 +213,124 @@ func TestFarmFailureAlert(t *testing.T) {
 	}
 }
 
+// claimAlert calls ClaimFarmFailureAlert at now with a one-minute refresh.
+func claimAlert(t *testing.T, st store.Store, farmID string, now time.Time) bool {
+	t.Helper()
+	claimed, err := st.ClaimFarmFailureAlert(t.Context(), farmID, now, now.Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimFarmFailureAlert at %v: %v", now, err)
+	}
+	return claimed
+}
+
+// TestClaimFarmFailureAlert_OncePerRefresh: the reason may be rewritten once
+// per refresh; a trip inside it is not claimed but moves an alert's time to
+// the trip, and never earlier.
+func TestClaimFarmFailureAlert_OncePerRefresh(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			if !claimAlert(t, st, farm.ID, exclusionNow) {
+				t.Fatal("first claim = false, want true")
+			}
+			if got, err := st.GetFarm(ctx, farm.ID); err != nil || got.FailureAlertReasonAt == nil ||
+				!got.FailureAlertReasonAt.Equal(exclusionNow) || got.FailureAlertAt != nil {
+				t.Fatalf("after the claim: reason at %v, alert at %v (err %v), want reason at %v and no alert",
+					got.FailureAlertReasonAt, got.FailureAlertAt, err, exclusionNow)
+			}
+			if err := st.SetFarmFailureAlert(ctx, farm.ID, "first", exclusionNow); err != nil {
+				t.Fatal(err)
+			}
+
+			later := exclusionNow.Add(30 * time.Second)
+			if claimAlert(t, st, farm.ID, later) {
+				t.Fatal("claim 30s after the first = true, want false")
+			}
+			got, err := st.GetFarm(ctx, farm.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.FailureAlertReason != "first" || got.FailureAlertAt == nil || !got.FailureAlertAt.Equal(later) {
+				t.Errorf("alert = %q at %v, want %q at %v", got.FailureAlertReason, got.FailureAlertAt, "first", later)
+			}
+			if got.FailureAlertReasonAt == nil || !got.FailureAlertReasonAt.Equal(exclusionNow) {
+				t.Errorf("reason at %v, want %v: an unclaimed trip leaves it", got.FailureAlertReasonAt, exclusionNow)
+			}
+
+			// A trip stamped before the alert's time does not move it back.
+			if claimAlert(t, st, farm.ID, exclusionNow.Add(20*time.Second)) {
+				t.Fatal("claim 20s after the first = true, want false")
+			}
+			if got, err := st.GetFarm(ctx, farm.ID); err != nil || got.FailureAlertAt == nil || !got.FailureAlertAt.Equal(later) {
+				t.Errorf("alert at %v (err %v), want it kept at %v", got.FailureAlertAt, err, later)
+			}
+
+			if !claimAlert(t, st, farm.ID, exclusionNow.Add(61*time.Second)) {
+				t.Fatal("claim 61s after the first = false, want true")
+			}
+			if got, err := st.GetFarm(ctx, farm.ID); err != nil || got.FailureAlertReasonAt == nil ||
+				!got.FailureAlertReasonAt.Equal(exclusionNow.Add(61*time.Second)) {
+				t.Errorf("reason at %v (err %v), want the second claim's time", got.FailureAlertReasonAt, err)
+			}
+
+			if claimed, err := st.ClaimFarmFailureAlert(ctx, "nope", exclusionNow, exclusionNow); err != nil || claimed {
+				t.Errorf("ClaimFarmFailureAlert(unknown) = (%v, %v), want (false, nil)", claimed, err)
+			}
+		})
+	}
+}
+
+// TestClaimFarmFailureAlert_NoAlertNoStamp: an unclaimed trip on a farm whose
+// alert was never written does not raise one.
+func TestClaimFarmFailureAlert_NoAlertNoStamp(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			if !claimAlert(t, st, farm.ID, exclusionNow) {
+				t.Fatal("first claim = false, want true")
+			}
+			if claimAlert(t, st, farm.ID, exclusionNow.Add(30*time.Second)) {
+				t.Fatal("claim 30s after the first = true, want false")
+			}
+			got, err := st.GetFarm(t.Context(), farm.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.FailureAlertAt != nil || got.FailureAlertReason != "" {
+				t.Errorf("alert = %q at %v, want none", got.FailureAlertReason, got.FailureAlertAt)
+			}
+		})
+	}
+}
+
+// TestClearFarmFailureAlert_ClearsClaim: clearing the alert clears the claim,
+// so the next trip writes the reason at once.
+func TestClearFarmFailureAlert_ClearsClaim(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			if !claimAlert(t, st, farm.ID, exclusionNow) {
+				t.Fatal("first claim = false, want true")
+			}
+			if err := st.SetFarmFailureAlert(ctx, farm.ID, "first", exclusionNow); err != nil {
+				t.Fatal(err)
+			}
+			cleared := exclusionNow.Add(time.Second)
+			if ok, err := st.ClearFarmFailureAlert(ctx, farm.ID, cleared); err != nil || !ok {
+				t.Fatalf("clear = (%v, %v), want true", ok, err)
+			}
+			if got, err := st.GetFarm(ctx, farm.ID); err != nil || got.FailureAlertReasonAt != nil {
+				t.Errorf("reason at %v after the clear (err %v), want nil", got.FailureAlertReasonAt, err)
+			}
+			if !claimAlert(t, st, farm.ID, cleared) {
+				t.Error("claim right after the clear = false, want true")
+			}
+		})
+	}
+}
+
 // TestWorkerDeletes_DeleteExclusions: every path that deletes a worker also
 // deletes its job exclusions, so a worker that registers again under the same
 // ID does not get them back.
@@ -247,6 +352,13 @@ func TestWorkerDeletes_DeleteExclusions(t *testing.T) {
 			now := time.Now().UTC()
 			if _, ok, err := st.DeleteVanishedEphemeralWorker(t.Context(), workerID, now.Add(-time.Minute), now); err != nil || !ok {
 				t.Fatalf("DeleteVanishedEphemeralWorker = (%v, %v)", ok, err)
+			}
+		},
+		"FinishRetirement": func(t *testing.T, st store.Store, farmID, workerID string) {
+			makeEphemeral(t, st, farmID, workerID)
+			injectPower(t, st, workerID, store.PowerRetiring, time.Now().UTC())
+			if _, deleted, ok, err := st.FinishRetirement(t.Context(), workerID, time.Now().UTC()); err != nil || !ok || !deleted {
+				t.Fatalf("FinishRetirement = (deleted %v, ok %v, %v), want the ephemeral worker deleted", deleted, ok, err)
 			}
 		},
 	}
@@ -309,75 +421,207 @@ func registerQuarantineWorker(t *testing.T, st store.Store, w store.Worker) stri
 	return w.ID
 }
 
-// TestAutoDisableWorker_UnaffiliatedWorkersCount: a worker with no farm runs
-// any farm's jobs, so its auto-disable holds a slot of the cap of every farm,
-// and an auto-disabled worker of another farm holds none.
-func TestAutoDisableWorker_UnaffiliatedWorkersCount(t *testing.T) {
+// quarantineSince is the start of the window the quarantine tests count
+// auto-disables in: every disable at exclusionNow is inside it.
+var quarantineSince = exclusionNow.Add(-30 * time.Minute)
+
+// TestAutoDisableWorker_ChargesJobFarmOnly: an auto-disable is charged to the
+// job's farm alone. A worker with no farm disabled through farm A's job takes
+// a slot of A's cap and none of B's, so it cannot push B over its cap.
+func TestAutoDisableWorker_ChargesJobFarmOnly(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			farmA := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
 			farmB := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			b1 := registerQuarantineWorker(t, st, store.Worker{FarmID: farmB.ID})
+			b2 := registerQuarantineWorker(t, st, store.Worker{FarmID: farmB.ID})
+			u1 := registerQuarantineWorker(t, st, store.Worker{})
+			u2 := registerQuarantineWorker(t, st, store.Worker{})
+
+			// Farm B is at its cap of 1.
+			if ok, err := st.AutoDisableWorker(ctx, b1, farmB.ID, "x", 1, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker(b1) = (%v, %v), want true", ok, err)
+			}
+			// Farm A disables a worker with no farm: B's disable is not A's.
+			if ok, err := st.AutoDisableWorker(ctx, u1, farmA.ID, "x", 1, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker(u1, farm A) = (%v, %v), want true: farm B's disable holds no slot of A's", ok, err)
+			}
+			if got := mustGetWorker(t, st, u1); got.DisabledFarmID != farmA.ID {
+				t.Errorf("u1 DisabledFarmID = %q, want %q", got.DisabledFarmID, farmA.ID)
+			}
+			if got := mustGetWorker(t, st, b1); got.DisabledFarmID != farmB.ID {
+				t.Errorf("b1 DisabledFarmID = %q, want %q", got.DisabledFarmID, farmB.ID)
+			}
+			// Farm B still holds exactly one: refused at 1, admitted at 2.
+			if ok, err := st.AutoDisableWorker(ctx, b2, farmB.ID, "x", 1, quarantineSince, exclusionNow); err != nil || ok {
+				t.Errorf("AutoDisableWorker(b2, cap 1) = (%v, %v), want false: b1 holds farm B's cap", ok, err)
+			}
+			if ok, err := st.AutoDisableWorker(ctx, b2, farmB.ID, "x", 2, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Errorf("AutoDisableWorker(b2, cap 2) = (%v, %v), want true: u1 is charged to farm A, not B", ok, err)
+			}
+			// Farm A is at its cap of 1.
+			if ok, err := st.AutoDisableWorker(ctx, u2, farmA.ID, "x", 1, quarantineSince, exclusionNow); err != nil || ok {
+				t.Errorf("AutoDisableWorker(u2, farm A) = (%v, %v), want false: u1 holds farm A's cap", ok, err)
+			}
+		})
+	}
+}
+
+// TestAutoDisableWorker_WindowedHeld: only auto-disables at or after since
+// hold a slot. One older stays disabled but frees its slot.
+func TestAutoDisableWorker_WindowedHeld(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			w1, w2 := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID}), registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
+			t0 := exclusionNow
+			if ok, err := st.AutoDisableWorker(ctx, w1, farm.ID, "x", 1, t0.Add(-time.Hour), t0); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker(w1) = (%v, %v), want true", ok, err)
+			}
+			later := t0.Add(time.Hour)
+			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "x", 1, t0, later); err != nil || ok {
+				t.Errorf("AutoDisableWorker(w2, since t0) = (%v, %v), want false: w1's disable at t0 is inside the window", ok, err)
+			}
+			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "x", 1, t0.Add(time.Second), later); err != nil || !ok {
+				t.Errorf("AutoDisableWorker(w2, since t0+1s) = (%v, %v), want true: w1's disable has left the window", ok, err)
+			}
+			if !mustGetWorker(t, st, w1).Disabled {
+				t.Error("w1 was enabled: a disable that leaves the window stays")
+			}
+		})
+	}
+}
+
+// TestAutoDisableWorker_EmptyFarmCharge: a job with no farm charges its
+// disable to "", the no-farm group's cap, and no named farm's.
+func TestAutoDisableWorker_EmptyFarmCharge(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farmA := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
 			u1 := registerQuarantineWorker(t, st, store.Worker{})
 			u2 := registerQuarantineWorker(t, st, store.Worker{})
 			a1 := registerQuarantineWorker(t, st, store.Worker{FarmID: farmA.ID})
-			b1 := registerQuarantineWorker(t, st, store.Worker{FarmID: farmB.ID})
-
-			if ok, err := st.AutoDisableWorker(ctx, u1, farmA.ID, "x", 1, exclusionNow); err != nil || !ok {
-				t.Fatalf("AutoDisableWorker(u1) = (%v, %v), want true", ok, err)
+			if ok, err := st.AutoDisableWorker(ctx, u1, "", "x", 1, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker(u1, no farm) = (%v, %v), want true", ok, err)
 			}
-			for _, id := range []string{a1, u2} {
-				if ok, err := st.AutoDisableWorker(ctx, id, farmA.ID, "x", 1, exclusionNow); err != nil || ok {
-					t.Errorf("AutoDisableWorker(%s) = (%v, %v), want false: the unaffiliated u1 holds farm A's cap of 1", id, ok, err)
+			if got := mustGetWorker(t, st, u1); !got.DisabledAuto || got.DisabledFarmID != "" {
+				t.Errorf("u1 = auto %v DisabledFarmID %q, want an auto-disable charged to \"\"", got.DisabledAuto, got.DisabledFarmID)
+			}
+			if ok, err := st.AutoDisableWorker(ctx, u2, "", "x", 1, quarantineSince, exclusionNow); err != nil || ok {
+				t.Errorf("AutoDisableWorker(u2, no farm) = (%v, %v), want false: u1 holds the no-farm cap", ok, err)
+			}
+			if ok, err := st.AutoDisableWorker(ctx, a1, farmA.ID, "x", 1, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Errorf("AutoDisableWorker(a1, farm A) = (%v, %v), want true: u1 is not charged to farm A", ok, err)
+			}
+		})
+	}
+}
+
+// TestSetWorkerDisabled_EnableClearsCharge: enabling a worker clears the farm
+// its auto-disable was charged to, so the slot is free again.
+func TestSetWorkerDisabled_EnableClearsCharge(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			w1, w2 := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID}), registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
+			if ok, err := st.AutoDisableWorker(ctx, w1, farm.ID, "x", 1, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Fatalf("AutoDisableWorker(w1) = (%v, %v), want true", ok, err)
+			}
+			got, err := st.SetWorkerDisabled(ctx, w1, false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for label, w := range map[string]store.Worker{"returned": got, "stored": mustGetWorker(t, st, w1)} {
+				if w.Disabled || w.DisabledAuto || w.DisabledFarmID != "" {
+					t.Errorf("%s worker after enable = disabled %v auto %v DisabledFarmID %q, want all cleared",
+						label, w.Disabled, w.DisabledAuto, w.DisabledFarmID)
 				}
 			}
-			if ok, err := st.AutoDisableWorker(ctx, b1, farmB.ID, "x", 1, exclusionNow); err != nil || ok {
-				t.Errorf("AutoDisableWorker(b1) = (%v, %v), want false: u1 holds farm B's cap of 1 too", ok, err)
+			if ok, err := st.AutoDisableWorker(ctx, w2, farm.ID, "x", 1, quarantineSince, exclusionNow); err != nil || !ok {
+				t.Errorf("AutoDisableWorker(w2) = (%v, %v), want true: enabling w1 freed the slot", ok, err)
 			}
-			if ok, err := st.AutoDisableWorker(ctx, b1, farmB.ID, "x", 2, exclusionNow); err != nil || !ok {
-				t.Fatalf("AutoDisableWorker(b1, cap 2) = (%v, %v), want true", ok, err)
+		})
+	}
+}
+
+// TestSetWorkerDisabled_EnableClearsAvoidance: enabling a worker clears the
+// avoidance every task holds against it, across jobs, so its steps are listed
+// for it again at once; a task avoiding another worker keeps its avoidance.
+func TestSetWorkerDisabled_EnableClearsAvoidance(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			q := mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()}).ID
+			w, other := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID}), registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID})
+			now := time.Now().UTC()
+			until := now.Add(10 * time.Minute)
+			stepA, tasksA := seedStepTasks(t, st, farm.ID, q, []int{0})
+			stepB, tasksB := seedStepTasks(t, st, farm.ID, q, []int{0})
+			_, tasksC := seedStepTasks(t, st, farm.ID, q, []int{0})
+			storetest.Avoid(t, st, tasksA[0], w, until)
+			storetest.Avoid(t, st, tasksB[0], w, until)
+			storetest.Avoid(t, st, tasksC[0], other, until)
+			if got := readyStepsFor(t, st, farm.ID, w, now, 10); len(got) != 1 {
+				t.Fatalf("steps listed for %s before the enable = %v, want only the one avoiding %s", w, stepIDsOf(got), other)
 			}
-			// Farm A holds u1 only: b1 is farm B's.
-			if ok, err := st.AutoDisableWorker(ctx, a1, farmA.ID, "x", 2, exclusionNow); err != nil || !ok {
-				t.Errorf("AutoDisableWorker(a1, cap 2) = (%v, %v), want true: farm B's b1 does not count in farm A", ok, err)
+
+			if _, err := st.SetWorkerDisabled(ctx, w, true, "operator"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.SetWorkerDisabled(ctx, w, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{tasksA[0], tasksB[0]} {
+				if task := mustTask(t, st, id); task.AvoidWorkerID != "" || task.AvoidWorkerUntil != nil {
+					t.Errorf("task %s avoidance after the enable = (%q, %v), want none", id, task.AvoidWorkerID, task.AvoidWorkerUntil)
+				}
+			}
+			if task := mustTask(t, st, tasksC[0]); task.AvoidWorkerID != other || task.AvoidWorkerUntil == nil {
+				t.Errorf("task avoiding %s = (%q, %v), want kept", other, task.AvoidWorkerID, task.AvoidWorkerUntil)
+			}
+			got := stepIDsOf(readyStepsFor(t, st, farm.ID, w, now, 10))
+			if !slices.Contains(got, stepA) || !slices.Contains(got, stepB) {
+				t.Errorf("steps listed for %s after the enable = %v, want %s and %s among them", w, got, stepA, stepB)
 			}
 		})
 	}
 }
 
 // TestCountQuarantineEligibleWorkers: the workers a farm's cap is a share of
-// are the online ones that can run its jobs (its own and those with no farm)
-// in the queue, enabled or auto-disabled.
+// are the online ones that can run its jobs (its own and those with no farm),
+// enabled or auto-disabled.
 func TestCountQuarantineEligibleWorkers(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			farmA := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
 			farmB := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
-			const queue = "qa"
 			for _, w := range []store.Worker{
-				{FarmID: farmA.ID}, // counted: serves every queue
-				{FarmID: farmA.ID, QueueIDs: []string{"qx", queue}}, // counted: lists the queue
-				{}, // counted: no farm
-				{FarmID: farmA.ID, QueueIDs: []string{"qx"}}, // another queue only
+				{FarmID: farmA.ID}, // counted
+				{},                 // counted: no farm
 				{FarmID: farmA.ID, Status: store.WorkerStatusOffline},
 				{FarmID: farmB.ID},
 			} {
 				registerQuarantineWorker(t, st, w)
 			}
 			auto := registerQuarantineWorker(t, st, store.Worker{FarmID: farmA.ID})
-			if ok, err := st.AutoDisableWorker(ctx, auto, farmA.ID, "x", 9, exclusionNow); err != nil || !ok {
+			if ok, err := st.AutoDisableWorker(ctx, auto, farmA.ID, "x", 9, quarantineSince, exclusionNow); err != nil || !ok {
 				t.Fatalf("AutoDisableWorker = (%v, %v)", ok, err)
 			}
 			operator := registerQuarantineWorker(t, st, store.Worker{FarmID: farmA.ID})
 			if _, err := st.SetWorkerDisabled(ctx, operator, true, "operator"); err != nil {
 				t.Fatal(err)
 			}
-			n, err := st.CountQuarantineEligibleWorkers(ctx, farmA.ID, queue)
-			if err != nil || n != 4 {
-				t.Errorf("CountQuarantineEligibleWorkers = (%d, %v), want 4", n, err)
+			n, err := st.CountQuarantineEligibleWorkers(ctx, farmA.ID)
+			if err != nil || n != 3 {
+				t.Errorf("CountQuarantineEligibleWorkers = (%d, %v), want 3", n, err)
 			}
-			if n, err := st.CountQuarantineEligibleWorkers(ctx, farmB.ID, queue); err != nil || n != 2 {
+			if n, err := st.CountQuarantineEligibleWorkers(ctx, farmB.ID); err != nil || n != 2 {
 				t.Errorf("CountQuarantineEligibleWorkers(farm B) = (%d, %v), want 2: its own and the unaffiliated one", n, err)
 			}
 		})
@@ -385,15 +629,14 @@ func TestCountQuarantineEligibleWorkers(t *testing.T) {
 }
 
 // TestListQuarantineCandidates: one query names the enabled online workers of
-// the farm's population in the queue that ListWorkerExclusionsSince, worker
-// by worker, puts at or over the threshold.
+// the farm's population that ListWorkerExclusionsSince, worker by worker,
+// puts at or over the threshold.
 func TestListQuarantineCandidates(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			farmA := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
 			farmB := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
-			const queue = "qa"
 			since := exclusionNow.Add(-30 * time.Minute)
 			j1, _ := seedExclusionJob(t, st, 1)
 			j2, _ := seedExclusionJob(t, st, 1)
@@ -409,7 +652,7 @@ func TestListQuarantineCandidates(t *testing.T) {
 			ids := []string{
 				reg("c-farm", store.Worker{FarmID: farmA.ID}),
 				reg("c-none", store.Worker{}),
-				reg("c-queue", store.Worker{FarmID: farmA.ID, QueueIDs: []string{queue}}),
+				reg("c-queue", store.Worker{FarmID: farmA.ID, QueueIDs: []string{"qa"}}),
 				reg("c-one", store.Worker{FarmID: farmA.ID}),
 				reg("c-operator", store.Worker{FarmID: farmA.ID}),
 				reg("c-auto", store.Worker{FarmID: farmA.ID}),
@@ -438,17 +681,17 @@ func TestListQuarantineCandidates(t *testing.T) {
 			if _, err := st.SetWorkerDisabled(ctx, "c-operator", true, "operator"); err != nil {
 				t.Fatal(err)
 			}
-			if ok, err := st.AutoDisableWorker(ctx, "c-auto", farmA.ID, "x", 9, exclusionNow); err != nil || !ok {
+			if ok, err := st.AutoDisableWorker(ctx, "c-auto", farmA.ID, "x", 9, quarantineSince, exclusionNow); err != nil || !ok {
 				t.Fatalf("AutoDisableWorker = (%v, %v)", ok, err)
 			}
 
-			got, err := st.ListQuarantineCandidates(ctx, farmA.ID, queue, since, 2)
+			got, err := st.ListQuarantineCandidates(ctx, farmA.ID, since, 2)
 			if err != nil {
 				t.Fatal(err)
 			}
 			gotIDs := project(got, func(w store.Worker) string { return w.ID })
 			slices.Sort(gotIDs)
-			if want := []string{"c-farm", "c-none", "c-queue"}; !slices.Equal(gotIDs, want) {
+			if want := []string{"c-farm", "c-none", "c-otherqueue", "c-queue"}; !slices.Equal(gotIDs, want) {
 				t.Errorf("ListQuarantineCandidates = %v, want %v", gotIDs, want)
 			}
 			// The same answer as the worker-by-worker count it replaces.
@@ -459,7 +702,7 @@ func TestListQuarantineCandidates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if w.InFarm(farmA.ID) && w.Status == store.WorkerStatusOnline && !w.Disabled && w.ServesQueue(queue) && len(rows) >= 2 {
+				if w.InFarm(farmA.ID) && w.Status == store.WorkerStatusOnline && !w.Disabled && len(rows) >= 2 {
 					loop = append(loop, id)
 				}
 			}
@@ -467,8 +710,49 @@ func TestListQuarantineCandidates(t *testing.T) {
 			if !slices.Equal(gotIDs, loop) {
 				t.Errorf("ListQuarantineCandidates = %v, the per-worker count gives %v", gotIDs, loop)
 			}
-			if got, err := st.ListQuarantineCandidates(ctx, farmA.ID, queue, since, 3); err != nil || len(got) != 0 {
+			if got, err := st.ListQuarantineCandidates(ctx, farmA.ID, since, 3); err != nil || len(got) != 0 {
 				t.Errorf("ListQuarantineCandidates(min 3) = (%d, %v), want none", len(got), err)
+			}
+		})
+	}
+}
+
+// TestCountQuarantineEligibleWorkers_IgnoresQueues: quarantine disables a
+// worker for every queue, so the farm-wide cap counts every online worker of
+// the farm whatever queues it serves.
+func TestCountQuarantineEligibleWorkers_IgnoresQueues(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			for _, queues := range [][]string{nil, {"qa"}, {"qb"}, {"qa", "qc"}} {
+				registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID, QueueIDs: queues})
+			}
+			if n, err := st.CountQuarantineEligibleWorkers(t.Context(), farm.ID); err != nil || n != 4 {
+				t.Errorf("CountQuarantineEligibleWorkers = (%d, %v), want 4: every queue's workers count", n, err)
+			}
+		})
+	}
+}
+
+// TestListQuarantineCandidates_FarmWide: a candidate is listed whatever
+// queues it serves, as the farm-wide count includes it.
+func TestListQuarantineCandidates_FarmWide(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := mustCreateFarm(t, st, "q-"+uuid.NewString()[:8])
+			id := registerQuarantineWorker(t, st, store.Worker{FarmID: farm.ID, QueueIDs: []string{"another-queue"}})
+			j1, _ := seedExclusionJob(t, st, 1)
+			j2, _ := seedExclusionJob(t, st, 1)
+			for _, job := range []string{j1, j2} {
+				recordFailure(t, st, job, id, false, exclusionPolicy, exclusionNow)
+				recordFailure(t, st, job, id, false, exclusionPolicy, exclusionNow)
+			}
+			got, err := st.ListQuarantineCandidates(t.Context(), farm.ID, quarantineSince, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ids := project(got, func(w store.Worker) string { return w.ID }); !slices.Equal(ids, []string{id}) {
+				t.Errorf("ListQuarantineCandidates = %v, want [%s]: a worker of another queue is a candidate", ids, id)
 			}
 		})
 	}

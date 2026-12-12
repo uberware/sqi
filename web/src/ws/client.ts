@@ -20,14 +20,17 @@ function isEnvelope(v: unknown): v is Envelope {
  * Reconnects automatically with exponential backoff (capped at
  * {@link MAX_DELAY_MS}, giving up after {@link MAX_ATTEMPTS}), re-subscribes all
  * active subjects on reconnect, and dispatches incoming `push` messages to the
- * handlers registered for their subject. Malformed or non-push frames are
- * logged and discarded rather than thrown.
+ * handlers registered for their subject. An `overflow` message (the server
+ * dropped pushes for a subject because this connection fell behind) goes to
+ * the {@link onOverflow} listeners instead. Malformed frames are logged and
+ * discarded rather than thrown.
  */
 export class WebSocketClient {
   private readonly url: string
   private ws: WebSocket | null = null
   private state: ConnectionState = 'disconnected'
   private stateListeners = new Set<(state: ConnectionState) => void>()
+  private overflowListeners = new Set<(subject: string) => void>()
   private handlers = new Map<string, Set<MessageHandler>>()
   private seq = 0
   /** Subject of each subscribe awaiting its ack, by the seq it was sent with. */
@@ -109,6 +112,19 @@ export class WebSocketClient {
     }
   }
 
+  /**
+   * Listen for `overflow` messages: the server dropped at least one push for
+   * the subject, so state built from its pushes may be stale and should be
+   * read again over REST.
+   * @returns An unsubscribe function that detaches the listener.
+   */
+  onOverflow(listener: (subject: string) => void): () => void {
+    this.overflowListeners.add(listener)
+    return () => {
+      this.overflowListeners.delete(listener)
+    }
+  }
+
   private _openSocket(): void {
     this._setState('connecting')
     const ws = new WebSocket(this.url)
@@ -175,6 +191,11 @@ export class WebSocketClient {
     }
     if (parsed.type === 'ack') {
       this._handleAck(parsed.payload)
+      return
+    }
+    if (parsed.type === 'overflow') {
+      const { subject } = parsed
+      if (subject) this.overflowListeners.forEach((l) => l(subject))
       return
     }
     if (parsed.type !== 'push' || !parsed.subject) return

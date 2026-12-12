@@ -71,7 +71,7 @@ func (s *Store) RecordAttemptProgress(ctx context.Context, p store.AttemptProgre
 }
 
 // ReclaimTaskAttempt implements [store.TaskStore]; outcomes match the SQL store's.
-func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string, now time.Time) (bool, error) {
+func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID, reason string, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fenceLocked(ctx); err != nil {
@@ -84,6 +84,6 @@ func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string
 	if !s.liveAttemptLocked(attemptID, t) {
 		return false, nil
 	}
-	s.reclaimToReadyLocked(func(c store.Task) bool { return c.ID == taskID }, store.FailureReasonWorkerShutdown, now.UTC())
+	s.reclaimToReadyLocked(func(c store.Task) bool { return c.ID == taskID }, reason, now.UTC())
 	return true, nil
 }

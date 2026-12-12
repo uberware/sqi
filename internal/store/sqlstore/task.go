@@ -538,30 +538,45 @@ SET status = 'ready', assigned_worker_id = NULL, assigned_at = NULL,
 WHERE id = ? AND status IN ('assigned', 'running')
   AND (` + sqlIsLatestAttempt + `)`
 
-	// sqlRetryTasksPrefix revives the selected failed/canceled tasks, clearing
-	// the genuine-failure state a manual retry gives a clean slate:
-	// failed_attempts back to zero and any backoff stamp removed. A task whose
-	// step is still ready (a sibling in flight) is revived ready, since nothing
-	// releases a pending task in a ready step; any other is revived pending for
-	// ResolveDependencies to release. 'running' is treated as ready for rows
-	// written outside the store operations (no store operation writes it). An
-	// optional suffix (an "AND id IN (?, …)" chunk, or
-	// sqlRetryUpstreamCanceled) and sqlRetryTasksReturning are appended at call
-	// time.
-	sqlRetryTasksPrefix = `
+	// sqlRetryTasksSet revives a task, clearing the genuine-failure state a
+	// retry gives a clean slate: failed_attempts back to zero and any backoff
+	// stamp removed. A task whose step is still ready (a sibling in flight) is
+	// revived ready, since nothing releases a pending task in a ready step; any
+	// other is revived pending for ResolveDependencies to release. 'running' is
+	// treated as ready for rows written outside the store operations (no store
+	// operation writes it). sqlRetryTasksPrefix and
+	// sqlRetryTasksKeepAvoidancePrefix complete it.
+	sqlRetryTasksSet = `
 UPDATE tasks
 SET    status = CASE WHEN (SELECT s.status FROM steps s WHERE s.id = tasks.step_id) IN ('ready', 'running')
                      THEN 'ready' ELSE 'pending' END,
        updated_at = ?, unschedulable_reason = '',
-       failed_attempts = 0, retry_after = NULL, failure_reason = ''
+       failed_attempts = 0, retry_after = NULL, failure_reason = ''`
+
+	// sqlRetryTasksWhere selects the job's failed/canceled tasks.
+	sqlRetryTasksWhere = `
 WHERE  job_id = ? AND status IN ('failed', 'canceled')`
+
+	// sqlRetryTasksPrefix is RetryTasks' revive: the operator's retry, which
+	// also clears the task's avoidance of the worker that last failed it. An
+	// optional suffix (an "AND id IN (?, …)" chunk) and sqlRetryTasksReturning
+	// are appended at call time.
+	sqlRetryTasksPrefix = sqlRetryTasksSet + `,
+       avoid_worker_id = '', avoid_worker_until = NULL` + sqlRetryTasksWhere
+
+	// sqlRetryTasksKeepAvoidancePrefix is RetryTasksAndDependents' revive: the
+	// retry of what a worker failed, which keeps the avoidance so the retried
+	// tasks still keep off that worker. An optional suffix (an "AND id IN (?,
+	// …)" chunk, or sqlRetryUpstreamCanceled) and sqlRetryTasksReturning are
+	// appended at call time.
+	sqlRetryTasksKeepAvoidancePrefix = sqlRetryTasksSet + sqlRetryTasksWhere
 
 	// sqlRetryTasksReturning hands back exactly the revived rows, as they are
 	// after the update (I2).
 	sqlRetryTasksReturning = ` RETURNING ` + taskCols
 
-	// sqlRetryUpstreamCanceled narrows sqlRetryTasksPrefix to the tasks a
-	// failed upstream step cascade-canceled; the reason is bound.
+	// sqlRetryUpstreamCanceled narrows sqlRetryTasksKeepAvoidancePrefix to the
+	// tasks a failed upstream step cascade-canceled; the reason is bound.
 	sqlRetryUpstreamCanceled = ` AND status = 'canceled' AND failure_reason = ?`
 
 	// sqlRetryResetSteps resets any terminal step that now owns a pending task
@@ -823,12 +838,7 @@ func (s *Store) reclaimStaleBatch(ctx context.Context, batch []staleCandidate, c
 		args = append(args, c.taskID)
 	}
 	args = append(args, cutoffText)
-	slices.Sort(jobIDs)
-	jobIDs = slices.Compact(jobIDs)
-	anchors := make([]Anchor, 0, len(jobIDs))
-	for _, id := range jobIDs {
-		anchors = append(anchors, jobAnchor(id))
-	}
+	anchors, _ := jobAnchors(jobIDs)
 	placeholders := qmarks(len(batch))
 	// placeholders holds only "?" marks; every value is bound.
 	query := sqlReclaimTaskSet + ` WHERE id IN (` + placeholders + `)` + sqlReclaimStaleAssignedSuffix
@@ -1297,7 +1307,11 @@ func refuseCanceledJobTx(ctx context.Context, tx *dbTx, jobID string) error {
 func reviveTasksTx(ctx context.Context, tx *dbTx, jobID, nowText string, taskIDs []string, dependents bool) ([]store.Task, error) {
 	var revived []store.Task
 	revive := func(inSuffix string, args ...any) error {
-		rows, err := queryTasksTx(ctx, tx, sqlRetryTasksPrefix+inSuffix+sqlRetryTasksReturning, append([]any{nowText, jobID}, args...)...)
+		query := sqlRetryTasksPrefix + inSuffix + sqlRetryTasksReturning
+		if dependents {
+			query = sqlRetryTasksKeepAvoidancePrefix + inSuffix + sqlRetryTasksReturning
+		}
+		rows, err := queryTasksTx(ctx, tx, query, append([]any{nowText, jobID}, args...)...)
 		if err != nil {
 			return fmt.Errorf("store: retry tasks for job %s: %w", jobID, err)
 		}
@@ -1470,81 +1484,83 @@ func execRequeueTx(ctx context.Context, tx *dbTx, query string, args ...any) (bo
 
 // RecordTaskFailure implements [store.TaskStore].
 //
-// The attempt close, task increment, and job increment run inside a single
-// transaction. The counter increments are gated on the attempt's running→failed
-// transition: closing the attempt (which only affects a row while it is still
-// running) authorizes the increment, so an at-least-once redelivery of the same
-// status message, whose attempt is already terminal, counts zero rows, skips
-// both increments, and returns the current counts instead. The failure count is
-// therefore exactly once per attempt, and the two counters stay in lockstep:
-// either both increment or neither does.
+// The attempt close, task increment, job increment and exclusion count run
+// inside a single transaction. The counts are gated on the attempt's
+// running→failed transition: closing the attempt (which only affects a row
+// while it is still running) authorizes them, so an at-least-once redelivery
+// of the same status message, whose attempt is already terminal, counts zero
+// rows, skips every count, and returns the current counters instead. The
+// failure is therefore counted exactly once per attempt, on the task, the job
+// and the job's exclusion of the attempt's worker alike: all of them or none.
 //
 // Invariant I3: the same transaction releases the attempt's claims, so a
 // closed attempt never keeps a usage slot. Anchor: the task's job row, taken
-// before the first write. The statements run attempt close, claim release, then
-// the counters; the claim release does not depend on the counters.
+// before the first write; the exclusion row needs no anchor of its own. The
+// statements run attempt close, claim release, then the counters; the claim
+// release does not depend on the counters.
 func (s *Store) RecordTaskFailure(
 	ctx context.Context,
 	attemptID, taskID string,
 	exitCode *int,
 	sessionID, message string,
+	workerFault bool,
+	p store.ExclusionPolicy,
 	now time.Time,
-) (taskFailed, jobFailed int, firstClose bool, err error) {
+) (store.TaskFailureResult, error) {
 	// now is the worker's reported time and stamps only the attempt. The
-	// claims' released_at and the task and job rows' updated_at take server
-	// time: a skewed worker clock could otherwise put a release before its
-	// claim, or date a row after the server-stamped writes that follow it.
+	// claims' released_at, the task and job rows' updated_at and the
+	// exclusion take server time: a skewed worker clock could otherwise put a
+	// release before its claim, or date a row after the server-stamped writes
+	// that follow it.
 	endedText := TimeText(now.UTC())
 	serverNow := time.Now().UTC()
 	serverText := TimeText(serverNow)
 
-	type result struct {
-		taskFailed, jobFailed int
-		firstClose            bool
-	}
-	r, err := inTxValue(ctx, s, "record task failure", func(tx *dbTx) (result, txOutcome, error) {
-		var out result
+	return inTxValue(ctx, s, "record task failure", func(tx *dbTx) (store.TaskFailureResult, txOutcome, error) {
+		var out store.TaskFailureResult
 		jobID, err := lockTaskJobTx(ctx, tx, taskID)
 		if err != nil {
-			return result{}, txRollback, err // no such task => ErrNotFound
+			return out, txRollback, err // no such task => ErrNotFound
 		}
-		_, closed, err := closeFailedAttemptTx(ctx, tx, attemptID, exitCode, sessionID, message, endedText, serverText)
+		workerID, closed, err := closeFailedAttemptTx(ctx, tx, attemptID, exitCode, sessionID, message, endedText, serverText)
 		if err != nil {
-			return result{}, txRollback, err
+			return out, txRollback, err
 		}
 
 		if !closed {
 			// Redelivery (or unknown attempt): the attempt is already terminal, so
 			// do not re-count. Return the current counters so the caller's decision
 			// is identical to the first delivery. No matching task ⇒ ErrNotFound.
-			if err = tx.QueryRowContext(ctx, sqlReadFailureCounts, taskID).Scan(&out.taskFailed, &out.jobFailed); err != nil {
-				return result{}, txRollback, mapErr(err)
+			if err = tx.QueryRowContext(ctx, sqlReadFailureCounts, taskID).Scan(&out.TaskFailed, &out.JobFailed); err != nil {
+				return store.TaskFailureResult{}, txRollback, mapErr(err)
 			}
 			return out, txCommit, nil
 		}
 
 		// First close of this attempt: count the failure exactly once.
-		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.taskFailed); err != nil {
-			return result{}, txRollback, mapErr(err)
+		if err = tx.QueryRowContext(ctx, sqlRecordTaskFailure, serverText, taskID).Scan(&out.TaskFailed); err != nil {
+			return store.TaskFailureResult{}, txRollback, mapErr(err)
 		}
 		jobStamp, err := stampJobTx(ctx, tx, jobID, serverNow)
 		if err != nil {
-			return result{}, txRollback, err
+			return store.TaskFailureResult{}, txRollback, err
 		}
-		if err = tx.QueryRowContext(ctx, sqlIncrementJobFailure, jobStamp, jobID).Scan(&out.jobFailed); err != nil {
-			return result{}, txRollback, mapErr(err)
+		if err = tx.QueryRowContext(ctx, sqlIncrementJobFailure, jobStamp, jobID).Scan(&out.JobFailed); err != nil {
+			return store.TaskFailureResult{}, txRollback, mapErr(err)
 		}
-		out.firstClose = true
+		if out.Exclusion, err = recordWorkerJobFailureTx(ctx, tx, jobID, workerID, workerFault, p, serverNow); err != nil {
+			return store.TaskFailureResult{}, txRollback, err
+		}
+		out.FirstClose = true
 		return out, txCommit, nil
 	})
-	return r.taskFailed, r.jobFailed, r.firstClose, err
 }
 
 // RecordWorkerFault implements [store.TaskStore]: the attempt close and claim
-// release of RecordTaskFailure without its counters, the exclusion count of
-// RecordWorkerJobFailure when this call closed the attempt, then the requeue of
-// RequeueTaskForRetry with no backoff and the avoidance the interface
-// describes, in one transaction under the task's job-row anchor. The requeue
+// release of RecordTaskFailure without its task and job counters, its
+// exclusion count (as a worker fault) when this call closed the attempt, then
+// the requeue of RequeueTaskForRetry with no backoff and the avoidance the
+// interface describes, in one transaction under the task's job-row anchor. The requeue
 // guard runs whether or not this call closed the attempt, so a crash-recovery
 // redelivery still requeues. now is the worker's reported time and stamps
 // only the attempt, as for RecordTaskFailure; everything else takes server

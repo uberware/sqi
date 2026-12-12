@@ -418,6 +418,14 @@ type Scheduler struct {
 	// [attemptOwnerCache].
 	attemptCache *attemptOwnerCache
 
+	// probeTimes is when each worker's lease next needs to read its probing
+	// jobs. See [probeTimes].
+	probeTimes probeTimes
+
+	// health is each worker's stored health reason as the heartbeat handler
+	// last saw it, so a heartbeat need not read it back. See [healthCache].
+	health healthCache
+
 	// leaseLocks serializes lease selection per worker. Concurrent lease
 	// requests for the same worker (one outstanding request per queue it
 	// serves, plus retry overlap) must not both read the same committed-core
@@ -562,11 +570,8 @@ type Scheduler struct {
 	heldBack atomic.Bool
 
 	// farmAlertRefresh is the least time between two writes of one farm's
-	// failure alert, and alertMu guards alertWritten, when each farm's was
-	// last written; see quarantine.go.
+	// failure alert reason; see quarantine.go.
 	farmAlertRefresh time.Duration
-	alertMu          sync.Mutex
-	alertWritten     map[string]time.Time
 
 	// now is the clock of the marker loop, the heartbeat sweep, the
 	// stuck-assigned reap, attempt reconciliation, the ingest gauges and the
@@ -695,7 +700,6 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		ingestWorker:             newIngestTracker(bus.WorkerStreamMaxAge, bus.WorkerConsumerMaxDeliver),
 		ingestTask:               newIngestTracker(bus.TaskStreamMaxAge, bus.TaskStatusConsumerMaxDeliver),
 		farmAlertRefresh:         farmAlertRefreshInterval,
-		alertWritten:             map[string]time.Time{},
 		now:                      time.Now,
 		// ctx is replaced with the derived cancellable context in Run. The
 		// background fallback keeps NATS callbacks from dereferencing a nil
@@ -1339,6 +1343,11 @@ func (s *Scheduler) handleWorkerRegister(ctx context.Context, msg jetstream.Msg,
 		s.ackMsg(ctx, msg)
 		return
 	}
+	if err != nil {
+		// The write may have landed before the error, so the worker's next
+		// heartbeat reads its health reason back.
+		s.health.drop(m.WorkerID)
+	}
 	if s.stopIfFenced(ctx, err) {
 		return
 	}
@@ -1351,6 +1360,8 @@ func (s *Scheduler) handleWorkerRegister(ctx context.Context, msg jetstream.Msg,
 		s.nakMsg(ctx, msg, ingestRef{worker: subjectWorkerID})
 		return
 	}
+	// A registration clears the stored health reason.
+	s.health.set(m.WorkerID, "")
 	if len(reg.Reclaimed) > 0 {
 		// A new worker process: the previous one's in-flight tasks went back to
 		// ready inside the registration write.
@@ -1770,7 +1781,9 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 	}
 	// The worker writes its own health reason: bound it before it is stored.
 	unhealthy := store.TruncateReason(m.Unhealthy)
+	prior := s.priorHealthReason(ctx, m.WorkerID, unhealthy)
 	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
+	healthChanged := s.settleHealthReason(m.WorkerID, unhealthy, prior, out, err)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {
 			return
@@ -1795,7 +1808,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		return
 	}
 	s.maybeAskReregister(ctx, m.WorkerID, out)
-	if out.HealthChanged {
+	if healthChanged {
 		s.noteWorkerHealthChange(ctx, m.WorkerID, unhealthy)
 	}
 	// Keyed on AttemptsReported, not on the list: a worker holding nothing
@@ -1820,6 +1833,66 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.String("worker_id", m.WorkerID), slog.Time("worker_at", at))
 	}
 	s.ackMsg(ctx, msg)
+}
+
+// priorHealth is a worker's stored health reason before a heartbeat's write,
+// as [Scheduler.priorHealthReason] found it.
+type priorHealth struct {
+	// reason is the stored reason; meaningful only when known.
+	reason string
+	// cached is true when the reason came from [Scheduler.health].
+	cached bool
+	// known is false when it could not be read.
+	known bool
+}
+
+// priorHealthReason records reason, which a heartbeat is about to store, as
+// workerID's health reason in the cache and returns the one the store held
+// before. A worker the cache does not hold (after a restart or a leadership
+// change, or a worker it has not seen register) has its reason read from the
+// store, once. Not found is left for the heartbeat's write to report.
+func (s *Scheduler) priorHealthReason(ctx context.Context, workerID, reason string) priorHealth {
+	if prev, cached := s.health.swap(workerID, reason); cached {
+		return priorHealth{reason: prev, cached: true, known: true}
+	}
+	w, err := s.store.GetWorker(ctx, workerID)
+	if err != nil {
+		return priorHealth{}
+	}
+	return priorHealth{reason: w.HealthReason, known: true}
+}
+
+// settleHealthReason brings the cache entry of workerID in line with what
+// [store.WorkerStore.UpdateWorkerHeartbeat] did with reason, given what out
+// and err report, and returns whether the write changed the stored reason. A
+// prior reason that could not be read counts as a change: an extra worker
+// event is harmless, a missed one is not.
+//
+// The worker consumer handles one message at a time, so no other heartbeat or
+// registration of the worker runs between [Scheduler.priorHealthReason] and
+// this. A late redelivery reaches the store after newer heartbeats, which is
+// why one the store ignores puts the prior reason back.
+func (s *Scheduler) settleHealthReason(
+	workerID, reason string, prior priorHealth, out store.HeartbeatOutcome, err error,
+) bool {
+	switch {
+	case err != nil:
+		// Not found: heartbeats from a worker the store does not hold leave
+		// nothing behind. Any other error: the write may have landed, so the
+		// next heartbeat reads the stored reason.
+		s.health.drop(workerID)
+		return false
+	case !out.Recorded:
+		// A late heartbeat the store ignored: the stored reason is unchanged.
+		if prior.cached {
+			s.health.set(workerID, prior.reason)
+		} else {
+			s.health.drop(workerID)
+		}
+		return false
+	default:
+		return !prior.known || prior.reason != reason
+	}
 }
 
 // noteWorkerHealthChange tells the live clients and any lease request held for
@@ -1861,9 +1934,10 @@ func processStart(stamp *time.Time, uptimeSeconds float64) *time.Time {
 // than WorkerTimeout, marks them offline, and reclaims their in-flight tasks.
 // On the same tick it reaps tasks stranded in 'assigned' on still-live workers,
 // reclaims attempts a live worker has stopped reporting ([reconcileAttempts]),
-// demotes stalled jobs, flags/clears ready tasks no online worker can satisfy
-// ([sweepUnschedulable]), evaluates the enabled capacity groups
-// ([Scheduler.sweepCapacity]), finalizes live jobs whose steps are all terminal
+// demotes stalled jobs, releases the worker exclusions a changed retry policy
+// no longer supports ([Scheduler.reconcileExclusions]), flags/clears ready
+// tasks no online worker can satisfy ([sweepUnschedulable]), evaluates the
+// enabled capacity groups ([Scheduler.sweepCapacity]), finalizes live jobs whose steps are all terminal
 // ([Scheduler.finalizeSettledJobs]), re-evaluates cross-job dependencies for any job
 // stuck blocked ([sweepBlockedJobs], the backstop for
 // [Scheduler.ReconcileDependents]), and refreshes the queue-depth, idle-worker
@@ -1901,6 +1975,9 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		// reconciliation reclaim is demoted on the same tick.
 		func(ctx context.Context) { s.reconcileAttempts(ctx, s.now().UTC()) },
 		s.demoteStalledJobs,
+		// Before the unschedulable sweep, so a job whose exclusions a policy
+		// change released is not reported as excluding every worker.
+		s.reconcileExclusions,
 		s.sweepUnschedulable,
 		s.sweepCapacity,
 		s.sweepFarmFailureAlerts,

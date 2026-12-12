@@ -8,7 +8,6 @@ package scheduler
 // reason when every worker is excluded.
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -145,16 +144,10 @@ func (f *exclusionFixture) mustRow(t *testing.T, jobID, workerID string) store.W
 	return r
 }
 
-// exclude records limit failures of jobID on workerID at at, under a cooldown
-// of cooldown, straight to the store.
+// exclude is [excludeWorker] in the fixture's store.
 func (f *exclusionFixture) exclude(t *testing.T, jobID, workerID string, cooldown time.Duration, at time.Time) {
 	t.Helper()
-	p := store.ExclusionPolicy{Limit: 2, Cooldown: cooldown, MaxCooldown: 4 * time.Hour}
-	for range p.Limit {
-		if _, err := f.st.RecordWorkerJobFailure(t.Context(), jobID, workerID, false, p, at); err != nil {
-			t.Fatalf("RecordWorkerJobFailure: %v", err)
-		}
-	}
+	excludeWorker(t, f.st, jobID, workerID, cooldown, at)
 }
 
 // exclusionsLogged counts the exclusion log lines so far.
@@ -330,11 +323,10 @@ func TestExclusion_FailedProbeReexcludes(t *testing.T) {
 // farm maximum is held to it, so a failed probe does not shorten it.
 func TestExclusion_CooldownClampedToMax(t *testing.T) {
 	f := newExclusionFixture(t, nil)
-	shifted := &shiftedFailureClock{Store: f.calls}
-	f.s.store = shifted
-	job, ids := f.submit(t, 3, func(sub *store.JobSubmission) {
+	eightHours := func(sub *store.JobSubmission) {
 		sub.Job.WorkerFailureCooldownSeconds = new(int((8 * time.Hour).Seconds()))
-	})
+	}
+	job, ids := f.submit(t, 2, eightHours)
 	f.fail(t, ids[0], "w1")
 	f.fail(t, ids[1], "w1")
 	r := f.mustRow(t, job, "w1")
@@ -346,26 +338,14 @@ func TestExclusion_CooldownClampedToMax(t *testing.T) {
 		t.Fatalf("avoidance until %v, want retry_after %v + 4h", task.AvoidWorkerUntil, task.RetryAfter)
 	}
 
-	// The probe fails once the exclusion has ended.
-	shifted.offset = 4*time.Hour + time.Minute
-	f.fail(t, ids[2], "w1")
-	if r := f.mustRow(t, job, "w1"); r.Cooldown != 4*time.Hour {
-		t.Fatalf("after a failed probe: cooldown = %v, want it to stay 4h", r.Cooldown)
+	// The probe fails once a 4h exclusion has ended: the doubled cooldown is
+	// held to the maximum too.
+	ended, probe := f.submit(t, 1, eightHours)
+	f.exclude(t, ended, "w1", 4*time.Hour, time.Now().UTC().Add(-4*time.Hour-time.Minute))
+	f.fail(t, probe[0], "w1")
+	if r := f.mustRow(t, ended, "w1"); r.Cooldown != 4*time.Hour || !roughly(r.ExcludedUntil, time.Now().Add(4*time.Hour)) {
+		t.Fatalf("after a failed probe: %+v, want the cooldown to stay 4h from now", r)
 	}
-}
-
-// shiftedFailureClock moves the time RecordWorkerJobFailure is told by offset,
-// so a test can record a failure after an exclusion has ended.
-type shiftedFailureClock struct {
-	store.Store
-
-	offset time.Duration
-}
-
-func (s *shiftedFailureClock) RecordWorkerJobFailure(
-	ctx context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
-) (store.ExclusionUpdate, error) {
-	return s.Store.RecordWorkerJobFailure(ctx, jobID, workerID, workerFault, p, now.Add(s.offset))
 }
 
 // manySteps returns a submission mutator adding n more ready steps of one
@@ -411,20 +391,6 @@ func TestExclusion_StarvationAcrossStepPages(t *testing.T) {
 	}
 }
 
-// avoid fails taskID's attempt on w1 and requeues it avoiding w1 until until,
-// straight to the store.
-func avoid(t *testing.T, st store.Store, taskID string, until time.Time) {
-	t.Helper()
-	a := storetest.Lease(t, st, store.LeaseRequest{TaskID: taskID, WorkerID: "w1"})
-	now := time.Now().UTC()
-	if _, _, _, err := st.RecordTaskFailure(t.Context(), a.ID, a.TaskID, nil, "", "boom", now); err != nil {
-		t.Fatalf("RecordTaskFailure: %v", err)
-	}
-	if ok, err := st.RequeueTaskForRetry(t.Context(), a.TaskID, a.ID, now, until, now); err != nil || !ok {
-		t.Fatalf("RequeueTaskForRetry = (%v, %v), want requeued", ok, err)
-	}
-}
-
 func TestExclusion_AvoidanceStarvationWithinStep(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -442,7 +408,7 @@ func TestExclusion_AvoidanceStarvationWithinStep(t *testing.T) {
 			_, ids := f.submit(t, n, atPriority(100, nil))
 			until := time.Now().UTC().Add(10 * time.Minute)
 			for _, id := range ids[:60] {
-				avoid(t, f.st, id, until)
+				storetest.Avoid(t, f.st, id, "w1", until)
 			}
 			_, other := f.submit(t, 1, atPriority(0, nil))
 			want := other
@@ -573,26 +539,5 @@ func TestJobExclusions_UsesTheSweepsNow(t *testing.T) {
 		if err != nil || len(got) != tc.want {
 			t.Errorf("jobExclusions(now %v) = (%v, %v), want %d", tc.now, got, err, tc.want)
 		}
-	}
-}
-
-// TestCountWorkerJobFailure_DeletedJobIsQuiet: a failure report for a job
-// deleted meanwhile has nothing to count. That is expected, not a fault, so
-// it logs no warning.
-func TestCountWorkerJobFailure_DeletedJobIsQuiet(t *testing.T) {
-	f := newExclusionFixture(t, nil)
-	_, ids := f.submit(t, 1, nil)
-	_, j, policy, err := f.s.failurePolicy(t.Context(), ids[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.DeleteJob(t.Context(), j.ID); err != nil {
-		t.Fatalf("DeleteJob: %v", err)
-	}
-	if err := f.s.countWorkerJobFailure(t.Context(), j, "w1", false, false, policy, "boom"); err != nil {
-		t.Fatalf("countWorkerJobFailure = %v, want nil", err)
-	}
-	if logs := f.logs.String(); strings.Contains(logs, "level=WARN") {
-		t.Fatalf("a deleted job logged a warning: %s", logs)
 	}
 }

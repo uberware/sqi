@@ -62,6 +62,10 @@ func (s *Scheduler) reviveAndRegate(
 	now := time.Now().UTC()
 
 	revived, err := revive(now)
+	// A retry can reopen a finished job, turning the ended exclusions of its
+	// rows into probes again, so no worker's probe time holds. Even a failed
+	// write may have committed.
+	s.probeTimes.reset()
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: retry tasks for job %s: %w", jobID, err)
 	}

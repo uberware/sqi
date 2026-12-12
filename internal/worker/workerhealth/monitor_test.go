@@ -523,3 +523,98 @@ func TestMonitor_ReportedReasonBeforeFirstCheck(t *testing.T) {
 		}
 	})
 }
+
+// changedFired reports whether ch has been closed.
+func changedFired(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestMonitor_ChangedOnPathFlip(t *testing.T) {
+	var fail atomic.Bool
+	stat := func(string) error {
+		if fail.Load() {
+			return errors.New("gone")
+		}
+		return nil
+	}
+	m := New(pathConfig("/mnt/projects"), stat, nil, nil)
+
+	ch := m.Changed()
+	m.checkOnce(context.Background())
+	if !changedFired(ch) {
+		t.Fatal("Changed() not closed by the first check")
+	}
+	ch = m.Changed()
+	fail.Store(true)
+	m.checkOnce(context.Background())
+	if !changedFired(ch) {
+		t.Fatal("Changed() not closed when the path failed")
+	}
+	ch = m.Changed()
+	fail.Store(false)
+	m.checkOnce(context.Background())
+	if !changedFired(ch) {
+		t.Fatal("Changed() not closed when the path recovered")
+	}
+}
+
+func TestMonitor_ChangedOnTripAndCooldownEnd(t *testing.T) {
+	clk := newFakeClock()
+	m := New(faultConfig(), nil, clk.Now, nil)
+	var armed time.Duration
+	var fire func()
+	m.afterFunc = func(d time.Duration, f func()) *time.Timer {
+		armed, fire = d, f
+		return nil
+	}
+
+	ch := m.Changed()
+	m.ObserveOutcome(true, "a")
+	m.ObserveOutcome(true, "b")
+	if changedFired(ch) || fire != nil {
+		t.Fatal("signaled or armed before the limit")
+	}
+	m.ObserveOutcome(true, "c")
+	if !changedFired(ch) {
+		t.Fatal("Changed() not closed when the verdict tripped")
+	}
+	if armed != 10*time.Minute || fire == nil {
+		t.Fatalf("armed = %v (fire set: %v), want the 10m cooldown armed", armed, fire != nil)
+	}
+
+	ch = m.Changed()
+	clk.Advance(10 * time.Minute)
+	fire()
+	if !changedFired(ch) {
+		t.Fatal("Changed() not closed when the cooldown ended")
+	}
+	if got := m.Reason(); got != "" {
+		t.Fatalf("Reason() after the cooldown = %q, want healthy", got)
+	}
+
+	// An early firing changes nothing.
+	for range 3 {
+		m.ObserveOutcome(true, "x")
+	}
+	ch = m.Changed()
+	fire()
+	if changedFired(ch) || m.Reason() == "" {
+		t.Fatal("a cooldown timer firing early ended the verdict")
+	}
+}
+
+func TestMonitor_NoChangeOnSameVerdict(t *testing.T) {
+	m := New(pathConfig("/mnt/projects"), func(string) error { return errors.New("gone") }, nil, nil)
+	m.checkOnce(context.Background())
+	ch := m.Changed()
+	m.checkOnce(context.Background())
+	m.checkOnce(context.Background())
+	if changedFired(ch) {
+		t.Fatal("Changed() closed by a check that left the verdict as it was")
+	}
+}

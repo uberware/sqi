@@ -1521,10 +1521,15 @@ one job a worker may fail before the job stops leasing to it;
 `worker_failure_max_cooldown` caps the doubling of a repeat exclusion (it must
 be at least the cooldown). `0` for `default_worker_failure_limit` turns
 exclusion off. Quarantine disables a worker excluded from `worker_quarantine.jobs`
-different jobs within `worker_quarantine.window`, never more than
-`max(1, floor(max_fraction * eligible))` of the workers that can run a farm's
-jobs (its own and those with no farm); `0` for `worker_quarantine.jobs` turns
-it off. See [What the server does by
+different jobs within `worker_quarantine.window`; `0` for
+`worker_quarantine.jobs` turns it off. The cap is per farm: each disable is
+charged to the farm of the job whose failure tripped it, and a farm's jobs may
+disable at most `max(1, floor(max_fraction * eligible))` workers within one
+`worker_quarantine.window`, where `eligible` is the online workers that can run
+the farm's jobs (its own and those with no farm), whatever queues they serve.
+A disable older than the window keeps its worker disabled but no longer counts
+toward the cap. A worker with no farm disabled through one farm's job counts
+toward that farm's cap only. See [What the server does by
 itself](operations.md#what-the-server-does-by-itself) for how the pieces work
 together.
 
@@ -1534,7 +1539,16 @@ policy: a farm, queue or job sets `worker_failure_limit` (`>= 0`) and
 next, and an explicit `0` limit on a farm, queue or job turns exclusion off for
 it. The REST and SDK names are the same, and a job's overrides are query
 parameters on `POST /api/v1/jobs`. A cooldown above `worker_failure_max_cooldown`
-is held to it. The quarantine keys are server-level only and do not cascade.
+is held to it. A changed limit, at any tier, reaches the exclusions already
+made within one heartbeat-sweep tick (15 s): a limit of `0` ends them all, and
+a higher limit ends those of workers with fewer failures than it. A lowered
+limit does not exclude a worker retroactively; one already at or over it is
+excluded at its next failure. A changed cooldown applies to a worker's next
+first exclusion from a job; a repeat exclusion after a failed probe doubles
+the cooldown already recorded, capped at `worker_failure_max_cooldown`. A
+server-default change takes effect at the first tick after the
+restart that loads it. The quarantine keys are server-level only and do not
+cascade.
 The worker's own checks are separate ([`health`](worker-configuration.md#health--worker-health-checks)).
 
 ### Precedence: Server → Farm → Queue → Job

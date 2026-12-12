@@ -4,6 +4,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
+	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/workerhealth"
 )
@@ -94,4 +96,28 @@ func TestExecutor_AmbiguousFaultsLeaveTheMonitorAlone(t *testing.T) {
 			t.Fatal("Reason() = healthy, want the fault limit reached by the two stage-in faults")
 		}
 	})
+}
+
+// TestObserveOutcome_HandBackIgnored drives the real health monitor: a
+// hand-back, for shutdown or for ill health, neither counts as a fault nor
+// ends a run of faults. After two faults with a limit of three, the hand-back
+// leaves the worker healthy, and one more fault reaches the limit.
+func TestObserveOutcome_HandBackIgnored(t *testing.T) {
+	counted := fault.Worker(errors.New("stage-in failed"))
+	for _, message := range []string{protocol.MessageWorkerUnhealthy, protocol.MessageWorkerShutdown} {
+		t.Run(message, func(t *testing.T) {
+			mon := workerhealth.New(workerconfig.HealthConfig{FaultLimit: 3, FaultCooldown: time.Hour}, nil, nil, nil)
+			e := &Executor{cfg: Config{FaultObserver: mon}}
+			e.observeOutcome("failed", "stage-in failed", counted)
+			e.observeOutcome("failed", "stage-in failed", counted)
+			e.observeOutcome("failed", message, nil)
+			if got := mon.Reason(); got != "" {
+				t.Fatalf("Reason() after the hand-back = %q, want healthy (a hand-back is not a fault)", got)
+			}
+			e.observeOutcome("failed", "stage-in failed", counted)
+			if got := mon.Reason(); got == "" {
+				t.Fatal("Reason() = healthy, want the limit reached: the hand-back must not end the run of faults")
+			}
+		})
+	}
 }

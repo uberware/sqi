@@ -425,7 +425,8 @@ over the bound, since the true count may be over the entry's ceiling too.
 A **reclaim** is an attempt the server closed as failed to take its task back
 from a worker: the heartbeat sweep marked the worker offline (`worker went
 offline`), the worker shut down or stopped reporting the attempt (`worker shut
-down`), or it re-registered from a new process (`worker restarted`). The
+down`), it handed back a task it was leased while unhealthy (`worker
+unhealthy`), or it re-registered from a new process (`worker restarted`). The
 stopped server's store records each with that message, and every chaos run
 counts them, by reason, in `run.json` and the summary.
 

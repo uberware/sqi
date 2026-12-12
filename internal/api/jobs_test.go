@@ -948,11 +948,11 @@ func TestPatchJob(t *testing.T) {
 	t.Run("update retry policy persists the new values", func(t *testing.T) {
 		j := seedJob(t, st, store.JobStatusPending)
 		maxAttempts, delay, limit := 7, 30, 40
-		body := jsonBody(t, patchJobRequest{
+		body := jsonBody(t, patchJobRequest{retryOverridesJSON: retryOverridesJSON{
 			MaxAttempts:       &maxAttempts,
 			RetryDelaySeconds: &delay,
 			FailureLimit:      &limit,
-		})
+		}})
 		req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, body)
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
@@ -1734,9 +1734,9 @@ func TestPatchJob_RejectsInvalidRetryOverrides(t *testing.T) {
 		req  patchJobRequest
 		want string
 	}{
-		{"zero max_attempts", patchJobRequest{MaxAttempts: &zero}, "max_attempts must be >= 1"},
-		{"negative retry_delay_seconds", patchJobRequest{RetryDelaySeconds: &neg}, "retry_delay_seconds must be >= 0"},
-		{"negative failure_limit", patchJobRequest{FailureLimit: &neg}, "failure_limit must be >= 0"},
+		{"zero max_attempts", patchJobRequest{retryOverridesJSON: retryOverridesJSON{MaxAttempts: &zero}}, "max_attempts must be >= 1"},
+		{"negative retry_delay_seconds", patchJobRequest{retryOverridesJSON: retryOverridesJSON{RetryDelaySeconds: &neg}}, "retry_delay_seconds must be >= 0"},
+		{"negative failure_limit", patchJobRequest{retryOverridesJSON: retryOverridesJSON{FailureLimit: &neg}}, "failure_limit must be >= 0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1990,8 +1990,8 @@ func TestPatchJob_WorkerFailurePolicy(t *testing.T) {
 		req  patchJobRequest
 		want string
 	}{
-		{"negative limit", patchJobRequest{WorkerFailureLimit: &neg}, "worker_failure_limit must be >= 0 (0 turns exclusion off)"},
-		{"low cooldown", patchJobRequest{WorkerFailureCooldownSeconds: &low}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
+		{"negative limit", patchJobRequest{retryOverridesJSON: retryOverridesJSON{WorkerFailureLimit: &neg}}, "worker_failure_limit must be >= 0 (0 turns exclusion off)"},
+		{"low cooldown", patchJobRequest{retryOverridesJSON: retryOverridesJSON{WorkerFailureCooldownSeconds: &low}}, "worker_failure_cooldown_seconds must be between 60 and 86400"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, jsonBody(t, tt.req))
@@ -2005,7 +2005,7 @@ func TestPatchJob_WorkerFailurePolicy(t *testing.T) {
 	}
 
 	limit, cool := 5, 600
-	req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, jsonBody(t, patchJobRequest{WorkerFailureLimit: &limit, WorkerFailureCooldownSeconds: &cool}))
+	req := newReq(t, http.MethodPatch, "/api/v1/jobs/"+j.ID, jsonBody(t, patchJobRequest{retryOverridesJSON: retryOverridesJSON{WorkerFailureLimit: &limit, WorkerFailureCooldownSeconds: &cool}}))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	r.ServeHTTP(rr, req)
@@ -2542,11 +2542,11 @@ func TestGetJob_ExcludedWorkers(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	pol := store.ExclusionPolicy{Limit: 2, Cooldown: time.Hour}
 	for range 2 {
-		if _, err := st.RecordWorkerJobFailure(ctx, j.ID, w.ID, false, pol, now); err != nil {
+		if _, err := st.InjectWorkerJobFailure(ctx, j.ID, w.ID, false, pol, now); err != nil {
 			t.Fatalf("record: %v", err)
 		}
 	}
-	if _, err := st.RecordWorkerJobFailure(ctx, j.ID, quiet.ID, false, pol, now); err != nil {
+	if _, err := st.InjectWorkerJobFailure(ctx, j.ID, quiet.ID, false, pol, now); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 

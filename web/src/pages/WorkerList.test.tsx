@@ -1095,7 +1095,7 @@ describe('WorkerList', () => {
       const worker = makeWorker({ health_reason: 'scratch disk full' })
       fetchMock.mockResolvedValue(okJson(makeListResponse([worker])))
       render(<WorkerList />, { wrapper: Wrapper })
-      const marker = await screen.findByLabelText('Unhealthy: scratch disk full')
+      const marker = await screen.findByText(': scratch disk full')
       expect(marker).toBeInTheDocument()
     })
 
@@ -1103,7 +1103,7 @@ describe('WorkerList', () => {
       fetchMock.mockResolvedValue(okJson(makeListResponse([makeWorker()])))
       render(<WorkerList />, { wrapper: Wrapper })
       await screen.findByText('render-node-01')
-      expect(screen.queryByLabelText(/^Unhealthy/)).not.toBeInTheDocument()
+      expect(screen.queryByText('Unhealthy')).not.toBeInTheDocument()
     })
 
     it('reads Auto-disabled for a quarantined worker', async () => {

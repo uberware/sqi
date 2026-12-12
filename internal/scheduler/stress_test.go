@@ -756,7 +756,7 @@ func (r *stressRun) reconcile(n int) {
 		return
 	}
 	a := open[n%len(open)]
-	reclaimed, err := r.st.ReclaimTaskAttempt(ctx, a.AttemptID, a.TaskID, time.Now().UTC())
+	reclaimed, err := r.st.ReclaimTaskAttempt(ctx, a.AttemptID, a.TaskID, store.FailureReasonWorkerShutdown, time.Now().UTC())
 	if r.expect("ReclaimTaskAttempt", err) && reclaimed {
 		r.counts.reconcileReclaims.Add(1)
 	}

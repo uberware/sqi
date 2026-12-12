@@ -44,6 +44,29 @@ function orderedAttrs(attrs: Record<string, string> | undefined): Array<[string,
   })
 }
 
+/** A record's identity in REST responses and pushes alike (a push carries the record's own time). */
+function recordKey(r: DiagRecord): string {
+  const attrs = r.attrs ? Object.entries(r.attrs).sort(([a], [b]) => a.localeCompare(b)) : []
+  return JSON.stringify([r.ts, r.component, r.level, r.msg, attrs])
+}
+
+/**
+ * Joins the fetched records with the live ones they do not cover. The server
+ * returns its newest records, so a fetch covers every live record it holds or
+ * that is older than its newest one: after a refetch (the provider runs one
+ * after an overflow or a reconnect), only live records newer than it remain.
+ */
+function mergeRecords(fetched: DiagRecord[], live: DiagRecord[]): DiagRecord[] {
+  const newest = fetched[fetched.length - 1]
+  if (newest === undefined) return live
+  const newestMs = Date.parse(newest.ts)
+  const keys = new Set(fetched.map(recordKey))
+  return [
+    ...fetched,
+    ...live.filter((r) => !keys.has(recordKey(r)) && !(Date.parse(r.ts) < newestMs)),
+  ]
+}
+
 export default function DiagnosticsPanel({
   component,
   title,
@@ -66,22 +89,24 @@ export default function DiagnosticsPanel({
       // Skip the component-equality check when filtering across all components.
       if (component && payload.component !== component) return
       if (taskId && payload.attrs?.['task_id'] !== taskId) return
-      setLive((prev) => [
-        ...prev.slice(-499),
-        {
-          ts: payload.at,
-          component: payload.component,
-          level: payload.level,
-          msg: payload.msg,
-          ...(payload.attrs ? { attrs: payload.attrs } : {}),
-        },
-      ])
+      const record: DiagRecord = {
+        ts: payload.at,
+        component: payload.component,
+        level: payload.level,
+        msg: payload.msg,
+        ...(payload.attrs ? { attrs: payload.attrs } : {}),
+      }
+      // A resubscribe after a reconnect replays the pushes the server still holds.
+      const key = recordKey(record)
+      setLive((prev) =>
+        prev.some((r) => recordKey(r) === key) ? prev : [...prev.slice(-499), record],
+      )
     },
     [component, taskId],
   )
   useWebSocket('diagnostics', onMessage)
 
-  const records = [...(data?.records ?? []), ...live]
+  const records = mergeRecords(data?.records ?? [], live)
 
   // Auto-follow the tail: scroll to the newest line when records change, but
   // only while the viewer is already at (or near) the bottom. If the user has

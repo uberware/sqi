@@ -383,16 +383,40 @@ describe('malformed message handling', () => {
     expect(spy).not.toHaveBeenCalled()
   })
 
-  it('ignores an overflow message without logging an error or calling a handler', () => {
+  it('reports an overflow to overflow listeners, not to push handlers', () => {
     const [client, ws] = makeConnected()
     const handler = vi.fn()
     client.subscribe('jobs', handler)
+    const overflow = vi.fn()
+    client.onOverflow(overflow)
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     ws.simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
 
+    expect(overflow).toHaveBeenCalledExactlyOnceWith('jobs')
     expect(spy).not.toHaveBeenCalled()
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('stops reporting overflows to a listener that detached', () => {
+    const [client, ws] = makeConnected()
+    const overflow = vi.fn()
+    const off = client.onOverflow(overflow)
+    off()
+
+    ws.simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
+
+    expect(overflow).not.toHaveBeenCalled()
+  })
+
+  it('ignores an overflow message that has no subject', () => {
+    const [client, ws] = makeConnected()
+    const overflow = vi.fn()
+    client.onOverflow(overflow)
+
+    ws.simulateMessage({ type: 'overflow', seq: 0 })
+
+    expect(overflow).not.toHaveBeenCalled()
   })
 
   it('ignores push messages that have no subject', () => {

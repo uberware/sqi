@@ -17,6 +17,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/store/storetest"
+	"github.com/uberware/sqi/internal/ws"
 )
 
 // addWorkers registers online workers named ids in farm f1.
@@ -209,6 +211,28 @@ func TestQuarantine_ThreeWorkerFarmCapIsOne(t *testing.T) {
 	}
 }
 
+// TestQuarantine_StaleAutoDisableFreesSlot: an auto-disable older than the
+// quarantine window stays, but holds no slot of the farm's cap, so a
+// new trip in a two-worker farm (a cap of one) is disabled rather than
+// alerted.
+func TestQuarantine_StaleAutoDisableFreesSlot(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	stale := time.Now().UTC().Add(-f.s.cfg.QuarantineWindow - time.Minute)
+	if ok, err := f.st.AutoDisableWorker(t.Context(), "w1", "f1", "old", 1, stale.Add(-time.Hour), stale); err != nil || !ok {
+		t.Fatalf("AutoDisableWorker(w1) = (%v, %v), want true", ok, err)
+	}
+	f.tripAll(t, "w2")
+	if w := f.worker(t, "w2"); !w.Disabled || !w.DisabledAuto {
+		t.Fatalf("w2 = disabled %v auto %v, want auto-disabled: w1's disable has left the window", w.Disabled, w.DisabledAuto)
+	}
+	if !f.worker(t, "w1").Disabled {
+		t.Error("w1 was enabled: a disable that leaves the window stays")
+	}
+	if got := f.farm(t).FailureAlertReason; got != "" {
+		t.Errorf("alert = %q, want none", got)
+	}
+}
+
 // TestQuarantine_CapDoesNotShrinkAsItIsUsed: in a farm of ten at 0.2 two
 // workers may be disabled; the third to trip raises the alert. The quarantined
 // workers stay in the count the cap is a share of.
@@ -267,14 +291,12 @@ func TestQuarantine_ReclassifiedJobsNeverQuarantine(t *testing.T) {
 	p := store.ExclusionPolicy{Limit: 2, Cooldown: 10 * time.Minute, MaxCooldown: 4 * time.Hour}
 	now := time.Now().UTC()
 	var last store.Job
-	for i := range 3 {
+	for range 3 {
 		job, _ := f.submit(t, 1, nil)
 		// Both workers reported worker faults on the job: the job is at
 		// fault, so w1's exclusion from it does not count.
 		for _, w := range []string{"w1", "w1", "w2"} {
-			if _, err := f.st.RecordWorkerJobFailure(t.Context(), job, w, true, p, now); err != nil {
-				t.Fatalf("job %d: %v", i, err)
-			}
+			storetest.InjectWorkerJobFailure(t, f.st, job, w, true, p, now)
 		}
 		last = mustJob(t, f.st, job)
 	}
@@ -285,26 +307,30 @@ func TestQuarantine_ReclassifiedJobsNeverQuarantine(t *testing.T) {
 }
 
 // TestQuarantine_ReclassifiedFailureSkipsTheCheck: a failure charged to the job
-// (reclassified) that would otherwise be the worker's third excluding job does
-// not quarantine it; the same failure not reclassified does.
+// (reclassified: w2 has already reported a worker fault on it) that would
+// otherwise be the worker's third excluding job does not quarantine it; the
+// same failure reported as the task's own does.
 func TestQuarantine_ReclassifiedFailureSkipsTheCheck(t *testing.T) {
 	for _, reclassified := range []bool{true, false} {
 		t.Run(fmt.Sprintf("reclassified=%v", reclassified), func(t *testing.T) {
 			f := newExclusionFixture(t, nil)
 			f.failJob(t, "a", "w1")
 			f.failJob(t, "b", "w1")
-			job, ids := f.submit(t, 2, nil)
-			_, j, policy, err := f.s.failurePolicy(t.Context(), ids[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			for range 2 {
-				if err := f.s.countWorkerJobFailure(t.Context(), j, "w1", false, reclassified, policy, "boom"); err != nil {
-					t.Fatal(err)
+			job, ids := f.submit(t, 3, nil)
+			f.faultOn(t, ids[0], "w2")
+			for _, id := range ids[1:] {
+				if reclassified {
+					f.faultOn(t, id, "w1")
+				} else {
+					f.fail(t, id, "w1")
 				}
 			}
-			if f.mustRow(t, job, "w1").ExcludedUntil == nil {
+			r := f.mustRow(t, job, "w1")
+			if r.ExcludedUntil == nil {
 				t.Fatal("the job did not exclude w1")
+			}
+			if want := map[bool]int{true: 2, false: 0}[reclassified]; r.WorkerFaults != want {
+				t.Fatalf("w1's worker faults = %d, want %d", r.WorkerFaults, want)
 			}
 			if got := f.worker(t, "w1").Disabled; got == reclassified {
 				t.Fatalf("w1 disabled = %v with reclassified = %v", got, reclassified)
@@ -349,10 +375,10 @@ func (c *leaseCallCounter) SetFarmFailureAlert(ctx context.Context, farmID, reas
 }
 
 func (c *leaseCallCounter) ListQuarantineCandidates(
-	ctx context.Context, farmID, queueID string, since time.Time, minJobs int,
+	ctx context.Context, farmID string, since time.Time, minJobs int,
 ) ([]store.Worker, error) {
 	c.count("ListQuarantineCandidates")
-	return c.Store.ListQuarantineCandidates(ctx, farmID, queueID, since, minJobs)
+	return c.Store.ListQuarantineCandidates(ctx, farmID, since, minJobs)
 }
 
 // addUnaffiliated registers online workers named ids with no farm: they take
@@ -424,8 +450,9 @@ func TestQuarantine_UnaffiliatedWorkersShareTheCap(t *testing.T) {
 }
 
 // TestQuarantine_AlertRefreshIsThrottled: the first raise is written at once;
-// a refresh within a minute of the last is skipped, writing and reading
-// nothing; one a minute later is written.
+// a refresh within a minute of the last reads no candidates and leaves the
+// reason, only moving the alert's time to the trip; one a minute later is
+// written.
 func TestQuarantine_AlertRefreshIsThrottled(t *testing.T) {
 	f := newExclusionFixture(t, nil)
 	f.s.farmAlertRefresh = time.Minute
@@ -450,8 +477,8 @@ func TestQuarantine_AlertRefreshIsThrottled(t *testing.T) {
 			t.Errorf("%s called %d times within the minute, want none", name, after[name]-before[name])
 		}
 	}
-	if got := f.farm(t); got.FailureAlertReason != first || !got.FailureAlertAt.Equal(*raised.FailureAlertAt) {
-		t.Errorf("alert = %q at %v, want it untouched", got.FailureAlertReason, got.FailureAlertAt)
+	if got := f.farm(t); got.FailureAlertReason != first || got.FailureAlertAt == nil || !got.FailureAlertAt.Equal(base.Add(offset)) {
+		t.Errorf("alert = %q at %v, want %q at the trip, %v", got.FailureAlertReason, got.FailureAlertAt, first, base.Add(offset))
 	}
 
 	offset = 61 * time.Second
@@ -460,5 +487,109 @@ func TestQuarantine_AlertRefreshIsThrottled(t *testing.T) {
 	got := f.farm(t)
 	if got.FailureAlertReason != refreshed || got.FailureAlertAt == nil || !got.FailureAlertAt.Equal(base.Add(offset)) {
 		t.Errorf("alert = %q at %v, want %q at %v", got.FailureAlertReason, got.FailureAlertAt, refreshed, base.Add(offset))
+	}
+}
+
+// TestFarmAlert_StaysUpWhileTripping: a farm that keeps tripping every 40s
+// keeps its alert up, the candidates are read at most once a minute, and the
+// alert clears a whole window after the last trip, not after the last time
+// the reason was written.
+func TestFarmAlert_StaysUpWhileTripping(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	f.s.farmAlertRefresh = time.Minute
+	f.s.cfg.QuarantineWindow = 2 * time.Minute
+	base := time.Now().UTC()
+	var offset time.Duration
+	f.s.now = func() time.Time { return base.Add(offset) }
+	jobID, _ := f.submit(t, 1, nil)
+	job := mustJob(t, f.st, jobID)
+	current := f.worker(t, "w2")
+
+	sweepUntil := func(until time.Duration) {
+		t.Helper()
+		for ; offset < until; offset += 10 * time.Second {
+			f.s.sweepFarmFailureAlerts(t.Context())
+			if f.farm(t).FailureAlertReason == "" {
+				t.Fatalf("alert cleared %v after the first trip, while the farm keeps tripping", offset)
+			}
+		}
+		offset = until
+	}
+
+	const every = 40 * time.Second
+	var reads []time.Duration // when the candidates were read
+	var last time.Duration
+	for trip := time.Duration(0); trip <= 3*time.Minute+every/2; trip += every {
+		sweepUntil(trip)
+		before := f.calls.snapshot()["ListQuarantineCandidates"]
+		f.s.raiseFarmFailureAlert(t.Context(), job, current, 1, base.Add(trip))
+		if f.calls.snapshot()["ListQuarantineCandidates"] > before {
+			reads = append(reads, trip)
+		}
+		if f.farm(t).FailureAlertReason == "" {
+			t.Fatalf("no alert after the trip at %v", trip)
+		}
+		last = trip
+	}
+	if len(reads) == 0 {
+		t.Fatal("the candidates were never read")
+	}
+	for i := 1; i < len(reads); i++ {
+		if gap := reads[i] - reads[i-1]; gap < f.s.farmAlertRefresh {
+			t.Errorf("candidates read at %v and %v, %v apart: want at most once a minute", reads[i-1], reads[i], gap)
+		}
+	}
+	if reads[len(reads)-1] == last {
+		t.Fatalf("the last trip (%v) rewrote the reason: the test needs one that did not", last)
+	}
+
+	// Quiet from the last trip: up until a whole window has passed, then cleared.
+	sweepUntil(last + f.s.cfg.QuarantineWindow)
+	offset = last + f.s.cfg.QuarantineWindow + time.Second
+	f.s.sweepFarmFailureAlerts(t.Context())
+	if got := f.farm(t); got.FailureAlertReason != "" || got.FailureAlertAt != nil {
+		t.Errorf("alert = %q at %v a window after the last trip, want cleared", got.FailureAlertReason, got.FailureAlertAt)
+	}
+}
+
+// farmAlertNotifier captures NotifyFarmAlert events.
+type farmAlertNotifier struct {
+	ws.NoopNotifier
+
+	alerts []ws.FarmAlertEvent
+}
+
+func (n *farmAlertNotifier) NotifyFarmAlert(e ws.FarmAlertEvent) { n.alerts = append(n.alerts, e) }
+
+func TestFarmAlert_NotifiesOnRaiseAndClear(t *testing.T) {
+	f := newExclusionFixture(t, nil)
+	n := &farmAlertNotifier{}
+	f.s.notifier = n
+	f.addWorkers(t, "w3", "w4", "w5")
+	all := []string{"w1", "w2", "w3", "w4", "w5"}
+	for i := range 3 {
+		f.failJob(t, fmt.Sprintf("broken-%d", i), all...)
+	}
+	reason := f.farm(t).FailureAlertReason
+	if reason == "" {
+		t.Fatal("no alert was raised")
+	}
+	// Each trip that grows the list of workers changes the reason, and each
+	// change is announced.
+	if len(n.alerts) == 0 || n.alerts[len(n.alerts)-1] != (ws.FarmAlertEvent{FarmID: "f1", Reason: reason}) {
+		t.Fatalf("after raise, alerts = %+v, want the last with reason %q", n.alerts, reason)
+	}
+	for _, a := range n.alerts {
+		if a.FarmID != "f1" || a.Reason == "" {
+			t.Fatalf("a raise announced %+v", a)
+		}
+	}
+	raisedCount := len(n.alerts)
+
+	raised := *f.farm(t).FailureAlertAt
+	f.s.now = func() time.Time { return raised.Add(31 * time.Minute) }
+	f.s.sweepFarmFailureAlerts(t.Context())
+	if len(n.alerts) != raisedCount+1 || n.alerts[raisedCount] != (ws.FarmAlertEvent{FarmID: "f1"}) {
+		t.Fatalf("after clear, alerts = %+v, want one more with an empty reason", n.alerts)
 	}
 }

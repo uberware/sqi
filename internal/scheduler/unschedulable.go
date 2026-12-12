@@ -46,11 +46,12 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 		return
 	}
 
-	// A task's answer depends only on its step (which fixes its job) and the
-	// cores it needs, so each is evaluated once per sweep: a backlog of one
-	// step costs one job, step and pool read, not one per task. A task whose
-	// own parameters hold a loc:// reference is the exception, since its
-	// storage locations are its own, and is evaluated by itself.
+	// A task's answer depends only on its step (which fixes its job), the
+	// cores it needs and the worker it avoids until which minute, so each is
+	// evaluated once per sweep: a backlog of one step costs one job, step and
+	// pool read, not one per task. A task whose own parameters hold a loc://
+	// reference is the exception, since its storage locations are its own,
+	// and is evaluated by itself.
 	verdicts := map[stepCores]string{}
 	locs := newStorageLocations(s.store)
 	exclusions := map[string]map[string]time.Time{}
@@ -72,6 +73,10 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 		if paramsReferenceLocs(task.Parameters) {
 			key.taskID = task.ID
 		}
+		if avoid := activeAvoidance(task, now); avoid.workerID != "" {
+			key.avoidWorkerID = avoid.workerID
+			key.avoidUntil = avoid.until.UTC().Truncate(time.Minute)
+		}
 		reason, ok := verdicts[key]
 		if !ok {
 			reason = s.evaluateSchedulabilityWith(ctx, task, workers, locs, exclusions, now)
@@ -82,12 +87,29 @@ func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
 }
 
 // stepCores is what a task's schedulability depends on besides the workers:
-// its step and the cores it needs, and the task itself when its parameters
-// reference a storage location.
+// its step and the cores it needs, the task itself when its parameters
+// reference a storage location, and the worker it avoids with the minute the
+// avoidance ends (the reason names that minute), so tasks that avoid one
+// worker until the same minute share a verdict.
 type stepCores struct {
-	stepID string
-	cores  int
-	taskID string
+	stepID        string
+	cores         int
+	taskID        string
+	avoidWorkerID string
+	avoidUntil    time.Time
+}
+
+// activeAvoidance returns task's avoidance while it is in force at now, and
+// the zero value otherwise.
+func activeAvoidance(task store.Task, now time.Time) retryAvoidance {
+	if task.AvoidWorkerUntil == nil {
+		return retryAvoidance{}
+	}
+	a := retryAvoidance{workerID: task.AvoidWorkerID, until: *task.AvoidWorkerUntil}
+	if a.at(now) == "" {
+		return retryAvoidance{}
+	}
+	return a
 }
 
 // requiredCores is the cores task declares it needs, or 0 for none.
@@ -207,15 +229,28 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 	}
 
 	roots := newRootChecker(task, job, step, locs)
-	found, lastReason, nextProbe := s.firstEligibleWorker(ctx, workers, job, step, pools, activeCounts, roots, excluded)
-	switch {
-	case found:
+	avoid := activeAvoidance(task, now)
+	found, lastReason, nextProbe, avoided := s.firstEligibleWorker(
+		ctx, workers, job, step, pools, activeCounts, roots, excluded, avoid,
+	)
+	if found {
 		return "" // at least one eligible worker — schedulable
+	}
+	return wait(heldBackReason(lastReason, nextProbe, avoided, avoid))
+}
+
+// heldBackReason is why no worker may take a task: its job's exclusions
+// (nextProbe set), else its avoidance of avoided, else lastReason.
+func heldBackReason(lastReason string, nextProbe time.Time, avoided store.Worker, avoid retryAvoidance) string {
+	switch {
 	case !nextProbe.IsZero():
-		return wait(fmt.Sprintf("every eligible worker is excluded after repeated failures (next probe %s UTC)",
-			nextProbe.UTC().Format("15:04")))
+		return fmt.Sprintf("every eligible worker is excluded after repeated failures (next probe %s UTC)",
+			nextProbe.UTC().Format("15:04"))
+	case avoided.ID != "":
+		return fmt.Sprintf("waiting for a worker other than %s (until %s UTC)",
+			workerLabel(avoided), avoid.until.UTC().Format("15:04"))
 	default:
-		return wait("no eligible online worker: " + lastReason)
+		return "no eligible online worker: " + lastReason
 	}
 }
 
@@ -239,11 +274,13 @@ func (s *Scheduler) jobExclusions(ctx context.Context, jobID string, now time.Ti
 // firstEligibleWorker reports whether one of workers may run the task, and
 // otherwise the reason the last worker tested may not and the earliest time a
 // worker otherwise eligible but excluded from the job (excluded) may probe it,
-// zero when there is none.
+// zero when there is none. avoided is the otherwise eligible worker the task
+// avoids (avoid), the zero Worker when there is none.
 func (s *Scheduler) firstEligibleWorker(
 	ctx context.Context, workers []store.Worker, job store.Job, step store.Step,
 	pools map[string]store.UsagePool, activeCounts map[string]int, roots *rootChecker, excluded map[string]time.Time,
-) (found bool, lastReason string, nextProbe time.Time) {
+	avoid retryAvoidance,
+) (found bool, lastReason string, nextProbe time.Time, avoided store.Worker) {
 	for _, w := range workers {
 		// Both tests must run: the lease gate withholds a job from a worker
 		// that fails workerCompatBlock (EXPR caps below this server's, or a
@@ -274,16 +311,20 @@ func (s *Scheduler) firstEligibleWorker(
 			continue
 		}
 		// A worker the job excludes is otherwise eligible: the task waits for
-		// its probe. A task's avoidance of one worker is not judged here.
+		// its probe. A worker the task avoids is skipped after it.
 		if until, ok := excluded[w.ID]; ok {
 			if nextProbe.IsZero() || until.Before(nextProbe) {
 				nextProbe = until
 			}
 			continue
 		}
-		return true, "", time.Time{}
+		if avoid.workerID != "" && w.ID == avoid.workerID {
+			avoided = w
+			continue
+		}
+		return true, "", time.Time{}, store.Worker{}
 	}
-	return false, lastReason, nextProbe
+	return false, lastReason, nextProbe, avoided
 }
 
 // onlineWorkers returns every online worker the scheduler's farm can dispatch

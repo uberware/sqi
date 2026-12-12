@@ -170,6 +170,28 @@ def test_reconnect_resumes_from_last_seen_seq() -> None:
     assert since_seqs == [0, 2]
 
 
+def test_workers_subject_yields_a_farm_alert_push() -> None:
+    # A farm alert push shares the workers subject with worker status pushes;
+    # the stream hands both over as plain payloads.
+    alert = {"kind": "farm_alert", "farm_id": "f1", "reason": "r"}
+
+    def handler(ws: ServerConnection) -> None:
+        for raw in ws:
+            frame = json.loads(raw)
+            if frame["type"] == "subscribe":
+                ws.send(_ack(frame["seq"]))
+                ws.send(
+                    json.dumps({"type": "push", "subject": "workers", "seq": 1, "payload": alert})
+                )
+                return
+
+    with connected_stream(handler, reconnect=False) as stream:
+        stream.subscribe("workers")
+        events = list(stream)
+
+    assert [e.payload for e in events] == [alert]
+
+
 def test_subscribe_live_sends_live_flag() -> None:
     payloads: list[dict[str, Any]] = []
 

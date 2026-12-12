@@ -486,6 +486,27 @@ func TestReclaims_CountsTheServersReclaims(t *testing.T) {
 	}
 }
 
+// TestReclaims_CountsEveryReclaimReason pins the messages counted as the
+// server's reclaims, a hand-back by an unhealthy worker among them.
+func TestReclaims_CountsEveryReclaimReason(t *testing.T) {
+	reasons := []string{
+		store.FailureReasonWorkerOffline, store.FailureReasonWorkerShutdown,
+		store.FailureReasonWorkerUnhealthy, store.FailureReasonWorkerRestarted,
+	}
+	ts := newSQLiteStore(t)
+	seedReclaimed(t, ts.st, append([]string{"exit code 1"}, reasons...)...)
+	ts.stop(t)
+	rep := StoreChecks(t.Context(), StoreInput{Options: ts.opts, FarmID: checkFarm})
+	if rep.Reclaims == nil || rep.Reclaims.Attempts != len(reasons) {
+		t.Fatalf("Reclaims = %+v, want %d", rep.Reclaims, len(reasons))
+	}
+	for _, r := range reasons {
+		if rep.Reclaims.ByReason[r] != 1 {
+			t.Errorf("ByReason[%q] = %d, want 1", r, rep.Reclaims.ByReason[r])
+		}
+	}
+}
+
 func TestReclaims_UnopenedStoreIsUnmeasured(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.db")
 	bound := 0
@@ -542,9 +563,10 @@ func registerFarmWorker(t *testing.T, st store.Store, id, farmID string) {
 	}
 }
 
-// TestAutoDisabled_CountsTheServersDisables: the farm's workers the server
-// disabled, and those of no farm, count toward the bound; one an operator
-// disabled, and one of another farm, do not.
+// TestAutoDisabled_CountsTheServersDisables: the workers the server disabled
+// with the disable charged to the farm's cap count toward the bound, its own
+// and one of no farm alike; one an operator disabled, one of another farm, and
+// one of no farm charged to another farm's cap do not.
 func TestAutoDisabled_CountsTheServersDisables(t *testing.T) {
 	eachBackend(t, func(t *testing.T, ts testStore) {
 		ctx := t.Context()
@@ -553,11 +575,12 @@ func TestAutoDisabled_CountsTheServersDisables(t *testing.T) {
 		}
 		registerFarmWorker(t, ts.st, "w2", checkFarm)
 		registerFarmWorker(t, ts.st, "w-any", "")
+		registerFarmWorker(t, ts.st, "w-any-f2", "")
 		registerFarmWorker(t, ts.st, "w-other", "f2")
 		registerFarmWorker(t, ts.st, "w-operator", checkFarm)
 		now := time.Now().UTC()
-		for _, w := range []struct{ id, farm string }{{checkWorker, checkFarm}, {"w-any", checkFarm}, {"w-other", "f2"}} {
-			if ok, err := ts.st.AutoDisableWorker(ctx, w.id, w.farm, "failed tasks of 3 jobs in 30m", 10, now); err != nil || !ok {
+		for _, w := range []struct{ id, farm string }{{checkWorker, checkFarm}, {"w-any", checkFarm}, {"w-other", "f2"}, {"w-any-f2", "f2"}} {
+			if ok, err := ts.st.AutoDisableWorker(ctx, w.id, w.farm, "failed tasks of 3 jobs in 30m", 10, now.Add(-30*time.Minute), now); err != nil || !ok {
 				t.Fatalf("AutoDisableWorker %s = (%v, %v), want disabled", w.id, ok, err)
 			}
 		}
@@ -587,7 +610,7 @@ func TestAutoDisabled_CountsTheServersDisables(t *testing.T) {
 				continue
 			}
 			if joined := strings.Join(r.Evidence, "\n"); !strings.Contains(joined, "2 workers") ||
-				strings.Contains(joined, "w-other") || strings.Contains(joined, "w-operator") {
+				strings.Contains(joined, "w-other") || strings.Contains(joined, "w-operator") || strings.Contains(joined, "w-any-f2") {
 				t.Errorf("bound %d: evidence %q, want a note of the 2 workers the server disabled, and no other", tc.bound, r.Evidence)
 			}
 		}

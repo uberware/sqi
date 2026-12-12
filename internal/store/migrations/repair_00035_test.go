@@ -60,7 +60,7 @@ func seedRetriedAttempts(t *testing.T, s *sqlite.Store, poolID string) (attemptI
 	task := submitJob(t, s, store.JobStatusRunning, store.StepStatusReady, store.TaskStatusReady).Tasks[0]
 	first, firstClaim := leaseWithClaim(t, s, task.ID, poolID)
 	storetest.Start(t, s, first)
-	reclaimed, err := s.ReclaimTaskAttempt(t.Context(), first.ID, task.ID, time.Now().UTC())
+	reclaimed, err := s.ReclaimTaskAttempt(t.Context(), first.ID, task.ID, store.FailureReasonWorkerShutdown, time.Now().UTC())
 	if err != nil || !reclaimed {
 		t.Fatalf("ReclaimTaskAttempt = %v, %v; want it reclaimed", reclaimed, err)
 	}

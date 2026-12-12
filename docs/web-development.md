@@ -384,6 +384,27 @@ Subjects mirror the server's hub (e.g. `jobs`, `jobs/{jobId}/tasks`, `workers`,
 connection state in the sidebar so operators can tell whether live updates are
 flowing.
 
+Pushes can be missed, and the provider covers both ways: after a reconnect, and
+after an `overflow` frame (the server dropped pushes for a subject because this
+connection fell behind), it invalidates every query, so whatever is on screen
+is refetched. The overflows of one burst cost one refetch
+(`OVERFLOW_REFRESH_DELAY_MS`). A handler therefore only needs to react to the
+pushes it understands; it does not need to refetch on unrelated pushes to cover
+for a dropped one. That refetch repairs only what lives in the query cache. A
+component that appends pushes to state of its own has to catch up itself:
+
+- `useMissedPushes(subject, onMissed)` (`src/ws/context.tsx`) calls back on an
+  overflow of `subject` and after a reconnect. `LogViewer` uses it to read the
+  stored chunks past its cursor, page by page, and puts each in the server's
+  order in place of the live copy. While earlier pages are still unloaded it
+  leaves that to **Load more**. Chunks match on `(attempt_id, seq_num)`, since a
+  push carries no `nats_seq`.
+- `DiagnosticsPanel` needs no callback: its query is one the provider refetches,
+  and it then shows only the live records newer than the newest one returned.
+
+A resubscribe after a reconnect also replays the pushes the server still holds,
+so a component that keeps pushes must ignore one it already shows.
+
 `JobList` exposes per-row and bulk retry affordances: each row for a job with
 `failed` or `canceled` tasks shows a **Retry** button (backed by `POST
 /api/v1/jobs/{id}/retry` via the `useRetryJob` mutation); the bulk toolbar

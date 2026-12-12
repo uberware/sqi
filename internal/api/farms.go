@@ -40,42 +40,35 @@ func newFarmHandler(st store.Store, logger *slog.Logger) *farmHandler {
 
 // farmResponse is the JSON representation of a farm.
 type farmResponse struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	ID                 string    `json:"id"`
 	Name               string    `json:"name"`
 	Description        string    `json:"description,omitempty"`
 	MaxConcurrentTasks int       `json:"max_concurrent_tasks"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit are the configured
-	// farm-level retry-policy overrides. Nil means inherit (server default).
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// StallTimeoutSeconds is how long, in seconds, a running task may use
 	// under 1% of a core and write no output before it counts as stalled. Nil
 	// means inherit; 0 means off.
 	StallTimeoutSeconds *int `json:"stall_timeout_seconds,omitempty"`
 
 	// FailureAlertReason says why the farm's workers are failing across the
-	// board, omitted when they are not; FailureAlertAt is when it was raised.
+	// board, omitted when they are not; FailureAlertAt is when the alert was
+	// last raised or refreshed.
 	FailureAlertReason string     `json:"failure_alert_reason,omitempty"`
 	FailureAlertAt     *time.Time `json:"failure_alert_at,omitempty"`
 }
 
 // createFarmRequest is the body accepted by POST /api/v1/farms.
 type createFarmRequest struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	Name               string `json:"name"`
 	Description        string `json:"description"`
 	MaxConcurrentTasks int    `json:"max_concurrent_tasks"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit set the farm's retry
-	// policy overrides. Nil means inherit.
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// StallTimeoutSeconds is how long, in seconds, a running task may use
 	// under 1% of a core and write no output before it counts as stalled. Nil
 	// means inherit; 0 means off.
@@ -84,16 +77,12 @@ type createFarmRequest struct {
 
 // updateFarmRequest is the body accepted by PUT /api/v1/farms/{id}.
 type updateFarmRequest struct {
+	// The retry-policy and worker-failure overrides; nil means inherit.
+	retryOverridesJSON
+
 	Name               string `json:"name"`
 	Description        string `json:"description"`
 	MaxConcurrentTasks int    `json:"max_concurrent_tasks"`
-	// MaxAttempts, RetryDelaySeconds, and FailureLimit set the farm's retry
-	// policy overrides. Nil means inherit.
-	MaxAttempts                  *int `json:"max_attempts,omitempty"`
-	RetryDelaySeconds            *int `json:"retry_delay_seconds,omitempty"`
-	FailureLimit                 *int `json:"failure_limit,omitempty"`
-	WorkerFailureLimit           *int `json:"worker_failure_limit,omitempty"`
-	WorkerFailureCooldownSeconds *int `json:"worker_failure_cooldown_seconds,omitempty"`
 	// StallTimeoutSeconds is how long, in seconds, a running task may use
 	// under 1% of a core and write no output before it counts as stalled. Nil
 	// means inherit; 0 means off.
@@ -115,28 +104,22 @@ func (h *farmHandler) createFarm(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
+	if problem := req.validate(req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
 
 	now := time.Now().UTC()
 	farm := store.Farm{
-		ID:                 uuid.NewString(),
-		Name:               req.Name,
-		Description:        req.Description,
-		MaxConcurrentTasks: req.MaxConcurrentTasks,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-		MaxAttempts:        req.MaxAttempts,
-		RetryDelaySeconds:  req.RetryDelaySeconds,
-		FailureLimit:       req.FailureLimit,
-
-		WorkerFailureLimit:           req.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
-		StallTimeoutSeconds:          req.StallTimeoutSeconds,
+		ID:                  uuid.NewString(),
+		Name:                req.Name,
+		Description:         req.Description,
+		MaxConcurrentTasks:  req.MaxConcurrentTasks,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+		StallTimeoutSeconds: req.StallTimeoutSeconds,
 	}
+	req.applyFarm(&farm)
 
 	created, err := h.store.CreateFarm(ctx, farm)
 	if err != nil {
@@ -208,25 +191,19 @@ func (h *farmHandler) updateFarm(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "name is required")
 		return
 	}
-	if problem := validateRetryOverrides(req.MaxAttempts, req.RetryDelaySeconds, req.FailureLimit,
-		req.WorkerFailureLimit, req.WorkerFailureCooldownSeconds, req.StallTimeoutSeconds); problem != "" {
+	if problem := req.validate(req.StallTimeoutSeconds); problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
 	}
 
 	farm := store.Farm{
-		ID:                 id,
-		Name:               req.Name,
-		Description:        req.Description,
-		MaxConcurrentTasks: req.MaxConcurrentTasks,
-		MaxAttempts:        req.MaxAttempts,
-		RetryDelaySeconds:  req.RetryDelaySeconds,
-		FailureLimit:       req.FailureLimit,
-
-		WorkerFailureLimit:           req.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: req.WorkerFailureCooldownSeconds,
-		StallTimeoutSeconds:          req.StallTimeoutSeconds,
+		ID:                  id,
+		Name:                req.Name,
+		Description:         req.Description,
+		MaxConcurrentTasks:  req.MaxConcurrentTasks,
+		StallTimeoutSeconds: req.StallTimeoutSeconds,
 	}
+	req.applyFarm(&farm)
 
 	updated, err := h.store.UpdateFarm(ctx, farm)
 	if err != nil {
@@ -279,14 +256,15 @@ func toFarmResponse(f store.Farm) farmResponse {
 		MaxConcurrentTasks: f.MaxConcurrentTasks,
 		CreatedAt:          f.CreatedAt,
 		UpdatedAt:          f.UpdatedAt,
-		MaxAttempts:        f.MaxAttempts,
-		RetryDelaySeconds:  f.RetryDelaySeconds,
-		FailureLimit:       f.FailureLimit,
-
-		WorkerFailureLimit:           f.WorkerFailureLimit,
-		WorkerFailureCooldownSeconds: f.WorkerFailureCooldownSeconds,
-		StallTimeoutSeconds:          f.StallTimeoutSeconds,
-		FailureAlertReason:           f.FailureAlertReason,
-		FailureAlertAt:               f.FailureAlertAt,
+		retryOverridesJSON: retryOverridesJSON{
+			MaxAttempts:                  f.MaxAttempts,
+			RetryDelaySeconds:            f.RetryDelaySeconds,
+			FailureLimit:                 f.FailureLimit,
+			WorkerFailureLimit:           f.WorkerFailureLimit,
+			WorkerFailureCooldownSeconds: f.WorkerFailureCooldownSeconds,
+		},
+		StallTimeoutSeconds: f.StallTimeoutSeconds,
+		FailureAlertReason:  f.FailureAlertReason,
+		FailureAlertAt:      f.FailureAlertAt,
 	}
 }

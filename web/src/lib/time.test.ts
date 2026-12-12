@@ -137,12 +137,20 @@ describe('etaMs', () => {
 describe('formatClock', () => {
   it('shows HH:MM on the same local day', () => {
     const now = new Date(2026, 10, 3, 9, 0).getTime()
-    expect(formatClock(new Date(2026, 10, 3, 14, 5).getTime(), now)).toBe('14:05')
+    expect(formatClock(new Date(2026, 10, 3, 14, 5).getTime(), now, 'en-GB')).toBe('14:05')
   })
   it('prefixes the weekday on another day', () => {
     const now = new Date(2026, 10, 3, 23, 0).getTime()
     // 2026-11-04 is a Wednesday.
-    expect(formatClock(new Date(2026, 10, 4, 2, 40).getTime(), now)).toBe('Wed 02:40')
+    expect(formatClock(new Date(2026, 10, 4, 2, 40).getTime(), now, 'en-GB')).toBe('Wed 02:40')
+  })
+  it('follows the given locale', () => {
+    const ms = new Date(2026, 11, 8, 2, 40).getTime() // a Tuesday
+    const sameDay = new Date(2026, 11, 8, 9, 0).getTime()
+    const otherDay = new Date(2026, 11, 9, 9, 0).getTime()
+    expect(formatClock(ms, sameDay, 'en-GB')).toBe('02:40')
+    expect(formatClock(ms, otherDay, 'en-GB')).toBe('Tue 02:40')
+    expect(formatClock(ms, sameDay, 'en-US')).toMatch(/^02:40\s?AM$/)
   })
 })
 

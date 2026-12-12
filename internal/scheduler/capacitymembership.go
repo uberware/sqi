@@ -313,8 +313,12 @@ func (s *Scheduler) removeDepartedEphemeral(
 	return true, false
 }
 
-// announceRemovedWorker fans out the removal of w to WebSocket clients.
+// announceRemovedWorker fans out the removal of w to WebSocket clients. Every
+// scheduler path that deletes a worker calls it, so it also drops the worker's
+// health-cache entry and probe time.
 func (s *Scheduler) announceRemovedWorker(w store.Worker) {
+	s.health.drop(w.ID)
+	s.probeTimes.drop(w.ID)
 	s.notifier.NotifyWorker(ws.WorkerEvent{
 		WorkerID: w.ID,
 		Name:     w.Name,

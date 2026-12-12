@@ -118,3 +118,33 @@ func (s *Store) ExclusionRows(ctx context.Context, jobID, workerID string) ([]st
 	}
 	return out, mapErr(rows.Err())
 }
+
+// InjectWorkerJobFailure counts one failure of jobID on workerID, and one
+// worker fault too when workerFault, under p at now, as the failure count of
+// [Store.RecordTaskFailure] does, in one transaction under the job's anchor
+// row. It returns [store.ErrNotFound] when the job does not exist.
+//
+// Production counts a failure only as it closes a failed attempt, and always
+// at server time; this lets a test count one at a chosen time without an
+// attempt. It is not part of store.Store.
+func (s *Store) InjectWorkerJobFailure(
+	ctx context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
+) (store.ExclusionUpdate, error) {
+	return inTxValue(ctx, s, "inject worker job failure", func(tx *dbTx) (store.ExclusionUpdate, txOutcome, error) {
+		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
+			return store.ExclusionUpdate{}, txRollback, err
+		}
+		var exists dbBool
+		if err := tx.QueryRowContext(ctx, sqlJobExists, jobID).Scan(&exists); err != nil {
+			return store.ExclusionUpdate{}, txRollback, mapErr(err)
+		}
+		if !exists {
+			return store.ExclusionUpdate{}, txRollback, store.ErrNotFound
+		}
+		up, err := recordWorkerJobFailureTx(ctx, tx, jobID, workerID, workerFault, p, now)
+		if err != nil {
+			return store.ExclusionUpdate{}, txRollback, err
+		}
+		return up, txCommit, nil
+	})
+}

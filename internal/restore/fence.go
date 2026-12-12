@@ -27,7 +27,7 @@ func Fence(ctx context.Context, st store.Store, now time.Time) (int, error) {
 	}
 	n := 0
 	for _, a := range open {
-		ok, err := st.ReclaimTaskAttempt(ctx, a.AttemptID, a.TaskID, now)
+		ok, err := st.ReclaimTaskAttempt(ctx, a.AttemptID, a.TaskID, store.FailureReasonWorkerShutdown, now)
 		if err != nil {
 			return n, fmt.Errorf("restore: reclaim attempt %s of task %s: %w", a.AttemptID, a.TaskID, err)
 		}

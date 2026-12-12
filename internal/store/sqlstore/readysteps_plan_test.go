@@ -131,7 +131,7 @@ func TestReadyTasksInStepQuery_UsesReadyStepIndex(t *testing.T) {
 // search of tasks_worker_open.
 func TestListProbingJobsQuery_UsesWorkerIndex(t *testing.T) {
 	db := openTestStoreWB(t).ReadDB()
-	plan := queryPlan(t, db, sqlstore.SQLListProbingJobs, "w", "now")
+	plan := queryPlan(t, db, sqlstore.SQLListProbingJobs, "w")
 	shown := strings.Join(plan, "\n  ")
 	for _, want := range []string{"USING INDEX job_worker_exclusions_worker (worker_id=?", "tasks_worker_open"} {
 		if !slices.ContainsFunc(plan, func(row string) bool { return strings.Contains(row, want) }) {

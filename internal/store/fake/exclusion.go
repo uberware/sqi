@@ -5,6 +5,7 @@ package fake
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -13,22 +14,6 @@ import (
 
 // exclusionKey is a job_worker_exclusions primary key.
 type exclusionKey struct{ jobID, workerID string }
-
-// RecordWorkerJobFailure implements [store.ExclusionStore]. The store lock
-// stands in for the job-row anchor.
-func (s *Store) RecordWorkerJobFailure(
-	ctx context.Context, jobID, workerID string, workerFault bool, p store.ExclusionPolicy, now time.Time,
-) (store.ExclusionUpdate, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.fenceLocked(ctx); err != nil {
-		return store.ExclusionUpdate{}, err
-	}
-	if _, ok := s.jobs[jobID]; !ok {
-		return store.ExclusionUpdate{}, store.ErrNotFound
-	}
-	return s.recordWorkerJobFailureLocked(jobID, workerID, workerFault, p, now), nil
-}
 
 // recordWorkerJobFailureLocked counts one failure and applies the exclusion
 // it earns. The caller holds s.mu and has checked the job exists.
@@ -178,15 +163,22 @@ func (s *Store) jobFaultWorkersLocked(jobID, excludeWorkerID string) int {
 }
 
 // ListProbingJobs implements [store.ExclusionStore].
-func (s *Store) ListProbingJobs(_ context.Context, workerID string, now time.Time) ([]store.ProbingJob, error) {
+func (s *Store) ListProbingJobs(
+	_ context.Context, workerID string, now time.Time,
+) (probes []store.ProbingJob, nextEnd *time.Time, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []store.ProbingJob
 	for k, x := range s.exclusions {
-		if k.workerID != workerID || x.ExcludedUntil == nil || x.ExcludedUntil.After(now) {
+		if k.workerID != workerID || x.ExcludedUntil == nil {
 			continue
 		}
 		if j, ok := s.jobs[k.jobID]; !ok || j.Status.IsTerminal() {
+			continue
+		}
+		if end := *x.ExcludedUntil; end.After(now) {
+			if nextEnd == nil || end.Before(*nextEnd) {
+				nextEnd = &end
+			}
 			continue
 		}
 		p := store.ProbingJob{JobID: k.jobID}
@@ -196,10 +188,10 @@ func (s *Store) ListProbingJobs(_ context.Context, workerID string, now time.Tim
 				break
 			}
 		}
-		out = append(out, p)
+		probes = append(probes, p)
 	}
-	slices.SortFunc(out, func(a, b store.ProbingJob) int { return cmp.Compare(a.JobID, b.JobID) })
-	return out, nil
+	slices.SortFunc(probes, func(a, b store.ProbingJob) int { return cmp.Compare(a.JobID, b.JobID) })
+	return probes, nextEnd, nil
 }
 
 // clearExclusionLocked deletes the row of the job of taskID and the worker of
@@ -220,4 +212,59 @@ func (s *Store) deleteWorkerExclusionsLocked(workerID string) {
 			delete(s.exclusions, k)
 		}
 	}
+}
+
+// ListJobsWithExclusions implements [store.ExclusionStore].
+func (s *Store) ListJobsWithExclusions(_ context.Context) ([]store.ExcludingJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byJob := map[string]store.ExcludingJob{}
+	for k, x := range s.exclusions {
+		j, ok := s.jobs[k.jobID]
+		if !ok || x.ExcludedUntil == nil || j.Status.IsTerminal() {
+			continue
+		}
+		if e, seen := byJob[k.jobID]; seen {
+			e.MinFailures = min(e.MinFailures, x.Failures)
+			byJob[k.jobID] = e
+			continue
+		}
+		byJob[k.jobID] = store.ExcludingJob{
+			Job: store.Job{
+				ID: j.ID, QueueID: j.QueueID, FarmID: j.FarmID,
+				MaxAttempts: j.MaxAttempts, RetryDelaySeconds: j.RetryDelaySeconds, FailureLimit: j.FailureLimit,
+				WorkerFailureLimit: j.WorkerFailureLimit, WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
+			},
+			MinFailures: x.Failures,
+		}
+	}
+	out := slices.Collect(maps.Values(byJob))
+	slices.SortFunc(out, func(a, b store.ExcludingJob) int { return cmp.Compare(a.Job.ID, b.Job.ID) })
+	return out, nil
+}
+
+// ReleaseJobExclusions implements [store.ExclusionStore].
+func (s *Store) ReleaseJobExclusions(ctx context.Context, jobID string, limit int) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return 0, err
+	}
+	n := 0
+	for k, x := range s.exclusions {
+		if k.jobID == jobID && x.ExcludedUntil != nil && (limit <= 0 || x.Failures < limit) {
+			x.ExcludedUntil = nil
+			s.exclusions[k] = x
+			n++
+		}
+	}
+	if limit <= 0 {
+		for id, t := range s.tasks {
+			if t.JobID == jobID && (t.AvoidWorkerID != "" || t.AvoidWorkerUntil != nil) {
+				t.AvoidWorkerID, t.AvoidWorkerUntil = "", nil
+				s.tasks[id] = t
+			}
+		}
+	}
+	return n, nil
 }

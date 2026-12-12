@@ -190,7 +190,7 @@ func (h *jobDepsHarness) failJob(t *testing.T, jobID string) {
 		t.Fatalf("failJob(%s): not a job seedRunnableJob built", jobID)
 	}
 	now := time.Now().UTC()
-	if _, _, _, err := h.store.RecordTaskFailure(ctx, run.attempt.ID, run.task.ID, nil, "", "", now); err != nil {
+	if _, err := h.store.RecordTaskFailure(ctx, run.attempt.ID, run.task.ID, nil, "", "", false, store.ExclusionPolicy{}, now); err != nil {
 		t.Fatalf("RecordTaskFailure: %v", err)
 	}
 	storetest.Complete(t, h.store, run.attempt, store.TaskStatusFailed)

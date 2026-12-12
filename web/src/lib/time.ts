@@ -119,25 +119,22 @@ export function etaMs(remainingSeconds: number, running: number, now: number): n
   return now + (remainingSeconds * 1000) / Math.max(1, running)
 }
 
-const pad2 = (n: number): string => String(n).padStart(2, '0')
-
 /**
- * Local clock time: "HH:MM" on the same local day as `now`, otherwise
- * "Ddd HH:MM" (e.g. "Tue 02:40").
+ * Local clock time: the time alone on the same local day as `now`, otherwise
+ * with a short weekday (e.g. "Tue 02:40" in en-GB). `locale` defaults to the
+ * runtime's.
  */
-export function formatClock(ms: number, now: number): string {
+export function formatClock(ms: number, now: number, locale?: string): string {
   const d = new Date(ms)
   const n = new Date(now)
-  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
   if (
     d.getFullYear() === n.getFullYear() &&
     d.getMonth() === n.getMonth() &&
     d.getDate() === n.getDate()
   ) {
-    return hhmm
+    return d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
   }
-  const day = d.toLocaleDateString('en-US', { weekday: 'short' })
-  return `${day} ${hhmm}`
+  return d.toLocaleString(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
 /** Largest estimate the API accepts (int32 seconds). */

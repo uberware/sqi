@@ -675,7 +675,8 @@ first `running`, is a JetStream publish that expects stream `SQI_TASK` and
 waits for the stream's ack (`internal/worker/status/publisher.go`). It carries
 the header `Nats-Msg-Id: <attemptID>:<kind>`, where the kind is `running`,
 `succeeded`, `failed`, `canceled` or `shutdown` (a `failed` whose message is
-`worker_shutdown`), so the stream stores a repeated publish once. The first try
+a hand-back, `worker_shutdown` or `worker_unhealthy`), so the stream stores a
+repeated publish once. The first try
 is inline and gives up after a 2 s ack timeout. Retries then run in the
 background, waiting 250 ms and doubling to 5 s, with no limit on attempts, so a
 status in flight when the server or broker stops is stored after it returns. A
@@ -747,7 +748,8 @@ for `onRun` or `onEnter`, reports `failed` with
 job's failure. The server's failure handler counts a report with `Stalled` in
 `sqi_scheduler_task_stalls_total{queue}`, once per attempt, and otherwise
 handles it as any failure. `StallTimeoutSeconds` and `Stalled` are part of
-`ProtocolVersion` `"11"`: an older worker would ignore the timeout.
+the worker wire protocol (`ProtocolVersion`): a worker built without them
+would ignore the timeout.
 
 **Worker shutdown order.** On SIGTERM the worker runs `DrainAndShutdown`
 (waiting up to the drain grace for tasks to finish, then interrupting the rest
@@ -773,9 +775,10 @@ NATS consumer (internal/scheduler/taskstatus.go)
   │                                           assigned or running; moves assigned → running, records
   │                                           session_id. A stale report is acked and emits no event
   │     store.PromoteJobRunning(job_id)            ← only a pending job; never un-pauses or revives one
-  ├─ If failed with message "worker_shutdown": store.ReclaimTaskAttempt(...)  ← a reclaim, not a failure:
-  │                                           the task goes back to ready, no retry is consumed
-  │                                           (its ended_at is the server's now)
+  ├─ If failed with message "worker_shutdown" or "worker_unhealthy" (a hand-back):
+  │     store.ReclaimTaskAttempt(...)       ← a reclaim, not a failure: the task goes back to
+  │                                           ready, no retry is consumed (its ended_at is the
+  │                                           server's now)
   ├─ If failed: store.RecordTaskFailure(...), then retry, park or go terminal (see Auto-retry below)
   ├─ If terminal (succeeded/failed/canceled):
   │     store.CompleteTaskAttempt(report)   ← one transaction: close the attempt if it is still
@@ -850,6 +853,7 @@ scheduler for the paths that have none:
 | Worker reclaimed (heartbeat timeout or graceful deregister) | `"worker went offline"` | `store.OfflineStaleWorker` / `store.OfflineWorker` — set on the attempt `message` only; reclaim is not a task failure, so `tasks.failure_reason` is left untouched |
 | Worker restarted (a new process registers under the same worker ID) | `"worker restarted"` | `store.RegisterWorker`, in the registration's own transaction — attempt `message` only, as above |
 | Worker shut down (a `failed` report whose message is `worker_shutdown`) | `"worker shut down"` | `store.ReclaimTaskAttempt` — attempt `message` only, as above |
+| Worker unhealthy (a `failed` report whose message is `worker_unhealthy`: the worker handed back, unstarted, a task leased to it while it judged itself unfit for work) | `"worker unhealthy"` | `store.ReclaimTaskAttempt` — attempt `message` only, as above |
 | Restore fence or attempt reconciliation (an attempt a restored database records as open, its task assigned or running, or one its live worker stopped reporting) | `"worker shut down"` | `store.ReclaimTaskAttempt`, called by `restore.Fence` and `Scheduler.reconcileAttempts` — attempt `message` only, as above |
 | Cascade-canceled (an upstream step failed or was canceled, or a blocked job's upstream job failed, was canceled or was deleted) | `"canceled: upstream step failed"` | stamped inside the same UPDATE that cancels the tasks: `store.CancelPendingStep` (called by `openjd.CancelDependents`) for a step, `store.CancelBlockedJob` for a blocked job |
 | User-initiated cancel | `"canceled by user"` | stamped inside the UPDATE that cancels the tasks: `store.CancelJobExecution` for `CancelJob`, `store.CancelTaskExecution` for `CancelTask` |
@@ -863,8 +867,8 @@ reclaims, closes the attempt).
 These server-originated reason strings are shared constants in `internal/store`
 (`FailureReasonCanceledByUser`, `FailureReasonUpstreamFailed`,
 `FailureReasonWorkerOffline`, `FailureReasonWorkerRestarted`,
-`FailureReasonWorkerShutdown`) — `FailureReasonSummary` groups by exact string,
-so producers must not drift.
+`FailureReasonWorkerShutdown`, `FailureReasonWorkerUnhealthy`) —
+`FailureReasonSummary` groups by exact string, so producers must not drift.
 
 **Attempt history.** `GET /api/v1/tasks/{id}/attempts` (backed by
 `store.ListTaskAttempts`) returns the task's full attempt history, including
@@ -1189,13 +1193,15 @@ server default) and records the genuine failure via
 
 **Lost/reclaimed work is separate and uncapped.** A task reclaimed because its
 worker went offline (heartbeat timeout or graceful deregister), because its
-worker process restarted and registered again, because its worker reported
-`failed` with the message `worker_shutdown`, or because it lingered in
-`assigned` past the stale-assigned reaper's timeout is returned to
+worker process restarted and registered again, because its worker handed it
+back (`failed` with the message `worker_shutdown` while stopping, or
+`worker_unhealthy` while it judges itself unfit for work), or because it
+lingered in `assigned` past the stale-assigned reaper's timeout is returned to
 `ready` — it never consumes any of the task's `max_attempts` and never counts
-toward the job's `failure_limit` (a `worker_shutdown` report is routed to
-`ReclaimTaskAttempt` before the failure policy is consulted). Only a *genuine*
-worker-reported failure counts. A rolling restart of the farm's workers
+toward the job's `failure_limit` (a hand-back report is routed to
+`ReclaimTaskAttempt` before the failure policy is consulted), nor toward the
+worker's exclusion from the job. Only a task failure the worker reports
+counts, and a hand-back is not one. A rolling restart of the farm's workers
 therefore cannot park jobs, and a worker's `worker_shutdown` report and its
 deregister end in the same task, claim and counter state whichever the server
 applies first (only the closed attempt's `message` differs: `worker shut down`
@@ -1228,16 +1234,68 @@ so it dates the worker's current run of failures at the job), and, once the job
 has excluded the worker, `excluded_until`, the current cooldown and
 `first_excluded_at`. The row is deleted with its job
 (`worker_id` has no foreign key, like `task_attempts.worker_id`) and by every
-way a worker is removed or re-enabled. `RecordWorkerJobFailure`,
-`RecordWorkerFault`, `CompleteTaskAttempt` (a success deletes the pair's row)
-and `RequeueTaskForRetry` write it inside the transaction that already holds the
-job's anchor, so a failure and a success of the same pair serialize and leave
-either no row or a row with the failure counted, never a torn one. They take no
-worker anchor. Quarantine (`AutoDisableWorker`) runs afterwards in its own
-transaction, taking the worker row and then the farm row in the global order,
-so nothing takes a worker anchor while holding a job anchor. A task's retry
-avoidance (`tasks.avoid_worker_id`, `avoid_worker_until`) is written by
-`RequeueTaskForRetry` under the same job anchor.
+way a worker is removed or re-enabled. `RecordTaskFailure` and
+`RecordWorkerFault` count a failure in the transaction that closes its attempt,
+so a crash cannot record the failure and lose its count, and a redelivered
+report counts nothing. They, `CompleteTaskAttempt` (a success deletes the
+pair's row) and `RequeueTaskForRetry` write it inside the transaction that
+already holds the job's anchor, so a failure and a success of the same pair
+serialize and leave either no row or a row with the failure counted, never a
+torn one. They take no worker anchor. A task's retry avoidance
+(`tasks.avoid_worker_id`, `avoid_worker_until`) is written by
+`RequeueTaskForRetry` under the same job anchor. A write that deletes a
+worker's rows on live jobs (a re-enable, below) therefore takes each job's
+anchor before it touches the job's row: a report holding the job's anchor
+waits on the row, so a delete that held the row and then waited for the job's
+anchor would deadlock with it.
+
+Quarantine (`AutoDisableWorker`) runs afterwards in its own transaction,
+taking the worker row and then the row of the farm of the job whose failure
+tripped it, in the global order, so nothing takes a worker anchor while
+holding a job anchor. The disable is charged to that one farm
+(`workers.disabled_farm_id`, `''` for a job with no farm) and is judged
+against that farm's cap alone: the workers still auto-disabled whose disable
+was charged to the farm with `disabled_at` inside `worker_quarantine.window`.
+Every write that charges a farm holds its row, so concurrent disables cannot
+take a farm past its cap (`TestPGRace_AutoDisableSameFarmCap`). A worker with
+no farm disabled through farm A's job is lost to every farm but uses only A's
+slots. An auto-disable older than the window keeps the worker disabled but no
+longer holds a slot. Enabling the worker clears the charge.
+
+**Re-enabling a worker clears its exclusions and avoidance.**
+`SetWorkerDisabled` with `disabled = false` deletes the worker's exclusions and clears every
+task's avoidance of it in one transaction: after the worker row it reads the
+jobs holding an exclusion row of the worker or a task avoiding it, locks their
+job rows in id order, the global order, and only then deletes the rows and
+clears the avoidance of those jobs, so both are written under their job's
+anchor (`TestPGRace_EnableDoesNotDeadlockWithAReportOfTheWorker`). A job that
+gains an exclusion row of the worker or a task avoiding it after that read (a
+failure the worker reported for a task it held before it was disabled) keeps
+the row and the avoidance, as if it had followed the enable. A retry by an operator
+(`RetryTasks`) clears the retried tasks' avoidance; retrying a worker's failed
+tasks (`RetryTasksAndDependents`) keeps it, so those tasks still avoid that
+worker.
+
+**A policy change releases exclusions it no longer supports.** On every
+heartbeat-sweep tick, before the unschedulable sweep, `reconcileExclusions`
+(`internal/scheduler/exclusionreconcile.go`) lists the unfinished jobs holding
+an exclusion row with `excluded_until` set (`ListJobsWithExclusions`, which
+reads only the columns the retry policy needs and the fewest failures among
+those rows), resolves each job's `worker_failure_limit` through job, queue,
+farm and server default (each queue and farm read once per pass), and, unless
+the limit is above 0 and no excluded row's failures are below it, calls
+`ReleaseJobExclusions` under the job's anchor. A limit of 0 releases every row
+of the job and clears the avoidance of every task of the job; a limit above 0
+releases the rows whose failures are below it. A release clears
+`excluded_until` and keeps the counts, `first_failed_at` and
+`first_excluded_at`, so the row still counts toward its worker's quarantine but
+excludes nothing and has nothing to probe, and a worker that reaches the limit
+again is excluded as if for the first time. Only the limit decides: a changed
+cooldown applies to a worker's next first exclusion from the job (a repeat
+exclusion after a failed probe doubles the cooldown the row already records,
+capped at `worker_failure_max_cooldown`), and a lowered limit excludes no one
+until their next failure. A job whose release freed anything has its queue
+woken, so the release reaches the lease within one sweep tick.
 
 **Two ready-selection gates support this.** `store.ListReadySteps` and
 `store.ListReadyTasksInStep`, which the lease-assignment path reads through,
@@ -1255,7 +1313,13 @@ returned, and a task that avoids the worker until a later time is not
 returned, so excluded work never fills a page and hides the work behind it. A
 job whose exclusion of the worker has ended (a probe) stays visible; the lease
 walk gives the worker one task of it per lease, and none while a probe task of
-that job is already assigned or running.
+that job is already assigned or running. The probes are read
+(`ListProbingJobs`) only once one of the worker's exclusions can have ended:
+the scheduler keeps, per worker and in memory, the earliest `excluded_until`
+still ahead that the last read returned, lowers it on every exclusion it
+writes, and forgets it after a failure write that returned an error or a
+retry that reopens a finished job. A worker it holds no time for (after a
+restart or a change of leader) is read.
 
 The job-status gate is defense-in-depth, checked again by the lease walk
 and, decisively, inside `store.LeaseTask`, whose guarded
@@ -1513,10 +1577,10 @@ the dialect locks the rows in the order given, with one `SELECT 1 FROM <table>
 WHERE id … ORDER BY id FOR …` per run of anchors on one table in one mode:
 `FOR UPDATE` (`LockUpdate`), `FOR SHARE` (`LockShare`) or `FOR NO KEY UPDATE`
 (`LockNoKeyUpdate`). Job, worker and user anchors are `LockUpdate` unless
-marked shared. Queue, farm and usage-pool anchors, which only the lease takes,
-are `LockNoKeyUpdate`. That mode conflicts with itself and with an `UPDATE` or
-`DELETE` of the row, so two leases on one capped row serialize (which makes
-I5's count and write atomic; `TestPGRace_PoolCapHoldsUnderConcurrentLeases`
+marked shared. Queue, farm and usage-pool anchors are `LockNoKeyUpdate`.
+That mode conflicts with itself and with an `UPDATE` or `DELETE` of the row,
+so two leases on one capped row serialize (which makes I5's count and write
+atomic; `TestPGRace_PoolCapHoldsUnderConcurrentLeases`
 covers pools) and a cap change waits for a lease in flight. It does not
 conflict with the `FOR KEY SHARE` lock a foreign-key check takes, so inserting
 a job into the queue and farm and leasing from them never wait for each other.
@@ -1525,11 +1589,12 @@ The anchors each operation takes:
 | Operation | Anchor rows, in lock order | Notes |
 |---|---|---|
 | `LeaseTask` | the requesting worker's row (shared), the task's job row (shared), the queue row (only if it has a cap), the farm row (only if it has a cap); then, after the guarded task write and the queue and farm re-counts, each requested usage-pool row, sorted by id; the queue, farm and pool rows `FOR NO KEY UPDATE` | A scope read before the locks names the anchors and says which caps exist. The pool rows are locked only once the lease holds its task, so a lease that lost its task to another walk is refused at the task row and never queues on a pool row. A lease waiting for a pool row holds no task row but its own, and besides leases only a pool's `UPDATE` or `DELETE` holds a pool row, waiting while it does only on other pool writes or on claim rows, none of which waits on a row a lease holds; so this adds no lock cycle. A transaction that locked a pool row and then waited on a task, job, worker, queue or farm row would add one. Under the locks the lease refuses a worker that is now disabled, retiring or asleep, and re-reads the job's queue and farm and their caps: if the job moved to another queue or farm meanwhile the lease is `Lost` (its anchors and counts would be for the old rows), and otherwise the caps it enforces are the re-read ones. See [Lock order](#lock-order) for why the worker and job rows are shared. |
-| `CompleteTaskAttempt`, `RecordTaskFailure` | the task's job row | They also write the pair's `job_worker_exclusions` row, which needs no anchor of its own (see below). |
+| `CompleteTaskAttempt`, `RecordTaskFailure`, `RecordWorkerFault` | the task's job row | They also write the pair's `job_worker_exclusions` row, which needs no anchor of its own (see below). |
+| `ReleaseJobExclusions` | the job row | With a limit of 0 it also clears the avoidance of the job's tasks, which is written under the same anchor. |
 | `StartTaskAttempt`, `ReclaimTaskAttempt` | the task's job row | No task-row lock is needed for the latest-attempt check: a lease holds the job row shared, so no lease commits between the check and the write. `ReclaimTaskAttempt` takes no worker row: it neither reads nor writes one. |
 | `RequeueTaskForRetry` | the task's job row | As above: the guarded `UPDATE`'s latest-attempt check runs under it. |
 | `CancelJobExecution`, `CancelTaskExecution` | the job row (the task's job, for a single task) | A lease holds the job row shared, so none commits between the `SELECT` of the tasks to report and the cancel's `UPDATE`: the reported set is exact. `CancelJobExecution` writes the job's steps after the tasks, attempts and claims, and the job row itself last; the step write touches only `steps`, which no lease or report writes, and the job row is the anchor this transaction already holds, so neither adds a lock-order inversion. |
-| `RetryTasks` | the job row | |
+| `RetryTasks`, `RetryTasksAndDependents` | the job row | `RetryTasks` clears the retried tasks' avoidance; `RetryTasksAndDependents` keeps it. |
 | `UpdateJob`, `CancelJobStatus`, `ParkJob`, `ResumeJob`, `PromoteJobRunning`, `PauseJob` | the job row | Each is one guarded `UPDATE` of the job row, which needs no anchor for its own guard; the anchor orders its `updated_at` stamp against the job's other writers (see the note on `updated_at` below the table). |
 | `FinalizeStep`, `FinalizeJob` | the job row (the step's job, for a step) | The current status, reported when the step or job was already terminal, is read under the lock. |
 | `ReleaseStep`, `CancelPendingStep` | the step's job row | |
@@ -1541,6 +1606,9 @@ The anchors each operation takes:
 | `DemoteStalledJobs` | each candidate's job row, one job per transaction, in id order | The candidates are read unlocked; each job is demoted only if the stalled predicate, re-run under its lock, still holds. A lease in flight holds the job row shared, so it is waited for and the task it assigned is seen. On an error the result lists the jobs already demoted. |
 | `OfflineStaleWorker`, `OfflineWorker` | the worker row, then the job row of each of the worker's assigned or running tasks, sorted by id | A lease holds the worker row shared, so the offline transition waits for a lease in flight and reclaims what it committed. |
 | `RegisterWorker` | the worker row, then, only when the registration is from a new process, the job row of each of the worker's assigned or running tasks, sorted by id | `offlineWorker`'s order. |
+| `SetWorkerDisabled` (enabling) | the worker row, then the job row of each job with an exclusion row of the worker or a task avoiding it, sorted by id | The jobs are read after the worker row is held. The worker's exclusion rows are deleted and its avoidance cleared only for the jobs locked, after their rows are held, so a failure or success the worker reports (which holds its job's row while it writes the job's exclusion row) never waits on a row the enable holds while the enable waits on the job's. |
+| `AutoDisableWorker` | the worker row, then the farm row of the job whose failure tripped it | The farm's held count and the disable run under the farm row, which every write that charges a disable to that farm holds. |
+| `ClaimFarmFailureAlert` | the farm row | Two servers' trips cannot both claim one reason refresh. |
 | `BeginRetirement` | the worker row | A lease holds the worker row shared and re-checks the power state under it, so the two serialize: a lease that committed first holds a task the in-flight condition sees, and one that waits sees the worker `retiring` and is `Lost`. Pinned in both orders by `TestPGRace_LeaseVersusBeginRetirement`. |
 | `FinishRetirement`, `AbortRetirement` | the worker row | `FinishRetirement` puts the member to sleep and offline, then deletes an ephemeral one with the same statement and credential revoke as `DeleteEphemeralWorker`, in the same transaction. |
 | `MarkWaking` | each named worker row, sorted by id | |
@@ -1704,8 +1772,8 @@ The server treats reports, registrations and cancels as follows.
   warning for such an ID, and for a queue in another farm.
 - **Disabled is a flag, not a status.** `workers.status` is liveness only
   (`online`/`offline`), written by registration, deregistration and the
-  heartbeat sweep; `workers.disabled` is the operator's decision, written only
-  by the enable/disable endpoints. The API, the `status` filter and the
+  heartbeat sweep; `workers.disabled` is written by the enable/disable
+  endpoints (`SetWorkerDisabled`) and by quarantine (`AutoDisableWorker`). The API, the `status` filter and the
   worker gauge report the effective status (`disabled` while the flag is set);
   offline-worker retention never deletes a disabled worker.
 - A disabled worker finishes the tasks it holds and is leased nothing new:
@@ -1802,6 +1870,16 @@ The server treats reports, registrations and cancels as follows.
   timestamp is still used by attempt reconciliation, which ignores a delayed or
   skewed heartbeat (see the Reconciliation notes in
   [Operations](operations.md)).
+- A heartbeat carries the worker's health (`unhealthy`: why it judges itself
+  unfit for work, empty while it is fit), and `UpdateWorkerHeartbeat` stores
+  it as `health_reason` without reading the stored value back. The scheduler
+  keeps each worker's reason in memory to tell a change from a repeat: a
+  registration sets it empty, as the store does; a worker it holds none for
+  (after a restart or a change of leader) has its reason read from the store
+  once; a heartbeat write that fails drops it, so the next heartbeat reads it;
+  and a late heartbeat the store ignores leaves it as it was. Only a change is
+  logged, sent to the live clients and wakes the worker's held lease
+  request.
 - A late or redelivered deregister cannot take a restarted worker
   offline. The deregister carries the same optional `instance_id`, and
   `OfflineWorker` writes nothing when it and the stored one are both non-empty
@@ -1846,7 +1924,8 @@ The server treats reports, registrations and cancels as follows.
 - A task interrupted by its worker shutting down (`failed` with the message
   `worker_shutdown`) does not consume a retry or count toward the job's
   failure limit, whichever of the report and the deregister the server sees
-  first.
+  first. A task an unhealthy worker hands back unstarted (`worker_unhealthy`)
+  is reclaimed the same way, its attempt closed as `worker unhealthy`.
 - A late or duplicate worker report cannot move a task that was
   reclaimed, re-leased, canceled or retried: a `running` report from a
   superseded or closed attempt is acked and discarded (no event, no job
@@ -2444,7 +2523,7 @@ registration, which runs the whole registration path and puts it back
   `sqi_scheduler_worker_reregister_requests_total` by `outcome`: `accepted`,
   `refused`, or `error` (no reply, or one that would not decode).
 
-The command needs a worker at the server's protocol version (`"11"`). The
+The command needs a worker at the server's protocol version. The
 server discards every message
 from a worker of another version, so a mixed farm is not supported; upgrade
 servers before workers.

@@ -59,6 +59,10 @@ const (
 	// FailureReasonWorkerShutdown is the attempt message recorded when a
 	// worker's forced shutdown abandons a task and it is reclaimed.
 	FailureReasonWorkerShutdown = "worker shut down"
+	// FailureReasonWorkerUnhealthy is the attempt message recorded when a
+	// worker hands a leased task back, unstarted, because it is unhealthy, and
+	// the task is reclaimed.
+	FailureReasonWorkerUnhealthy = "worker unhealthy"
 	// FailureReasonWorkerRestarted is the attempt message recorded when a
 	// worker re-registers from a new process and its previous process's tasks
 	// are reclaimed.
@@ -263,6 +267,22 @@ type CompletionResult struct {
 	Rejected bool
 }
 
+// TaskFailureResult reports what [TaskStore.RecordTaskFailure] did.
+type TaskFailureResult struct {
+	// TaskFailed and JobFailed are the task's and its job's FailedAttempts
+	// after the call, whether or not it counted this failure.
+	TaskFailed, JobFailed int
+	// FirstClose is true iff this call closed the attempt as failed: the first
+	// delivery of the report, which counted the failure and authorizes the
+	// retry or park that follows it. A redelivery must first check that the
+	// attempt is still relevant before re-driving them.
+	FirstClose bool
+	// Exclusion is the job's exclusion row for the attempt's worker after the
+	// count, and whether the count excluded the worker for the first time. It
+	// is the zero value when FirstClose is false.
+	Exclusion ExclusionUpdate
+}
+
 // LeaseOutcome says what [TaskStore.LeaseTask] did. Every outcome other than
 // [LeaseLeased] wrote nothing.
 type LeaseOutcome string
@@ -380,13 +400,14 @@ type TaskStore interface {
 
 	// ReclaimTaskAttempt hands one task back as the offline reclaim does: it
 	// returns the task to ready with no worker, closes attemptID as failed with
-	// [FailureReasonWorkerShutdown] and releases its claims, without touching
+	// reason as its message ([FailureReasonWorkerShutdown] or
+	// [FailureReasonWorkerUnhealthy]) and releases its claims, without touching
 	// failed_attempts or the job's failure count. It acts only while attemptID
 	// is running and is the task's latest and the task is assigned or running;
 	// otherwise reclaimed is false and nothing changes. Anchor and statement
 	// order are the offline reclaim's: the job row, then the task, then the
 	// attempt and claims. Unknown task: [ErrNotFound].
-	ReclaimTaskAttempt(ctx context.Context, attemptID, taskID string, now time.Time) (reclaimed bool, err error)
+	ReclaimTaskAttempt(ctx context.Context, attemptID, taskID, reason string, now time.Time) (reclaimed bool, err error)
 
 	// ListReadyTasks returns up to limit tasks in [TaskStatusReady] that
 	// belong to non-paused queues within the given farm ("" = every farm) and,
@@ -574,9 +595,11 @@ type TaskStore interface {
 	// [TaskStatusCanceled] — or, when taskIDs is non-nil, only those of the
 	// given IDs that are failed/canceled — clearing each revived task's
 	// genuine-failure state (FailedAttempts reset to zero, RetryAfter
-	// cleared). Each revived task becomes [TaskStatusReady] when its step is
-	// ready (a sibling still in flight; a step holding the reserved running
-	// status counts as ready too) and [TaskStatusPending] otherwise; the
+	// cleared) and its avoidance of the worker that last failed it
+	// ([Task.AvoidWorkerID], [Task.AvoidWorkerUntil]). Each revived task
+	// becomes [TaskStatusReady] when its step is ready (a sibling still in
+	// flight; a step holding the reserved running status counts as ready too)
+	// and [TaskStatusPending] otherwise; the
 	// returned tasks carry that status. Any of their enclosing steps that are
 	// currently in a terminal status are reset to [StepStatusPending], and the
 	// job itself is reset to [JobStatusPending] when it is currently terminal
@@ -602,9 +625,10 @@ type TaskStore interface {
 	// named. Their steps are reset like the named tasks' steps. The returned
 	// tasks are both sets; a caller counting only the named tasks matches the
 	// returned IDs against taskIDs. A nil or empty taskIDs revives nothing.
-	// Unlike RetryTasks it reads the job under its anchor first and, when the
-	// job is [JobStatusCanceled], revives nothing and returns
-	// [ErrJobCanceled].
+	// Unlike RetryTasks it keeps each revived task's avoidance, so a task
+	// still keeps off the worker that failed it, and it reads the job under
+	// its anchor first and, when the job is [JobStatusCanceled], revives
+	// nothing and returns [ErrJobCanceled].
 	RetryTasksAndDependents(ctx context.Context, jobID string, taskIDs []string, now time.Time) ([]Task, error)
 
 	// CountTasksByJob returns the number of tasks for the given job keyed by
@@ -681,24 +705,38 @@ type TaskStore interface {
 	// In one transaction it closes the attempt as failed (setting ended_at,
 	// exit_code, session_id, and message) only when the attempt is still
 	// running; on that first close it increments both the task's and its
-	// enclosing job's FailedAttempts counters. When the attempt is already
-	// terminal (a redelivery), it does not increment and returns the
-	// current counters so the caller's retry/park decision is stable across
-	// redeliveries. exitCode nil leaves the attempt's exit_code unchanged;
-	// sessionID "" leaves the session_id unchanged; message "" leaves the
-	// attempt's message unchanged. Returns the authoritative post-call task and
-	// job FailedAttempts values, plus firstClose, true iff this call performed
-	// the running→failed close (the first delivery, so retry/park
-	// actions are authorized; a redelivery must first check that the attempt is
-	// still relevant before re-driving them). The same transaction releases
+	// enclosing job's FailedAttempts counters and counts the failure toward
+	// the job's exclusion of the attempt's worker (see [TaskFailureResult]).
+	// When the attempt is already terminal (a redelivery), it counts nothing
+	// and returns the current counters so the caller's retry/park decision is
+	// stable across redeliveries. exitCode nil leaves the attempt's exit_code
+	// unchanged; sessionID "" leaves the session_id unchanged; message ""
+	// leaves the attempt's message unchanged. The same transaction releases
 	// every active usage claim the attempt holds (invariant I3), on a
-	// redelivery too. now stamps only the attempt's ended_at. The task's and
-	// job's updated_at and the released claims' released_at are server time,
-	// never now, because now is the worker's reported time: a skewed worker
-	// clock could otherwise put a release before its claim, or date the rows
-	// after the server-stamped writes and WebSocket events that follow them.
-	// Returns [ErrNotFound] if the task does not exist.
-	RecordTaskFailure(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, now time.Time) (taskFailed, jobFailed int, firstClose bool, err error)
+	// redelivery too.
+	//
+	// The exclusion count is one failure of the job on the attempt's worker,
+	// and one worker fault too when workerFault (a worker fault charged to the
+	// job), under p and at server time. The first failure creates the row
+	// with FirstFailedAt then, which later failures leave alone. A worker
+	// fault within p.FaultWindow of the row's last counted failure, when the
+	// row already holds a worker fault, adds to WorkerFaults only. Once the
+	// row holds p.Limit failures (never when p.Limit is 0) the job excludes
+	// the worker: the first time for p.Cooldown, setting FirstExcludedAt;
+	// after an exclusion has ended (a failed probe) for twice the last
+	// cooldown, capped at p.MaxCooldown; and a failure while the worker is
+	// still excluded (from a lease made before it) leaves the exclusion as it
+	// is. The count runs even when p.Limit is 0, since worker faults are read
+	// across jobs.
+	//
+	// now stamps only the attempt's ended_at. The task's and job's
+	// updated_at, the released claims' released_at and the exclusion row take
+	// server time, never now, because now is the worker's reported time: a
+	// skewed worker clock could otherwise put a release before its claim, or
+	// date the rows after the server-stamped writes and WebSocket events that
+	// follow them. The task's job-row anchor is taken first. Returns
+	// [ErrNotFound] if the task does not exist.
+	RecordTaskFailure(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, workerFault bool, p ExclusionPolicy, now time.Time) (TaskFailureResult, error)
 
 	// RequeueTaskForRetry transitions a task back to [TaskStatusReady],
 	// clearing AssignedWorkerID and AssignedAt, and stamps RetryAfter so the
@@ -744,7 +782,7 @@ type TaskStore interface {
 	//
 	// When this call closes the attempt, the same transaction also counts the
 	// failure, as a worker fault, toward the job's exclusion of the attempt's
-	// worker, as [ExclusionStore.RecordWorkerJobFailure] does under p, so the
+	// worker, as [TaskStore.RecordTaskFailure] does under p, so the
 	// task is never ready again before the exclusion it earns is recorded.
 	// ex is that call's result, and the zero value when firstClose is false.
 	RecordWorkerFault(ctx context.Context, attemptID, taskID string, exitCode *int, sessionID, message string, p ExclusionPolicy, avoidUntil, now time.Time) (requeued, firstClose bool, ex ExclusionUpdate, err error)

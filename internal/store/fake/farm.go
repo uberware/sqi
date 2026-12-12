@@ -26,7 +26,7 @@ func (s *Store) CreateFarm(ctx context.Context, farm store.Farm) (store.Farm, er
 	}
 
 	// The alert columns are not written by a create, as in the SQL stores.
-	farm.FailureAlertReason, farm.FailureAlertAt = "", nil
+	farm.FailureAlertReason, farm.FailureAlertAt, farm.FailureAlertReasonAt = "", nil, nil
 	farm.CreatedAt = s.stampLocked()
 	farm.UpdatedAt = farm.CreatedAt
 	s.farms[farm.ID] = farm
@@ -95,6 +95,7 @@ func (s *Store) UpdateFarm(ctx context.Context, farm store.Farm) (store.Farm, er
 
 	// An update leaves the alert as stored, as in the SQL stores.
 	farm.FailureAlertReason, farm.FailureAlertAt = existing.FailureAlertReason, existing.FailureAlertAt
+	farm.FailureAlertReasonAt = existing.FailureAlertReasonAt
 	farm.CreatedAt = existing.CreatedAt
 	farm.UpdatedAt = s.stampLocked()
 	s.farms[farm.ID] = farm
@@ -159,6 +160,30 @@ func (s *Store) SetFarmFailureAlert(ctx context.Context, farmID, reason string, 
 	return nil
 }
 
+// ClaimFarmFailureAlert implements [store.FarmStore].
+func (s *Store) ClaimFarmFailureAlert(ctx context.Context, farmID string, now, refreshBefore time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return false, err
+	}
+	farm, ok := s.farms[farmID]
+	if !ok {
+		return false, nil
+	}
+	at := now.UTC()
+	if farm.FailureAlertReasonAt == nil || !farm.FailureAlertReasonAt.After(refreshBefore) {
+		farm.FailureAlertReasonAt = &at
+		s.farms[farmID] = farm
+		return true, nil
+	}
+	if farm.FailureAlertAt != nil && farm.FailureAlertAt.Before(at) {
+		farm.FailureAlertAt = &at
+		s.farms[farmID] = farm
+	}
+	return false, nil
+}
+
 // ClearFarmFailureAlert implements [store.FarmStore].
 func (s *Store) ClearFarmFailureAlert(ctx context.Context, farmID string, quietSince time.Time) (bool, error) {
 	s.mu.Lock()
@@ -170,7 +195,7 @@ func (s *Store) ClearFarmFailureAlert(ctx context.Context, farmID string, quietS
 	if !ok || farm.FailureAlertAt == nil || !farm.FailureAlertAt.Before(quietSince) {
 		return false, nil
 	}
-	farm.FailureAlertReason, farm.FailureAlertAt = "", nil
+	farm.FailureAlertReason, farm.FailureAlertAt, farm.FailureAlertReasonAt = "", nil, nil
 	s.farms[farmID] = farm
 	return true, nil
 }

@@ -667,8 +667,10 @@ func stalledOf(err error) bool {
 }
 
 // observeOutcome reports a terminal "failed" or "succeeded" to the configured
-// [FaultObserver]. A cancel, and a shutdown reclaim, are not outcomes of the
-// worker's health and are not reported. Nor is an ambiguous fault
+// [FaultObserver]. A cancel, and a hand-back ([protocol.IsHandBack]: a
+// shutdown or an unhealthy worker giving an attempt back), are not outcomes of
+// the worker's health and are not reported, so a hand-back neither counts as a
+// fault nor ends a run of them. Nor is an ambiguous fault
 // ([fault.Ambiguous]): a job whose command is missing everywhere would
 // otherwise make every worker that ran it unhealthy. The server, which sees
 // the outcome on every worker, decides whose fault it was.
@@ -679,7 +681,7 @@ func (e *Executor) observeOutcome(status, reason string, cause error) {
 	if status != "failed" && status != "succeeded" {
 		return
 	}
-	if status == "failed" && (reason == protocol.MessageWorkerShutdown || fault.IsAmbiguous(cause)) {
+	if status == "failed" && (protocol.IsHandBack(reason) || fault.IsAmbiguous(cause)) {
 		return
 	}
 	e.cfg.FaultObserver.ObserveOutcome(fault.IsWorker(cause), reason)

@@ -4,8 +4,8 @@
 //
 // A [Publisher] sends the status reports the worker owes the server for each
 // attempt it runs: the attempt's first "running" and its terminal status
-// ("succeeded", "failed", "canceled", or a "failed" carrying
-// [protocol.MessageWorkerShutdown]). Each goes to the
+// ("succeeded", "failed", "canceled", or a "failed" carrying a hand-back
+// message, [protocol.IsHandBack]). Each goes to the
 // task.status.<workerID>.<job> subject through a [Transport] that returns only
 // once the SQI_TASK stream has stored it. Progress snapshots and any later
 // "running" are not sent here: the OpenJD interceptor
@@ -209,8 +209,8 @@ func (p *Publisher) Running(msg *protocol.AssignMsg, sessionID string, at time.T
 //
 // exitCode should be nil where no exit code is meaningful (a canceled or
 // never-started process). failureReason becomes the message's Message; a
-// "failed" whose reason is [protocol.MessageWorkerShutdown] is the worker
-// giving the attempt back. fault is [protocol.FaultWorker] when the failure is
+// "failed" whose reason is a hand-back message ([protocol.IsHandBack]) is the
+// worker giving the attempt back, sent as the shutdown kind. fault is [protocol.FaultWorker] when the failure is
 // certainly the worker's own, and empty otherwise. stalled is true when the
 // worker killed the run for using almost no CPU time and writing no output.
 // lastProgress is the most-recently seen openjd_progress value, or nil.
@@ -230,7 +230,7 @@ func (p *Publisher) Terminal(
 		endedAt = time.Now() // no end recorded: report it as now, not ~292 years ago
 	}
 	kind := status
-	if status == "failed" && failureReason == protocol.MessageWorkerShutdown {
+	if status == "failed" && protocol.IsHandBack(failureReason) {
 		kind = kindShutdown
 	}
 	e := p.newEntry(msg, sessionID, status, kind, endedAt)

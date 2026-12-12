@@ -5,6 +5,8 @@ package lease
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -250,6 +252,17 @@ type fakeGate struct {
 	mu     sync.Mutex
 	reason string
 	asked  int
+	ch     chan struct{}
+}
+
+// Changed returns a channel closed at the next set that changes the reason.
+func (g *fakeGate) Changed() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ch == nil {
+		g.ch = make(chan struct{})
+	}
+	return g.ch
 }
 
 func (g *fakeGate) Reason() string {
@@ -262,6 +275,10 @@ func (g *fakeGate) Reason() string {
 func (g *fakeGate) set(reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if reason != g.reason && g.ch != nil {
+		close(g.ch)
+		g.ch = nil
+	}
 	g.reason = reason
 }
 
@@ -284,7 +301,6 @@ func TestLoop_UnhealthyGateStopsRequests(t *testing.T) {
 	tr := &fakeTransport{}
 	gate := &fakeGate{reason: "/mnt/projects: stat timed out after 5s"}
 	l := New(tr, &recDispatcher{}, Config{QueueIDs: []string{"q1", "q2"}, RequestTimeout: 50 * time.Millisecond, Gate: gate}, nil)
-	l.gateWait = 5 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -298,12 +314,13 @@ func TestLoop_UnhealthyGateStopsRequests(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for gate.timesAsked() < 10 {
+	for gate.timesAsked() < 2 {
 		if time.Now().After(deadline) {
-			t.Fatal("the loop did not keep consulting the gate")
+			t.Fatal("the loop did not consult the gate on both queues")
 		}
 		time.Sleep(time.Millisecond)
 	}
+	time.Sleep(20 * time.Millisecond)
 	if n := tr.callCount(); n != 0 {
 		t.Fatalf("lease requests while unhealthy = %d, want 0", n)
 	}
@@ -317,25 +334,95 @@ func TestLoop_UnhealthyGateStopsRequests(t *testing.T) {
 	}
 }
 
-// TestLoop_UnhealthyGateWaitsBetweenChecks: an unhealthy loop does not spin;
-// it waits gateWait between looks at the gate.
-func TestLoop_UnhealthyGateWaitsBetweenChecks(t *testing.T) {
+// TestLease_UnhealthyWaitsForChange: an unhealthy loop does not poll. It makes
+// no request and reads the gate once, then requests at once when the gate's
+// verdict changes, with no sleep in between.
+func TestLease_UnhealthyWaitsForChange(t *testing.T) {
+	tr := &fakeTransport{}
 	gate := &fakeGate{reason: "down"}
-	l := New(&fakeTransport{}, &recDispatcher{}, Config{QueueIDs: []string{"q1"}, Gate: gate}, nil)
-	l.gateWait = 50 * time.Millisecond
+	l := New(tr, &recDispatcher{}, Config{QueueIDs: []string{"q1"}, RequestTimeout: 50 * time.Millisecond, Gate: gate}, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
-	defer cancel()
-	l.Run(ctx)
-	if n := gate.timesAsked(); n > 4 {
-		t.Fatalf("gate consulted %d times in 120ms with a 50ms wait, want at most 4", n)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for gate.timesAsked() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop did not consult the gate")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := gate.timesAsked(); n != 1 {
+		t.Fatalf("gate read %d times while unhealthy and unchanged, want 1", n)
+	}
+	if n := tr.callCount(); n != 0 {
+		t.Fatalf("lease requests while unhealthy = %d, want 0", n)
+	}
+
+	start := time.Now()
+	gate.set("")
+	for tr.callCount() == 0 {
+		if time.Since(start) > 100*time.Millisecond {
+			t.Fatal("no lease request within 100ms of the gate turning healthy")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
-// TestNew_GateWaitDefaultsToOneSecond pins the unhealthy loop's wait.
-func TestNew_GateWaitDefaultsToOneSecond(t *testing.T) {
-	if l := New(&fakeTransport{}, &recDispatcher{}, Config{}, nil); l.gateWait != time.Second {
-		t.Fatalf("gateWait = %v, want 1s", l.gateWait)
+// warnRecorder is a slog handler that counts Warn-or-worse records.
+type warnRecorder struct {
+	mu    sync.Mutex
+	warns []string
+}
+
+func (*warnRecorder) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *warnRecorder) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn {
+		h.mu.Lock()
+		h.warns = append(h.warns, r.Message)
+		h.mu.Unlock()
+	}
+	return nil
+}
+
+func (h *warnRecorder) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *warnRecorder) WithGroup(string) slog.Handler      { return h }
+
+// TestLease_NoWarnBeforeFirstCheck: a worker whose required paths are not yet
+// checked is unhealthy for a moment at every start; that logs no warning.
+func TestLease_NoWarnBeforeFirstCheck(t *testing.T) {
+	rec := &warnRecorder{}
+	gate := &fakeGate{reason: "/mnt/projects: not checked yet"}
+	l := New(&fakeTransport{}, &recDispatcher{}, Config{QueueIDs: []string{"q1"}, Gate: gate}, slog.New(rec))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	for gate.timesAsked() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	gate.set("")
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-done
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.warns) != 0 {
+		t.Fatalf("warnings = %v, want none", rec.warns)
 	}
 }
 
@@ -357,6 +444,12 @@ func (s *syncBuffer) count(substr string) int {
 	return strings.Count(s.b.String(), substr)
 }
 
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 // TestLoop_GateLogsEachChangeOnce: a change of the gate's verdict is logged
 // once, however many queues see it and however often they look.
 func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
@@ -364,8 +457,7 @@ func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
 	tr := &fakeTransport{}
 	gate := &fakeGate{reason: "3 worker faults in a row"}
 	l := New(tr, &recDispatcher{}, Config{QueueIDs: []string{"q1", "q2", "q3"}, Gate: gate},
-		slog.New(slog.NewTextHandler(logs, nil)))
-	l.gateWait = time.Millisecond
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -379,7 +471,7 @@ func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for gate.timesAsked() < 20 {
+	for gate.timesAsked() < 3 {
 		if time.Now().After(deadline) {
 			t.Fatal("the loop did not keep consulting the gate")
 		}
@@ -400,5 +492,69 @@ func TestLoop_GateLogsEachChangeOnce(t *testing.T) {
 	}
 	if n := logs.count("healthy again"); n != 1 {
 		t.Fatalf("recovery logged %d times, want once", n)
+	}
+}
+
+// errDispatcher fails each assignment with the error errs names for its task.
+type errDispatcher struct {
+	mu   sync.Mutex
+	errs map[string]error
+	got  []string
+}
+
+func (d *errDispatcher) Dispatch(_ context.Context, m *protocol.AssignMsg) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.got = append(d.got, m.TaskID)
+	return d.errs[m.TaskID]
+}
+
+func (d *errDispatcher) dispatched() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.got)
+}
+
+// TestLease_HandedBackNoWarn: an assignment the dispatcher handed back (it has
+// already logged why) is not logged again as a failed dispatch; any other
+// dispatch error still is.
+func TestLease_HandedBackNoWarn(t *testing.T) {
+	var raws []json.RawMessage
+	for _, id := range []string{"handed-back", "broken"} {
+		raw, _ := json.Marshal(protocol.AssignMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeAssign, TaskID: id}) //nolint:errcheck // simple struct, never fails
+		raws = append(raws, raw)
+	}
+	batch, _ := json.Marshal(protocol.LeaseReply{Assignments: raws}) //nolint:errcheck // simple struct, never fails
+
+	logs := &syncBuffer{}
+	d := &errDispatcher{errs: map[string]error{
+		"handed-back": fmt.Errorf("executor: worker is unhealthy: disk full: %w", ErrHandedBack),
+		"broken":      errors.New("executor: create session: boom"),
+	}}
+	l := New(&fakeTransport{replies: [][]byte{batch}}, d,
+		Config{QueueIDs: []string{"q1"}, RequestTimeout: 50 * time.Millisecond},
+		slog.New(slog.NewTextHandler(logs, nil)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for d.dispatched() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("the batch was not dispatched")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if n := logs.count("dispatch failed"); n != 1 {
+		t.Fatalf("dispatch failed logged %d times, want once (for the broken task only); logs:\n%s", n, logs.String())
+	}
+	if n := logs.count("task_id=handed-back"); n != 0 {
+		t.Errorf("the handed-back task was logged; logs:\n%s", logs.String())
 	}
 }

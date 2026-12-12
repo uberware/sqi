@@ -923,7 +923,7 @@ func TestReconcileAttempts_CancelsAReportedClosedAttempt(t *testing.T) {
 		},
 		"reclaimed": func(t *testing.T, s *Scheduler, a store.TaskAttempt) {
 			t.Helper()
-			if ok, err := s.store.ReclaimTaskAttempt(t.Context(), a.ID, a.TaskID, time.Now().UTC()); err != nil || !ok {
+			if ok, err := s.store.ReclaimTaskAttempt(t.Context(), a.ID, a.TaskID, store.FailureReasonWorkerShutdown, time.Now().UTC()); err != nil || !ok {
 				t.Fatalf("ReclaimTaskAttempt = %v, %v", ok, err)
 			}
 		},

@@ -65,6 +65,8 @@ export const WORKER_REMOVED_STATUS = 'removed'
 
 /** Payload received on the "workers" subject when a worker status changes. */
 export interface WsWorkerEvent {
+  /** `status` on every worker status push; a farm alert push on this subject is a {@link WsFarmAlertEvent}. */
+  kind?: 'status'
   worker_id: string
   name?: string
   hostname?: string
@@ -113,6 +115,30 @@ export function isTaskEvent(payload: unknown): payload is WsTaskEvent {
     'job_id' in payload &&
     'task_id' in payload &&
     'status' in payload
+  )
+}
+
+/**
+ * Payload received on the "workers" subject when a farm's failure alert is
+ * raised, changes its reason, or is cleared (reason is then empty).
+ */
+export interface WsFarmAlertEvent {
+  kind: 'farm_alert'
+  farm_id: string
+  reason: string
+}
+
+/** Returns true when payload is a WsFarmAlertEvent. */
+export function isFarmAlertEvent(payload: unknown): payload is WsFarmAlertEvent {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    'kind' in payload &&
+    payload.kind === 'farm_alert' &&
+    'farm_id' in payload &&
+    typeof payload.farm_id === 'string' &&
+    'reason' in payload &&
+    typeof payload.reason === 'string'
   )
 }
 

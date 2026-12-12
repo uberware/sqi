@@ -30,6 +30,10 @@ type Monitor struct {
 	now    func() time.Time
 	logger *slog.Logger
 
+	// afterFunc arms the timer that ends a fault verdict's cooldown; tests
+	// replace it.
+	afterFunc func(d time.Duration, f func()) *time.Timer
+
 	// onRound, when set (by tests), is called after each check round in Run.
 	onRound func()
 
@@ -40,6 +44,8 @@ type Monitor struct {
 	// faultUntil is when the fault verdict ends; zero while it is not in
 	// force.
 	faultUntil time.Time
+	// changed is closed, and replaced, at each change of verdict.
+	changed chan struct{}
 }
 
 // New builds a Monitor for cfg. A nil stat is [DefaultStat], a nil now is
@@ -62,7 +68,7 @@ func New(cfg workerconfig.HealthConfig, stat StatFunc, now func() time.Time, log
 	if cfg.CheckTimeout <= 0 {
 		cfg.CheckTimeout = workerconfig.DefaultHealthCheckTimeout
 	}
-	m := &Monitor{cfg: cfg, stat: stat, now: now, logger: logger}
+	m := &Monitor{cfg: cfg, stat: stat, now: now, logger: logger, afterFunc: time.AfterFunc, changed: make(chan struct{})}
 	for _, p := range cfg.RequiredPaths {
 		m.paths = append(m.paths, &pathState{path: p})
 	}
@@ -88,6 +94,40 @@ func (m *Monitor) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// Changed returns a channel closed at the monitor's next change of verdict: a
+// path's verdict flips, the fault verdict trips, or its cooldown ends. Take it
+// before reading [Monitor.Reason] and a change in between is not missed.
+func (m *Monitor) Changed() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.changed
+}
+
+// signalLocked wakes everyone holding the channel [Monitor.Changed] returned.
+// m.mu must be held, so a reader that took the channel before the change is
+// always woken.
+func (m *Monitor) signalLocked() {
+	close(m.changed)
+	m.changed = make(chan struct{})
+}
+
+// endCooldown is the cooldown timer's callback: it ends the fault verdict if
+// its time has passed.
+func (m *Monitor) endCooldown() {
+	m.mu.Lock()
+	ended := false
+	if !m.faultUntil.IsZero() && !m.now().Before(m.faultUntil) {
+		m.faultUntil = time.Time{}
+		m.faults = 0
+		m.signalLocked()
+		ended = true
+	}
+	m.mu.Unlock()
+	if ended {
+		m.logCooldownOver()
 	}
 }
 
@@ -151,6 +191,7 @@ func (m *Monitor) faultVerdictLocked() (inForce, ended bool) {
 	}
 	m.faultUntil = time.Time{}
 	m.faults = 0
+	m.signalLocked()
 	return false, true
 }
 
@@ -173,6 +214,7 @@ func (m *Monitor) ObserveOutcome(workerFault bool, reason string) {
 		m.logCooldownOver()
 	}
 	if tripped {
+		m.afterFunc(m.cfg.FaultCooldown, m.endCooldown)
 		m.logger.WarnContext(context.Background(), "workerhealth: worker faults in a row reached the limit; taking no work until the cooldown ends",
 			slog.Int("fault_limit", m.cfg.FaultLimit),
 			slog.Duration("fault_cooldown", m.cfg.FaultCooldown),
@@ -199,5 +241,6 @@ func (m *Monitor) countOutcome(workerFault bool) (ended, tripped bool) {
 		return ended, false
 	}
 	m.faultUntil = m.now().Add(m.cfg.FaultCooldown)
+	m.signalLocked()
 	return ended, true
 }

@@ -47,13 +47,35 @@ const JobStatusRemoved = "removed"
 
 // WorkerEvent is published when a worker registers, sends a heartbeat,
 // deregisters, has its status changed by the heartbeat sweep, or is removed.
-// The Hub fans this out to clients subscribed to [SubjectWorkers].
+// The Hub fans this out to clients subscribed to [SubjectWorkers] as a
+// [WorkerStatusPush], copying each field by name in [Hub.NotifyWorker]: a new
+// field reaches the wire only once it is added there too.
 type WorkerEvent struct {
 	WorkerID string
 	Name     string
 	Hostname string
 	FarmID   string
 	Status   string // store.WorkerStatus value
+}
+
+// WorkerKindStatus is the kind of a [SubjectWorkers] push that reports a
+// worker's status.
+const WorkerKindStatus = "status"
+
+// WorkerKindFarmAlert is the kind of a [SubjectWorkers] push that reports a
+// farm's failure alert being raised, changed or cleared.
+const WorkerKindFarmAlert = "farm_alert"
+
+// FarmAlertEvent is published when a farm's failure alert is raised, when its
+// reason is rewritten (at most once a refresh interval while trips continue,
+// whether or not the reason changed), and when it is cleared. The Hub fans this
+// out to clients subscribed to [SubjectWorkers], as a push of kind
+// [WorkerKindFarmAlert].
+type FarmAlertEvent struct {
+	FarmID string
+	// Reason is the alert's reason as written, empty when the alert was
+	// cleared.
+	Reason string
 }
 
 // LogEvent is published when a log chunk is persisted by the log-ingestion
@@ -111,6 +133,9 @@ type DiagEvent struct {
 type Notifier interface {
 	NotifyTask(e TaskEvent)
 	NotifyWorker(e WorkerEvent)
+	// NotifyFarmAlert reports a farm's failure alert raised, its reason
+	// rewritten, or cleared.
+	NotifyFarmAlert(e FarmAlertEvent)
 	NotifyLog(e LogEvent)
 	NotifyJob(e JobEvent)
 	// NotifyJobMissed reports a write to job jobID whose event could not be
@@ -129,6 +154,9 @@ func (NoopNotifier) NotifyTask(TaskEvent) {}
 
 // NotifyWorker discards the event.
 func (NoopNotifier) NotifyWorker(WorkerEvent) {}
+
+// NotifyFarmAlert discards the event.
+func (NoopNotifier) NotifyFarmAlert(FarmAlertEvent) {}
 
 // NotifyLog discards the event.
 func (NoopNotifier) NotifyLog(LogEvent) {}
