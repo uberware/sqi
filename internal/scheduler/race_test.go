@@ -337,13 +337,20 @@ func activeClaimsOf(t *testing.T, st store.Store, poolID string) int {
 // with status ("succeeded", "failed" or "canceled").
 func terminalReport(t *testing.T, task store.Task, attempt store.TaskAttempt, status, message string) *fakeJSMsg {
 	t.Helper()
+	return statusReport(t, task, attempt, status, message, "")
+}
+
+// statusReport is a terminal report of attempt with status, message and the
+// hand-back flag handBack ("" for none).
+func statusReport(t *testing.T, task store.Task, attempt store.TaskAttempt, status, message, handBack string) *fakeJSMsg {
+	t.Helper()
 	exit := 0
 	if status == "failed" {
 		exit = 1
 	}
 	return &fakeJSMsg{subject: statusTestSubject, data: taskStatusMsgJSON(t, protocol.TaskStatusMsg{
 		Version: protocol.ProtocolVersion, TaskID: task.ID, AttemptID: attempt.ID,
-		Status: status, ExitCode: &exit, Message: message, At: time.Now().UTC(),
+		Status: status, ExitCode: &exit, Message: message, HandBack: handBack, At: time.Now().UTC(),
 	})}
 }
 

@@ -214,22 +214,24 @@ func TestMessageWorkerShutdown_WireValue(t *testing.T) {
 	}
 }
 
-// TestIsHandBack names the messages that hand a leased task back.
-func TestIsHandBack(t *testing.T) {
+// TestTaskStatusMsg_IsHandBack names the hand-back flags that give a leased task
+// back, and pins that the Message never does, whatever it says.
+func TestTaskStatusMsg_IsHandBack(t *testing.T) {
 	tests := []struct {
-		message string
-		want    bool
+		name string
+		msg  protocol.TaskStatusMsg
+		want bool
 	}{
-		{"worker_shutdown", true},
-		{"worker_unhealthy", true},
-		{"", false},
-		{"exit code 1", false},
-		{"Worker_Shutdown", false},
+		{"shutdown", protocol.TaskStatusMsg{HandBack: "worker_shutdown"}, true},
+		{"unhealthy", protocol.TaskStatusMsg{HandBack: "worker_unhealthy"}, true},
+		{"none", protocol.TaskStatusMsg{}, false},
+		{"unknown flag", protocol.TaskStatusMsg{HandBack: "Worker_Shutdown"}, false},
+		{"message only", protocol.TaskStatusMsg{Message: "worker_shutdown"}, false},
 	}
 	for _, tt := range tests {
-		t.Run(tt.message, func(t *testing.T) {
-			if got := protocol.IsHandBack(tt.message); got != tt.want {
-				t.Errorf("IsHandBack(%q) = %v, want %v", tt.message, got, tt.want)
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.msg.IsHandBack(); got != tt.want {
+				t.Errorf("IsHandBack(%+v) = %v, want %v", tt.msg, got, tt.want)
 			}
 		})
 	}

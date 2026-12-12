@@ -4,8 +4,8 @@
 //
 // A [Publisher] sends the status reports the worker owes the server for each
 // attempt it runs: the attempt's first "running" and its terminal status
-// ("succeeded", "failed", "canceled", or a "failed" carrying a hand-back
-// message, [protocol.IsHandBack]). Each goes to the
+// ("succeeded", "failed", "canceled", or a hand-back: a "failed" flagged with
+// [protocol.TaskStatusMsg.HandBack], sent by [Publisher.HandBack]). Each goes to the
 // task.status.<workerID>.<job> subject through a [Transport] that returns only
 // once the SQI_TASK stream has stored it. Progress snapshots and any later
 // "running" are not sent here: the OpenJD interceptor
@@ -208,12 +208,13 @@ func (p *Publisher) Running(msg *protocol.AssignMsg, sessionID string, at time.T
 // for the same attempt that is still pending is dropped.
 //
 // exitCode should be nil where no exit code is meaningful (a canceled or
-// never-started process). failureReason becomes the message's Message; a
-// "failed" whose reason is a hand-back message ([protocol.IsHandBack]) is the
-// worker giving the attempt back, sent as the shutdown kind. fault is [protocol.FaultWorker] when the failure is
-// certainly the worker's own, and empty otherwise. stalled is true when the
-// worker killed the run for using almost no CPU time and writing no output.
-// lastProgress is the most-recently seen openjd_progress value, or nil.
+// never-started process). failureReason becomes the message's Message; it is
+// never read as a hand-back, whatever it says, since it can be the task's own
+// `openjd_fail:` text ([Publisher.HandBack] gives an attempt back). fault is
+// [protocol.FaultWorker] when the failure is certainly the worker's own, and
+// empty otherwise. stalled is true when the worker killed the run for using
+// almost no CPU time and writing no output. lastProgress is the most-recently
+// seen openjd_progress value, or nil.
 // endedAt is when the task ended; it must keep its monotonic clock reading
 // (do not pass it through UTC, Round or JSON), since ended_ago_ms is measured
 // from it on every try. A zero endedAt is taken as the time of the call.
@@ -226,20 +227,24 @@ func (p *Publisher) Terminal(
 	lastProgress *int,
 	endedAt time.Time,
 ) {
-	if endedAt.IsZero() {
-		endedAt = time.Now() // no end recorded: report it as now, not ~292 years ago
-	}
-	kind := status
-	if status == "failed" && protocol.IsHandBack(failureReason) {
-		kind = kindShutdown
-	}
-	e := p.newEntry(msg, sessionID, status, kind, endedAt)
+	e := p.newTerminalEntry(msg, sessionID, status, status, endedAt)
 	e.msg.Message = failureReason
 	e.msg.Fault = fault
 	e.msg.Stalled = stalled
 	e.msg.ExitCode = exitCode
 	e.msg.LastProgress = lastProgress
-	e.endedAt = endedAt
+	p.send(e)
+}
+
+// HandBack reports the worker giving an attempt back rather than the task
+// failing: a "failed" flagged with handBack ([protocol.MessageWorkerShutdown]
+// or [protocol.MessageWorkerUnhealthy]), which the server reclaims for free.
+// It is sent as the shutdown kind, so it does not de-duplicate against a
+// "failed" the run itself reported. It returns as [Publisher.Terminal] does;
+// endedAt is as there.
+func (p *Publisher) HandBack(msg *protocol.AssignMsg, sessionID, handBack string, endedAt time.Time) {
+	e := p.newTerminalEntry(msg, sessionID, "failed", kindShutdown, endedAt)
+	e.msg.HandBack = handBack
 	p.send(e)
 }
 
@@ -318,6 +323,17 @@ func (p *Publisher) newEntry(msg *protocol.AssignMsg, sessionID, status, kind st
 			At:        at.Add(p.cfg.WireOffset),
 		},
 	}
+}
+
+// newTerminalEntry is [Publisher.newEntry] for a report that ends the attempt
+// at endedAt, which marks the entry terminal. A zero endedAt is taken as now.
+func (p *Publisher) newTerminalEntry(msg *protocol.AssignMsg, sessionID, status, kind string, endedAt time.Time) *entry {
+	if endedAt.IsZero() {
+		endedAt = time.Now() // no end recorded: report it as now, not ~292 years ago
+	}
+	e := p.newEntry(msg, sessionID, status, kind, endedAt)
+	e.endedAt = endedAt
+	return e
 }
 
 // terminal reports whether e is a terminal report rather than a "running".

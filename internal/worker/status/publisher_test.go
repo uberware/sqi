@@ -396,7 +396,7 @@ func TestPublisher_MsgIDPerKind(t *testing.T) {
 			p.Terminal(assign("a1"), "", "canceled", nil, "", "", false, nil, time.Now())
 		}, "a1:canceled"},
 		{"shutdown", func(p *status.Publisher) {
-			p.Terminal(assign("a1"), "", "failed", nil, protocol.MessageWorkerShutdown, "", false, nil, time.Now())
+			p.HandBack(assign("a1"), "", protocol.MessageWorkerShutdown, time.Now())
 		}, "a1:shutdown"},
 	}
 	for _, tc := range tests {
@@ -446,18 +446,18 @@ func TestPublisher_RunTerminalAndShutdownBothSent(t *testing.T) {
 	code := 1
 
 	p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Now())
-	p.Terminal(assign("a1"), "", "failed", nil, protocol.MessageWorkerShutdown, "", false, nil, time.Now())
+	p.HandBack(assign("a1"), "", protocol.MessageWorkerShutdown, time.Now())
 
 	if tr.countID("a1:failed") != 1 || tr.countID("a1:shutdown") != 1 {
 		t.Errorf("calls = %+v, want one a1:failed and one a1:shutdown", tr.snapshot())
 	}
 }
 
-// TestPublisher_TerminalHandBackIsShutdownKind pins that every hand-back, a
-// stopping worker's and an unhealthy worker's alike, is sent as the shutdown
-// kind (so it does not de-duplicate against the run's own "failed") and carries
-// its own message.
-func TestPublisher_TerminalHandBackIsShutdownKind(t *testing.T) {
+// TestPublisher_HandBackIsShutdownKind pins that every hand-back, a stopping
+// worker's and an unhealthy worker's alike, is sent as the shutdown kind (so it
+// does not de-duplicate against the run's own "failed") and flagged as a
+// hand-back, with no Message for anything to mistake for the signal.
+func TestPublisher_HandBackIsShutdownKind(t *testing.T) {
 	for _, message := range []string{protocol.MessageWorkerShutdown, protocol.MessageWorkerUnhealthy} {
 		t.Run(message, func(t *testing.T) {
 			tr := &stubTransport{}
@@ -465,15 +465,47 @@ func TestPublisher_TerminalHandBackIsShutdownKind(t *testing.T) {
 			code := 1
 
 			p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Now())
-			p.Terminal(assign("a1"), "", "failed", nil, message, "", false, nil, time.Now())
+			p.HandBack(assign("a1"), "", message, time.Now())
 
 			if tr.countID("a1:failed") != 1 || tr.countID("a1:shutdown") != 1 {
 				t.Fatalf("calls = %+v, want one a1:failed and one a1:shutdown", tr.snapshot())
 			}
 			for _, c := range tr.snapshot() {
-				if c.msgID == "a1:shutdown" && c.msg.Message != message {
-					t.Errorf("hand-back Message = %q, want %q", c.msg.Message, message)
+				switch c.msgID {
+				case "a1:shutdown":
+					if c.msg.Status != "failed" || c.msg.Message != "" || c.msg.HandBack != message {
+						t.Errorf("hand-back = %s, Message %q, HandBack %q; want failed, none, %q",
+							c.msg.Status, c.msg.Message, c.msg.HandBack, message)
+					}
+				case "a1:failed":
+					if c.msg.HandBack != "" {
+						t.Errorf("the run's failure HandBack = %q, want none", c.msg.HandBack)
+					}
 				}
+			}
+		})
+	}
+}
+
+// TestPublisher_TerminalWithAHandBackMessageIsAFailure pins that Terminal never
+// makes a hand-back of a failure whose reason is a hand-back message: the reason
+// can be a task's own `openjd_fail:` text, and only [status.Publisher.HandBack]
+// gives an attempt back.
+func TestPublisher_TerminalWithAHandBackMessageIsAFailure(t *testing.T) {
+	for _, message := range []string{protocol.MessageWorkerShutdown, protocol.MessageWorkerUnhealthy} {
+		t.Run(message, func(t *testing.T) {
+			tr := &stubTransport{}
+			p, _ := newPub(tr)
+			code := 1
+
+			p.Terminal(assign("a1"), "", "failed", &code, message, "", false, nil, time.Now())
+
+			calls := tr.snapshot()
+			if len(calls) != 1 || calls[0].msgID != "a1:failed" {
+				t.Fatalf("calls = %+v, want one a1:failed", calls)
+			}
+			if m := calls[0].msg; m.Message != message || m.HandBack != "" {
+				t.Errorf("Message %q, HandBack %q; want %q and no hand-back", m.Message, m.HandBack, message)
 			}
 		})
 	}
@@ -596,7 +628,7 @@ func TestPublisher_PendingAttemptIDsSortedAndDeduplicated(t *testing.T) {
 	for _, id := range []string{"c", "a", "b"} {
 		p.Terminal(assign(id), "", "failed", &code, "boom", "", false, nil, time.Now())
 	}
-	p.Terminal(assign("a"), "", "failed", nil, protocol.MessageWorkerShutdown, "", false, nil, time.Now())
+	p.HandBack(assign("a"), "", protocol.MessageWorkerShutdown, time.Now())
 
 	if ids := p.PendingAttemptIDs(); !slices.Equal(ids, []string{"a", "b", "c"}) {
 		t.Errorf("PendingAttemptIDs = %v, want [a b c]", ids)

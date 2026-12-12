@@ -674,24 +674,24 @@ sqi-worker
 first `running`, is a JetStream publish that expects stream `SQI_TASK` and
 waits for the stream's ack (`internal/worker/status/publisher.go`). It carries
 the header `Nats-Msg-Id: <attemptID>:<kind>`, where the kind is `running`,
-`succeeded`, `failed`, `canceled` or `shutdown` (a `failed` whose message is
-a hand-back, `worker_shutdown` or `worker_unhealthy`), so the stream stores a
-repeated publish once. The first try
-is inline and gives up after a 2 s ack timeout. Retries then run in the
-background, waiting 250 ms and doubling to 5 s, with no limit on attempts, so a
-status in flight when the server or broker stops is stored after it returns. A
-terminal drops a first `running` that is still pending. A terminal also carries
-`ended_ago_ms`, the worker's monotonic age of the task's end, which is rebuilt
-on every try. A try is not made while the worker's connection is reconnecting:
-the client would hold it in its reconnect buffer and send it on reconnect with
-the age it was built with, and the stream would then drop the correctly aged
-retries as duplicates of its message ID, counting the outage as run time
+`succeeded`, `failed`, `canceled` or `shutdown` (a hand-back: a `failed` whose
+`hand_back` is `worker_shutdown` or `worker_unhealthy`), so the stream stores a
+repeated publish once. The first try is inline and gives up after a 2 s ack
+timeout. Retries then run in the background, waiting 250 ms and doubling to 5
+s, with no limit on attempts, so a status in flight when the server or broker
+stops is stored after it returns. A terminal drops a first `running` that is
+still pending. A terminal also carries `ended_ago_ms`, the worker's monotonic
+age of the task's end, which is rebuilt on every try. A try is not made while
+the worker's connection is reconnecting: the client would hold it in its
+reconnect buffer and send it on reconnect with the age it was built with, and
+the stream would then drop the correctly aged retries as duplicates of its
+message ID, counting the outage as run time
 (`internal/worker/status/transport.go`). This narrows that window but does not
 close it: the status check and the publish are not atomic, so a try written
-just before the client notices the connection has dropped can still be
-buffered and sent with its old age once the connection comes back. A closed
-connection drops the report. Progress snapshots are plain core publishes with
-no ack, because only the latest matters.
+just before the client notices the connection has dropped can still be buffered
+and sent with its old age once the connection comes back. A closed connection
+drops the report. Progress snapshots are plain core publishes with no ack,
+because only the latest matters.
 
 **Log chunks are acknowledged too.** The log publisher queues each chunk it
 flushes and one sender goroutine per worker delivers the queue with JetStream
@@ -753,14 +753,14 @@ would ignore the timeout.
 
 **Worker shutdown order.** On SIGTERM the worker runs `DrainAndShutdown`
 (waiting up to the drain grace for tasks to finish, then interrupting the rest
-and reporting them `failed` with `worker_shutdown`), then `Flush` of the status
-publisher and then of the log publisher, then stops the heartbeat, then
-`Deregister`, then drains the NATS connection. The two flushes share a 10 s
-budget, separate from the grace, and the status reports go first so a broken
-log stream cannot spend it. A status still pending when it ends is dropped
-with a Warn naming it, and the task is re-run after the server reclaims the
-attempt; log chunks still pending are dropped with a Warn
-(`logstreamer: shutdown left log chunks unsent`) giving the count.
+and handing them back as `failed` with `hand_back: worker_shutdown`), then
+`Flush` of the status publisher and then of the log publisher, then stops the
+heartbeat, then `Deregister`, then drains the NATS connection. The two flushes
+share a 10 s budget, separate from the grace, and the status reports go first
+so a broken log stream cannot spend it. A status still pending when it ends is
+dropped with a Warn naming it, and the task is re-run after the server reclaims
+the attempt; log chunks still pending are dropped with a Warn (`logstreamer:
+shutdown left log chunks unsent`) giving the count.
 
 ### 5. Status ingestion
 
@@ -775,7 +775,8 @@ NATS consumer (internal/scheduler/taskstatus.go)
   │                                           assigned or running; moves assigned → running, records
   │                                           session_id. A stale report is acked and emits no event
   │     store.PromoteJobRunning(job_id)            ← only a pending job; never un-pauses or revives one
-  ├─ If failed with message "worker_shutdown" or "worker_unhealthy" (a hand-back):
+  ├─ If failed with hand_back "worker_shutdown" or "worker_unhealthy" (a hand-back;
+  │  the message alone never makes one, since a task's openjd_fail text can be anything):
   │     store.ReclaimTaskAttempt(...)       ← a reclaim, not a failure: the task goes back to
   │                                           ready, no retry is consumed (its ended_at is the
   │                                           server's now)
@@ -852,8 +853,8 @@ scheduler for the paths that have none:
 | Failed with no worker message | `"failed (exit N)"` or `"failed"` | `handleTaskTerminal` fallback |
 | Worker reclaimed (heartbeat timeout or graceful deregister) | `"worker went offline"` | `store.OfflineStaleWorker` / `store.OfflineWorker` — set on the attempt `message` only; reclaim is not a task failure, so `tasks.failure_reason` is left untouched |
 | Worker restarted (a new process registers under the same worker ID) | `"worker restarted"` | `store.RegisterWorker`, in the registration's own transaction — attempt `message` only, as above |
-| Worker shut down (a `failed` report whose message is `worker_shutdown`) | `"worker shut down"` | `store.ReclaimTaskAttempt` — attempt `message` only, as above |
-| Worker unhealthy (a `failed` report whose message is `worker_unhealthy`: the worker handed back, unstarted, a task leased to it while it judged itself unfit for work) | `"worker unhealthy"` | `store.ReclaimTaskAttempt` — attempt `message` only, as above |
+| Worker shut down (a `failed` report flagged `hand_back: worker_shutdown`) | `"worker shut down"` | `store.ReclaimTaskAttempt` — attempt `message` only, as above |
+| Worker unhealthy (a `failed` report flagged `hand_back: worker_unhealthy`: the worker handed back, unstarted, a task leased to it while it judged itself unfit for work) | `"worker unhealthy"` | `store.ReclaimTaskAttempt` — attempt `message` only, as above |
 | Restore fence or attempt reconciliation (an attempt a restored database records as open, its task assigned or running, or one its live worker stopped reporting) | `"worker shut down"` | `store.ReclaimTaskAttempt`, called by `restore.Fence` and `Scheduler.reconcileAttempts` — attempt `message` only, as above |
 | Cascade-canceled (an upstream step failed or was canceled, or a blocked job's upstream job failed, was canceled or was deleted) | `"canceled: upstream step failed"` | stamped inside the same UPDATE that cancels the tasks: `store.CancelPendingStep` (called by `openjd.CancelDependents`) for a step, `store.CancelBlockedJob` for a blocked job |
 | User-initiated cancel | `"canceled by user"` | stamped inside the UPDATE that cancels the tasks: `store.CancelJobExecution` for `CancelJob`, `store.CancelTaskExecution` for `CancelTask` |
@@ -1194,13 +1195,15 @@ server default) and records the genuine failure via
 **Lost/reclaimed work is separate and uncapped.** A task reclaimed because its
 worker went offline (heartbeat timeout or graceful deregister), because its
 worker process restarted and registered again, because its worker handed it
-back (`failed` with the message `worker_shutdown` while stopping, or
+back (`failed` flagged `hand_back: worker_shutdown` while stopping, or
 `worker_unhealthy` while it judges itself unfit for work), or because it
 lingered in `assigned` past the stale-assigned reaper's timeout is returned to
 `ready` — it never consumes any of the task's `max_attempts` and never counts
 toward the job's `failure_limit` (a hand-back report is routed to
 `ReclaimTaskAttempt` before the failure policy is consulted), nor toward the
-worker's exclusion from the job. Only a task failure the worker reports
+worker's exclusion from the job. Only the worker sets `hand_back`: a task that
+prints `openjd_fail: worker_shutdown` fails like any other, its text the
+failure reason. Only a task failure the worker reports
 counts, and a hand-back is not one. A rolling restart of the farm's workers
 therefore cannot park jobs, and a worker's `worker_shutdown` report and its
 deregister end in the same task, claim and counter state whichever the server
@@ -1921,11 +1924,14 @@ The server treats reports, registrations and cancels as follows.
   work meanwhile. A first registration, a reconnect's re-registration of the
   same process, a stale registration the write discards, and a restart whose
   previous process holds nothing are applied at once.
-- A task interrupted by its worker shutting down (`failed` with the message
-  `worker_shutdown`) does not consume a retry or count toward the job's
-  failure limit, whichever of the report and the deregister the server sees
-  first. A task an unhealthy worker hands back unstarted (`worker_unhealthy`)
-  is reclaimed the same way, its attempt closed as `worker unhealthy`.
+- A task interrupted by its worker shutting down (`failed` with
+  `hand_back: worker_shutdown`) does not consume a retry or count toward the
+  job's failure limit, whichever of the report and the deregister the server
+  sees first. A task an unhealthy worker hands back unstarted
+  (`hand_back: worker_unhealthy`) is reclaimed the same way, its attempt closed
+  as `worker unhealthy`. Only the `hand_back` flag makes a report a hand-back:
+  a `failed` report whose message is `worker_shutdown` (a task can print
+  `openjd_fail: worker_shutdown`) is an ordinary failure.
 - A late or duplicate worker report cannot move a task that was
   reclaimed, re-leased, canceled or retried: a `running` report from a
   superseded or closed attempt is acked and discarded (no event, no job

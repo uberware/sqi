@@ -254,9 +254,9 @@ func (e *Executor) runTask(
 
 	case result.Cause == stopCancel:
 		// Task was killed due to context cancellation: by the shutdown drain
-		// ("failed"/"worker_shutdown") or by a per-task cancel ("canceled").
+		// (a MessageWorkerShutdown hand-back) or by a per-task cancel ("canceled").
 		failed = true
-		status, reason := e.stopOutcome()
+		status, reason, cause := e.stopOutcome()
 		e.logger.InfoContext(
 			ctx, "executor: task stopped",
 			slog.String("task_id", msg.TaskID),
@@ -267,7 +267,7 @@ func (e *Executor) runTask(
 			slog.Int("pid", result.PID),
 			slog.Duration("duration", result.duration()),
 		)
-		e.publishTerminal(msg, sess.ID, status, nil, reason, nil, lp, result)
+		e.publishTerminal(msg, sess.ID, status, nil, reason, cause, lp, result)
 
 	case result.Cause == stopTimeout:
 		// Per-task timeout exceeded.
@@ -373,7 +373,7 @@ func (e *Executor) stoppedBeforeStart(
 		return false
 	}
 	*failed = true
-	status, reason := e.stopOutcome()
+	status, reason, cause := e.stopOutcome()
 	e.logger.InfoContext(
 		ctx, "executor: task stopped before it started",
 		slog.String("task_id", msg.TaskID),
@@ -381,7 +381,7 @@ func (e *Executor) stoppedBeforeStart(
 		slog.String("session_id", sessID),
 		slog.String("status", status),
 	)
-	e.publishEnded(msg, sessID, status, nil, reason, nil)
+	e.publishEnded(msg, sessID, status, nil, reason, cause)
 	return true
 }
 
@@ -470,9 +470,10 @@ func (e *Executor) failStalled(ctx context.Context, msg *protocol.AssignMsg, ses
 
 // publishTerminal publishes a task's terminal status and records it in the
 // task metrics under the same status label. cause is the failure's error, nil
-// for none; it carries the fault ([faultOf]) and the stall flag ([stalledOf]).
+// for none; it carries the fault ([faultOf]), the stall flag ([stalledOf]) and
+// whether the worker is handing the attempt back ([handBackOf]).
 func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, result processResult) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), stalledOf(cause), lp, result.EndedAt)
+	e.sendTerminal(msg, sessID, status, exitCode, reason, cause, lp, result.EndedAt)
 	e.observeOutcome(status, reason, cause)
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.m.ExecDuration.WithLabelValues(status).Observe(result.duration().Seconds())
@@ -620,24 +621,26 @@ func (e *Executor) publishSetupFailure(msg *protocol.AssignMsg, runCtx context.C
 		e.publishEnded(msg, "", "failed", preExecExitCode(), err.Error(), err)
 		return
 	}
-	status, reason := e.stopOutcome()
-	e.publishEnded(msg, "", status, nil, reason, nil)
+	status, reason, cause := e.stopOutcome()
+	e.publishEnded(msg, "", status, nil, reason, cause)
 }
 
-// stopOutcome returns the terminal status and reason for a run whose context
-// was canceled: "failed" with [protocol.MessageWorkerShutdown] when the
-// shutdown drain stopped it, "canceled" with no reason when a cancel did.
-func (e *Executor) stopOutcome() (status, reason string) {
+// stopOutcome returns the terminal status, reason and cause for a run whose
+// context was canceled: a "failed" hand-back with
+// [protocol.MessageWorkerShutdown] when the shutdown drain stopped it,
+// "canceled" with no reason when a cancel did.
+func (e *Executor) stopOutcome() (status, reason string, cause error) {
 	if e.shuttingDown.Load() {
-		return "failed", protocol.MessageWorkerShutdown
+		return handBackOutcome(protocol.MessageWorkerShutdown)
 	}
-	return "canceled", ""
+	return "canceled", "", nil
 }
 
 // publishEnded publishes status for a task that ended without a process
 // result, and records it in the task metrics under status. A nil exitCode
 // reports none. cause is the failure's error, nil for none; it carries the
-// fault ([faultOf]) and the stall flag ([stalledOf]).
+// fault ([faultOf]), the stall flag ([stalledOf]) and whether the worker is
+// handing the attempt back ([handBackOf]).
 //
 // No "running" is sent first: the server moves an assigned task straight to
 // its terminal status (store.ValidateTaskTransition), and the publisher drops
@@ -647,7 +650,7 @@ func (e *Executor) stopOutcome() (status, reason string) {
 // most one and leaves a report the stream has not acknowledged to retry in the
 // background.
 func (e *Executor) publishEnded(msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error) {
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), stalledOf(cause), nil, time.Now())
+	e.sendTerminal(msg, sessID, status, exitCode, reason, cause, nil, time.Now())
 	e.m.TasksTotal.WithLabelValues(status).Inc()
 	e.observeOutcome(status, reason, cause)
 }
@@ -666,9 +669,48 @@ func stalledOf(err error) bool {
 	return errors.Is(err, stall.ErrStalled)
 }
 
+// handBackError is the cause of a "failed" that is the worker giving the
+// attempt back rather than the task failing; message is the hand-back message
+// ([protocol.MessageWorkerShutdown] or [protocol.MessageWorkerUnhealthy]).
+type handBackError struct{ message string }
+
+func (e handBackError) Error() string { return e.message }
+
+// handBackOutcome is the terminal status, reason and cause of the worker
+// handing an attempt back with message, the one place they are put together.
+func handBackOutcome(message string) (status, reason string, cause error) {
+	return "failed", message, handBackError{message}
+}
+
+// handBackOf is the hand-back message a failure's error carries
+// ([handBackOutcome]), "" for any other error and for nil. Only the worker makes
+// one; a task's own failure reason never does, whatever it says.
+func handBackOf(err error) string {
+	if hb, ok := errors.AsType[handBackError](err); ok {
+		return hb.message
+	}
+	return ""
+}
+
+// sendTerminal hands a terminal status to the status publisher: as a
+// hand-back ([status.Publisher.HandBack]) when cause is one ([handBackOf]),
+// otherwise as an ordinary terminal report carrying cause's fault and stall
+// flag. A hand-back ignores status, exitCode, reason and lp: it is always a
+// "failed" report carrying only the flag, so build its arguments with
+// [handBackOutcome].
+func (e *Executor) sendTerminal(
+	msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, endedAt time.Time,
+) {
+	if hb := handBackOf(cause); hb != "" {
+		e.statusPub.HandBack(msg, sessID, hb, endedAt)
+		return
+	}
+	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), stalledOf(cause), lp, endedAt)
+}
+
 // observeOutcome reports a terminal "failed" or "succeeded" to the configured
-// [FaultObserver]. A cancel, and a hand-back ([protocol.IsHandBack]: a
-// shutdown or an unhealthy worker giving an attempt back), are not outcomes of
+// [FaultObserver]. A cancel, and a hand-back ([handBackOf]: a shutdown or an
+// unhealthy worker giving an attempt back), are not outcomes of
 // the worker's health and are not reported, so a hand-back neither counts as a
 // fault nor ends a run of them. Nor is an ambiguous fault
 // ([fault.Ambiguous]): a job whose command is missing everywhere would
@@ -681,7 +723,7 @@ func (e *Executor) observeOutcome(status, reason string, cause error) {
 	if status != "failed" && status != "succeeded" {
 		return
 	}
-	if status == "failed" && (protocol.IsHandBack(reason) || fault.IsAmbiguous(cause)) {
+	if status == "failed" && (handBackOf(cause) != "" || fault.IsAmbiguous(cause)) {
 		return
 	}
 	e.cfg.FaultObserver.ObserveOutcome(fault.IsWorker(cause), reason)

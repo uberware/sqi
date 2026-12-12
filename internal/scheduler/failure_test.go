@@ -147,6 +147,13 @@ func (h *failureHarness) reportFailedWithMessage(taskID, message string) {
 // server's.
 func (h *failureHarness) reportFailedAt(taskID, message string, at time.Time) {
 	h.t.Helper()
+	h.reportFailedMsg(taskID, message, "", at)
+}
+
+// reportFailedMsg sends taskID's current attempt a "failed" report with
+// message and the hand-back flag handBack ("" for none), reported at at.
+func (h *failureHarness) reportFailedMsg(taskID, message, handBack string, at time.Time) {
+	h.t.Helper()
 	attempt, ok := h.current[taskID]
 	if !ok {
 		h.t.Fatalf("reportFailedAt: no attempt recorded for task %s", taskID)
@@ -159,6 +166,7 @@ func (h *failureHarness) reportFailedAt(taskID, message string, at time.Time) {
 		Status:    "failed",
 		ExitCode:  &exitCode,
 		Message:   message,
+		HandBack:  handBack,
 		At:        at,
 	}
 	if err := h.s.processTaskStatus(h.t.Context(), attempt.WorkerID, msg, time.Now().UTC(), time.Now().UTC()); err != nil {
@@ -548,7 +556,7 @@ func TestHandleTaskFailed_UnhealthyHandBackReclaims(t *testing.T) {
 	h := newFailureHarness(t, RetryPolicy{MaxAttempts: 1, RetryDelay: 0, FailureLimit: 1})
 	h.seedRunningTask("j1", "t1", "w1", "t2")
 
-	h.reportFailedWithMessage("t1", protocol.MessageWorkerUnhealthy)
+	h.reportFailedMsg("t1", "", protocol.MessageWorkerUnhealthy, time.Now().UTC())
 
 	if got := h.latestAttemptMessage("t1"); got != store.FailureReasonWorkerUnhealthy {
 		t.Fatalf("attempt.message = %q, want %q", got, store.FailureReasonWorkerUnhealthy)
@@ -564,6 +572,32 @@ func TestHandleTaskFailed_UnhealthyHandBackReclaims(t *testing.T) {
 	}
 	if got := h.jobStatus("j1"); got != store.JobStatusRunning {
 		t.Fatalf("job = %s, want running (not parked)", got)
+	}
+}
+
+// TestHandleTaskFailed_HandBackMessageWithoutTheFlagIsAFailure pins that a
+// report is a hand-back only when the worker flags it ([TaskStatusMsg.HandBack]),
+// never by its Message: a task that prints `openjd_fail: worker_shutdown`
+// reports that text as its failure, and must spend its attempt like any other
+// failure rather than be reclaimed for free and leased again forever.
+func TestHandleTaskFailed_HandBackMessageWithoutTheFlagIsAFailure(t *testing.T) {
+	for _, message := range []string{protocol.MessageWorkerShutdown, protocol.MessageWorkerUnhealthy} {
+		t.Run(message, func(t *testing.T) {
+			h := newFailureHarness(t, RetryPolicy{MaxAttempts: 1, RetryDelay: 0})
+			h.seedRunningTask("j1", "t1", "w1")
+
+			h.reportFailedWithMessage("t1", message)
+
+			if got := h.taskStatus("t1"); got != store.TaskStatusFailed {
+				t.Fatalf("task = %s, want failed", got)
+			}
+			if got := h.taskFailedAttempts("t1"); got != 1 {
+				t.Fatalf("task failed_attempts = %d, want 1", got)
+			}
+			if got := h.latestAttemptMessage("t1"); got != message {
+				t.Fatalf("attempt.message = %q, want the task's own %q", got, message)
+			}
+		})
 	}
 }
 

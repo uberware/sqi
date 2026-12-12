@@ -89,11 +89,18 @@ func (f *exclusionFixture) fail(t *testing.T, taskID, workerID string) store.Tas
 // report hands handleTaskFailed a "failed" report of attempt a with message.
 func (f *exclusionFixture) report(t *testing.T, a store.TaskAttempt, message string) {
 	t.Helper()
+	f.reportMsg(t, a, message, "")
+}
+
+// reportMsg drives a "failed" report of attempt a with message and the
+// hand-back flag handBack ("" for none).
+func (f *exclusionFixture) reportMsg(t *testing.T, a store.TaskAttempt, message, handBack string) {
+	t.Helper()
 	exit := 1
 	now := time.Now().UTC()
 	m := protocol.TaskStatusMsg{
 		Version: protocol.ProtocolVersion, TaskID: a.TaskID, AttemptID: a.ID,
-		Status: "failed", ExitCode: &exit, Message: message, At: now,
+		Status: "failed", ExitCode: &exit, Message: message, HandBack: handBack, At: now,
 	}
 	if err := f.s.handleTaskFailed(t.Context(), a, m, now); err != nil {
 		t.Fatalf("handleTaskFailed(%s): %v", a.TaskID, err)
@@ -196,7 +203,7 @@ func TestExclusion_ShutdownAndCancelDoNotCount(t *testing.T) {
 	job, ids := f.submit(t, 3, nil)
 
 	shut := storetest.Running(t, f.st, store.LeaseRequest{TaskID: ids[0], WorkerID: "w1"})
-	f.report(t, shut, protocol.MessageWorkerShutdown)
+	f.reportMsg(t, shut, "", protocol.MessageWorkerShutdown)
 	if r, ok := f.row(t, job, "w1"); ok {
 		t.Fatalf("a shutdown report counted: row = %+v", r)
 	}

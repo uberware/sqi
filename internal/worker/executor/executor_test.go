@@ -742,7 +742,7 @@ func TestExecutor_Dispatch_timeout(t *testing.T) {
 
 // TestExecutor_DrainAndShutdown_workerShutdown verifies that DrainAndShutdown
 // with a zero grace period force-kills in-flight tasks and causes them to
-// publish a "failed"/"worker_shutdown" terminal status.
+// publish a worker_shutdown hand-back.
 //
 // It does not cancel the worker context directly: task execution is
 // decoupled from the signal context so that tasks survive SIGINT/SIGTERM and
@@ -773,13 +773,7 @@ func TestExecutor_DrainAndShutdown_workerShutdown(t *testing.T) {
 
 	// DrainAndShutdown blocks until all goroutines exit; terminal status is
 	// already published.
-	last := nc.lastStatus()
-	if last.Status != "failed" {
-		t.Errorf("terminal status = %q; want %q (worker shutdown)", last.Status, "failed")
-	}
-	if last.Message != protocol.MessageWorkerShutdown {
-		t.Errorf("Message = %q; want %q", last.Message, protocol.MessageWorkerShutdown)
-	}
+	wantWorkerShutdown(t, nc)
 }
 
 // TestExecutor_DrainAndShutdown_allComplete verifies that when all tasks
@@ -817,7 +811,7 @@ func TestExecutor_DrainAndShutdown_allComplete(t *testing.T) {
 
 // TestExecutor_DrainAndShutdown_mixed verifies that tasks completing within the
 // grace period are counted as completed and tasks still running after the grace
-// period are counted as killed and publish "failed"/"worker_shutdown".
+// period are counted as killed and publish a worker_shutdown hand-back.
 //
 // Both tasks are dispatched and confirmed started before DrainAndShutdown is
 // called so that both are in the initial snapshot. The "medium" task sleeps
@@ -865,7 +859,7 @@ func TestExecutor_DrainAndShutdown_mixed(t *testing.T) {
 		t.Errorf("completed = %d; want 1 (the medium task)", completed)
 	}
 
-	// The slow task must have published "failed"/"worker_shutdown".
+	// The slow task must have published a worker_shutdown hand-back.
 	nc.mu.Lock()
 	defer nc.mu.Unlock()
 	var slowTerminal *protocol.TaskStatusMsg
@@ -885,8 +879,8 @@ func TestExecutor_DrainAndShutdown_mixed(t *testing.T) {
 	if slowTerminal.Status != "failed" {
 		t.Errorf("slow task terminal status = %q; want %q", slowTerminal.Status, "failed")
 	}
-	if slowTerminal.Message != protocol.MessageWorkerShutdown {
-		t.Errorf("slow task Message = %q; want %q", slowTerminal.Message, protocol.MessageWorkerShutdown)
+	if slowTerminal.HandBack != protocol.MessageWorkerShutdown {
+		t.Errorf("slow task HandBack = %q; want %q", slowTerminal.HandBack, protocol.MessageWorkerShutdown)
 	}
 }
 

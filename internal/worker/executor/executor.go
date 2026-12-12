@@ -303,8 +303,8 @@ type Executor struct {
 	// shuttingDown is set to true immediately before execCancel() is called in
 	// DrainAndShutdown. runTask (in the stopCancel branch) and
 	// publishSetupFailure check it to distinguish a force-shutdown stop
-	// (publish "failed"/"worker_shutdown") from a normal per-task server cancel
-	// (publish "canceled").
+	// (a [protocol.MessageWorkerShutdown] hand-back) from a normal per-task
+	// server cancel (publish "canceled").
 	shuttingDown atomic.Bool
 
 	// wg tracks every run, from Dispatch registering it (before its session is
@@ -380,9 +380,9 @@ func New(
 // tell whether the worker is stopping.
 //
 // Once ctx is done (SIGINT/SIGTERM, a service stop, a preemption notice), an
-// assignment is not started: it is reported "failed" with
-// [protocol.MessageWorkerShutdown] so the server reclaims it. Otherwise the rest
-// of a leased batch would enter its environments during the drain. An
+// assignment is not started: it is handed back
+// ([protocol.MessageWorkerShutdown]) so the server reclaims it. Otherwise the
+// rest of a leased batch would enter its environments during the drain. An
 // assignment dispatched while [Config.HealthGate] reports a reason is handed
 // back the same way, with [protocol.MessageWorkerUnhealthy]. A hand-back is
 // logged here and returns an error wrapping [ErrHandedBack].
@@ -474,10 +474,10 @@ func (e *Executor) failSetup(
 var ErrHandedBack = lease.ErrHandedBack
 
 // refuseStopping ends an assignment dispatched after the worker was told to
-// stop, before anything of it is registered or started: it publishes "failed"
-// with [protocol.MessageWorkerShutdown], releases the held attempt, and returns
-// an error wrapping [ErrHandedBack] and the stop's cause for Dispatch to
-// return.
+// stop, before anything of it is registered or started: it publishes a
+// [protocol.MessageWorkerShutdown] hand-back, releases the held attempt, and
+// returns an error wrapping [ErrHandedBack] and the stop's cause for Dispatch
+// to return.
 func (e *Executor) refuseStopping(ctx context.Context, msg *protocol.AssignMsg) error {
 	e.logger.InfoContext(
 		ctx, "executor: worker is stopping — not starting task",
@@ -504,11 +504,13 @@ func (e *Executor) refuseUnhealthy(ctx context.Context, msg *protocol.AssignMsg,
 	return fmt.Errorf("executor: worker is unhealthy: %s: %w", reason, ErrHandedBack)
 }
 
-// handBack publishes "failed" with message, a hand-back message
-// ([protocol.IsHandBack]) the server treats as a reclaim, for an assignment
-// nothing of which was registered or started, then releases the held attempt.
+// handBack publishes a hand-back with message ([protocol.MessageWorkerShutdown]
+// or [protocol.MessageWorkerUnhealthy]), which the server treats as a reclaim,
+// for an assignment nothing of which was registered or started, then releases
+// the held attempt.
 func (e *Executor) handBack(msg *protocol.AssignMsg, message string) {
-	e.publishEnded(msg, "", "failed", nil, message, nil)
+	st, reason, cause := handBackOutcome(message)
+	e.publishEnded(msg, "", st, nil, reason, cause)
 	// Released only after the status is published, as failSetup does.
 	e.release(msg.AttemptID)
 }
@@ -688,12 +690,13 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 // DrainAndShutdown implements the worker graceful-shutdown sequence.
 //
 // It first waits up to gracePeriod for all in-flight tasks to complete
-// naturally. If tasks are still running when the grace period expires, it
-// sets the shuttingDown flag (so goroutines publish "failed"/"worker_shutdown"
-// rather than "canceled") and cancels the shared execCtx, triggering
-// SIGTERM → SIGKILL escalation in each runTask goroutine and stopping each
-// environment still being entered by its action's cancelation method. It then
-// blocks until every run has published its terminal status and ended.
+// naturally. If tasks are still running when the grace period expires, it sets
+// the shuttingDown flag (so goroutines publish a
+// [protocol.MessageWorkerShutdown] hand-back rather than "canceled") and
+// cancels the shared execCtx, triggering SIGTERM → SIGKILL escalation in each
+// runTask goroutine and stopping each environment still being entered by its
+// action's cancelation method. It then blocks until every run has published its
+// terminal status and ended.
 //
 // A run counts from the moment Dispatch registers it, before its session is
 // created, so a run still entering its environments is waited for and counted.

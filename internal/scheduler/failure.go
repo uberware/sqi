@@ -23,9 +23,10 @@ package scheduler
 //     settles instead of hanging half-running.
 //   - EXHAUSTED: failed_attempts reached MaxAttempts with no failure limit in
 //     play — the task goes terminal-failed via handleTaskTerminal.
-//   - HAND-BACK: a report whose Message is a hand-back message
-//     (protocol.IsHandBack: MessageWorkerShutdown or MessageWorkerUnhealthy) is
-//     a reclaim, not a failure (handleTaskShutdown).
+//   - HAND-BACK: a report the worker flags as a hand-back
+//     (TaskStatusMsg.HandBack: MessageWorkerShutdown or MessageWorkerUnhealthy)
+//     is a reclaim, not a failure (handleTaskShutdown). The Message alone never
+//     makes one, since a task can print any failure reason.
 //
 // A genuine failure is also counted toward the job's exclusion of the worker
 // that reported it, in RecordTaskFailure's transaction, and a retry avoids
@@ -51,7 +52,7 @@ import (
 // and either re-queues the task (backoff) or lets it go terminal-failed —
 // parking the job first if its failure limit is reached.
 func (s *Scheduler) handleTaskFailed(ctx context.Context, attempt store.TaskAttempt, m protocol.TaskStatusMsg, at time.Time) error {
-	if protocol.IsHandBack(m.Message) {
+	if m.IsHandBack() {
 		return s.handleTaskShutdown(ctx, attempt, m)
 	}
 	task, job, policy, err := s.failurePolicy(ctx, m.TaskID)
@@ -337,7 +338,7 @@ func (s *Scheduler) noteExclusion(
 	}
 }
 
-// handleTaskShutdown applies a hand-back report ("failed" with
+// handleTaskShutdown applies a hand-back report ("failed" with HandBack
 // "worker_shutdown" or "worker_unhealthy") as a reclaim: the task did nothing
 // wrong, so it goes back to ready with no retry consumed and no job failure
 // counted, exactly as the offline reclaim behind a deregister treats it. The
@@ -345,7 +346,7 @@ func (s *Scheduler) noteExclusion(
 // reclaims the server applies first does the work; the other finds the attempt
 // closed and does nothing, so both orders end in the same state.
 func (s *Scheduler) handleTaskShutdown(ctx context.Context, attempt store.TaskAttempt, m protocol.TaskStatusMsg) error {
-	reason := handBackReason(m.Message)
+	reason := handBackReason(m.HandBack)
 	reclaimed, err := s.reclaimAttempt(ctx, attempt.ID, attempt.WorkerID, m.TaskID, reason, time.Now().UTC())
 	if err != nil {
 		return err
@@ -361,11 +362,11 @@ func (s *Scheduler) handleTaskShutdown(ctx context.Context, attempt store.TaskAt
 }
 
 // handBackReason is the attempt message recorded for a hand-back report's
-// message: [store.FailureReasonWorkerUnhealthy] for
+// [protocol.TaskStatusMsg.HandBack]: [store.FailureReasonWorkerUnhealthy] for
 // [protocol.MessageWorkerUnhealthy], [store.FailureReasonWorkerShutdown]
 // otherwise.
-func handBackReason(message string) string {
-	if message == protocol.MessageWorkerUnhealthy {
+func handBackReason(handBack string) string {
+	if handBack == protocol.MessageWorkerUnhealthy {
 		return store.FailureReasonWorkerUnhealthy
 	}
 	return store.FailureReasonWorkerShutdown
