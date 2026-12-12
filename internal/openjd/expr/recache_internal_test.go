@@ -11,13 +11,13 @@ import (
 // evalCtxFor parses src and evaluates it against syms through the package's own
 // entry points rather than through Eval, so a test can read the evalCtx the
 // evaluation used -- the regex cache lives there, and Eval discards it.
-func evalCtxFor(t *testing.T, src string, syms Symbols) (Value, evalCtx) {
+func evalCtxFor(t *testing.T, src string, syms Symbols, opts ...Option) (Value, evalCtx) {
 	t.Helper()
 	e, err := Parse(src)
 	if err != nil {
 		t.Fatalf("Parse(%q) failed: %v", src, err)
 	}
-	ec := newEvalCtx(e.src, syms, nil)
+	ec := newEvalCtx(e.src, syms, opts)
 	v, err := evalNode(e.root, ec, TAny, 0)
 	if err != nil {
 		t.Fatalf("evaluating %q failed: %v", src, err)

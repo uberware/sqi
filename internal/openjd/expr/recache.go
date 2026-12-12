@@ -74,7 +74,9 @@ type reCache struct {
 	// never exceeds the evaluation's memory limit, because an entry that would
 	// take it past is not kept.
 	bytes int64
-	// m is the evaluation's meter, read for its memory limit. Nil keeps nothing.
+	// m is the evaluation's meter, read for its memory limit when an entry is
+	// admitted rather than copied at construction, because the limit options
+	// are applied after newEvalCtx builds the cache.
 	m *meter
 }
 
@@ -91,13 +93,14 @@ type reResult struct {
 // still produces identical results.
 func (c *reCache) compile(pattern string) (*regexp.Regexp, error) {
 	if c == nil {
-		return compilePattern(pattern)
+		re, _, err := compilePattern(pattern)
+		return re, err
 	}
 	if hit, ok := c.entries[pattern]; ok {
 		return hit.re, hit.err
 	}
 	c.compiles++
-	re, insts, err := compileSizedPattern(pattern)
+	re, insts, err := compilePattern(pattern)
 	if len(c.entries) >= maxCachedPatterns {
 		// Past the cap: answer, but do not retain. See maxCachedPatterns.
 		return re, err
@@ -110,7 +113,7 @@ func (c *reCache) compile(pattern string) (*regexp.Regexp, error) {
 	if err == nil {
 		charge = regexCacheBytes(pattern, insts)
 	}
-	if c.m == nil || c.bytes+charge > c.m.memLimit {
+	if c.bytes+charge > c.m.memLimit {
 		return re, err
 	}
 	c.bytes += charge

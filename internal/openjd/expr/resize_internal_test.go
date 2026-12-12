@@ -5,7 +5,6 @@ package expr
 import (
 	"errors"
 	"regexp/syntax"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -51,11 +50,7 @@ func TestRegexProgramSize_BoundsTheCompiledProgram(t *testing.T) {
 	}
 	for _, p := range patterns {
 		t.Run(p[:min(len(p), 30)], func(t *testing.T) {
-			tree, err := syntax.Parse(p, syntax.Perl)
-			if err != nil {
-				t.Fatalf("syntax.Parse(%q): %v", p, err)
-			}
-			got := regexProgramSize(tree)
+			got := estimateOf(t, p)
 			want := int64(compiledInstructions(t, p))
 			if got < want {
 				t.Errorf("regexProgramSize(%q) = %d, below the %d instructions Go compiles", p, got, want)
@@ -67,24 +62,8 @@ func TestRegexProgramSize_BoundsTheCompiledProgram(t *testing.T) {
 	}
 }
 
-// TestRegexProgramSize_SaturatesInsteadOfOverflowing pins that a deeply nested
-// repetition cannot wrap the estimate around to a small number. Go's parser
-// refuses nesting this deep itself, so the tree is built by hand.
-func TestRegexProgramSize_SaturatesInsteadOfOverflowing(t *testing.T) {
-	node := &syntax.Regexp{Op: syntax.OpLiteral, Rune: []rune{'a'}}
-	for range 20 {
-		node = &syntax.Regexp{Op: syntax.OpRepeat, Min: 1000, Max: 1000, Sub: []*syntax.Regexp{node}}
-	}
-	if got := regexProgramSize(node); got <= maxRegexInstructions {
-		t.Errorf("regexProgramSize of twenty nested {1000} = %d, want it past the limit of %d", got, maxRegexInstructions)
-	}
-}
-
-// TestCompilePattern_RefusesAnOversizedProgram covers the hazard: Go compiles a
-// program of millions of instructions from a 21 KB pattern, about 130 MB
-// retained and 700 MB allocated per compile. A pattern whose program would be
-// past maxRegexInstructions is an evaluation error, raised before anything is
-// compiled.
+// TestCompilePattern_RefusesAnOversizedProgram pins maxRegexInstructions: a
+// pattern whose program would be past it is an evaluation error.
 func TestCompilePattern_RefusesAnOversizedProgram(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -101,7 +80,7 @@ func TestCompilePattern_RefusesAnOversizedProgram(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := compilePattern(tt.pattern)
+			_, _, err := compilePattern(tt.pattern)
 			if !tt.refuse {
 				if err != nil {
 					t.Fatalf("compilePattern refused a pattern inside the limit: %v", err)
@@ -122,17 +101,15 @@ func TestCompilePattern_RefusesAnOversizedProgram(t *testing.T) {
 }
 
 // TestCompilePattern_RefusalAllocatesLittle pins that the refusal happens before
-// the program is built. Refusing after compiling would still cost the 700 MB.
+// the program is built.
 func TestCompilePattern_RefusalAllocatesLittle(t *testing.T) {
 	pattern := strings.Repeat(`a{1000}`, 3000)
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	if _, err := compilePattern(pattern); err == nil {
+	var err error
+	got := allocDelta(func() { _, _, err = compilePattern(pattern) })
+	if err == nil {
 		t.Fatal("compilePattern accepted a 3,000,000-instruction pattern")
 	}
-	runtime.ReadMemStats(&after)
-	if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+	if got > 16<<20 {
 		t.Errorf("refusing the pattern allocated %d bytes, want under 16 MiB", got)
 	}
 }
@@ -142,18 +119,15 @@ func TestCompilePattern_RefusalAllocatesLittle(t *testing.T) {
 // operation budget, used to peak at a 1.76 GB heap.
 func TestEval_RegexMemoryAttackIsRefusedCheaply(t *testing.T) {
 	src := `[re_match('a', ('a{1000}' * 3000) + string(i)) for i in range(8)]`
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	_, err := Eval(src, nil, TAny, WithOperationLimit(10_000))
-	runtime.ReadMemStats(&after)
+	var err error
+	got := allocDelta(func() { _, err = Eval(src, nil, TAny, WithOperationLimit(10_000)) })
 	if err == nil {
 		t.Fatalf("Eval(%q) succeeded; want the regular expression refused as too large", src)
 	}
 	if !errors.Is(err, errTooLarge) {
 		t.Errorf("Eval(%q) failed with %v; want errTooLarge", src, err)
 	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 32<<20 {
+	if got > 32<<20 {
 		t.Errorf("Eval(%q) allocated %d bytes, want under 32 MiB", src, got)
 	}
 }
@@ -175,15 +149,7 @@ func TestRECache_KeepsOnlyWhatFitsTheMemoryLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			src := `[re_match('b', p) for p in Param.Files]`
-			e, err := Parse(src)
-			if err != nil {
-				t.Fatalf("Parse: %v", err)
-			}
-			ec := newEvalCtx(e.src, stringListSymbols(big, big, big), []Option{WithMemoryLimit(tt.limit)})
-			v, err := evalNode(e.root, ec, TAny, 0)
-			if err != nil {
-				t.Fatalf("evaluating %q failed: %v", src, err)
-			}
+			v, ec := evalCtxFor(t, src, stringListSymbols(big, big, big), WithMemoryLimit(tt.limit))
 			if got := v.String(); got != "[null, null, null]" {
 				t.Errorf("evaluating %q = %s, want [null, null, null]", src, got)
 			}

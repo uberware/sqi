@@ -951,10 +951,8 @@
 //     A sixth, maxRegexInstructions (50,000 of Go's instructions), bounds
 //     the program one regular expression compiles to. It is checked on the
 //     parsed pattern by regexProgramSize (resize.go) before anything is
-//     compiled, because a pattern need not be a literal and Go would
-//     otherwise build a program of millions of instructions, hundreds of
-//     megabytes, from a 21 KB string that section 1.3.10 prices at a handful
-//     of operations. Every shape the reference accepts is under it.
+//     compiled; limits.go says why. Every shape the reference accepts is
+//     under it.
 //     None of the six is the spec's configurable memory and operation
 //     limits (sections 1.3.9 and 1.3.10), which are a separate mechanism,
 //     covered in the bounded evaluation bullet above. The six bounds here
