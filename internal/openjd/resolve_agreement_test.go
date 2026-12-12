@@ -476,18 +476,18 @@ func TestRangeCheckerResolverAgreement_PerType(t *testing.T) {
 	}
 }
 
-// TestRangeCheckerResolverAgreement_LoneRangeExprPolicy pins that a lone
+// TestRangeCheckerResolverAgreement_LoneRangeExprFollowsSpec pins that a lone
 // {{ range_expr(...) }} whole-field expression is section 1.3.12's extended
 // form, evaluated as a value and never re-parsed as literal <IntRangeExpr>
 // text. resolve_test.go's
-// TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy and
+// TestResolveParameterSpaceParams_RangeExprValueFollowsSpec and
 // TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec pin the resolver
 // alone; this test pins that the checker accepts the same lone expression and
 // that the expanded result is section 3.4.1.1.1's answer:
 //
 //   - range_expr("10-15:2,1-5"): the result is in increasing order
 //     ([1,2,3,4,5,10,12,14]).
-func TestRangeCheckerResolverAgreement_LoneRangeExprPolicy(t *testing.T) {
+func TestRangeCheckerResolverAgreement_LoneRangeExprFollowsSpec(t *testing.T) {
 	tests := []struct {
 		name string
 		call string

@@ -447,8 +447,6 @@ func TestRecordTaskFailure_StampsRowsWithServerTime(t *testing.T) {
 			if _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, workerAt); err != nil {
 				t.Fatalf("RecordTaskFailure: %v", err)
 			}
-			// The latest server time a stamp may carry: a write inside the
-			// clock tick of the one before it stamps a nanosecond past it.
 			after := time.Now().UTC().Add(storetest.StampSlack)
 
 			gotTask, err := st.GetTask(t.Context(), task.ID)

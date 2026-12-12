@@ -235,9 +235,8 @@ whole-field result is dispatched on which member it landed in, in this order:
   text), becomes the range's values in `RangeList`, with `RangeExpr`
   cleared;
 - an `int` or a `string` result is range text: it is rendered with
-  `Value.String()` into `RangeExpr` and read by `parseIntRangeExpr` under
-  `internal/openjd`'s own base-spec policy, exactly as a hand-typed
-  `"1-100:2"` is. So `range: "{{Param.Frames}}"` with a `STRING` `Frames` of
+  `Value.String()` into `RangeExpr` and read by `parseIntRangeExpr` exactly
+  as a hand-typed `"1-100:2"` is. So `range: "{{Param.Frames}}"` with a `STRING` `Frames` of
   `"1-100:2"` yields the same 50 tasks with or without `extensions: [EXPR]`,
   and `range: "{{Param.N + 1}}"` with `N = 7` yields the single task `8`.
 
@@ -298,8 +297,8 @@ whole-field range expression is consumed directly as a value:
 spec's own worked example for that text. `range_expr()` reads its text as a
 task parameter's range is read, so a range whose step points away from its end
 (`"5-1"`, `"1-10:-1"`) is an error, as the conformance fixtures and the
-reference implementation have it; write `"5-1:-1"` to count down. An embedded occurrence of the same
-call, e.g. `"{{ range_expr(\"10-15:2,1-5\") }},7"`, renders to its canonical
+reference implementation have it; write `"5-1:-1"` to count down. An embedded
+occurrence of the same call, e.g. `"{{ range_expr(\"10-15:2,1-5\") }},7"`, renders to its canonical
 form (`Value.String()` on a `range_expr` value writes the canonical form of
 Template Schemas §3.4.1.1.1: ascending, positive steps, runs of three or more
 collapsed, so `"1-5,10-14:2"` here), and the composed result is ordinary

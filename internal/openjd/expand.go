@@ -394,17 +394,9 @@ func DeriveChunkBounds(rows []TaskParams, ps *StepParameterSpace) {
 			if err != nil || len(ints) == 0 {
 				continue
 			}
-			lo, hi := ints[0], ints[0]
-			for _, n := range ints[1:] {
-				if n < lo {
-					lo = n
-				}
-				if n > hi {
-					hi = n
-				}
-			}
-			row[tp.Name+".Start"] = strconv.Itoa(lo)
-			row[tp.Name+".End"] = strconv.Itoa(hi)
+			// parseIntRangeExpr returns the values in increasing order.
+			row[tp.Name+".Start"] = strconv.Itoa(ints[0])
+			row[tp.Name+".End"] = strconv.Itoa(ints[len(ints)-1])
 		}
 	}
 }

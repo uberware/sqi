@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -63,7 +64,8 @@ func (r Range) Count() int {
 	}
 	if (span > 0) != (step > 0) {
 		// The end is on the far side of the start from the step's direction, so
-		// no term beyond the start qualifies.
+		// no term beyond the start qualifies. Parse refuses such an element, so
+		// only a Range built by hand reaches this.
 		return 1
 	}
 	if span == math.MinInt && step == -1 {
@@ -90,38 +92,68 @@ func (r Range) Count() int {
 //
 // A range whose [Range.Count] saturates to math.MaxInt cannot be materialized
 // on any machine, so Iterate returns nil for it rather than trying: the loops
-// below would otherwise append until the process ran out of memory. Both
-// callers in this repository bound Count() themselves before calling this
-// (internal/openjd's sumRangeCounts and internal/openjd/expr's rangeInts), so
-// the early-out is unreachable through them; it gives a caller that omits
-// that bound an empty result instead of an out-of-memory kill. It is a
+// below would otherwise append until the process ran out of memory. Callers
+// that expand a whole expression use [Values], after bounding the total
+// themselves (internal/openjd's sumRangeCounts, internal/openjd/expr's
+// rangeInts); the early-out gives a caller of Iterate that omits the bound an
+// empty result instead of an out-of-memory kill. It is a
 // backstop, not a substitute for the bound: a range of, say, ten billion values
 // does not saturate and is returned in full, one int per value.
 func (r Range) Iterate() []int {
+	if r.Count() == math.MaxInt {
+		return nil
+	}
+	return r.appendValues(make([]int, 0, min(r.Count(), 1024)))
+}
+
+// appendValues appends the range's integers to dst in the order the step
+// defines. The caller bounds [Range.Count] first.
+func (r Range) appendValues(dst []int) []int {
 	step := r.Step
 	if step == 0 {
 		step = 1
 	}
-	if r.Count() == math.MaxInt {
-		return nil
-	}
-	out := make([]int, 0, min(r.Count(), 1024))
 	if step > 0 {
 		for v := r.Start; v <= r.End || v == r.Start; v += step {
-			out = append(out, v)
+			dst = append(dst, v)
 			if v > math.MaxInt-step {
 				break
 			}
 		}
-		return out
+		return dst
 	}
 	for v := r.Start; v >= r.End || v == r.Start; v += step {
-		out = append(out, v)
+		dst = append(dst, v)
 		if v < math.MinInt-step {
 			break
 		}
 	}
-	return out
+	return dst
+}
+
+// Values returns the integers the elements rs stand for, combined as section
+// 3.4.1.1.1 combines them: in increasing order, each once. total is the sum of
+// the elements' [Range.Count]s, which the caller has already checked against
+// its own bound, and sizes the result. Values has no backstop like Iterate's:
+// it materializes every value, and a total past what memory holds panics in
+// make.
+//
+// A single element is an arithmetic progression, already strictly monotonic,
+// so it is reversed when its step is negative rather than sorted. Several may
+// be written in any order and may overlap, so they are sorted and compacted.
+func Values(rs []Range, total int) []int {
+	out := make([]int, 0, total)
+	for _, r := range rs {
+		out = r.appendValues(out)
+	}
+	if len(rs) == 1 {
+		if rs[0].Step < 0 {
+			slices.Reverse(out)
+		}
+		return out
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Parse reads a range expression into its elements. A range may count down

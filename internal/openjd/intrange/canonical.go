@@ -111,7 +111,8 @@ func fromBits(u uint64) int { return int(u) } //nolint:gosec // inverse of bits,
 func (p progression) last() int { return p.at(p.steps) }
 
 // progressionOf normalizes one element. A step pointing away from the end
-// leaves the start alone (the specification's set always holds the start); a
+// leaves the start alone (the specification's set always holds the start;
+// Parse refuses such an element, so only a Range built by hand has one); a
 // negative step is turned around so the progression ascends.
 func progressionOf(r Range) progression {
 	step := r.Step

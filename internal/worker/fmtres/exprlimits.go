@@ -175,9 +175,10 @@ type ExprLimits struct {
 // The floors do not promise "at least the largest value a legitimately
 // accepted assignment could need". MinExprOperationLimit and
 // MinExprMemoryLimit are sized against the server's defaults, and those two
-// are configurable on the server up to 10x their defaults: a server with
-// openjd.expr_operation_limit at 100,000 and a worker at its floor gives a
-// worker 10x tighter than what the server accepted. The worker does not read
+// are configurable on the server well past them (the operation limit to
+// 1,000x, the memory limit to 10x): a server with openjd.expr_operation_limit
+// at 100,000 and a worker at its floor gives a worker 10x tighter than what the
+// server accepted. The worker does not read
 // or receive the server's configuration, so the check runs the other way: the
 // worker advertises all five caps at registration, and the server withholds
 // EXPR work from a worker that is short in any compared dimension. A floor too
@@ -196,14 +197,17 @@ const (
 	// That falls short of parity in two ways:
 	//
 	//  1. It is the server's default, not its configured value, which can be
-	//     up to 100,000. A worker at this floor on a farm that raised
+	//     up to 10,000,000. A worker at this floor on a farm that raised
 	//     openjd.expr_operation_limit is tighter than what the server accepts;
 	//     the server detects this from the worker's advertised caps and
 	//     withholds EXPR work (internal/scheduler/exprcaps.go).
 	//  2. Even at parity acceptance is not guaranteed: phase 3 evaluates the
 	//     same expressions against concrete values, which cost more than
 	//     phase 1's placeholders. That is why the default here is 100x the
-	//     server's.
+	//     server's. The ceiling below equals the server's, so a server at its
+	//     maximum leaves a worker no such margin: a worker at the same 10^7
+	//     is let through the scheduler's gate, and a task whose concrete
+	//     values cost more than its placeholders fails at execution.
 	//
 	// Ceiling: one order of magnitude above the default. A policy bound, but
 	// finite: nothing meters wall clock and section 1.3.10 prices 256 bytes at

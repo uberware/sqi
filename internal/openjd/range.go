@@ -5,7 +5,6 @@ package openjd
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/uberware/sqi/internal/openjd/intrange"
@@ -26,9 +25,6 @@ const maxRangeValues = 10_000_000
 // both call sites wrap it in "openjd: range expression %q: ", as they do every
 // other error from internal/openjd/intrange, which are likewise bare phrases.
 var errRangeTooLarge = errors.New("expands to too many values")
-
-// intRange is the shared range element type.
-type intRange = intrange.Range
 
 // parseIntRangeExpr parses an OpenJD integer range expression string.
 //
@@ -59,19 +55,14 @@ func parseIntRangeExpr(expr string) ([]int, error) {
 		return nil, fmt.Errorf("openjd: range expression %q: %w (limit %d)", expr, errRangeTooLarge, maxRangeValues)
 	}
 
-	result := make([]int, 0, total)
-	for _, r := range ranges {
-		result = append(result, r.Iterate()...)
-	}
-	slices.Sort(result)
-	return slices.Compact(result), nil
+	return intrange.Values(ranges, total), nil
 }
 
 // sumRangeCounts sums the arithmetic value counts of every sub-range, returning
 // ok=false (and total 0) as soon as any single range — or the running total —
 // exceeds maxRangeValues. It never materializes the integers, so it is the
 // allocation-free guard shared by expansion, counting, and validation.
-func sumRangeCounts(ranges []intRange) (total int, ok bool) {
+func sumRangeCounts(ranges []intrange.Range) (total int, ok bool) {
 	for _, r := range ranges {
 		c := r.Count()
 		if c > maxRangeValues {
@@ -137,7 +128,7 @@ func intRangeHasOverlap(expr string) (overlap bool, err error) {
 // expression is empty" without quoting it, the string
 // TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged pins; every other
 // error quotes the expression.
-func parseIntRangeElements(expr string) ([]intRange, error) {
+func parseIntRangeElements(expr string) ([]intrange.Range, error) {
 	if strings.TrimSpace(expr) == "" {
 		return nil, errors.New("openjd: range expression is empty")
 	}

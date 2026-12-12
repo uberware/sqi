@@ -318,8 +318,8 @@ func TestResolveParameterSpaceParams_WholeFieldListExpression(t *testing.T) {
 			// range_expr value (from range_expr(), which list(range_expr) and
 			// evalRangeExprField both handle via coerce.go's range_expr ->
 			// list[int] rule) is not exercised by this table; see
-			// TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy
-			// below, which pins policy-divergent range_expr shapes.
+			// TestResolveParameterSpaceParams_RangeExprValueFollowsSpec
+			// below.
 			name: "INT list[int] result (range() returns list[int] directly)",
 			typ:  "INT", rangeExpr: "{{ range(1, 4) }}",
 			want: []string{"1", "2", "3"},
@@ -376,7 +376,7 @@ func TestResolveParameterSpaceParams_WholeFieldListExpression(t *testing.T) {
 	}
 }
 
-// TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy pins that a
+// TestResolveParameterSpaceParams_RangeExprValueFollowsSpec pins that a
 // range_expr value (from range_expr(), which, unlike range() in the "INT
 // list[int] result" case above, produces expr.CodeRangeExpr) is converted to a
 // RangeList by the value path and never re-parsed as text (see
@@ -385,18 +385,18 @@ func TestResolveParameterSpaceParams_WholeFieldListExpression(t *testing.T) {
 // TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec below pins the
 // same texts written as literal <IntRangeExpr> strings, which expand to the
 // same values by the text path.
-func TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy(t *testing.T) {
+func TestResolveParameterSpaceParams_RangeExprValueFollowsSpec(t *testing.T) {
 	for _, tc := range []struct {
 		name, call string
 		want       []string
 	}{
 		{
-			name: "negative step: legal under expr's policy",
+			name: "negative step",
 			call: `range_expr("10-1:-2")`,
 			want: []string{"2", "4", "6", "8", "10"},
 		},
 		{
-			name: "overlapping sub-ranges: expr's policy orders INCREASING",
+			name: "out-of-order elements expand in increasing order",
 			call: `range_expr("10-15:2,1-5")`,
 			want: []string{"1", "2", "3", "4", "5", "10", "12", "14"},
 		},
@@ -434,7 +434,7 @@ func TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy(t *testing.T
 }
 
 // TestResolveParameterSpaceParams_LiteralIntRangeFollowsSpec is
-// TestResolveParameterSpaceParams_RangeExprKeepsExpressionPolicy's
+// TestResolveParameterSpaceParams_RangeExprValueFollowsSpec's
 // counterpart: the same range texts, written as literal <IntRangeExpr>
 // strings (no {{...}}, so resolveRangeExprField's base-spec branch runs even
 // though EXPR is declared on tmpl), pass through resolve.go as text and are

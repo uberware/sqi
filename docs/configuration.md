@@ -1959,7 +1959,10 @@ first:
 2. `openjd.expr_operation_limit`, up to `10000000`.
 3. [`openjd.expr_memory_limit`](#openjdexpr_memory_limit), if the templates
    build large values (the fixture needs about `8000000`), and the workers'
-   `expr.memory_limit` with it.
+   `expr.memory_limit` with it. A template that keeps large values in `let:`
+   bindings also needs the retained-bytes keys raised
+   ([`openjd.expr_template_retained_bytes`](#openjdexpr_template_retained_bytes)
+   and the workers' `expr.let_retained_bytes`).
 4. [`openjd.expr_submission_deadline`](#openjdexpr_submission_deadline) to
    longer than the slowest submission takes, or it answers `503` (the fixture
    needs about `15s` on the machine above).

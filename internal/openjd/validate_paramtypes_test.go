@@ -143,11 +143,11 @@ func TestValidateBoolParamConstraints_RejectsScalarBounds(t *testing.T) {
 	}
 }
 
-// TestValidateRangeExprParamConstraints_UsesTheSpecPolicy pins that a
+// TestValidateRangeExprParamConstraints_UsesTheSpecRules pins that a
 // RANGE_EXPR parameter's value is checked under the specification's
 // <IntRangeExpr> rules: the conformance fixture 2.10--range-expr-param.yaml
 // declares NegativeStep "10-1:-1" and NegativeRangeNegativeStep "-1--10:-1".
-func TestValidateRangeExprParamConstraints_UsesTheSpecPolicy(t *testing.T) {
+func TestValidateRangeExprParamConstraints_UsesTheSpecRules(t *testing.T) {
 	// Every default in 2.10--range-expr-param.yaml, in fixture order.
 	valid := []string{
 		"42", "0", "-100",

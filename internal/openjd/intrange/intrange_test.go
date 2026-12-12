@@ -4,6 +4,7 @@ package intrange_test
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/uberware/sqi/internal/openjd/intrange"
@@ -15,11 +16,11 @@ func expand(t *testing.T, s string) []int {
 	if err != nil {
 		t.Fatalf("Parse(%q): unexpected error %v", s, err)
 	}
-	var out []int
+	total := 0
 	for _, r := range ranges {
-		out = append(out, r.Iterate()...)
+		total += r.Count()
 	}
-	return out
+	return intrange.Values(ranges, total)
 }
 
 func TestParse_SpecTable(t *testing.T) {
@@ -30,17 +31,12 @@ func TestParse_SpecTable(t *testing.T) {
 		{"1 - 5", []int{1, 2, 3, 4, 5}},
 		{"-1 - 1", []int{-1, 0, 1}},
 		{"1-5:2", []int{1, 3, 5}},
-		// Per-element concatenation in expression order, not the spec table's
-		// "combined ... in increasing order": Parse's contract is to report
-		// elements without combining them (see the package doc comment) — the
-		// increasing-order merge belongs to a caller, so this is not a
-		// transcription error against the spec's [1,2,3,4,5,10,12,14].
-		{"10-15:2,1-5", []int{10, 12, 14, 1, 2, 3, 4, 5}},
+		{"10-15:2,1-5", []int{1, 2, 3, 4, 5, 10, 12, 14}},
 		{"1-10:4", []int{1, 5, 9}},
 		{"7", []int{7}},
 		{"1,5,10", []int{1, 5, 10}},
 		{" 1 , 2 ", []int{1, 2}},
-		{"10-2:-3", []int{10, 7, 4}},
+		{"10-2:-3", []int{4, 7, 10}},
 		{"5-5:-1", []int{5}},
 	}
 	for _, tc := range tests {
@@ -120,8 +116,8 @@ func TestRange_CountMatchesIterate(t *testing.T) {
 // TestRange_IterateStopsWhenCountSaturates covers Iterate's early-out: a range
 // whose Count saturates to math.MaxInt cannot be materialized on any machine,
 // so Iterate returns nothing rather than appending until the process is killed.
-// Both callers in this repository bound Count() before calling Iterate, so
-// this covers a caller that does not.
+// Production code expands through Values after bounding the total itself, so
+// this covers a caller of Iterate that does not.
 //
 // Every case uses a huge step. With the early-out removed, these ranges walk
 // to their break condition in three iterations and the test fails cleanly by
@@ -187,6 +183,29 @@ func TestParse_RefusesAStepPointingAwayFromTheEnd(t *testing.T) {
 			}
 			if err.Error() != tc.wantErr {
 				t.Fatalf("Parse(%q) error = %q, want %q", tc.expr, err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValues_SingleElementMatchesSort pins Values' single-element path, which
+// reverses a negative step's values instead of sorting them: every case gives
+// what sorting and compacting the element's values gives.
+func TestValues_SingleElementMatchesSort(t *testing.T) {
+	for _, text := range []string{
+		"1-5", "1-10000:7", "1-5:2", "7", "-5--1", "5-5",
+		"10-1:-1", "10-1:-3", "-1--5:-2", "5-5:-1",
+	} {
+		t.Run(text, func(t *testing.T) {
+			rs, err := intrange.Parse(text)
+			if err != nil || len(rs) != 1 {
+				t.Fatalf("intrange.Parse(%q) = %v, %v; want one element", text, rs, err)
+			}
+			want := rs[0].Iterate()
+			slices.Sort(want)
+			want = slices.Compact(want)
+			if got := intrange.Values(rs, rs[0].Count()); !slices.Equal(got, want) {
+				t.Fatalf("Values(%q) = %v, want %v", text, got, want)
 			}
 		})
 	}
