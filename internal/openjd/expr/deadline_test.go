@@ -78,12 +78,9 @@ func TestDeadline_ZeroMeansNoDeadline(t *testing.T) {
 // first-charge check, which is not a rounding detail and is the one behavior
 // here that the four contract tests cannot see.
 //
-// deadlineCheckInterval counts charge calls, and section 1.3.10 prices 256
-// bytes at one operation — so byte-heavy work is charged in a handful of bulk
-// calls, not many small ones. With an every-1024-charges-only check, every
-// expression below would read the clock zero times and run to completion with
-// an already-expired deadline, including '("x" * 900000).title()', the
-// CPU-heavy case the deadline exists for.
+// Every expression below makes fewer than deadlineCheckInterval charges, and
+// most charge fewer operations: with an interval-only check they would read the
+// clock zero times and run to completion with an already-expired deadline.
 //
 // That matters beyond one expression: a template is walked position by
 // position, each position a separate evaluation with a fresh meter, so without
@@ -333,5 +330,41 @@ func TestDeadline_TripsWithRealClock(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "deadline") {
 		t.Errorf("err = %q; the message should say what happened", err)
+	}
+}
+
+// TestDeadline_BulkChargesReadTheClock pins that the clock is sampled by
+// operations as well as by charge calls. Section 1.3.10 prices 256 bytes at one
+// operation, so byte-heavy work ("x" * 3000000).title() arrives as a few
+// charges of thousands of operations each, far fewer than
+// deadlineCheckInterval calls, so sampling by calls alone would let a run of
+// them go seconds past the deadline.
+func TestDeadline_BulkChargesReadTheClock(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	m := newMeter(1<<40, 1<<40)
+	m.deadline = base.Add(time.Second)
+	reads := 0
+	// The first read is on time; every later one is past the deadline.
+	m.now = func() time.Time {
+		reads++
+		if reads == 1 {
+			return base
+		}
+		return base.Add(2 * time.Second)
+	}
+	const bulk = 12_000 // ceil(3,000,000 / 256): one title() of a 3 MB string
+	for i := range 10 {
+		err := m.charge(bulk)
+		if i == 0 {
+			if err != nil {
+				t.Fatalf("first charge: %v", err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrDeadlineExceeded) {
+			t.Fatalf("charge %d of %d operations = %v, want ErrDeadlineExceeded: "+
+				"a charge this large must read the clock", i, bulk, err)
+		}
+		return
 	}
 }

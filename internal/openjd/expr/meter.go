@@ -66,6 +66,8 @@ type meter struct {
 	now func() time.Time
 	// sinceCheck counts charges since the last clock read.
 	sinceCheck int64
+	// opsAtCheck is ops at the last clock read.
+	opsAtCheck int64
 }
 
 func newMeter(memLimit, opLimit int64) *meter {
@@ -99,13 +101,14 @@ func (m *meter) release(v Value) {
 	}
 }
 
-// deadlineCheckInterval is how many charges pass between clock reads.
+// deadlineCheckInterval is how many charges, or how many operations, pass
+// between clock reads, whichever comes first.
 //
 // Reading the clock on every charge would tax the hot path of every expression
-// for no benefit; 1024 charges is far below any budget worth interrupting and
-// far above the cost of a time.Now(). It counts charge calls, not the
-// operations those calls charge for -- see checkDeadline, where that
-// distinction is why the first charge is sampled too.
+// for no benefit; 1024 is far below any budget worth interrupting and far above
+// the cost of a time.Now(). Calls and operations are both counted because
+// neither bounds the other: a charge of zero operations is a call, and one
+// bulk charge can be thousands of operations (see checkDeadline).
 const deadlineCheckInterval = 1024
 
 // charge adds n operations and checks the bound (section 1.3.10), plus the
@@ -138,8 +141,9 @@ func (m *meter) charge(n int64) error {
 }
 
 // checkDeadline reports ErrDeadlineExceeded once the wall-clock backstop has
-// passed, sampling the clock on the first charge and every
-// deadlineCheckInterval charges thereafter.
+// passed, sampling the clock on the first charge and thereafter every
+// deadlineCheckInterval charges or deadlineCheckInterval operations, whichever
+// comes first.
 //
 // The sampling exists because charge is the hottest function in the package,
 // and a time.Now() on every call taxes every expression whether or not it is
@@ -147,13 +151,8 @@ func (m *meter) charge(n int64) error {
 // pins it, so a change to an unconditional read fails a test.
 //
 // The first charge is checked as well as every interval thereafter, because
-// the interval on its own is blind to the workload this backstop exists for.
-// Section 1.3.10 prices 256 bytes at one operation, so byte-heavy work is
-// charged in a handful of bulk calls rather than in many small ones, and this
-// counter counts calls. '("x" * 900000).title()', a CPU-heavy expression that
-// costs about 7,000 operations, makes fewer than deadlineCheckInterval charge
-// calls and so would never read the clock at
-// all. Neither would "1 + 1", "len([1,2,3])" or a 50-element comprehension.
+// an evaluation smaller than one interval -- "1 + 1", "len([1,2,3])", a
+// 50-element comprehension -- would otherwise never read the clock at all.
 //
 // Checking at sinceCheck == 1 makes an expired deadline stop the very next
 // evaluation whatever its size. That is what makes this a bound on a request
@@ -163,20 +162,20 @@ func (m *meter) charge(n int64) error {
 // run arbitrarily far past an expired deadline while every meter sat below the
 // interval forever.
 //
+// The operation count is the half that bounds bulk work. The same pricing
+// means a byte-heavy evaluation is a few hundred charges of thousands of
+// operations each: sampled by calls alone, "[len(S.title()) for i in
+// range(850)]" with a 3 MB S would read the clock only on its first charge and,
+// at the 10,000,000-operation ceiling, run many seconds past the deadline.
+//
 // What the sampling window costs. A sampled check cannot interrupt work already
-// in flight, and the unchecked window is not one bulk operation but up to
-// deadlineCheckInterval-1 = 1023 charge calls, each of which may itself be a
-// bulk operation. The guarantee is therefore "the deadline plus at most one
-// evaluation's remaining operation budget" -- the call count cannot outrun that
-// budget in practice, because a charge that prices bulk work adds at least one
-// operation to it (a dispatched call is charged rule 1 by callShape before its
-// work begins). At the server's SubmissionOperations default that is <= 10,000
-// charges, and at MaxExprSubmissionOperations <= 100,000 (see
-// internal/openjd/exprlimits.go). meter.reserve narrows the worst of that
-// window: it is called with a count in hand immediately before every large
+// in flight, so the unchecked window is under deadlineCheckInterval operations
+// and calls, plus the one charge that crosses it, which may itself be a bulk
+// operation priced at the bytes it processed. meter.reserve narrows the worst of
+// that: it is called with a count in hand immediately before every large
 // materialization, and checks the deadline unconditionally there, so the
-// biggest single construction in the window never starts rather than being
-// caught after it finishes.
+// biggest single construction never starts rather than being caught after it
+// finishes.
 //
 // Precondition: a deadline is set. charge is the only caller and short-circuits
 // on m.deadline.IsZero() itself (see its doc comment on why that test is
@@ -186,16 +185,18 @@ func (m *meter) charge(n int64) error {
 // it.
 func (m *meter) checkDeadline() error {
 	m.sinceCheck++
-	if m.sinceCheck != 1 && m.sinceCheck < deadlineCheckInterval {
+	if m.sinceCheck != 1 && m.sinceCheck < deadlineCheckInterval &&
+		m.ops-m.opsAtCheck < deadlineCheckInterval {
 		return nil
 	}
-	if m.sinceCheck >= deadlineCheckInterval {
+	if m.sinceCheck != 1 {
 		// Reset to 1, not 0: at 0 the next charge would increment to 1 and
 		// re-enter through the first-charge branch, reading the clock on two
 		// consecutive charges every interval. Harmless, but it would make this
 		// comment's "every deadlineCheckInterval charges" untrue.
 		m.sinceCheck = 1
 	}
+	m.opsAtCheck = m.ops
 	return m.deadlinePassed()
 }
 

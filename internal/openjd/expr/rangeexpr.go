@@ -5,7 +5,6 @@ package expr
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/uberware/sqi/internal/openjd/intrange"
 )
@@ -99,11 +98,7 @@ func canonicalRangeText(rs []intrange.Range, text string) string {
 		}
 		total += n
 	}
-	vals := make([]int, 0, total)
-	for _, r := range rs {
-		vals = append(vals, r.Iterate()...)
-	}
-	return intrange.CanonicalValues(vals)
+	return intrange.CanonicalValues(intrange.Values(rs, total))
 }
 
 // AsRangeExpr returns the range expression text. It panics if v is not a
@@ -112,10 +107,8 @@ func (v Value) AsRangeExpr() string { v.mustBe(CodeRangeExpr); return v.s }
 
 // rangeInts expands a range_expr to its integers, in increasing order and
 // de-duplicated, which is what section 3.4.1.1.1 specifies ("combined to form a
-// list of values in increasing order").
-//
-// internal/openjd expands the same grammar in first-seen order instead. Keep
-// that divergence; see the intrange package doc.
+// list of values in increasing order"), as internal/openjd's parseIntRangeExpr
+// does for task parameters.
 //
 // The base spec forbids overlapping elements (section 3.4.1.1.1:
 // "1-9:2,2-10:2" is an error, since the elements' spans intersect). That
@@ -140,10 +133,12 @@ func rangeInts(v Value) ([]int64, error) {
 			return nil, err
 		}
 	}
-	if len(ranges) == 1 {
-		return expandOneRange(ranges[0], total), nil
+	vals := intrange.Values(ranges, total)
+	out := make([]int64, len(vals))
+	for i, n := range vals {
+		out[i] = int64(n)
 	}
-	return expandRanges(ranges, total), nil
+	return out, nil
 }
 
 // rangeExprCount returns how many integers a range_expr expands to — the same
@@ -157,9 +152,9 @@ func rangeInts(v Value) ([]int64, error) {
 //
 // A single sub-range is the case that matters for avoiding materialization,
 // and the only case handled purely arithmetically: its values are strictly
-// monotonic (expandOneRange's own comment — "no two are equal" — is the same
-// fact stated for the expansion path), so intrange.Range.Count() needs no
-// deduplication to already be exact. It is also the only shape in which a
+// monotonic (intrange.Values reverses rather than sorts it for the same
+// reason), so intrange.Range.Count() needs no deduplication to already be
+// exact. It is also the only shape in which a
 // caller can ask for an astronomically large count — len(range_expr(
 // '1-20000000')) is the example — without this function allocating
 // anything to answer. That is also why it is returned before checkElementCount
@@ -168,8 +163,8 @@ func rangeInts(v Value) ([]int64, error) {
 // maxElements) is a legitimate arithmetic answer here, not a value to refuse.
 // TestLenRangeExpr_DoesNotMaterialize pins it.
 //
-// Two or more sub-ranges may overlap — expandRanges's own comment says so ("may
-// overlap ... must be de-duplicated"), and rangeInts's doc comment pins
+// Two or more sub-ranges may overlap — intrange.Values de-duplicates them, and
+// rangeInts's doc comment pins
 // "1-5,3-7" at 7 distinct values, not 5+5 — and there is no general arithmetic
 // shortcut to size the union of several arithmetic progressions with different
 // steps short of finding the overlap itself; summing Count() across every
@@ -195,7 +190,7 @@ func rangeExprCount(v Value) (int, error) {
 			return 0, err
 		}
 	}
-	return len(expandRanges(ranges, total)), nil
+	return len(intrange.Values(ranges, total)), nil
 }
 
 // rangeExprCountBounds returns a lower and an upper bound on how many integers
@@ -203,7 +198,7 @@ func rangeExprCount(v Value) (int, error) {
 // any shape of input, which is the one property [rangeExprCount] cannot offer.
 //
 // It exists because rangeExprCount is arithmetic only for a single sub-range.
-// With two or more it calls expandRanges to produce the count, so a caller
+// With two or more it calls intrange.Values to produce the count, so a caller
 // that wants a count in order to decide whether the expansion fits would do
 // the expansion to find out: len(range_expr("1-5000000,6000000-9000000"))
 // would expand eight million values while charging two operations, and the
@@ -218,8 +213,8 @@ func rangeExprCount(v Value) (int, error) {
 //
 // The lower bound is the largest single sub-range's count. A single sub-range
 // is an arithmetic progression with a non-zero step, so its own values are
-// strictly monotonic and contain no duplicates (expandOneRange's comment
-// states the same fact) -- every one of them survives deduplication, so the
+// strictly monotonic and contain no duplicates -- every one of them survives
+// deduplication, so the
 // union cannot be smaller than the largest of them. It is <= the true count
 // always, and again equal to it when one sub-range subsumes all the others.
 //
@@ -429,53 +424,6 @@ func rangeExprValues(v Value) ([]Value, error) {
 		vals[i] = Int(n)
 	}
 	return vals, nil
-}
-
-// expandOneRange expands a range expression with exactly one sub-range, which
-// needs neither of the two things the general path below does.
-//
-// A single sub-range is an arithmetic progression with a non-zero step, so its
-// values are strictly monotonic: no two are equal, which retires the
-// de-duplication map, and they are already ordered, which retires the sort —
-// they are merely in the wrong order for a negative step, and reversing a
-// slice in place is linear where sorting it is not. Every operation
-// re-expands from scratch, so skipping both compounds: on a large range this
-// path is an order of magnitude faster than the general one, and
-// "Param.Big[:][:][:][:][:]" expands six times.
-//
-// Correctness rests entirely on the "exactly one" test, so the general path is
-// still what runs for anything else — two sub-ranges may overlap and may be
-// written in any order, and only the map and the sort make section 3.4.1.1.1's
-// "increasing order", de-duplicated, come out right.
-func expandOneRange(r intrange.Range, total int) []int64 {
-	out := make([]int64, 0, total)
-	for _, n := range r.Iterate() {
-		out = append(out, int64(n))
-	}
-	// Iterate walks in the step's own direction, and rangeInts owes its caller
-	// increasing order. A single reversal is the whole difference.
-	if r.Step < 0 {
-		slices.Reverse(out)
-	}
-	return out
-}
-
-// expandRanges is the general path: several sub-ranges, which may overlap and
-// may be written in any order, so the values must be de-duplicated and sorted.
-func expandRanges(ranges []intrange.Range, total int) []int64 {
-	seen := make(map[int]struct{}, total)
-	out := make([]int64, 0, total)
-	for _, r := range ranges {
-		for _, n := range r.Iterate() {
-			if _, dup := seen[n]; dup {
-				continue
-			}
-			seen[n] = struct{}{}
-			out = append(out, int64(n))
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // canonicalRange writes integers as range expression text in the canonical

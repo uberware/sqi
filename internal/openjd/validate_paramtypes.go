@@ -107,21 +107,9 @@ const defaultRangeExprMaxLength = 1024
 
 // validateRangeExprParamConstraints checks a RANGE_EXPR parameter.
 //
-// The default is parsed with the specification's policy, not
-// internal/openjd's. internal/openjd parses literal base-spec <IntRangeExpr>
-// text more strictly than the specification (openjdRangePolicy sets
-// PositiveStepOnly and AscendingOnly, so "10-1:-1" and "-1--10:-1" are
-// rejected; see range.go and internal/openjd/intrange), and that strictness
-// must be kept. The conformance fixture 2.10--range-expr-param.yaml declares
-// both of those as RANGE_EXPR defaults.
-//
-// The permissive policy is also the one the value meets downstream: the lone
-// whole-field form range: "{{Param.FrameRange}}" evaluates as a value through
-// range_expr's list[int] coercion and never re-enters <IntRangeExpr> text
-// (see resolve.go's evalRangeExprField), and expr.ValueFromText's
-// CodeRangeExpr case calls the permissive expr.RangeExpr. Literal base-spec
-// range text, including text assembled from an embedded reference (see
-// resolve.go's resolveRangeExprField), keeps the strict policy.
+// The default is parsed by the specification's <IntRangeExpr> grammar, so
+// "10-1:-1" and "-1--10:-1" are valid (the conformance fixture
+// 2.10--range-expr-param.yaml declares both as RANGE_EXPR defaults).
 //
 // minLength and maxLength bound the expression's string length, not its
 // expanded element count: "1-1000000" is nine characters. Expansion cost is

@@ -1152,7 +1152,7 @@ type OpenJDConfig struct {
 const (
 	DefaultOpenJDExprOperationLimit int64 = 10_000
 	MinOpenJDExprOperationLimit     int64 = 1_000
-	MaxOpenJDExprOperationLimit     int64 = 100_000
+	MaxOpenJDExprOperationLimit     int64 = 10_000_000
 
 	DefaultOpenJDExprMemoryLimit int64 = 1_000_000
 	MinOpenJDExprMemoryLimit     int64 = 4_096

@@ -5,8 +5,6 @@ package openjd
 import (
 	"strings"
 	"testing"
-
-	"github.com/uberware/sqi/internal/openjd/intrange"
 )
 
 // TestParseBoolParamValue transcribes RFC 0007's accepted-values table for
@@ -145,31 +143,18 @@ func TestValidateBoolParamConstraints_RejectsScalarBounds(t *testing.T) {
 	}
 }
 
-// TestValidateRangeExprParamConstraints_UsesTheSpecPolicy pins which
-// <IntRangeExpr> policy a RANGE_EXPR parameter's value is checked under.
-//
-// internal/openjd parses <IntRangeExpr> more strictly than the spec:
-// openjdRangePolicy sets PositiveStepOnly and AscendingOnly, rejecting
-// start > end and a negative step, and that must be kept. A RANGE_EXPR
-// parameter does not use that policy: the conformance fixture
-// 2.10--range-expr-param.yaml declares NegativeStep "10-1:-1" and
-// NegativeRangeNegativeStep "-1--10:-1", which the strict policy rejects.
-//
-// The permissive policy is also what the value meets downstream. The lone
-// whole-field form range: "{{Param.FrameRange}}" evaluates as a value through
-// range_expr's own list[int] coercion and never re-enters <IntRangeExpr> text
-// (resolve.go), and expr.ValueFromText's CodeRangeExpr case calls the
-// permissive expr.RangeExpr. The strict policy governs literal base-spec
-// range text, including text assembled from an embedded reference (see
-// resolveRangeExprField's doc comment).
-func TestValidateRangeExprParamConstraints_UsesTheSpecPolicy(t *testing.T) {
+// TestValidateRangeExprParamConstraints_UsesTheSpecRules pins that a
+// RANGE_EXPR parameter's value is checked under the specification's
+// <IntRangeExpr> rules: the conformance fixture 2.10--range-expr-param.yaml
+// declares NegativeStep "10-1:-1" and NegativeRangeNegativeStep "-1--10:-1".
+func TestValidateRangeExprParamConstraints_UsesTheSpecRules(t *testing.T) {
 	// Every default in 2.10--range-expr-param.yaml, in fixture order.
 	valid := []string{
 		"42", "0", "-100",
 		"1-100", "-10-10",
 		"0-100:10", "1-9:3",
-		"10-1:-1",   // descending: rejected by openjdRangePolicy, legal here
-		"-1--10:-1", // descending and negative step: same
+		"10-1:-1",   // descending
+		"-1--10:-1", // descending and negative step
 		"1,3,5,7",
 		"1-10,20-30:2,42",
 		"0-3:3,5-10:5,12,13,14,15",
@@ -210,7 +195,7 @@ func TestValidateRangeExprParamConstraints_UsesTheSpecPolicy(t *testing.T) {
 // TestValidateRangeExprParamConstraints_EmptyElementsAreRefused pins that a
 // RANGE_EXPR default with an empty element or an empty step is refused, as the
 // <IntRangeExpr> grammar (section 3.4.1) has neither. The check is in the
-// shared intrange parser, so the base-spec range policy refuses them too.
+// shared intrange parser, so a base-spec range string refuses them too.
 func TestValidateRangeExprParamConstraints_EmptyElementsAreRefused(t *testing.T) {
 	for _, d := range []string{"1,,2", "1,2,", "1-2:"} {
 		t.Run(d, func(t *testing.T) {
@@ -221,29 +206,8 @@ func TestValidateRangeExprParamConstraints_EmptyElementsAreRefused(t *testing.T)
 			if len(errs) == 0 {
 				t.Fatalf("RANGE_EXPR default %q accepted; want it refused", d)
 			}
-			if _, err := intrange.ParseWithPolicy(d, openjdRangePolicy); err == nil {
-				t.Errorf("openjdRangePolicy accepted %q; want it refused", d)
-			}
-		})
-	}
-}
-
-// TestValidateRangeExprParamConstraints_StrictPolicyWouldReject is the other
-// half of the policy choice above: internal/openjd's own policy rejects these
-// two defaults, so the choice between the policies matters.
-//
-// If the strict policy accepts them, the two policies have converged and the
-// choice above needs revisiting.
-func TestValidateRangeExprParamConstraints_StrictPolicyWouldReject(t *testing.T) {
-	for _, s := range []string{"10-1:-1", "-1--10:-1"} {
-		t.Run(s, func(t *testing.T) {
-			if _, err := intrange.ParseWithPolicy(s, openjdRangePolicy); err == nil {
-				t.Errorf("openjdRangePolicy accepted %q; the two policies have "+
-					"converged and validateRangeExprParamConstraints' choice of the "+
-					"permissive one does not distinguish anything", s)
-			}
-			if _, err := intrange.Parse(s); err != nil {
-				t.Errorf("the spec's permissive policy rejected %q: %v", s, err)
+			if _, err := parseIntRangeExpr(d); err == nil {
+				t.Errorf("parseIntRangeExpr accepted %q; want it refused", d)
 			}
 		})
 	}

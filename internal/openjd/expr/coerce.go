@@ -673,9 +673,7 @@ var errNotCoercible = errors.New("cannot be coerced")
 // which expands in increasing, de-duplicated order per section 3.4.1.1.1). The
 // alternative would be a second, independent implementation of "take the
 // integers out of a range_expr" living in internal/openjd, whose ordering
-// policy could drift from this package's, and internal/openjd already has a
-// different <IntRangeExpr> policy (first-seen order, no negative step, no start
-// > end), so a second expansion there would differ by default.
+// could drift from this package's.
 //
 // Errors carry no position, exactly as coerce's do: the caller is expected to
 // attach whatever position it has.

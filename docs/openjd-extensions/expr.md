@@ -141,13 +141,9 @@ which is what the RFC's `<string>` / `<integer>` schemas constrain. `LIST[BOOL]`
 is the exception: the RFC gives its items the same accepted-values table as a
 scalar `BOOL`.
 
-**`RANGE_EXPR` uses the specification's permissive range policy**, not
-`internal/openjd`'s stricter one, which rejects `start > end` and a negative
-step in literal base-spec range text. A `RANGE_EXPR` parameter accepts both,
-because the conformance fixture declares `"10-1:-1"` and `"-1--10:-1"`, and
-because a lone whole-field `range: "{{Param.FrameRange}}"` evaluates as a
-value through `range_expr`'s own coercion, which uses the permissive parse.
-Literal range text keeps the strict policy.
+**`RANGE_EXPR` follows the `<IntRangeExpr>` grammar**, so a parameter accepts
+a start past the end and a negative step, as the conformance fixture's
+`"10-1:-1"` and `"-1--10:-1"` do.
 
 **The `<ArgString>` control-character amendment.** When `EXPR` is declared, CR,
 LF and TAB become legal anywhere in an argument, "to support multi-line
@@ -239,9 +235,8 @@ whole-field result is dispatched on which member it landed in, in this order:
   text), becomes the range's values in `RangeList`, with `RangeExpr`
   cleared;
 - an `int` or a `string` result is range text: it is rendered with
-  `Value.String()` into `RangeExpr` and read by `parseIntRangeExpr` under
-  `internal/openjd`'s own base-spec policy, exactly as a hand-typed
-  `"1-100:2"` is. So `range: "{{Param.Frames}}"` with a `STRING` `Frames` of
+  `Value.String()` into `RangeExpr` and read by `parseIntRangeExpr` exactly
+  as a hand-typed `"1-100:2"` is. So `range: "{{Param.Frames}}"` with a `STRING` `Frames` of
   `"1-100:2"` yields the same 50 tasks with or without `extensions: [EXPR]`,
   and `range: "{{Param.N + 1}}"` with `N = 7` yields the single task `8`.
 
@@ -296,33 +291,20 @@ up as a bare dotted identifier. Either way, the result is text, resolved by
 embedded reference, and never a value handed to `evalRangeExprField`'s
 list-producing path.
 
-**The whole-field/embedded distinction for INT/CHUNK[INT].**
-`internal/openjd`'s own `<IntRangeExpr>` reader (`parseIntRangeExpr`, via
-`internal/openjd/intrange`, configured with
-`intrange.Policy{PositiveStepOnly, AscendingOnly}`) differs from the
-expression language's (`internal/openjd/expr` passes the zero `Policy` and
-follows the spec) in three ways: it rejects `start > end`, rejects a negative
-step, and expands in first-seen rather than ascending order. A lone
-whole-field range expression is consumed directly as a value and never
-re-enters that reader, so it keeps the expression language's semantics:
-`range_expr("5-1")` resolves to the single value `["5"]` (section 3.4.1.1.1's
-`x-y` formula, for `x > y`, reduces to the set `{x}`, the same rule that
-makes `"1 - -1"` the single value `[1]` in the spec's own worked table),
-while the same text as literal `<IntRangeExpr>` syntax is rejected by
-`internal/openjd`'s `start > end` check; and `range_expr("10-15:2,1-5")` comes
-out ascending, `[1,2,3,4,5,10,12,14]`, the spec's own worked example for that
-text. An embedded occurrence of the same call, e.g.
-`"{{ range_expr(\"10-15:2,1-5\") }},7"`, renders to its canonical form
-(`Value.String()` on a `range_expr` value writes the canonical form of
+**The whole-field/embedded distinction for INT/CHUNK[INT].** A lone
+whole-field range expression is consumed directly as a value:
+`range_expr("10-15:2,1-5")` comes out ascending, `[1,2,3,4,5,10,12,14]`, the
+spec's own worked example for that text. `range_expr()` reads its text as a
+task parameter's range is read, so a range whose step points away from its end
+(`"5-1"`, `"1-10:-1"`) is an error, as the conformance fixtures and the
+reference implementation have it; write `"5-1:-1"` to count down. An embedded
+occurrence of the same call, e.g. `"{{ range_expr(\"10-15:2,1-5\") }},7"`, renders to its canonical
+form (`Value.String()` on a `range_expr` value writes the canonical form of
 Template Schemas §3.4.1.1.1: ascending, positive steps, runs of three or more
 collapsed, so `"1-5,10-14:2"` here), and the composed result is ordinary
-base-spec `<RangeString>` text, parsed by `internal/openjd`'s first-seen reader
-like any other literal range string. The same `range_expr(...)` call can
-therefore produce a different ordering depending on whether it is the field's
-sole content: `[1,2,3,4,5,10,12,14]` as a lone expression,
-`[1,2,3,4,5,10,12,14,7]` here, with the 7 after the values that precede it in
-the text. `resolveRangeExprField`'s doc comment (`resolve.go`) explains this,
-and `TestResolveParameterSpaceParams_NonLoneRangeExprEmbeddedRangeExprValue`
+base-spec `<RangeString>` text, parsed like any other literal range string
+and expanded in increasing order: `[1,2,3,4,5,7,10,12,14]`.
+`TestResolveParameterSpaceParams_NonLoneRangeExprEmbeddedRangeExprValue`
 pins it.
 
 The canonical form is computed from the elements' arithmetic, never by listing
@@ -619,7 +601,7 @@ depends on what phase 1 spent):
   derived upper bound: `openjd.expr_template_positions ×
   openjd.expr_operation_limit` = 10,000 × 10,000 = 100,000,000 operations at
   the defaults, per walk, per phase. Because the ceiling is a product, raising
-  either factor raises it proportionally (10¹⁰ at the two maxima, 100× the
+  either factor raises it proportionally (10¹² at the two maxima, 10,000× the
   default). The same product exists on the worker
   (`expr.assignment_positions × expr.operation_limit`, 10¹⁰ at the defaults
   and 10¹² at the maxima).

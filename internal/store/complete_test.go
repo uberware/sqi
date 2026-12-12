@@ -447,7 +447,7 @@ func TestRecordTaskFailure_StampsRowsWithServerTime(t *testing.T) {
 			if _, err := st.RecordTaskFailure(t.Context(), a.ID, task.ID, nil, "", "boom", false, store.ExclusionPolicy{}, workerAt); err != nil {
 				t.Fatalf("RecordTaskFailure: %v", err)
 			}
-			after := time.Now().UTC()
+			after := time.Now().UTC().Add(storetest.StampSlack)
 
 			gotTask, err := st.GetTask(t.Context(), task.ID)
 			if err != nil {

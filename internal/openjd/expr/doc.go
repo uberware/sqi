@@ -882,14 +882,13 @@
 //     meter.reserve orders the two the same way.
 //
 //     It is a backstop, not a budget, and its granularity is coarse. The
-//     clock is sampled, on the first charge and every deadlineCheckInterval
-//     (1024) charges thereafter, because charge is the hot path of every
-//     expression and a time.Now() on each call taxes evaluations that are
-//     nowhere near a deadline. So the guarantee is "the deadline plus at most
-//     one evaluation's remaining operation budget": up to 1023 further charge
-//     calls may run, each of them potentially a bulk operation, and the call
-//     count is held to the operation budget only because a charge that
-//     prices bulk work adds at least one operation to it. meter.reserve
+//     clock is sampled, on the first charge and then every
+//     deadlineCheckInterval (1024) charges or operations, whichever comes
+//     first, because charge is the hot path of every expression and a
+//     time.Now() on each call taxes evaluations that are nowhere near a
+//     deadline. So the guarantee is "the deadline plus under 1024 operations
+//     and calls, plus the one charge that crosses the interval", which may
+//     itself be a bulk operation priced at the bytes it processed. meter.reserve
 //     narrows the worst of that window by checking unconditionally, with the
 //     count in hand, immediately before each large materialization, so the
 //     single biggest construction inside the window never starts. The rest of
@@ -1054,13 +1053,8 @@
 //   - This package imports internal/openjd/intrange for range_expr's
 //     grammar, section 3.4.1.1.1's <IntRangeExpr>. internal/openjd expands
 //     the same grammar for a different purpose, a step's task parameter
-//     space, with its own divergences from both this package and the spec:
-//     it orders values first-seen rather than increasing, rejects a range
-//     whose start exceeds its end where the spec yields a single value, and
-//     rejects a negative step the spec permits. Both callers share intrange's
-//     Range type but use different entry points (Parse here, ParseWithPolicy
-//     there) because they disagree about what to accept; see the intrange
-//     package doc for the full comparison.
+//     space, through the same intrange.Parse and to the same increasing,
+//     de-duplicated values.
 //
 //   - Test coverage. The OpenJD conformance suite's EXPR/job_templates group
 //     is scored by make test-conformance. The protected-fixture tests

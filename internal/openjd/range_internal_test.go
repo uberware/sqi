@@ -41,17 +41,31 @@ func TestParseIntRangeExpr_HugeRange(t *testing.T) {
 }
 
 // TestParseIntRangeExpr_InBoundsUnchanged confirms normal ranges expand
-// exactly (dedupe + ordering preserved).
+// exactly. Template Schemas §3.4.1.1.1 combines the elements "to form a list of
+// values in increasing order", whatever order they are written in and whichever
+// way each one steps; the rows marked "spec" are its own example table. Its
+// "1 - -1" row is left out: the conformance fixtures and the reference
+// implementation refuse a range whose step points away from its end.
 func TestParseIntRangeExpr_InBoundsUnchanged(t *testing.T) {
 	cases := []struct {
 		expr string
 		want []int
 	}{
-		{"1-5", []int{1, 2, 3, 4, 5}},
+		{"1 - 5", []int{1, 2, 3, 4, 5}},                          // spec
+		{"-1 - 1", []int{-1, 0, 1}},                              // spec
+		{"1-5:2", []int{1, 3, 5}},                                // spec
+		{"10-15:2,1-5", []int{1, 2, 3, 4, 5, 10, 12, 14}},        // spec: increasing, not as written
+		{"1-10:4", []int{1, 5, 9}},                               // spec
+		{"1-10:4,10-15", []int{1, 5, 9, 10, 11, 12, 13, 14, 15}}, // spec
 		{"1-10:2", []int{1, 3, 5, 7, 9}},
 		{"1,5,10", []int{1, 5, 10}},
+		{"10,5,1", []int{1, 5, 10}},
 		{"1-5,3-7", []int{1, 2, 3, 4, 5, 6, 7}}, // dedupe across overlap
 		{"-2-2", []int{-2, -1, 0, 1, 2}},
+		{"10-1:-1", []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}, // negative step
+		{"10-1:-3", []int{1, 4, 7, 10}},                   // the set is anchored at the start
+		{"-1--10:-1", []int{-10, -9, -8, -7, -6, -5, -4, -3, -2, -1}},
+		{"20-15:-5,1-3", []int{1, 2, 3, 15, 20}},
 	}
 	for _, tc := range cases {
 		got, err := parseIntRangeExpr(tc.expr)
@@ -82,7 +96,9 @@ func TestValidateIntRangeExpr_MatchesParse(t *testing.T) {
 		"1-5,3-7",      // dedupe across overlap
 		"-2-2",         // negatives
 		"bad-",         // parse error
-		"5-1",          // start > end parse error
+		"5-1",          // counts down with a positive step -> parse error
+		"10-1:-1",      // negative step
+		"1-10:0",       // zero step -> parse error
 		",,",           // empty elements -> parse error
 		"",             // empty expression
 		"1-2000000000", // too large -> errRangeTooLarge (guarded before allocation)
@@ -146,10 +162,10 @@ func TestParseAndValidateIntRangeExpr_ErrorStringsUnchanged(t *testing.T) {
 		{"", `openjd: range expression is empty`},
 		{",,", `openjd: range expression ",,": empty element (two commas in a row, or a comma at the start or end)`},
 		{"bad-", `openjd: range expression "bad-": invalid range start "bad"`},
-		{"5-1", `openjd: range expression "5-1": range start (5) must be ≤ end (1)`},
-		{"1-10:0", `openjd: range expression "1-10:0": invalid step "0": must be a positive integer`},
-		{"1-10:-2", `openjd: range expression "1-10:-2": invalid step "-2": must be a positive integer`},
-		{"1-10:x", `openjd: range expression "1-10:x": invalid step "x": must be a positive integer`},
+		{"5-1", `openjd: range expression "5-1": range 5-1 counts down, so its step must be negative`},
+		{"1-10:-2", `openjd: range expression "1-10:-2": range 1-10 counts up, so its step must be positive`},
+		{"1-10:0", `openjd: range expression "1-10:0": invalid step "0": must be a non-zero integer`},
+		{"1-10:x", `openjd: range expression "1-10:x": invalid step "x": must be a non-zero integer`},
 		{"7:2", `openjd: range expression "7:2": step (2) requires a range, not a single value`},
 		// errRangeTooLarge carries no "openjd: range expression" prefix of
 		// its own, because its call sites add one; otherwise the prefix

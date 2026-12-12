@@ -472,16 +472,14 @@ steps:
 //     wall-clock backstop exists to catch (see ExprLimits.SubmissionOperations).
 //     400,000 characters spend a few thousand of the 10,000-operation budget
 //     while costing far more than one clock tick on any host.
-//   - The second argument exists so the walk has a second expression position.
-//     The meter reads the clock on a position's first charge and then only
-//     every deadlineCheckInterval (1024) charges, and a bulk operation like
-//     'x' * 400000 charges its whole cost in one call, so within a single
-//     position the check can land only before the work. The submission routes
+//   - The second argument exists so the walk has a second expression position,
+//     whose first charge reads the clock after all of position one's work.
+//     The meter samples the clock (on a position's first charge, then every
+//     deadlineCheckInterval charges or operations), so where inside position
+//     one it lands depends on how the work is charged. The submission routes
 //     walk the template twice (phase 1 then phase 2) and would breach on the
-//     second walk regardless, but POST /api/v1/products validates once. Its
-//     breach comes from position two's first charge seeing position one's
-//     elapsed time. Without the second argument that test would not
-//     breach.
+//     second walk regardless, but POST /api/v1/products validates once, and
+//     position two is what makes its breach independent of that.
 const expiredDeadline = time.Nanosecond
 
 // generousDeadline is the control's configured duration: far more than the

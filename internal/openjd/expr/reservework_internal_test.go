@@ -106,8 +106,8 @@ func TestReserveRangeExpr_RefusalDoesNotExpand(t *testing.T) {
 // count rather than an absolute byte figure. The control's reservation is
 // exact arithmetic and never expands, so it measures the one expansion
 // the operation needs; the multi-sub-range case must stay in the
-// same ballpark. A regression to reserving via rangeExprCount doubles the
-// expansion and pushes the ratio well past 2.
+// same ballpark. A regression to reserving via rangeExprCount expands the
+// integers a second time, which the ratio shows.
 func TestReserveRangeExpr_SuccessExpandsOnce(t *testing.T) {
 	// 900,001 values in two sub-ranges, against 900,000 in one. Sized to be
 	// within the default operation limit so both succeed -- the success path
@@ -141,12 +141,11 @@ func TestReserveRangeExpr_SuccessExpandsOnce(t *testing.T) {
 	t.Logf("multi-sub-range alloc=%d bytes, single-sub-range control alloc=%d bytes, ratio=%.3f",
 		multiAlloc, singleAlloc, ratio)
 
-	// The multi-sub-range path legitimately costs more than the control even
-	// when it expands once -- expandRanges carries a deduplication map the
-	// single-sub-range path does not (expandOneRange's own doc comment): a
-	// single expansion reads a ratio near 1.2 and a double expansion near
-	// 1.7. 1.45 sits between them with room on both sides.
-	if ratio > 1.45 {
+	// Most of both figures is the list value the expression builds, which the
+	// two cases share, so the margin is narrow: a single expansion gives a
+	// ratio of about 1.00 and a double expansion (intrange.Values' []int once
+	// more) about 1.06, and the threshold sits between them.
+	if ratio > 1.03 {
 		t.Errorf("the multi-sub-range success path allocated %.0f%% of the single-sub-range "+
 			"control's (%d vs %d bytes); want well under double.\n"+
 			"This is what a reservation that counts by EXPANDING looks like: the range is "+

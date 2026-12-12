@@ -42,10 +42,10 @@ chunks.
 A `NONCONTIGUOUS` chunk may contain gaps and is spelled as the compact
 `<IntRangeExpr>` the reference implementation produces: a run of three or more
 values at one positive step is written as a range (`1-5`, `1-9:2`) and anything
-shorter is listed, so `1-8` at 3 is `1-3`, `4-6`, `7,8`. Values keep sqi's
-first-seen expansion order, so a chunk of `10-15:2,1-5` can read `10-14:2,1`;
-a descending pair is never written as a range. The TASK_CHUNKING conformance
-fixtures pin this spelling (`test/conformance/chunkingjobs_test.go`).
+shorter is listed, so `1-8` at 3 is `1-3`, `4-6`, `7,8`. A range is expanded
+in increasing order before it is chunked, however its elements are written, so
+`10-15:2,1-5` at 4 is `1-4`, `5,10-14:2`, and `10-1:-1` chunks like `1-10`.
+The TASK_CHUNKING conformance fixtures pin this spelling (`test/conformance/chunkingjobs_test.go`).
 
 `defaultTaskCount` is a maximum. Each run (`CONTIGUOUS`) or the whole range
 (`NONCONTIGUOUS`) of `n` values is cut into the fewest chunks that respect it,

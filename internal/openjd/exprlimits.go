@@ -123,9 +123,11 @@ type ExprLimits struct {
 // internal/server's TestExprLimits_ConfigMatchesOpenJD keeps the copies in
 // step.
 //
-// The three catastrophe bounds have a ceiling one order of magnitude above
-// their default. These are judgements, not derived from a fixed guard firing
-// first. The policy bound, TemplateRetainedBytes, has a wide range.
+// SubmissionMemoryBytes and TemplatePositions have a ceiling one order of
+// magnitude above their default. These are judgements, not derived from a
+// fixed guard firing first. SubmissionOperations reaches section 1.3.10's
+// recommended default. The policy bound, TemplateRetainedBytes, has a wide
+// range.
 //
 // Each floor leaves at least 4x headroom over the most any reference preset in
 // presets/sqi/ needs at its default parameter values, so no operator can
@@ -139,17 +141,19 @@ const (
 	// MinExprSubmissionOperations / MaxExprSubmissionOperations bound
 	// [ExprLimits.SubmissionOperations].
 	//
-	// Ceiling: 10x the default. A raised value lengthens the worst-case CPU
-	// cost of one request proportionally. With the counters alone, a request
-	// can cost at least ~17 minutes of server CPU at the defaults and ~40
-	// hours with this and MaxExprTemplatePositions both at their ceilings.
-	// What stops a request is [ExprLimits.Deadline], whose 60s
-	// ceiling is far below either figure.
+	// Ceiling: section 1.3.10's recommended default of 10 million, so an
+	// operator can run templates written against it (the spec's own
+	// operation-counting fixture spends 9,996,002 operations in one
+	// expression: ~14 s of one core, ~7.5 MB live). The default stays three
+	// orders of magnitude lower. A raised value lengthens the worst-case CPU
+	// cost of one request proportionally; with the counters alone a request
+	// can cost at least ~17 minutes of server CPU at the defaults. What stops
+	// a request is [ExprLimits.Deadline], whose 60s ceiling is far below that.
 	//
 	// Floor: 10x below the default, ~67x the 15 operations the most expensive
 	// reference preset evaluation needs.
 	MinExprSubmissionOperations int64 = 1_000
-	MaxExprSubmissionOperations int64 = 100_000
+	MaxExprSubmissionOperations int64 = 10_000_000
 
 	// MinExprSubmissionMemoryBytes / MaxExprSubmissionMemoryBytes bound
 	// [ExprLimits.SubmissionMemoryBytes].
@@ -170,9 +174,9 @@ const (
 	// MinExprTemplatePositions / MaxExprTemplatePositions bound
 	// [ExprLimits.TemplatePositions].
 	//
-	// Ceiling: 10x the default. Raising both this and
-	// MaxExprSubmissionOperations to their ceilings multiplies the per-request
-	// operation bound by 100 (10^8 to 10^10).
+	// Ceiling: 10x the default. With MaxExprSubmissionOperations, the product
+	// of the two ceilings bounds a request's operations at 10^12, against
+	// 10^8 at the defaults; only [ExprLimits.Deadline] bounds its time.
 	//
 	// Floor: 256, ~6.7x the 38 positions of the largest reference preset and
 	// ~40x below the default, so an operator running only small templates can

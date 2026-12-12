@@ -4,6 +4,7 @@ package intrange_test
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/uberware/sqi/internal/openjd/intrange"
@@ -15,11 +16,11 @@ func expand(t *testing.T, s string) []int {
 	if err != nil {
 		t.Fatalf("Parse(%q): unexpected error %v", s, err)
 	}
-	var out []int
+	total := 0
 	for _, r := range ranges {
-		out = append(out, r.Iterate()...)
+		total += r.Count()
 	}
-	return out
+	return intrange.Values(ranges, total)
 }
 
 func TestParse_SpecTable(t *testing.T) {
@@ -28,21 +29,15 @@ func TestParse_SpecTable(t *testing.T) {
 		want []int
 	}{
 		{"1 - 5", []int{1, 2, 3, 4, 5}},
-		{"1 - -1", []int{1}},
 		{"-1 - 1", []int{-1, 0, 1}},
 		{"1-5:2", []int{1, 3, 5}},
-		// Per-element concatenation in expression order, not the spec table's
-		// "combined ... in increasing order": Parse's contract is to report
-		// elements without combining them (see the package doc comment) — the
-		// increasing-order merge belongs to a caller, so this is not a
-		// transcription error against the spec's [1,2,3,4,5,10,12,14].
-		{"10-15:2,1-5", []int{10, 12, 14, 1, 2, 3, 4, 5}},
+		{"10-15:2,1-5", []int{1, 2, 3, 4, 5, 10, 12, 14}},
 		{"1-10:4", []int{1, 5, 9}},
 		{"7", []int{7}},
 		{"1,5,10", []int{1, 5, 10}},
 		{" 1 , 2 ", []int{1, 2}},
-		{"10-2:-3", []int{10, 7, 4}},
-		{"1-10:-2", []int{1}},
+		{"10-2:-3", []int{4, 7, 10}},
+		{"5-5:-1", []int{5}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.expr, func(t *testing.T) {
@@ -76,32 +71,27 @@ func TestParse_Errors(t *testing.T) {
 	}
 }
 
-func TestParseWithPolicy_ReproducesOpenJDStrictness(t *testing.T) {
+// TestParse_AcceptsNegativeSteps pins that a range counting down with a
+// negative step is valid (base/jobs/3.4.1--descending-range-negative-step).
+func TestParse_AcceptsNegativeSteps(t *testing.T) {
 	tests := []struct {
-		expr    string
-		wantErr string
+		expr string
+		want intrange.Range
 	}{
-		{"5-1", `range start (5) must be ≤ end (1)`},
-		{"1-10:-2", `invalid step "-2": must be a positive integer`},
-		{"1-10: -2 ", `invalid step " -2": must be a positive integer`},
+		{"10-1:-1", intrange.Range{Start: 10, End: 1, Step: -1}},
+		{"10-1: -2 ", intrange.Range{Start: 10, End: 1, Step: -2}},
+		{"-5--14:-2", intrange.Range{Start: -5, End: -14, Step: -2}},
 	}
-	policy := intrange.Policy{PositiveStepOnly: true, AscendingOnly: true}
 	for _, tc := range tests {
 		t.Run(tc.expr, func(t *testing.T) {
-			_, err := intrange.ParseWithPolicy(tc.expr, policy)
-			if err == nil {
-				t.Fatalf("ParseWithPolicy(%q) = nil error, want %q", tc.expr, tc.wantErr)
+			got, err := intrange.Parse(tc.expr)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v, want nil (the spec permits it)", tc.expr, err)
 			}
-			if err.Error() != tc.wantErr {
-				t.Fatalf("ParseWithPolicy(%q) error = %q, want %q", tc.expr, err.Error(), tc.wantErr)
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("Parse(%q) = %v, want [%v]", tc.expr, got, tc.want)
 			}
 		})
-	}
-	// The same inputs are accepted without the policy.
-	for _, tc := range tests {
-		if _, err := intrange.Parse(tc.expr); err != nil {
-			t.Fatalf("Parse(%q) = %v, want nil (the spec permits it)", tc.expr, err)
-		}
 	}
 }
 
@@ -126,8 +116,8 @@ func TestRange_CountMatchesIterate(t *testing.T) {
 // TestRange_IterateStopsWhenCountSaturates covers Iterate's early-out: a range
 // whose Count saturates to math.MaxInt cannot be materialized on any machine,
 // so Iterate returns nothing rather than appending until the process is killed.
-// Both callers in this repository bound Count() before calling Iterate, so
-// this covers a caller that does not.
+// Production code expands through Values after bounding the total itself, so
+// this covers a caller of Iterate that does not.
 //
 // Every case uses a huge step. With the early-out removed, these ranges walk
 // to their break condition in three iterations and the test fails cleanly by
@@ -165,6 +155,57 @@ func TestRange_CountSaturatesOnOverflow(t *testing.T) {
 		t.Run(r.String(), func(t *testing.T) {
 			if got := r.Count(); got != math.MaxInt {
 				t.Fatalf("Count() = %d, want math.MaxInt (%d) as the saturated value", got, math.MaxInt)
+			}
+		})
+	}
+}
+
+// TestParse_RefusesAStepPointingAwayFromTheEnd pins the conformance fixtures'
+// rule (base/jobs/3.4.1--simple-range-descending.invalid,
+// --wrong-step-direction.invalid, --adv-*-descending.invalid), which the
+// reference implementation shares: a range whose step points away from its end
+// is an error, not the start alone.
+func TestParse_RefusesAStepPointingAwayFromTheEnd(t *testing.T) {
+	tests := []struct {
+		expr, wantErr string
+	}{
+		{"5-1", "range 5-1 counts down, so its step must be negative"},
+		{"1 - -1", "range 1 - -1 counts down, so its step must be negative"},
+		{"10-6:2", "range 10-6 counts down, so its step must be negative"},
+		{"1-10:-1", "range 1-10 counts up, so its step must be positive"},
+		{"1-5,10-6", "range 10-6 counts down, so its step must be negative"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			_, err := intrange.Parse(tc.expr)
+			if err == nil {
+				t.Fatalf("Parse(%q) = nil error, want %q", tc.expr, tc.wantErr)
+			}
+			if err.Error() != tc.wantErr {
+				t.Fatalf("Parse(%q) error = %q, want %q", tc.expr, err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValues_SingleElementMatchesSort pins Values' single-element path, which
+// reverses a negative step's values instead of sorting them: every case gives
+// what sorting and compacting the element's values gives.
+func TestValues_SingleElementMatchesSort(t *testing.T) {
+	for _, text := range []string{
+		"1-5", "1-10000:7", "1-5:2", "7", "-5--1", "5-5",
+		"10-1:-1", "10-1:-3", "-1--5:-2", "5-5:-1",
+	} {
+		t.Run(text, func(t *testing.T) {
+			rs, err := intrange.Parse(text)
+			if err != nil || len(rs) != 1 {
+				t.Fatalf("intrange.Parse(%q) = %v, %v; want one element", text, rs, err)
+			}
+			want := rs[0].Iterate()
+			slices.Sort(want)
+			want = slices.Compact(want)
+			if got := intrange.Values(rs, rs[0].Count()); !slices.Equal(got, want) {
+				t.Fatalf("Values(%q) = %v, want %v", text, got, want)
 			}
 		})
 	}

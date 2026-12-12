@@ -439,19 +439,15 @@ type rangeField struct {
 // Value.String() renders it in canonical form (Template Schemas §3.4.1.1.1):
 // "{{ range_expr(\"10-15:2,1-5\") }},7" resolves to RangeExpr "1-5,10-14:2,7"
 // (TestResolveParameterSpaceParams_NonLoneRangeExprEmbeddedRangeExprValue),
-// which parseIntRangeExpr then expands in first-seen order to
-// [1,2,3,4,5,10,12,14,7], where the expression language's ascending order
-// would give [1,2,3,4,5,7,10,12,14]. This is intended. Section 1.3.2 says an
-// embedded reference evaluates at expr.TAny and converts to a string whatever
-// its type, and format-string interpolation never inspects the value's type
-// to choose a rendering (the worker's fmtres evalEmbeddedRef renders every
-// result the same way). The composed text is an ordinary base-spec
-// <RangeString>, parsed under internal/openjd's <IntRangeExpr> policy
-// (parseIntRangeExpr, range.go), whose three differences from the expression
-// language's (start > end rejected, negative step rejected, first-seen order)
-// apply to it as to any literal range string and must be kept. Declaring EXPR
-// changes how embedded references are evaluated and what a lone whole-field
-// expression means, not how range text is parsed.
+// which parseIntRangeExpr then expands, in increasing order, to
+// [1,2,3,4,5,7,10,12,14]. Section 1.3.2 says an embedded reference evaluates
+// at expr.TAny and converts to a string whatever its type, and format-string
+// interpolation never inspects the value's type to choose a rendering (the
+// worker's fmtres evalEmbeddedRef renders every result the same way). The
+// composed text is an ordinary base-spec <RangeString>, parsed like any
+// literal range string. Declaring EXPR changes how embedded references are
+// evaluated and what a lone whole-field expression means, not how range text
+// is parsed.
 //
 // It returns exactly one of text or list (see [rangeField]) on success. The
 // caller assigns both onto the new definition, so a list result comes with a
@@ -613,22 +609,16 @@ func errUnresolvedRangeValue(v expr.Value) error {
 // to an int or a string produced range text, not a range value. Those results
 // are rendered with Value.String() and returned as rangeText, which
 // resolveRangeExprField assigns to RangeExpr and parseIntRangeExpr (range.go)
-// then reads under internal/openjd's base-spec policy, as it reads a
-// hand-typed "1-100:2".
+// then reads as it reads a hand-typed "1-100:2".
 //
 // The dispatch order below matters, unlike the union's member order
 // (expr.UnionOf sorts members, and section 1.2.3's match-first rule is
 // order-independent; see rangeExprFieldType). A list or range_expr result
-// must be recognized before the text fallback. Sent down the text path, a
-// lone {{ range_expr("10-15:2,1-5") }} would be re-parsed by
-// parseIntRangeExpr, whose policy (Policy{PositiveStepOnly, AscendingOnly}
-// via internal/openjd/intrange) differs from internal/openjd/expr's zero
-// Policy in three ways that must be kept: it rejects start > end, rejects a
-// negative step, and expands in first-seen rather than increasing order. The
-// stricter policy would reject or reorder a range the expression language
-// produced. TestRangeCheckerResolverAgreement_LoneRangeExprPolicy expects
-// [1,2,3,4,5,10,12,14] (ascending) for that call, where the text path would
-// give [10,12,14,1,2,3,4,5].
+// must be recognized before the text fallback: a list[int] keeps the order
+// its elements were written in, and its Value.String() rendering ("[1, 2]")
+// is not <IntRangeExpr> text. A range_expr result is converted on the value
+// too, rather than rendered and re-parsed, so the value is never round-tripped
+// through text.
 //
 // expr.Coerce (coerce.go) implements range_expr -> list[int] as one of
 // section 1.2.3's list rules, on the value, so the range_expr arm uses the

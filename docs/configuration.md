@@ -1803,7 +1803,7 @@ openjd.expr_template_positions  x  openjd.expr_operation_limit
 ```
 
 Raising either key multiplies that ceiling; raising both multiplies it twice.
-At the two maxima (100,000 x 100,000) it is 10¹⁰, 100x the default. Nothing
+At the two maxima (100,000 x 10,000,000) it is 10¹², 10,000x the default. Nothing
 measures the sum, so nothing reports that a template came close to it.
 
 `openjd.expr_memory_limit` is not a third multiplier. It decides how large a
@@ -1823,7 +1823,7 @@ operation differs by more than an order of magnitude between functions
 operation budget bounds time. A template of 10,000 positions that each run a
 regular expression twice over a 900 KB string (about 650 KB of template, inside the
 4 MiB request limit) can cost more than 15 minutes of server CPU with every
-default budget respected, and more than a day at the two maxima. A
+default budget respected, and far longer with these limits raised. A
 construction with a higher cost per operation costs more.
 
 Raising these limits therefore lengthens the worst request the server can be
@@ -1847,11 +1847,11 @@ submit:
 |---|---|---|---|
 | defaults | 100 steps x 1,000 frames | 0.83 s | accepted |
 | defaults | 100 steps x 2,000 frames | 1.11 s | `422`, retained bytes |
-| legal maxima | 100 steps x 10,000 frames | 7.5 s | `503`, deadline |
+| every key at its maximum, `expr_operation_limit` at 100,000 | 100 steps x 10,000 frames | 7.5 s | `503`, deadline |
 
 At the defaults the deterministic budgets bind before the clock, and the
-budget that binds is retained bytes. At the maxima that inverts: a template
-the counters would accept is stopped by the 5s clock. If you raise these four,
+budget that binds is retained bytes. With the limits raised that inverts: a
+template the counters would accept is stopped by the 5s clock. If you raise these four,
 raise [`openjd.expr_submission_deadline`](#openjdexpr_submission_deadline)
 with them.
 
@@ -1935,14 +1935,42 @@ accepted job can still exhaust a worker that satisfies every row above.
 |---|---|
 | **Type** | `int` |
 | **Default** | `10000` |
-| **Range** | `1000` – `100000` |
+| **Range** | `1000` – `10000000` |
 | **Env var** | `SQI_OPENJD_EXPR_OPERATION_LIMIT` |
 
 Operations (specification section 1.3.10) that one expression evaluation may
 spend. An expression exceeding it is rejected with an operation-limit error
 naming the configured number, and the template is refused. The default is far
 below the specification's recommended 10 million because sqi checks
-client-supplied templates synchronously on the request path.
+client-supplied templates synchronously on the request path. The maximum is
+that 10 million.
+
+**Running templates written against the specification's 10 million.**
+Operations that cheap in the count can be expensive in time. The
+specification's own operation-counting fixture is one expression that builds
+and upper-cases a 10,000-character string 117,600 times: 9,996,002 operations,
+about 7.5 MB held live, and about 14 seconds of one CPU core on a desktop
+machine. To accept templates like it, raise four keys together, workers
+first:
+
+1. On every worker, [`expr.operation_limit`](worker-configuration.md#expr--expr-expression-limits)
+   to at least the server's new value (its maximum is 10,000,000). The
+   scheduler withholds EXPR work from a worker below the server (caveat 4).
+2. `openjd.expr_operation_limit`, up to `10000000`.
+3. [`openjd.expr_memory_limit`](#openjdexpr_memory_limit), if the templates
+   build large values (the fixture needs about `8000000`), and the workers'
+   `expr.memory_limit` with it. A template that keeps large values in `let:`
+   bindings also needs the retained-bytes keys raised
+   ([`openjd.expr_template_retained_bytes`](#openjdexpr_template_retained_bytes)
+   and the workers' `expr.let_retained_bytes`).
+4. [`openjd.expr_submission_deadline`](#openjdexpr_submission_deadline) to
+   longer than the slowest submission takes, or it answers `503` (the fixture
+   needs about `15s` on the machine above).
+
+The cost is on the request path: each submission may now hold a server core
+for up to the deadline, and concurrent submissions each get their own
+allowance. With auth off, anyone who can reach `POST /api/v1/jobs` can spend
+it, so turn auth on, or limit who can reach the API, before raising these.
 
 Multiplies with `expr_template_positions`; see caveat 1 above.
 

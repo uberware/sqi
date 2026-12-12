@@ -76,8 +76,8 @@ func checkBoolValue(value, ptr string) ValidationErrors {
 }
 
 // checkRangeExprValue is the value half of validateRangeExprParamConstraints:
-// does value parse as an <IntRangeExpr> under the spec's permissive policy,
-// and does it satisfy the parameter's minLength/maxLength.
+// does value parse as an <IntRangeExpr>, and does it satisfy the parameter's
+// minLength/maxLength.
 func checkRangeExprValue(value string, p JobParameter, ptr string) ValidationErrors {
 	if _, err := intrange.Parse(value); err != nil {
 		return ValidationErrors{{
