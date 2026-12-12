@@ -27,7 +27,7 @@ import "regexp"
 // than a failure.
 //
 // It is not a semantic bound, which is why it lives here rather than in
-// limits.go with the five that are. Every one of those decides whether an
+// limits.go with the six that are. Every one of those decides whether an
 // expression is rejected; this one decides only whether a compile is repeated.
 // Raising or lowering it cannot change a single result, an error message or an
 // operation count.
@@ -53,7 +53,10 @@ const maxCachedPatterns = 8
 // charges are applied by callShape (ops.go) around the whole call, before any
 // Fn runs, so a cached compile is charged exactly what an uncached one is. The
 // differential oracle compares operation counts, and caching must not move any
-// of them.
+// of them. Nor does it add to the meter's live bytes: a compiled program is not
+// a value, and section 1.3.9 counts values. The memory limit bounds the cache
+// only as an admission rule (see compile), so a cache entry can neither fail an
+// evaluation nor show up in the zero-balance check.
 type reCache struct {
 	// entries maps a raw spec-dialect pattern — the string the template wrote,
 	// not the translated Go one — to what compiling it produced. A failure is
@@ -67,6 +70,12 @@ type reCache struct {
 	// pattern in a comprehension compiles once, which is the only property that
 	// distinguishes a working cache from a cache that stores and never hits.
 	compiles int
+	// bytes is what the kept entries are charged: regexCacheBytes of each. It
+	// never exceeds the evaluation's memory limit, because an entry that would
+	// take it past is not kept.
+	bytes int64
+	// m is the evaluation's meter, read for its memory limit. Nil keeps nothing.
+	m *meter
 }
 
 // reResult is one cache entry: what compilePattern answered for a pattern.
@@ -88,11 +97,23 @@ func (c *reCache) compile(pattern string) (*regexp.Regexp, error) {
 		return hit.re, hit.err
 	}
 	c.compiles++
-	re, err := compilePattern(pattern)
+	re, insts, err := compileSizedPattern(pattern)
 	if len(c.entries) >= maxCachedPatterns {
 		// Past the cap: answer, but do not retain. See maxCachedPatterns.
 		return re, err
 	}
+	// An entry is kept only while the cache as a whole fits the memory limit.
+	// Past it the program is used for this call and dropped, exactly as past
+	// the entry cap, so admission can never make an evaluation fail. A failed
+	// compile retains no program and is charged for its pattern text alone.
+	charge := int64(len(pattern))
+	if err == nil {
+		charge = regexCacheBytes(pattern, insts)
+	}
+	if c.m == nil || c.bytes+charge > c.m.memLimit {
+		return re, err
+	}
+	c.bytes += charge
 	if c.entries == nil {
 		// Built on first use rather than in newEvalCtx: the overwhelming
 		// majority of evaluations contain no regex at all, and every one of them

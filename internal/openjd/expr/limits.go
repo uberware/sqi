@@ -88,7 +88,7 @@ const maxParseDepth = 500
 // hides it would bring the hazard back the moment the outer bound moves.
 const maxEvalDepth = 10_000
 
-// maxSourceBytes is the fifth bound, and the only one of the five that applies
+// maxSourceBytes is the fifth bound, and the only one of them that applies
 // before the parser has read a single token: how many bytes of source text one
 // expression may be.
 //
@@ -145,6 +145,32 @@ const maxEvalDepth = 10_000
 // bytes a level. maxEvalDepth stays anyway, for the reasons its own comment
 // gives.
 const maxSourceBytes = 10_000
+
+// maxRegexInstructions bounds the program one regular expression compiles to,
+// in Go's instructions as regexProgramSize (resize.go) estimates them.
+//
+// The specification sets no such limit, but a pattern is an arbitrary string
+// from a submitted template and need not be a literal, so without one
+// "re_match(s, 'a{1000}' * 3000)" compiles a three-million-instruction program
+// (130 MB retained, 700 MB allocated) inside an operation budget that prices
+// the call at a handful of operations. The reference refuses a compiled program
+// over 1 MiB; measured against it, every shape it accepts is under 40,000 of
+// Go's instructions (30 copies of "a{1000}" pass there and 40 do not), so this
+// limit refuses nothing the reference accepts. A program at the limit retains
+// about 2.5 MB.
+//
+// Like the bounds above it always applies and is not configurable.
+const maxRegexInstructions = 50_000
+
+// checkRegexSize reports whether a pattern's estimated program is within
+// maxRegexInstructions.
+func checkRegexSize(pattern string, insts int64) error {
+	if insts > maxRegexInstructions {
+		return fmt.Errorf("%w: regular expression %s compiles to about %d instructions, past the limit of %d",
+			errTooLarge, truncatedQuote(pattern), insts, maxRegexInstructions)
+	}
+	return nil
+}
 
 // errTooLarge is wrapped by every bound failure so callers can match it.
 var errTooLarge = errors.New("the result is too large")

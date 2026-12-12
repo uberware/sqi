@@ -94,7 +94,12 @@ The extension is implemented and tested as follows:
   is tokenized; every other bound is metered from inside an evaluation, so
   without it a very large expression would be parsed in full. It is not
   configurable, and an oversized expression is a `422`, since length is a
-  deterministic property of the template.
+  deterministic property of the template. One more always-on bound,
+  `maxRegexInstructions`, refuses a regular expression whose compiled program
+  would exceed 50,000 instructions, checked on the parsed pattern before it is
+  compiled; every pattern the reference implementation accepts is under it.
+  The per-evaluation cache of compiled patterns keeps only what fits the
+  evaluation's memory limit.
 - **Operator configuration of all nine limits**: every one of the bounds
   above is a config key on one of the two binaries, with a validated range
   and a cross-binary dispatch gate; see [Operator
