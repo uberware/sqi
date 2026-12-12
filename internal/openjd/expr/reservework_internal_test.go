@@ -142,9 +142,9 @@ func TestReserveRangeExpr_SuccessExpandsOnce(t *testing.T) {
 		multiAlloc, singleAlloc, ratio)
 
 	// Most of both figures is the list value the expression builds, which the
-	// two cases share, so the margin is narrow: a single expansion reads a
-	// ratio of 1.00 and a double expansion (intrange.Values' []int once more)
-	// 1.06. 1.03 sits between them.
+	// two cases share, so the margin is narrow: a single expansion gives a
+	// ratio of about 1.00 and a double expansion (intrange.Values' []int once
+	// more) about 1.06, and the threshold sits between them.
 	if ratio > 1.03 {
 		t.Errorf("the multi-sub-range success path allocated %.0f%% of the single-sub-range "+
 			"control's (%d vs %d bytes); want well under double.\n"+

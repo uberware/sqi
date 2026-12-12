@@ -337,8 +337,8 @@ func TestDeadline_TripsWithRealClock(t *testing.T) {
 // operations as well as by charge calls. Section 1.3.10 prices 256 bytes at one
 // operation, so byte-heavy work ("x" * 3000000).title() arrives as a few
 // charges of thousands of operations each, far fewer than
-// deadlineCheckInterval calls: sampled by calls alone, an evaluation at a 10M
-// operation limit ran some 850 of them, about 13 s, past a 1 s deadline.
+// deadlineCheckInterval calls, so sampling by calls alone would let a run of
+// them go seconds past the deadline.
 func TestDeadline_BulkChargesReadTheClock(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0)
 	m := newMeter(1<<40, 1<<40)

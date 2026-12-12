@@ -158,8 +158,8 @@ func Values(rs []Range, total int) []int {
 
 // Parse reads a range expression into its elements. A range may count down
 // with a negative step ("10-1:-1"), but its step must point from its start
-// toward its end. It does not expand the elements; a caller decides its own
-// de-duplication and size bound.
+// toward its end. It does not expand the elements: a caller bounds the sum of
+// their [Range.Count]s and expands them with [Values].
 func Parse(s string) ([]Range, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, errors.New("range expression is empty")
@@ -210,7 +210,8 @@ func parseElement(s string) (Range, error) {
 	// fixtures (base/jobs/3.4.1--simple-range-descending.invalid,
 	// --wrong-step-direction.invalid) and the reference implementation refuse a
 	// range that steps away from its end, although section 3.4.1.1.1's formula
-	// and its "1 - -1" example would make it the start alone.
+	// and its "1 - -1" example would make it the start alone
+	// (openjd-specifications#248).
 	switch {
 	case start > end && step > 0:
 		return Range{}, fmt.Errorf("range %s counts down, so its step must be negative", strings.TrimSpace(s))

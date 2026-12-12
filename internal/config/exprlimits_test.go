@@ -148,8 +148,8 @@ func TestValidate_ExprLimits(t *testing.T) {
 // TestValidate_ExprLimitsReachTheSpecFixture pins that an operator can
 // configure what OpenJD's own operation-counting fixture
 // (EXPR/jobs/expr1.3.10--string-path-operation-counting) needs: section
-// 1.3.10's recommended 10,000,000 operations, the ~7.6 MB its one expression
-// holds live, and the ~15 s it runs for.
+// 1.3.10's recommended 10,000,000 operations, the ~7.5 MB its one expression
+// holds live, and a deadline past the ~14 s it runs for.
 func TestValidate_ExprLimitsReachTheSpecFixture(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.OpenJD.ExprOperationLimit = 10_000_000

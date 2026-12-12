@@ -165,8 +165,8 @@ func (m *meter) charge(n int64) error {
 // The operation count is the half that bounds bulk work. The same pricing
 // means a byte-heavy evaluation is a few hundred charges of thousands of
 // operations each: sampled by calls alone, "[len(S.title()) for i in
-// range(850)]" with a 3 MB S never read the clock after its first charge, and
-// at the 10,000,000-operation ceiling it ran about 13 s past a 1 s deadline.
+// range(850)]" with a 3 MB S would read the clock only on its first charge and,
+// at the 10,000,000-operation ceiling, run many seconds past the deadline.
 //
 // What the sampling window costs. A sampled check cannot interrupt work already
 // in flight, so the unchecked window is under deadlineCheckInterval operations
