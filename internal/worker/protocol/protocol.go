@@ -150,8 +150,9 @@ const MessageWorkerShutdown = "worker_shutdown"
 
 // MessageWorkerUnhealthy is the [TaskStatusMsg.HandBack] of the "failed"
 // TaskStatusMsg a worker publishes for a leased task it hands back, without
-// starting it, because it judges itself unfit for work. The server treats it as a reclaim, as it does
-// [MessageWorkerShutdown], and records the attempt as ended by ill health.
+// starting it, because it judges itself unfit for work. The server treats it
+// as a reclaim, as it does [MessageWorkerShutdown], and records the attempt as
+// ended by ill health.
 const MessageWorkerUnhealthy = "worker_unhealthy"
 
 // FaultWorker is the [TaskStatusMsg.Fault] of a failure caused by the worker

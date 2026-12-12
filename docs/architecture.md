@@ -674,23 +674,24 @@ sqi-worker
 first `running`, is a JetStream publish that expects stream `SQI_TASK` and
 waits for the stream's ack (`internal/worker/status/publisher.go`). It carries
 the header `Nats-Msg-Id: <attemptID>:<kind>`, where the kind is `running`,
-`succeeded`, `failed`, `canceled` or `shutdown` (a hand-back: a `failed`
-whose `hand_back` is `worker_shutdown` or `worker_unhealthy`), so the stream
-stores a repeated publish once. The first try is inline and gives up after a 2 s ack timeout. Retries then run in the
-background, waiting 250 ms and doubling to 5 s, with no limit on attempts, so a
-status in flight when the server or broker stops is stored after it returns. A
-terminal drops a first `running` that is still pending. A terminal also carries
-`ended_ago_ms`, the worker's monotonic age of the task's end, which is rebuilt
-on every try. A try is not made while the worker's connection is reconnecting:
-the client would hold it in its reconnect buffer and send it on reconnect with
-the age it was built with, and the stream would then drop the correctly aged
-retries as duplicates of its message ID, counting the outage as run time
+`succeeded`, `failed`, `canceled` or `shutdown` (a hand-back: a `failed` whose
+`hand_back` is `worker_shutdown` or `worker_unhealthy`), so the stream stores a
+repeated publish once. The first try is inline and gives up after a 2 s ack
+timeout. Retries then run in the background, waiting 250 ms and doubling to 5
+s, with no limit on attempts, so a status in flight when the server or broker
+stops is stored after it returns. A terminal drops a first `running` that is
+still pending. A terminal also carries `ended_ago_ms`, the worker's monotonic
+age of the task's end, which is rebuilt on every try. A try is not made while
+the worker's connection is reconnecting: the client would hold it in its
+reconnect buffer and send it on reconnect with the age it was built with, and
+the stream would then drop the correctly aged retries as duplicates of its
+message ID, counting the outage as run time
 (`internal/worker/status/transport.go`). This narrows that window but does not
 close it: the status check and the publish are not atomic, so a try written
-just before the client notices the connection has dropped can still be
-buffered and sent with its old age once the connection comes back. A closed
-connection drops the report. Progress snapshots are plain core publishes with
-no ack, because only the latest matters.
+just before the client notices the connection has dropped can still be buffered
+and sent with its old age once the connection comes back. A closed connection
+drops the report. Progress snapshots are plain core publishes with no ack,
+because only the latest matters.
 
 **Log chunks are acknowledged too.** The log publisher queues each chunk it
 flushes and one sender goroutine per worker delivers the queue with JetStream
@@ -752,14 +753,14 @@ would ignore the timeout.
 
 **Worker shutdown order.** On SIGTERM the worker runs `DrainAndShutdown`
 (waiting up to the drain grace for tasks to finish, then interrupting the rest
-and handing them back as `failed` with `hand_back: worker_shutdown`), then `Flush` of the status
-publisher and then of the log publisher, then stops the heartbeat, then
-`Deregister`, then drains the NATS connection. The two flushes share a 10 s
-budget, separate from the grace, and the status reports go first so a broken
-log stream cannot spend it. A status still pending when it ends is dropped
-with a Warn naming it, and the task is re-run after the server reclaims the
-attempt; log chunks still pending are dropped with a Warn
-(`logstreamer: shutdown left log chunks unsent`) giving the count.
+and handing them back as `failed` with `hand_back: worker_shutdown`), then
+`Flush` of the status publisher and then of the log publisher, then stops the
+heartbeat, then `Deregister`, then drains the NATS connection. The two flushes
+share a 10 s budget, separate from the grace, and the status reports go first
+so a broken log stream cannot spend it. A status still pending when it ends is
+dropped with a Warn naming it, and the task is re-run after the server reclaims
+the attempt; log chunks still pending are dropped with a Warn (`logstreamer:
+shutdown left log chunks unsent`) giving the count.
 
 ### 5. Status ingestion
 

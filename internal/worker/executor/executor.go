@@ -381,8 +381,8 @@ func New(
 //
 // Once ctx is done (SIGINT/SIGTERM, a service stop, a preemption notice), an
 // assignment is not started: it is handed back
-// ([protocol.MessageWorkerShutdown]) so the server reclaims it. Otherwise the rest
-// of a leased batch would enter its environments during the drain. An
+// ([protocol.MessageWorkerShutdown]) so the server reclaims it. Otherwise the
+// rest of a leased batch would enter its environments during the drain. An
 // assignment dispatched while [Config.HealthGate] reports a reason is handed
 // back the same way, with [protocol.MessageWorkerUnhealthy]. A hand-back is
 // logged here and returns an error wrapping [ErrHandedBack].
@@ -475,9 +475,9 @@ var ErrHandedBack = lease.ErrHandedBack
 
 // refuseStopping ends an assignment dispatched after the worker was told to
 // stop, before anything of it is registered or started: it publishes a
-// [protocol.MessageWorkerShutdown] hand-back, releases the held attempt, and returns
-// an error wrapping [ErrHandedBack] and the stop's cause for Dispatch to
-// return.
+// [protocol.MessageWorkerShutdown] hand-back, releases the held attempt, and
+// returns an error wrapping [ErrHandedBack] and the stop's cause for Dispatch
+// to return.
 func (e *Executor) refuseStopping(ctx context.Context, msg *protocol.AssignMsg) error {
 	e.logger.InfoContext(
 		ctx, "executor: worker is stopping — not starting task",
@@ -690,12 +690,13 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 // DrainAndShutdown implements the worker graceful-shutdown sequence.
 //
 // It first waits up to gracePeriod for all in-flight tasks to complete
-// naturally. If tasks are still running when the grace period expires, it
-// sets the shuttingDown flag (so goroutines publish a
-// [protocol.MessageWorkerShutdown] hand-back rather than "canceled") and cancels the shared execCtx, triggering
-// SIGTERM → SIGKILL escalation in each runTask goroutine and stopping each
-// environment still being entered by its action's cancelation method. It then
-// blocks until every run has published its terminal status and ended.
+// naturally. If tasks are still running when the grace period expires, it sets
+// the shuttingDown flag (so goroutines publish a
+// [protocol.MessageWorkerShutdown] hand-back rather than "canceled") and
+// cancels the shared execCtx, triggering SIGTERM → SIGKILL escalation in each
+// runTask goroutine and stopping each environment still being entered by its
+// action's cancelation method. It then blocks until every run has published its
+// terminal status and ended.
 //
 // A run counts from the moment Dispatch registers it, before its session is
 // created, so a run still entering its environments is waited for and counted.

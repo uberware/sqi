@@ -115,8 +115,8 @@ func wantWorkerShutdown(t *testing.T, nc *stubNATS) {
 }
 
 // wantHandBack fails the test unless the last status published is a "failed"
-// flagged as a hand-back with message, one of the hand-back messages, and
-// carrying no Message.
+// whose HandBack is message (one of the hand-back messages) and whose Message
+// is empty.
 func wantHandBack(t *testing.T, nc *stubNATS, message string) {
 	t.Helper()
 	msgs := nc.statusMsgs()

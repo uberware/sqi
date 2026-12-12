@@ -1109,8 +1109,8 @@ row that are the worker's own (a session directory it cannot create, a file it
 cannot write, staging it cannot do), the worker asks for no work, hands
 back unstarted any assignment that arrives anyway (a `failed` report flagged
 as the hand-back `worker_unhealthy`, which costs the task no attempt: the
-server puts it back to `ready`), finishes the tasks it already holds and reports itself
-unhealthy, with the reason, on its heartbeat. The server
+server puts it back to `ready`), finishes the tasks it already holds and
+reports itself unhealthy, with the reason, on its heartbeat. The server
 leases it nothing while the reason is set. It recovers by itself: when every
 path passes again, or when `fault_cooldown` has passed. The unhealthy reason is
 shown on the worker page. With defaults nothing is checked and only the

@@ -2266,25 +2266,24 @@ queue to turn exclusion off there.
 **A worker can stop itself.** With `health.required_paths` set on the worker
 (see [`health`](worker-configuration.md#health--worker-health-checks)), the
 worker checks each path every `health.check_interval`. A path that is missing,
-or whose check does not finish within `health.check_timeout` (a hung NFS or
-SMB mount), makes the worker unhealthy, as do `health.fault_limit` worker
-faults in a row. That count leaves out a program that will not start and a
-run-as account the worker cannot log on as, since a bad job causes those on
-every worker; the server still sees them as worker faults and decides, as
-below, whose they are. An unhealthy worker asks for no work, hands back an
-assignment that arrives anyway, finishes the tasks it holds and reports the
-reason on its heartbeat. A hand-back (`failed` flagged
-`hand_back: worker_unhealthy`) costs the task and its job nothing: the task
-returns to `ready` and the attempt closes as `worker unhealthy`. The reason shows on the
-worker page and as `health_reason` in the API: the failing path and its error,
-or `3 worker faults in a row`. The fault reason quotes no fault's message,
-since everyone who may read workers sees it; the last fault's message is the
-`last_fault` of the worker's `WARN` line `workerhealth: worker faults in a row
-reached the limit`, on the worker page's diagnostic log (which needs
-`diagnostics.read`) and in the worker's own log. It recovers by itself when
-every path passes again, or when `health.fault_cooldown` has passed. Set
-`health.required_paths: []` (the default) and `health.fault_limit: 0` to turn
-it off.
+or whose check does not finish within `health.check_timeout` (a hung NFS or SMB
+mount), makes the worker unhealthy, as do `health.fault_limit` worker faults in
+a row. That count leaves out a program that will not start and a run-as account
+the worker cannot log on as, since a bad job causes those on every worker; the
+server still sees them as worker faults and decides, as below, whose they are.
+An unhealthy worker asks for no work, hands back an assignment that arrives
+anyway, finishes the tasks it holds and reports the reason on its heartbeat. A
+hand-back (`failed` flagged `hand_back: worker_unhealthy`) costs the task and
+its job nothing: the task returns to `ready` and the attempt closes as `worker
+unhealthy`. The reason shows on the worker page and as `health_reason` in the
+API: the failing path and its error, or `3 worker faults in a row`. The fault
+reason quotes no fault's message, since everyone who may read workers sees it;
+the last fault's message is the `last_fault` of the worker's `WARN` line
+`workerhealth: worker faults in a row reached the limit`, on the worker page's
+diagnostic log (which needs `diagnostics.read`) and in the worker's own log. It
+recovers by itself when every path passes again, or when
+`health.fault_cooldown` has passed. Set `health.required_paths: []` (the
+default) and `health.fault_limit: 0` to turn it off.
 
 **A job stops using a worker that keeps failing it.** Once one worker has
 failed `scheduler.default_worker_failure_limit` tasks of a job (default 2),
