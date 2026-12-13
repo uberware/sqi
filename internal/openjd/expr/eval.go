@@ -292,7 +292,7 @@ func newEvalCtx(src string, syms Symbols, opts []Option) evalCtx {
 	}
 	ec := evalCtx{src: src, syms: syms, pathFormat: PathPOSIX}
 	ec.m = newMeter(defaultMemoryLimit, defaultOperationLimit)
-	ec.re = &reCache{}
+	ec.re = &reCache{m: ec.m}
 	for _, o := range opts {
 		o(&ec)
 	}

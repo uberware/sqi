@@ -88,7 +88,7 @@ const maxParseDepth = 500
 // hides it would bring the hazard back the moment the outer bound moves.
 const maxEvalDepth = 10_000
 
-// maxSourceBytes is the fifth bound, and the only one of the five that applies
+// maxSourceBytes is the fifth bound, and the only one of them that applies
 // before the parser has read a single token: how many bytes of source text one
 // expression may be.
 //
@@ -145,6 +145,35 @@ const maxEvalDepth = 10_000
 // bytes a level. maxEvalDepth stays anyway, for the reasons its own comment
 // gives.
 const maxSourceBytes = 10_000
+
+// maxRegexInstructions bounds the program one regular expression compiles to,
+// in Go's instructions plus character-class ranges as regexProgramSize
+// (resize.go) estimates them.
+//
+// The specification sets no such limit, but a pattern is an arbitrary string
+// from a submitted template and need not be a literal, so without one
+// "re_match(s, 'a{1000}' * 3000)" compiles a three-million-instruction program
+// of hundreds of megabytes inside an operation budget that prices the call at a
+// handful of operations; a run of Unicode classes does the same through ranges
+// rather than instructions (each \w is several hundred). The reference refuses
+// a compiled program over 1 MiB, and the largest pattern of each of these shapes
+// it accepts is under this limit: 32 copies of "a{1000}" (about 32,000), 20 of
+// \w (about 15,000), 204 of \d, and an anchored alternation of 13,649 branches
+// (about 44,000, the closest). TestCompilePattern_AcceptsWhatTheReferenceAccepts
+// pins those. A program at the limit retains about 2.5 MB.
+//
+// Like the bounds above it always applies and is not configurable.
+const maxRegexInstructions = 50_000
+
+// checkRegexSize reports whether a pattern's estimated program is within
+// maxRegexInstructions.
+func checkRegexSize(pattern string, size int64) error {
+	if size > maxRegexInstructions {
+		return fmt.Errorf("%w: regular expression %s compiles to a program of about %d instructions and class ranges, past the limit of %d",
+			errTooLarge, truncatedQuote(pattern), size, maxRegexInstructions)
+	}
+	return nil
+}
 
 // errTooLarge is wrapped by every bound failure so callers can match it.
 var errTooLarge = errors.New("the result is too large")

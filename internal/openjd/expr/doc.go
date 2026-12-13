@@ -639,9 +639,10 @@
 //     error, reported by Eval: WithMemoryLimit(0) and WithOperationLimit(-1)
 //     both fail with "... must be positive, got ...".
 //
-//     The floor. limits.go's five hard, non-configurable bounds
-//     (maxElements, maxStringBytes, maxParseDepth, maxEvalDepth and
-//     maxSourceBytes, described in the hard-bound bullet below) sit
+//     The floor. limits.go's six hard, non-configurable bounds
+//     (maxElements, maxStringBytes, maxParseDepth, maxEvalDepth,
+//     maxSourceBytes and maxRegexInstructions, described in the hard-bound
+//     bullet below) sit
 //     underneath these two configurable ones and are not raised by them:
 //     raising WithMemoryLimit does not raise what one operation may allocate.
 //     Evaluating "'a' * 20000000" under WithMemoryLimit(1_000_000_000) still
@@ -947,13 +948,20 @@
 //     limits.go for why, and for the headroom over real templates (the
 //     largest expression in any vendored fixture, sample or preset is 99
 //     bytes).
-//     None of the five is the spec's configurable memory and operation
+//     A sixth, maxRegexInstructions (50,000 instructions and class ranges),
+//     bounds the program one regular expression compiles to. It is checked
+//     twice before anything is compiled, roughly on the translated text
+//     before Go parses it and then on the parsed tree (resize.go);
+//     limits.go says why, and which of the reference's largest accepted
+//     patterns it admits.
+//     None of the six is the spec's configurable memory and operation
 //     limits (sections 1.3.9 and 1.3.10), which are a separate mechanism,
-//     covered in the bounded evaluation bullet above. The five bounds here
+//     covered in the bounded evaluation bullet above. The six bounds here
 //     stop one operation from allocating unbounded memory, stop the parser
-//     and the evaluator from overflowing the stack, and stop one
+//     and the evaluator from overflowing the stack, stop one
 //     expression's source from being large enough that reading it costs
-//     hundreds of megabytes, a narrower job than the configurable limits,
+//     hundreds of megabytes, and stop one pattern from compiling to a
+//     program that size, a narrower job than the configurable limits,
 //     which stop a pathological expression from doing unbounded total work
 //     across many operations. The one remaining walk over a parsed tree,
 //     ast.go's walk, which Expression.Names uses, needs no bound: it is
@@ -1046,7 +1054,11 @@
 //     per element; an uncapped map would retain one compiled program per
 //     element and turn a comprehension into a memory amplifier. Past the cap
 //     the cache stops storing (nothing is evicted and the map does not grow),
-//     so what it retains is a constant, not a function of the input. Being
+//     so what it retains is a constant, not a function of the input. It is
+//     also bounded in bytes: an entry is kept only while the kept programs'
+//     estimated size (regexCacheBytes) fits the evaluation's memory limit,
+//     and one that does not is used for its call and dropped, as past the
+//     cap, so keeping or dropping never makes an evaluation fail. Being
 //     per-evaluation is what makes that bound hold across requests, and is
 //     also why the cache needs no eviction policy and no lock.
 //

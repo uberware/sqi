@@ -499,7 +499,7 @@ func TestTranslatePattern_WordShorthandAdjacentDash(t *testing.T) {
 	// direction above — verified directly, not merely assumed from the
 	// trailing case.
 	t.Run("literal before backslash-w still fails safe, not silently wrong", func(t *testing.T) {
-		if _, err := compilePattern(`[a-\w]`); err == nil {
+		if _, _, err := compilePattern(`[a-\w]`); err == nil {
 			t.Fatal(`compilePattern("[a-\\w]") succeeded; want an error`)
 		}
 	})

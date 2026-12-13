@@ -81,7 +81,9 @@ func TestCPUTime_SumsWholeGroup(t *testing.T) {
 
 // TestCPUTime_IncludesReapedChild: an idle shell runs a child that burns CPU
 // for about a second and exits; the time must stay counted once the shell has
-// reaped it.
+// reaped it. Lost time leaves a rise of a few milliseconds. The floor is well
+// below a second because other test packages running at the same time can hold
+// the child to half a core or less.
 func TestCPUTime_IncludesReapedChild(t *testing.T) {
 	tree, stdin, stdout := startSh(t, `read go; sh -c "`+busyLoop+`" & p=$!; sleep 1; kill $p; wait $p; echo done; read quit`)
 	time.Sleep(200 * time.Millisecond)
@@ -94,14 +96,14 @@ func TestCPUTime_IncludesReapedChild(t *testing.T) {
 		t.Fatalf("marker read = %q, err = %v; want %q", line, err, "done")
 	}
 	after := cpuTime(t, tree)
-	if d := after - before; d < 500*time.Millisecond {
-		t.Fatalf("the reaped child's CPU time was lost: %v then %v, a rise of %v; want at least 500ms", before, after, d)
+	if d := after - before; d < 200*time.Millisecond {
+		t.Fatalf("the reaped child's CPU time was lost: %v then %v, a rise of %v; want at least 200ms", before, after, d)
 	}
 }
 
 // TestCPUTime_UnitsMatchWallClock pins the clock-tick conversion: one busy
-// process uses about one second of CPU time per second of wall clock. Like
-// TestCPUTime_IncludesReapedChild it is not parallel: it needs a whole core.
+// process uses about one second of CPU time per second of wall clock. It is
+// not parallel: it needs a whole core.
 // On a Mac it also pins the timebase under Rosetta (GOARCH=amd64 on Apple
 // silicon), where mach_timebase_info would give the wrong one.
 func TestCPUTime_UnitsMatchWallClock(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -140,16 +141,32 @@ const reSplitUnlimited int64 = math.MaxInt64
 // evalCtx.re.compile (recache.go) instead, so a pattern repeated within one
 // evaluation — the comprehension case — is translated and compiled once. Call
 // this directly only from a context that has no cache to consult.
-func compilePattern(pattern string) (*regexp.Regexp, error) {
+//
+// It also returns the program-size estimate, which the cache charges for
+// keeping the result. The size is checked twice before anything is compiled:
+// roughly on the translated text before Go parses it (translatedPreParseSize),
+// then on the parsed tree (regexProgramSize). See maxRegexInstructions.
+func compilePattern(pattern string) (*regexp.Regexp, int64, error) {
 	translated, err := translatePattern(pattern)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	if err := checkRegexSize(pattern, translatedPreParseSize(translated)); err != nil {
+		return nil, 0, err
+	}
+	tree, err := syntax.Parse(translated, syntax.Perl)
+	if err != nil {
+		return nil, 0, regexParseError(pattern, err)
+	}
+	size := regexProgramSize(tree)
+	if err := checkRegexSize(pattern, size); err != nil {
+		return nil, 0, err
 	}
 	re, err := regexp.Compile(translated)
 	if err != nil {
-		return nil, fmt.Errorf("invalid regular expression %q: %w", pattern, err)
+		return nil, 0, regexParseError(pattern, err)
 	}
-	return re, nil
+	return re, size, nil
 }
 
 // reFind backs re_match and re_search. anchored restricts the match to the
