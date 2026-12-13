@@ -271,8 +271,8 @@ func TestWork_AbortStopsTheScan(t *testing.T) {
 				t.Fatalf("Err() = %v, want errStop", w.Err())
 			}
 			// The standard library takes seconds here; a stopped scan takes
-			// milliseconds. The bound is loose for -race on a loaded machine.
-			if elapsed > time.Second {
+			// milliseconds. Under -race the step count above is the check.
+			if !raceEnabled && elapsed > time.Second {
 				t.Fatalf("took %v; the scan did not stop", elapsed)
 			}
 		})
