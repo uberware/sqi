@@ -51,12 +51,12 @@ var reFuncs = map[string][]Shape{
 	// match at index 0 followed by the capture groups, or null.
 	"re_match": {
 		{Params: []Type{TString, TString}, Ret: UnionOf(ListOf(TString), TNull), Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
-			return reFind(ec, args[0].AsStr(), args[1].AsStr(), true)
+			return reFind(ec, args[0].AsStr(), args[1].AsStr(), "re_match")
 		}},
 	},
 	"re_search": {
 		{Params: []Type{TString, TString}, Ret: UnionOf(ListOf(TString), TNull), Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
-			return reFind(ec, args[0].AsStr(), args[1].AsStr(), false)
+			return reFind(ec, args[0].AsStr(), args[1].AsStr(), "re_search")
 		}},
 	},
 	// re_findall's result shape depends on the pattern's group count, which is
@@ -172,9 +172,11 @@ func compilePattern(pattern string) (*rematch.Regexp, int64, error) {
 	return re, size, nil
 }
 
-// reFind backs re_match and re_search. anchored restricts the match to the
-// start of the string, which is re_match's whole difference from re_search.
-func reFind(ec evalCtx, s, pattern string, anchored bool) (Value, error) {
+// reFind backs re_match and re_search, named by fn. re_match restricts the
+// match to the start of the string, which is its whole difference from
+// re_search.
+func reFind(ec evalCtx, s, pattern, fn string) (Value, error) {
+	anchored := fn == "re_match"
 	re, err := ec.re.compile(pattern)
 	if err != nil {
 		return Value{}, err
@@ -183,7 +185,7 @@ func reFind(ec evalCtx, s, pattern string, anchored bool) (Value, error) {
 	// finds starts at 0. That makes "the leftmost match begins at 0" an exact
 	// test for Python's re.match anchoring — no second, anchored search is
 	// needed.
-	loc, err := re.FindStringSubmatchIndex(ec.m.regexWork(reFindName(anchored), len(s)), s)
+	loc, err := re.FindStringSubmatchIndex(ec.m.regexWork(fn, len(s)), s)
 	if err != nil {
 		return Value{}, err
 	}
@@ -210,16 +212,15 @@ func reFind(ec evalCtx, s, pattern string, anchored bool) (Value, error) {
 	return List(TString, vals), nil
 }
 
-// reFindName is the function name reFind answers to.
-func reFindName(anchored bool) string {
-	if anchored {
-		return "re_match"
-	}
-	return "re_search"
-}
-
 // reFindAll backs re_findall, whose result shape depends on the group count.
 func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
+	return reFindAllKeeping(ec, s, pattern, reFindAllKeep)
+}
+
+// reFindAllKeeping is reFindAll building no more than keep(groups) matches
+// for a pattern with groups groups. Its tests pass a keep past maxElements to
+// build every match.
+func reFindAllKeeping(ec evalCtx, s, pattern string, keep func(groups int) int) (Value, error) {
 	re, err := ec.re.compile(pattern)
 	if err != nil {
 		return Value{}, err
@@ -236,7 +237,7 @@ func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
 	// groups+1 strings a match: 725 MB in 2 s for 7,000 groups.
 	groups := re.NumSubexp()
 	matches, found, err := re.FindAllStringSubmatchCount(ec.m.regexWork("re_findall", len(s)), s,
-		reFindAllKeep(groups), maxElements+1)
+		keep(groups), maxElements+1)
 	if err != nil {
 		return Value{}, err
 	}
@@ -279,12 +280,12 @@ func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
 
 // reFindAllKeep is the most matches re_findall can return for a pattern with
 // groups groups: checkElementCount refuses more than maxElements, and for two
-// or more groups checkRepeat refuses n > maxElements/groups.
+// or more groups checkRepeat refuses more than maxRepeats(groups, maxElements).
 func reFindAllKeep(groups int) int {
 	if groups < 2 {
 		return maxElements
 	}
-	return maxElements / groups
+	return int(maxRepeats(groups, maxElements))
 }
 
 // reSub backs re_sub. The replacement is literal: RFC 0006 states that group

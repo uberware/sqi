@@ -98,20 +98,30 @@ func TestWork_OrdinaryCapturesAreFree(t *testing.T) {
 	}
 }
 
-// nsPerStep times a call, best of three, and divides by its steps.
-func nsPerStep(t *testing.T, re *Regexp, s string, all bool) (float64, int64) {
+// findAll and findFirst are the calls nsPerStep times.
+func findAll(re *Regexp, s string) func(*Work) error {
+	return func(w *Work) error {
+		_, err := re.FindAllStringSubmatch(w, s, -1)
+		return err
+	}
+}
+
+func findFirst(re *Regexp, s string) func(*Work) error {
+	return func(w *Work) error {
+		_, err := re.FindStringSubmatchIndex(w, s)
+		return err
+	}
+}
+
+// nsPerStep times call, best of three, and divides by its steps.
+func nsPerStep(t *testing.T, call func(*Work) error) (float64, int64) {
 	t.Helper()
 	best := time.Duration(-1)
 	var steps int64
 	for range 3 {
 		w := NewWork(nil)
 		start := time.Now()
-		var err error
-		if all {
-			_, err = re.FindAllStringSubmatch(w, s, -1)
-		} else {
-			_, err = re.FindStringSubmatchIndex(w, s)
-		}
+		err := call(w)
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
@@ -134,23 +144,23 @@ func TestWork_CaptureHeavyCostsAboutAsMuchPerStep(t *testing.T) {
 		t.Skip("timing is not asserted under the race detector")
 	}
 	ordinary := mustCompile(t, `[a-z]{30}X`)
-	base, _ := nsPerStep(t, ordinary, benchSubject(1<<20), true)
+	base, _ := nsPerStep(t, findAll(ordinary, benchSubject(1<<20)))
 	tests := []struct {
 		name    string
 		pattern string
 		subject string
-		all     bool
+		call    func(*Regexp, string) func(*Work) error
 	}{
-		{"2000 groups, 2000 branches", strings.Repeat("()", 2000) + alternation(2000), strings.Repeat("a", 200), false},
-		{"5000 groups, 5000 branches", strings.Repeat("()", 5000) + alternation(5000), strings.Repeat("a", 40), false},
-		{"500 groups, 500 branches", strings.Repeat("()", 500) + alternation(500), strings.Repeat("a", 5000), false},
-		{"100 groups in sequence", strings.Repeat("([a-z])", 100) + "X", strings.Repeat("a", 20000), true},
-		{"7000 groups, findall", strings.Repeat("()", 7000) + "a", strings.Repeat("a", 2000), true},
+		{"2000 groups, 2000 branches", strings.Repeat("()", 2000) + alternation(2000), strings.Repeat("a", 200), findFirst},
+		{"5000 groups, 5000 branches", strings.Repeat("()", 5000) + alternation(5000), strings.Repeat("a", 40), findFirst},
+		{"500 groups, 500 branches", strings.Repeat("()", 500) + alternation(500), strings.Repeat("a", 5000), findFirst},
+		{"100 groups in sequence", strings.Repeat("([a-z])", 100) + "X", strings.Repeat("a", 20000), findAll},
+		{"7000 groups, findall", strings.Repeat("()", 7000) + "a", strings.Repeat("a", 2000), findAll},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			re := mustCompile(t, tc.pattern)
-			got, steps := nsPerStep(t, re, tc.subject, tc.all)
+			got, steps := nsPerStep(t, tc.call(re, tc.subject))
 			t.Logf("%.2f ns/step over %d steps; ordinary %.2f ns/step; ratio %.2f", got, steps, base, got/base)
 			if got > 3*base {
 				t.Errorf("%.2f ns/step, more than 3x the ordinary %.2f", got, base)

@@ -9,6 +9,7 @@ package rematch
 import (
 	"bytes"
 	"io"
+	"math" // sqi
 	"regexp/syntax"
 	"strings"
 	"sync"
@@ -545,40 +546,18 @@ func (re *Regexp) findAllStringIndex(w *Work, s string, n int) [][]int {
 // A return value of nil indicates no match.
 //
 // sqi: w counts the matching; if it stops, the result is nil and the error.
+// It is FindAllStringSubmatchCount keeping every match.
 func (re *Regexp) FindAllStringSubmatch(w *Work, s string, n int) ([][]string, error) {
-	// sqi: a stopped Work matches nothing more.
-	if w.err != nil {
-		return nil, w.err
-	}
-	if n < 0 {
-		n = len(s) + 1
-	}
-	var result [][]string
-	re.allMatches(w, s, nil, n, nil, func(match []int) { // sqi: w, dst
-		if result == nil {
-			result = make([][]string, 0, startSize)
-		}
-		slice := make([]string, len(match)/2)
-		for j := range slice {
-			if match[2*j] >= 0 {
-				slice[j] = s[match[2*j]:match[2*j+1]]
-			}
-		}
-		result = append(result, slice)
-	})
-	// sqi: judge the call once more as it ends.
-	if err := w.finish(); err != nil {
-		return nil, err
-	}
-	return result, nil
+	result, _, err := re.FindAllStringSubmatchCount(w, s, math.MaxInt, n)
+	return result, err
 }
 
-// sqi: FindAllStringSubmatchCount is FindAllStringSubmatch that builds the
-// strings of only the first keep matches and counts the rest, up to n. It
-// returns those matches and how many it found. The search, and so the steps
-// it takes, is the same as FindAllStringSubmatch's with the same n; a caller
-// that refuses a result of more than keep matches learns the count without
-// building past them. If w stops, the result is nil, 0 and the error.
+// sqi: FindAllStringSubmatchCount is the 'All' search of FindAllStringSubmatch
+// that builds the strings of only the first keep matches and counts the rest,
+// up to n. It returns those matches and how many it found. The search, and so
+// the steps it takes, does not depend on keep; a caller that refuses a result
+// of more than keep matches learns the count without building past them. If w
+// stops, the result is nil, 0 and the error.
 func (re *Regexp) FindAllStringSubmatchCount(w *Work, s string, keep, n int) ([][]string, int, error) {
 	if w.err != nil {
 		return nil, 0, w.err

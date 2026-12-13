@@ -156,11 +156,11 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int, n, room
 		// sqi: a stop ends the search unmatched. The job stack and visited
 		// bits it leaves are reset by the next reset, as after any search.
 		if n >= room {
-			if w.spend(n) {
+			var stop bool
+			if room, stop = w.refill(n); stop {
 				return false, -1, 0
 			}
 			n = 0
-			room = w.next - w.steps
 		}
 		l := len(b.jobs) - 1
 		// Pop job off the stack.
@@ -203,11 +203,11 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int, n, room
 			// sqi: one job can loop here to the end of the input (a*
 			// pushes its alternative and carries on), so check here too.
 			if n >= room {
-				if w.spend(n) {
+				var stop bool
+				if room, stop = w.refill(n); stop {
 					return false, -1, 0
 				}
 				n = 0
-				room = w.next - w.steps
 			}
 			if arg {
 				// Finished inst.Out; try inst.Arg.
@@ -223,11 +223,11 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int, n, room
 		case syntax.InstAltMatch:
 			// sqi: as for InstAlt.
 			if n >= room {
-				if w.spend(n) {
+				var stop bool
+				if room, stop = w.refill(n); stop {
 					return false, -1, 0
 				}
 				n = 0
-				room = w.next - w.steps
 			}
 			// One opcode consumes runes; the other leads to match.
 			switch re.prog.Inst[inst.Out].Op {

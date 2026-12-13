@@ -81,6 +81,15 @@ func (w *Work) spend(n int64) bool {
 	return w.steps >= w.next && w.poll()
 }
 
+// refill is spend that also returns how many more steps the engine may take
+// before the next check (meaningless if it must stop). It repeats spend's body
+// rather than calling it, which keeps it within the inlining budget.
+func (w *Work) refill(n int64) (room int64, stop bool) {
+	w.steps += n
+	stop = w.steps >= w.next && w.poll()
+	return w.next - w.steps, stop
+}
+
 // poll calls check and reports whether matching must stop. Engines call it
 // when steps reach next.
 func (w *Work) poll() bool {

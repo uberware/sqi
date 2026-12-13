@@ -189,10 +189,10 @@ func (m *meter) charge(n int64) error {
 //
 // Precondition: a deadline is set. charge is the only caller and short-circuits
 // on m.deadline.IsZero() itself (see its doc comment on why that test is
-// inlined there rather than delegated here), and reserve bypasses
-// this function entirely, calling deadlinePassed directly. This function has
-// no IsZero test of its own; a new caller adds the guard rather than assuming
-// it.
+// inlined there rather than delegated here), and reserve and regexCheck bypass
+// this function entirely, reading the clock unsampled through checkClock. This
+// function has no IsZero test of its own; a new caller adds the guard rather
+// than assuming it.
 func (m *meter) checkDeadline() error {
 	m.sinceCheck++
 	if m.sinceCheck != 1 && m.sinceCheck < deadlineCheckInterval &&
@@ -293,6 +293,13 @@ func (m *meter) reserve(n int64) error {
 		return fmt.Errorf("%w: %d operations exceeds the limit of %d",
 			errOperationLimit, m.ops+n, m.opLimit)
 	}
+	return m.checkClock()
+}
+
+// checkClock reports ErrDeadlineExceeded if a deadline is set and has passed,
+// reading the clock on every call: for callers that run too rarely to need
+// checkDeadline's sampling. With no deadline it costs one comparison.
+func (m *meter) checkClock() error {
 	if m.deadline.IsZero() {
 		return nil
 	}
@@ -474,8 +481,5 @@ func (m *meter) regexCheck(steps int64) error {
 			"exceeds the limit (%d steps against an allowance of %d for %d subject bytes)",
 			errTooLarge, m.reFn, steps, allowance, m.reScanned)
 	}
-	if !m.deadline.IsZero() {
-		return m.deadlinePassed()
-	}
-	return nil
+	return m.checkClock()
 }

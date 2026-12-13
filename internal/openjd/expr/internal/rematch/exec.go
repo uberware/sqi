@@ -516,12 +516,12 @@ func (re *Regexp) doOnePass(w *Work, ir io.RuneReader, ib []byte, is string, pos
 		}
 		// sqi: a stop ends the match unmatched.
 		if n >= room {
-			if w.spend(n) {
-				n = 0
+			var stop bool
+			room, stop = w.refill(n)
+			n = 0
+			if stop {
 				goto Return
 			}
-			n = 0
-			room = w.next - w.steps
 		}
 		flag = newLazyFlag(r, r1)
 		pos += width

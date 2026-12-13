@@ -4,24 +4,56 @@ package expr
 
 import (
 	"errors"
+	"fmt"
 	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
+// quadraticBytes and largeProgramBytes size the subjects of the refusal tests:
+// 'a' * quadraticBytes against quadraticPattern, and 'a' * largeProgramBytes
+// against largeProgramPattern. Without -race they are the sizes the time and
+// allocation bounds are asserted at. Under -race, which asserts neither bound
+// (see raceEnabled), each is the smallest round size that
+// crosses the allowance by about twice (measured: 4,000 bytes take 32,144,029
+// steps against an allowance of 14,000,000; 6,000 bytes 35,017,018 against
+// 16,000,000), so a refusal costs little more than the allowance's floor.
+var (
+	quadraticBytes    = sizeForRace(20_000, 4_000)
+	largeProgramBytes = sizeForRace(100_000, 6_000)
+)
+
+const quadraticPattern = `a(?:a*X)?`
+
+// largeProgramPattern compiles to about 5,000 instructions, run at every byte.
+var largeProgramPattern = strings.Repeat("[a-z]{1000}", 5) + "X"
+
+// sizeForRace returns full, or race under the race detector.
+func sizeForRace(full, race int) int {
+	if raceEnabled {
+		return race
+	}
+	return full
+}
+
+// quadraticCall is fn matching quadraticPattern against 'a' * quadraticBytes,
+// followed by extra, the rest of the argument list.
+func quadraticCall(fn, extra string) string {
+	return fmt.Sprintf("%s('a' * %d, '%s'%s)", fn, quadraticBytes, quadraticPattern, extra)
+}
+
+// largeProgramCall is fn matching largeProgramPattern against
+// 'a' * largeProgramBytes.
+func largeProgramCall(fn string) string {
+	return fmt.Sprintf("%s('a' * %d, '%s')", fn, largeProgramBytes, largeProgramPattern)
+}
+
 // runRegex evaluates src with a context the test keeps, so it can read the
 // meter's regex counters afterwards.
 func runRegex(t *testing.T, src string, opts ...Option) (evalCtx, Value, error) {
 	t.Helper()
-	e, err := Parse(src)
-	if err != nil {
-		t.Fatalf("Parse(%q): %v", src, err)
-	}
-	ec := newEvalCtx(e.src, nil, opts)
-	v, err := evalNode(e.root, ec, TAny, 0)
-	return ec, v, err
+	return evalInCtx(t, src, nil, TAny, opts...)
 }
 
 func TestRegexAllowance_Arithmetic(t *testing.T) {
@@ -44,26 +76,28 @@ func TestRegexAllowance_Arithmetic(t *testing.T) {
 
 func TestRegexWork_QuadraticIsRefusedFast(t *testing.T) {
 	tests := []struct{ name, src string }{
-		{"findall", `re_findall('a' * 20000, 'a(?:a*X)?')`},
-		{"split", `re_split('a' * 20000, 'a(?:a*X)?')`},
-		{"sub", `re_sub('a' * 20000, 'a(?:a*X)?', 'b')`},
+		{"findall", quadraticCall("re_findall", "")},
+		{"split", quadraticCall("re_split", "")},
+		{"sub", quadraticCall("re_sub", ", 'b'")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			start := time.Now()
-			ec, _, err := runRegex(t, tc.src)
-			elapsed := time.Since(start)
-			runtime.ReadMemStats(&after)
+			var ec evalCtx
+			var err error
+			var elapsed time.Duration
+			alloc := allocDelta(func() {
+				start := time.Now()
+				ec, _, err = runRegex(t, tc.src)
+				elapsed = time.Since(start)
+			})
 			if !errors.Is(err, errTooLarge) {
 				t.Fatalf("err = %v, want errTooLarge", err)
 			}
-			t.Logf("steps=%d elapsed=%s alloc=%d", ec.m.reWork.Steps(), elapsed, after.TotalAlloc-before.TotalAlloc)
+			t.Logf("steps=%d elapsed=%s alloc=%d", ec.m.reWork.Steps(), elapsed, alloc)
 			if !raceEnabled && elapsed > 200*time.Millisecond {
 				t.Errorf("refusal took %s", elapsed)
 			}
-			if alloc := after.TotalAlloc - before.TotalAlloc; !raceEnabled && alloc > 32<<20 {
+			if !raceEnabled && alloc > 32<<20 {
 				t.Errorf("allocated %d bytes, want under 32 MiB", alloc)
 			}
 		})
@@ -72,7 +106,7 @@ func TestRegexWork_QuadraticIsRefusedFast(t *testing.T) {
 
 func TestRegexWork_LargeProgramPerByteIsRefused(t *testing.T) {
 	start := time.Now()
-	ec, _, err := runRegex(t, "re_search('a' * 100000, '"+strings.Repeat("[a-z]{1000}", 5)+"X')")
+	ec, _, err := runRegex(t, largeProgramCall("re_search"))
 	if !errors.Is(err, errTooLarge) {
 		t.Fatalf("err = %v, want errTooLarge", err)
 	}
@@ -156,7 +190,7 @@ func TestRegexWork_DeadlineInsideAMatch(t *testing.T) {
 func TestRegexWork_RefusalIsTheSameEveryRun(t *testing.T) {
 	var first string
 	for i := range 3 {
-		_, _, err := runRegex(t, `re_findall('a' * 20000, 'a(?:a*X)?')`)
+		_, _, err := runRegex(t, quadraticCall("re_findall", ""))
 		if !errors.Is(err, errTooLarge) {
 			t.Fatalf("run %d: err = %v", i, err)
 		}
@@ -169,7 +203,7 @@ func TestRegexWork_RefusalIsTheSameEveryRun(t *testing.T) {
 }
 
 func TestRegexWork_RefusalDoesNotLeakIntoTheNextEvaluation(t *testing.T) {
-	if _, _, err := runRegex(t, `re_findall('a' * 20000, 'a(?:a*X)?')`); !errors.Is(err, errTooLarge) {
+	if _, _, err := runRegex(t, quadraticCall("re_findall", "")); !errors.Is(err, errTooLarge) {
 		t.Fatalf("setup: err = %v", err)
 	}
 	_, v, err := runRegex(t, `re_findall('aaa', 'a(?:a*X)?')`)
@@ -182,16 +216,15 @@ func TestRegexWork_RefusalDoesNotLeakIntoTheNextEvaluation(t *testing.T) {
 }
 
 func TestRegexWork_RefusalNamesTheFunction(t *testing.T) {
-	// A subject of 'a' * 20000 against the quadratic pattern exceeds the
-	// allowance in every function that scans it; re_match and re_search are
-	// driven past it by a large program instead.
-	big := strings.Repeat("[a-z]{1000}", 5) + "X"
+	// The quadratic pattern exceeds the allowance in every function that
+	// scans its subject; re_match and re_search are driven past it by a large
+	// program instead.
 	tests := []struct{ fn, src string }{
-		{"re_findall", `re_findall('a' * 20000, 'a(?:a*X)?')`},
-		{"re_split", `re_split('a' * 20000, 'a(?:a*X)?')`},
-		{"re_sub", `re_sub('a' * 20000, 'a(?:a*X)?', 'b')`},
-		{"re_search", "re_search('a' * 100000, '" + big + "')"},
-		{"re_match", "re_match('a' * 100000, '" + big + "')"},
+		{"re_findall", quadraticCall("re_findall", "")},
+		{"re_split", quadraticCall("re_split", "")},
+		{"re_sub", quadraticCall("re_sub", ", 'b'")},
+		{"re_search", largeProgramCall("re_search")},
+		{"re_match", largeProgramCall("re_match")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.fn, func(t *testing.T) {

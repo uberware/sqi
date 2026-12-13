@@ -4,7 +4,6 @@ package expr
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 )
@@ -89,19 +88,10 @@ func knownCorpusRefusal(err error) bool {
 // allowance sits at least ten times above what realistic use spends.
 func TestRegexWork_RealUseHasTenfoldHeadroom(t *testing.T) {
 	var cases []headroomCase
-	corpus, err := os.ReadFile("../../../test/oracle/corpus.txt")
-	if err != nil {
-		t.Fatalf("reading corpus: %v", err)
-	}
-	for i, line := range strings.Split(string(corpus), "\n") {
-		if strings.HasPrefix(line, "#") {
-			continue
+	for _, c := range corpusLines(t) {
+		if strings.Contains(c.src, "re_") {
+			cases = append(cases, headroomCase{name: fmt.Sprintf("corpus line %d", c.num), src: c.src})
 		}
-		_, src, ok := strings.Cut(line, "\t")
-		if !ok || !strings.Contains(src, "re_") {
-			continue
-		}
-		cases = append(cases, headroomCase{name: fmt.Sprintf("corpus line %d", i+1), src: src})
 	}
 	corpusCases := len(cases)
 	if corpusCases == 0 {

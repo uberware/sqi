@@ -14,25 +14,48 @@ import (
 	"github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 )
 
+// corpusLine is one case of the oracle corpus: its 1-based line number, its
+// target type and its expression.
+type corpusLine struct {
+	num    int
+	target string
+	src    string
+}
+
+// corpusLines reads the oracle corpus's cases, skipping comments and lines
+// with no tab.
+func corpusLines(t *testing.T) []corpusLine {
+	t.Helper()
+	data, err := os.ReadFile("../../../test/oracle/corpus.txt")
+	if err != nil {
+		t.Fatalf("reading corpus: %v", err)
+	}
+	var out []corpusLine
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		target, src, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		out = append(out, corpusLine{num: i + 1, target: target, src: src})
+	}
+	return out
+}
+
 // corpusRegexPatterns returns the pattern argument of every re_* call in the
 // oracle corpus whose pattern is a single-quoted literal, raw (r'...') or not.
 // A raw literal is taken as written; any other has its \' and \\ unescaped,
 // and the rest of its backslashes are kept, as the expression language does.
 func corpusRegexPatterns(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile("../../../test/oracle/corpus.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
 	call := regexp.MustCompile(`re_\w+\((?:r?'(?:[^'\\]|\\.)*'|[^,]*),\s*(r?)'((?:[^'\\]|\\.)*)'`)
 	var out []string
 	calls := 0
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		calls += strings.Count(line, "re_")
-		for _, m := range call.FindAllStringSubmatch(line, -1) {
+	for _, c := range corpusLines(t) {
+		calls += strings.Count(c.src, "re_")
+		for _, m := range call.FindAllStringSubmatch(c.src, -1) {
 			p := m[2]
 			if m[1] == "" {
 				p = strings.ReplaceAll(p, `\'`, `'`)
@@ -48,6 +71,15 @@ func corpusRegexPatterns(t *testing.T) []string {
 	return out
 }
 
+// randomPatterns is how many generated patterns the differential test adds.
+// It is the same under -race: CI runs this package only under the race
+// detector, so a smaller sample there would be all the fork is checked against.
+const randomPatterns = 300
+
+// minCompared is how many of the differential test's patterns must compile;
+// fewer means the generator has drifted.
+const minCompared = 250
+
 func differentialPatterns(t *testing.T) []string {
 	t.Helper()
 	patterns := []string{
@@ -59,7 +91,7 @@ func differentialPatterns(t *testing.T) []string {
 	}
 	patterns = append(patterns, corpusRegexPatterns(t)...)
 	r := rand.New(rand.NewPCG(7, 0))
-	for range 300 {
+	for range randomPatterns {
 		patterns = append(patterns, randomPattern(r, 4))
 	}
 	return patterns
@@ -208,7 +240,7 @@ func TestRematch_MatchesStdlib(t *testing.T) {
 	if checks <= checkedCalls {
 		t.Fatalf("%d checks in %d calls: no periodic check ran", checks, checkedCalls)
 	}
-	if compared < 250 {
+	if compared < minCompared {
 		t.Fatalf("only %d patterns compiled; the generator has drifted", compared)
 	}
 }

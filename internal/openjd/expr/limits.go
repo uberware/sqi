@@ -266,8 +266,14 @@ func checkRepeat(unitSize int, n int64, limit int) (int64, error) {
 	if unitSize <= 0 || n <= 0 {
 		return 0, nil
 	}
-	if n > int64(limit)/int64(unitSize) {
+	if n > maxRepeats(unitSize, limit) {
 		return 0, fmt.Errorf("%w: repeating %d elements %d times exceeds the limit of %d", errTooLarge, unitSize, n, limit)
 	}
 	return int64(unitSize) * n, nil
+}
+
+// maxRepeats is the most times checkRepeat accepts repeating unitSize
+// elements under limit. unitSize must be positive.
+func maxRepeats(unitSize, limit int) int64 {
+	return int64(limit) / int64(unitSize)
 }

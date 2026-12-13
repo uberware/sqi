@@ -22,12 +22,8 @@ import (
 // WithPathMapping threaded through).
 func opsForOpts(t *testing.T, src string, opts ...Option) int64 {
 	t.Helper()
-	e, err := Parse(src)
+	ec, _, err := evalInCtx(t, src, MapSymbols(nil), TAny, opts...)
 	if err != nil {
-		t.Fatalf("Parse(%q): %v", src, err)
-	}
-	ec := newEvalCtx(src, MapSymbols(nil), opts)
-	if _, err := evalNode(e.root, ec, TAny, 0); err != nil {
 		t.Fatalf("eval(%q): %v", src, err)
 	}
 	return ec.m.ops

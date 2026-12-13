@@ -22,7 +22,8 @@
 // and ReplaceAllLiteralString. Added: FindAllStringSubmatchCount, which
 // builds only the first matches and counts the rest (allMatches gained a
 // reusable result slice for it), so re_findall can refuse a result too large
-// to return without building it.
+// to return without building it; FindAllStringSubmatch's body is replaced by
+// a call to it that keeps every match.
 //
 // The fork exists so that matching can be counted and stopped: the standard
 // library cannot be interrupted or metered. Every match method takes a *Work

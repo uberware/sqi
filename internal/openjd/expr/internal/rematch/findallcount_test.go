@@ -9,18 +9,31 @@ import (
 	"testing"
 )
 
-// TestFindAllStringSubmatchCount_IsFindAllKeptAndCounted pins that the
-// counting variant finds what FindAllStringSubmatch finds, with the same
-// steps, keeping only the first keep matches, on every engine.
+// TestFindAllStringSubmatchCount_IsFindAllKeptAndCounted pins that keep
+// changes only how many matches are returned: the count, the steps and the
+// kept matches are the same as with no bound, on every engine.
+// FindAllStringSubmatch is the call with no bound, so this compares the
+// counting variant with itself; TestRematch_MatchesStdlib in package expr
+// checks the matches against the standard library.
 func TestFindAllStringSubmatchCount_IsFindAllKeptAndCounted(t *testing.T) {
+	// Past the backtracker's 32,768-byte input limit for (\w)(\d), so the NFA
+	// runs; under -race just past it.
+	nfaRepeats := 30000
+	if raceEnabled {
+		nfaRepeats = 12000
+	}
+	nfaSubject := strings.Repeat("a1 ", nfaRepeats)
+	if got := engineFor(mustCompile(t, `(\w)(\d)`), nfaSubject); got != engineNFA {
+		t.Fatalf("engine = %s, want %s", got, engineNFA)
+	}
 	tests := []struct {
 		pattern, subject string
 	}{
-		{`(\w)(\d)`, "a1 b2 c3 d4 e5"},             // backtracker
-		{`(\w)(\d)`, strings.Repeat("a1 ", 30000)}, // NFA
-		{`^(a+)(b)`, "aaab"},                       // one-pass
-		{`x*`, "abc"},                              // empty matches
-		{`(a)|(b)`, "abcab"},                       // unset groups
+		{`(\w)(\d)`, "a1 b2 c3 d4 e5"}, // backtracker
+		{`(\w)(\d)`, nfaSubject},       // NFA
+		{`^(a+)(b)`, "aaab"},           // one-pass
+		{`x*`, "abc"},                  // empty matches
+		{`(a)|(b)`, "abcab"},           // unset groups
 		{`a` + strings.Repeat("()", 300), strings.Repeat("ab", 500)}, // many groups
 		{`z`, "abc"}, // none
 	}
