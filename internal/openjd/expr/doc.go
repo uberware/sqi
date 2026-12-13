@@ -952,8 +952,8 @@
 //     bounds the program one regular expression compiles to. It is checked
 //     twice before anything is compiled, roughly on the translated text
 //     before Go parses it and then on the parsed tree (resize.go);
-//     limits.go says why. The largest pattern of every shape measured
-//     against the reference is under it.
+//     limits.go says why, and which of the reference's largest accepted
+//     patterns it admits.
 //     None of the six is the spec's configurable memory and operation
 //     limits (sections 1.3.9 and 1.3.10), which are a separate mechanism,
 //     covered in the bounded evaluation bullet above. The six bounds here

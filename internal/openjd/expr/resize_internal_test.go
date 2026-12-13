@@ -38,7 +38,7 @@ func estimateOf(t *testing.T, pattern string) int64 {
 }
 
 // TestRegexProgramSize_BoundsTheCompiledProgram pins the estimate against the
-// program Go actually builds. It must never be below it, or a pattern past the
+// program Go builds. It must never be below it, or a pattern past the
 // limit would slip through and compile.
 func TestRegexProgramSize_BoundsTheCompiledProgram(t *testing.T) {
 	patterns := []string{
@@ -111,8 +111,8 @@ func programUnits(prog *syntax.Prog) int64 {
 }
 
 // TestRegexProgramSize_NeverBelowTheCompiledProgram is the property the limit
-// rests on, checked over seeded random patterns rather than a hand-picked list:
-// a hand-picked list is how x{0,} with a composite body once went uncounted.
+// rests on, checked over seeded random patterns so that shapes no hand-picked
+// list thought of are covered too.
 func TestRegexProgramSize_NeverBelowTheCompiledProgram(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	checked := 0
@@ -138,7 +138,7 @@ func TestRegexProgramSize_NeverBelowTheCompiledProgram(t *testing.T) {
 
 // TestCompilePattern_AcceptsWhatTheReferenceAccepts pins the other side of the
 // limit: the largest pattern of each shape the reference implementation accepts
-// (measured against openjd-model 0.14.0) still compiles in sqi.
+// (openjd-model 0.14.0) still compiles in sqi.
 func TestCompilePattern_AcceptsWhatTheReferenceAccepts(t *testing.T) {
 	branches := make([]string, 13649)
 	for i := range branches {
@@ -211,8 +211,8 @@ func TestCompilePattern_RefusesAnOversizedProgram(t *testing.T) {
 
 // TestCompilePattern_RefusalAllocatesLittle pins that the refusal happens before
 // the program is built, and for a pattern of many small nodes before it is even
-// parsed: parsing 20,000 copies of \W allocates over 400 MB, and a million
-// copies of "." about 280 MB.
+// parsed, since parsing a long run of \W or "." alone costs hundreds of
+// megabytes.
 func TestCompilePattern_RefusalAllocatesLittle(t *testing.T) {
 	for name, pattern := range map[string]string{
 		"repetition":      strings.Repeat(`a{1000}`, 3000),
@@ -254,10 +254,10 @@ func TestCompilePattern_ErrorsAreBounded(t *testing.T) {
 	}
 }
 
-// TestEval_RegexMemoryAttackIsRefusedCheaply is the reported attack end to end:
+// TestEval_RegexMemoryAttackIsRefusedCheaply pins the memory attack end to end:
 // eight distinct oversized patterns in one comprehension, within the default
-// operation budget, used to peak at a 1.76 GB heap. The other two rows are the
-// same attack through an unbounded repetition and through Unicode classes.
+// operation budget. The rows build the patterns from counted repetition,
+// unbounded repetition and Unicode classes.
 func TestEval_RegexMemoryAttackIsRefusedCheaply(t *testing.T) {
 	for _, piece := range []string{`a{1000}`, `(?:a{1000}){0,}`, `\\W`} {
 		src := fmt.Sprintf(`[re_match('a', ('%s' * 3000) + string(i)) for i in range(8)]`, piece)

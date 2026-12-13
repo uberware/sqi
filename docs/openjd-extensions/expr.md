@@ -97,8 +97,9 @@ The extension is implemented and tested as follows:
   deterministic property of the template. One more always-on bound,
   `maxRegexInstructions`, refuses a regular expression whose compiled program
   would exceed 50,000 instructions and character-class ranges, checked before
-  the pattern is compiled; the largest pattern of every shape measured against
-  the reference implementation is under it.
+  the pattern is compiled. The reference implementation's own limit is a 1 MiB
+  compiled program, and the largest patterns it accepts of the common shapes
+  are under this one.
   The per-evaluation cache of compiled patterns keeps only what fits the
   evaluation's memory limit.
 - **Operator configuration of all nine limits**: every one of the bounds

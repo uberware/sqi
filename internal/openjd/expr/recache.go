@@ -106,8 +106,8 @@ func (c *reCache) compile(pattern string) (*regexp.Regexp, error) {
 		return re, err
 	}
 	// An entry is kept only while the cache as a whole fits the memory limit.
-	// Past it the program is used for this call and dropped, exactly as past
-	// the entry cap, so admission can never make an evaluation fail. A failed
+	// Past it the program is used for this call and dropped, as past the
+	// entry cap, so admission can never make an evaluation fail. A failed
 	// compile retains no program and is charged for its pattern text alone.
 	charge := int64(len(pattern))
 	if err == nil {

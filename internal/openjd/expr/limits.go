@@ -153,15 +153,14 @@ const maxSourceBytes = 10_000
 // The specification sets no such limit, but a pattern is an arbitrary string
 // from a submitted template and need not be a literal, so without one
 // "re_match(s, 'a{1000}' * 3000)" compiles a three-million-instruction program
-// (130 MB retained, 700 MB allocated) inside an operation budget that prices
-// the call at a handful of operations; a run of Unicode classes does the same
-// through ranges rather than instructions (each \w is several hundred). The
-// reference refuses a compiled program over 1 MiB. The largest pattern of each
-// shape measured against it is under this limit: 32 copies of "a{1000}" (about
-// 32,000), 20 of \w (about 15,000), 204 of \d, and an anchored alternation of
-// 13,649 branches (about 44,000, the closest). Those are pinned by
-// TestCompilePattern_AcceptsWhatTheReferenceAccepts. A program at the limit
-// retains about 2.5 MB.
+// of hundreds of megabytes inside an operation budget that prices the call at a
+// handful of operations; a run of Unicode classes does the same through ranges
+// rather than instructions (each \w is several hundred). The reference refuses
+// a compiled program over 1 MiB, and the largest pattern of each of these shapes
+// it accepts is under this limit: 32 copies of "a{1000}" (about 32,000), 20 of
+// \w (about 15,000), 204 of \d, and an anchored alternation of 13,649 branches
+// (about 44,000, the closest). TestCompilePattern_AcceptsWhatTheReferenceAccepts
+// pins those. A program at the limit retains about 2.5 MB.
 //
 // Like the bounds above it always applies and is not configurable.
 const maxRegexInstructions = 50_000

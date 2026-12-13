@@ -12,10 +12,9 @@ import (
 )
 
 // Bytes the regex cache charges for one unit of regexProgramSize, and for one
-// compiled program's fixed structures. Measured on Go 1.26: about 50 bytes per
-// instruction across literal, class, capture and repetition shapes, up to about
-// 1.35 times that when Go also builds a one-pass program for an anchored
-// pattern, and a few hundred bytes for a small pattern's fixed structures.
+// compiled program's fixed structures. Go retains about 50 bytes per
+// instruction, up to about 1.35 times that when it also builds a one-pass
+// program for an anchored pattern, and a few hundred bytes of fixed structures.
 const (
 	regexInstBytes  int64 = 96
 	regexFixedBytes int64 = 1024
@@ -72,8 +71,8 @@ func regexNodeSize(re *syntax.Regexp) int64 {
 		}
 		return n
 	default:
-		// Any-character, the empty-width assertions, an empty match and
-		// no-match each compile to one instruction.
+		// Any character including newline, the empty-width assertions, an
+		// empty match and no-match each compile to one instruction.
 		return 1
 	}
 }
@@ -148,19 +147,17 @@ func regexParseError(pattern string, err error) error {
 //
 // regexProgramSize sees a pattern only once Go's parser has built its tree, and
 // the parser spends its own memory first: a few hundred bytes for each node, and
-// for each Unicode property class every range of the property. A million copies
-// of "." allocate about 280 MB, and 20,000 of \W, whose translation is
-// [^\p{L}_\p{N}], over 400 MB. So this counts, without parsing, one unit per
-// byte that can start a node (each of . ^ $ | ( ) [ \ * + ? {) and the ranges of
-// each property class.
+// for each Unicode property class every range of the property, so a long run of
+// "." or of \W (translated to [^\p{L}_\p{N}]) costs hundreds of megabytes to
+// parse. This counts, without parsing, one unit per byte that can start a node
+// (each of . ^ $ | ( ) [ \ * + ? {) and the ranges of each property class.
 //
-// It is a guard, not the estimate, and it stays under the limit for the largest
-// pattern of every shape measured against the reference implementation, whose
-// own source limit is 64 KiB: 32,760 copies of "a|", 16,379 of "(?:)", 1,541 of
-// \s. It over-counts where Go merges nodes, most visibly an alternation of
-// shorthand classes, which Go folds into one class: (?:\w|\w|…) is refused past
-// about 70 branches where the reference accepts thousands. No real template
-// writes one.
+// It is a guard, not the estimate. The largest pattern of each of these shapes
+// the reference implementation accepts, within its own 64 KiB source limit,
+// stays under it: 32,760 copies of "a|", 16,379 of "(?:)", 1,541 of \s. It
+// over-counts where Go merges nodes, most visibly an alternation of shorthand
+// classes, which Go folds into one class: (?:\w|\w|…) is refused past about 70
+// branches where the reference accepts thousands.
 //
 // translatePattern refuses \p and \P in a template's pattern, so every property
 // class in its output is one it wrote for a shorthand (\d, \w, \s and their
