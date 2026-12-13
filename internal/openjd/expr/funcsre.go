@@ -143,24 +143,30 @@ const reSplitUnlimited int64 = math.MaxInt64
 // this directly only from a context that has no cache to consult.
 //
 // It also returns the program-size estimate, which the cache charges for
-// keeping the result. The size is checked on the parsed tree before anything
-// is compiled (see maxRegexInstructions for why that order matters).
+// keeping the result. The size is checked twice before anything is compiled:
+// roughly on the translated text before Go parses it (translatedPreParseSize),
+// then on the parsed tree (regexProgramSize). See maxRegexInstructions.
 func compilePattern(pattern string) (*regexp.Regexp, int64, error) {
 	translated, err := translatePattern(pattern)
 	if err != nil {
 		return nil, 0, err
 	}
-	tree, err := syntax.Parse(translated, syntax.Perl)
-	if err != nil {
-		return nil, 0, fmt.Errorf("invalid regular expression %q: %w", pattern, err)
-	}
-	insts := regexProgramSize(tree)
-	if err := checkRegexSize(pattern, insts); err != nil {
+	if err := checkRegexSize(pattern, translatedPreParseSize(translated)); err != nil {
 		return nil, 0, err
 	}
-	// regexp.Compile parses with exactly these flags, which just succeeded, and
-	// building the program cannot fail, so this cannot panic.
-	return regexp.MustCompile(translated), insts, nil
+	tree, err := syntax.Parse(translated, syntax.Perl)
+	if err != nil {
+		return nil, 0, regexParseError(pattern, err)
+	}
+	size := regexProgramSize(tree)
+	if err := checkRegexSize(pattern, size); err != nil {
+		return nil, 0, err
+	}
+	re, err := regexp.Compile(translated)
+	if err != nil {
+		return nil, 0, regexParseError(pattern, err)
+	}
+	return re, size, nil
 }
 
 // reFind backs re_match and re_search. anchored restricts the match to the

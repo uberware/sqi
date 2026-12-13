@@ -779,6 +779,10 @@ string	re_sub('frame_001', '\d+', r'\g<1>')
 # match, so the case costs no matching time.
 list[string] | nulltype	re_match('b', 'a{1000}' * 30)
 list[string] | nulltype	re_match('a', 'a{1000}' * 60)
+# Classes count by their ranges: 20 copies of \w are under both limits, 70
+# are over both.
+list[string] | nulltype	re_match('b', r'\w' * 20)
+list[string] | nulltype	re_match('b', r'\w' * 70)
 
 # A replacement may not hold a control character other than tab, LF or CR,
 # whether or not the pattern matches; the subject and pattern may.
