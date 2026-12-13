@@ -2,7 +2,7 @@
 
 package expr
 
-import "regexp"
+import "github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 
 // maxCachedPatterns is how many compiled patterns one evaluation's cache may
 // hold. Past it the cache stops storing and every further pattern is compiled
@@ -82,7 +82,7 @@ type reCache struct {
 
 // reResult is one cache entry: what compilePattern answered for a pattern.
 type reResult struct {
-	re  *regexp.Regexp
+	re  *rematch.Regexp
 	err error
 }
 
@@ -91,7 +91,7 @@ type reResult struct {
 //
 // A nil receiver compiles without caching, so a context built without a cache
 // still produces identical results.
-func (c *reCache) compile(pattern string) (*regexp.Regexp, error) {
+func (c *reCache) compile(pattern string) (*rematch.Regexp, error) {
 	if c == nil {
 		re, _, err := compilePattern(pattern)
 		return re, err

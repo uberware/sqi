@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 )
 
 // evalCtxFor parses src and evaluates it against syms through the package's own
@@ -206,7 +208,7 @@ func TestRECache_NilCacheStillCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a nil cache failed to compile: %v", err)
 	}
-	if !re.MatchString("abc") {
+	if loc, err := re.FindStringSubmatchIndex(rematch.NewWork(nil), "abc"); err != nil || len(loc) == 0 {
 		t.Error("the pattern a nil cache compiled does not match")
 	}
 	if _, err := c.compile(`(?=x)`); err == nil {

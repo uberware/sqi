@@ -100,6 +100,19 @@ The extension is implemented and tested as follows:
   the pattern is compiled. The reference implementation's own limit is a 1 MiB
   compiled program, and the largest patterns it accepts of the common shapes
   are under this one.
+  Matching is bounded too: the regular-expression engine is a fork of Go's
+  `regexp` that counts steps (at least one per instruction executed per input
+  position), and one evaluation may spend `10,000,000 + 1,000 x scanned` steps
+  across all its regex calls, up to `1,000,000,000`, where `scanned` is the
+  subject bytes handed to the engine (`re_sub` counts its subject twice). Past
+  it the call is refused with the same `errTooLarge` as the other bounds, so
+  `re_findall`, `re_split` and `re_sub` over a long subject cannot run
+  quadratically. Matching work is bounded at about 10^9 steps per expression,
+  measured at 3 to 11 s depending on the pattern (a floor: a slower or busier
+  host takes longer). The deadline is also checked from inside a match, so a
+  submission's wall-clock bound holds during a long match as well as between
+  them. The three numbers are `regexStepFloor`, `regexStepsPerByte` and
+  `regexStepCeiling` in `limits.go` and are not configurable.
   The per-evaluation cache of compiled patterns keeps only what fits the
   evaluation's memory limit.
 - **Operator configuration of all nine limits**: every one of the bounds

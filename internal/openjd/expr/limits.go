@@ -165,6 +165,42 @@ const maxSourceBytes = 10_000
 // Like the bounds above it always applies and is not configurable.
 const maxRegexInstructions = 50_000
 
+// The regular-expression matching allowance. Matching is bounded in steps, the
+// engines' unit of work (internal/rematch counts at least one per instruction
+// executed per input position), because neither the operation budget nor the
+// memory limit sees it: a match over a 900 KB subject is priced at a few
+// thousand operations, and re_findall, re_split and re_sub rescan the rest of
+// the subject after every match, so a quadratic pattern runs for minutes.
+//
+// One evaluation may spend regexAllowance(scanned) steps across all its regex
+// calls, where scanned is the sum of the subject lengths handed to the engines
+// (re_sub's subject counts twice, once to find matches and once to replace
+// them). The allowance is the floor plus the per-byte rate, up to the ceiling:
+// a program of k instructions matched linearly over n bytes costs about
+// 2 x k x n steps (measured), so 1,000 steps a byte admits linear matching with
+// a program of up to roughly 500 instructions, while the quadratic patterns, which
+// cost on the order of n squared, exceed it from a few thousand bytes. The
+// ceiling holds one expression to about 3-11 s of matching: a step measured
+// 2.8-5.8 ns for ordinary patterns, up to 7.8 ns for ones with thousands of
+// capture groups, whose capture copies are charged too (capIntsPerStep in
+// internal/rematch), and 9-11 ns for an alternation of thousands of branches. Those are floors from one fast host (Apple M2 Max), not
+// bounds: a slower or busier one takes longer.
+const (
+	regexStepFloor    int64 = 10_000_000
+	regexStepsPerByte int64 = 1_000
+	regexStepCeiling  int64 = 1_000_000_000
+)
+
+// regexAllowance is the matching steps an evaluation that has handed the
+// engines scanned subject bytes may spend. It saturates at regexStepCeiling and
+// cannot overflow for any non-negative scanned.
+func regexAllowance(scanned int64) int64 {
+	if scanned >= (regexStepCeiling-regexStepFloor)/regexStepsPerByte {
+		return regexStepCeiling
+	}
+	return regexStepFloor + regexStepsPerByte*scanned
+}
+
 // checkRegexSize reports whether a pattern's estimated program is within
 // maxRegexInstructions.
 func checkRegexSize(pattern string, size int64) error {
