@@ -25,7 +25,7 @@ type headroomCase struct {
 const realisticSubjectBytes = 10_000_000
 
 // minCorpusRegexCases is the number of corpus re_* cases that evaluate and use
-// the matcher today (measured: 38 of 66), less a margin.
+// the matcher (38 of 66), less a margin.
 const minCorpusRegexCases = 34
 
 // knownCorpusRefusals names the refusals the corpus's error cases produce for

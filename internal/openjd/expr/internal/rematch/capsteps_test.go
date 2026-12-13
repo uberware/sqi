@@ -135,10 +135,10 @@ func nsPerStep(t *testing.T, call func(*Work) error) (float64, int64) {
 }
 
 // TestWork_CaptureHeavyCostsAboutAsMuchPerStep pins that a step costs about
-// the same whatever the pattern's capture count. Before capture copies were
-// charged, a search starting thousands of threads that each copy thousands of
-// capture slots counted one step per thread and ran at hundreds of ns per
-// step against the 3-4 of ordinary matching.
+// the same whatever the pattern's capture count. Uncharged, a search starting
+// thousands of threads that each copy thousands of capture slots would count
+// one step per thread and run at hundreds of ns per step against the 3-4 of
+// ordinary matching.
 func TestWork_CaptureHeavyCostsAboutAsMuchPerStep(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timing is not asserted under the race detector")

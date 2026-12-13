@@ -460,9 +460,9 @@ func EvalForBalanceCheck(src string, target Type) (live, resultSize int64, err e
 
 // regexWork returns this evaluation's matching-work counter after crediting
 // the allowance for subjectLen more bytes; fn names the calling regex function
-// for the refusal message. Every engine pass is preceded by one
-// call, so a function that makes two passes over a subject credits it twice.
-// The counter is shared, so steps accumulate across calls.
+// for the refusal message. Every engine pass is preceded by one call, so a
+// function that makes two passes over a subject credits it twice. The counter
+// is shared, so steps accumulate across calls.
 func (m *meter) regexWork(fn string, subjectLen int) *rematch.Work {
 	m.reFn = fn
 	m.reScanned += int64(subjectLen)

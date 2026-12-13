@@ -1817,15 +1817,15 @@ Operations do not all cost the same time. Specification section 1.3.10 rule 3
 (`third_party/openjd-specifications/wiki/2026-02-Expression-Language.md`)
 prices a string operation at the value's length divided by 256, so byte-heavy
 work is charged very little. `("x" * 900000).title()` fits inside one
-position's default 10,000-operation budget (measured at 10-20 ms), and the CPU
+position's default 10,000-operation budget (it takes 10-20 ms), and the CPU
 time behind one operation differs by more than an order of magnitude between
 functions (`upper()` against `re_findall()` on the same string, for example),
 so no operation budget bounds time.
 
 Regular expressions are the most expensive construct per position. Their
 matching work is bounded separately, at about 10^9 matching steps per
-expression (measured at 3 to 11 s, depending on the pattern, on a fast host;
-treat both as floors), but that is still far more than the operation budget
+expression (3 to 11 s depending on the pattern, on a fast host; slower or
+busier hosts take longer), which is still far more than the operation budget
 prices. `re_search('a' * 990000, '[a-z]{450}X')` fits the defaults (10,000
 operations, 1,000,000 bytes), takes 3.0-3.3 s on one position and needs about
 40 bytes of template. A template of 10,000 such positions (about

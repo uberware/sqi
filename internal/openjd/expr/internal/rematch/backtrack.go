@@ -145,7 +145,8 @@ func (b *bitState) push(re *Regexp, pc uint32, pos int, arg bool) {
 // caller's loop over start positions keeps them in registers. The check is
 // made as a job is popped and at each Alt: every loop in a program passes
 // through an Alt, so no more than len(re.prog.Inst) instructions run between
-// two checks. (A check at every instruction cost the backtracker about 10%.)
+// two checks. (A check at every instruction would slow the backtracker by
+// about 10%.)
 // If b.w stops the search, it returns false and n = -1.
 func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int, n, room int64) (bool, int64, int64) { // sqi: n, room
 	longest := re.longest
@@ -363,7 +364,7 @@ func (re *Regexp) backtrack(w *Work, ib []byte, is string, pos int, ncap int, ds
 	// -1 once w has stopped it) and added to w as it returns. Clearing the
 	// visited bits above is counted too: it is done for every search, so a
 	// caller restarting after each of many short matches pays it each time.
-	// So is filling the second capture slice; doExecute charged the first.
+	// So is filling the second capture slice; doExecute charges the first.
 	n := int64(len(b.visited)/visitedWordsPerStep) + capSteps(ncap)
 	room := w.next - w.steps
 	var matched bool

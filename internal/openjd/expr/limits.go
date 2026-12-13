@@ -177,14 +177,15 @@ const maxRegexInstructions = 50_000
 // (re_sub's subject counts twice, once to find matches and once to replace
 // them). The allowance is the floor plus the per-byte rate, up to the ceiling:
 // a program of k instructions matched linearly over n bytes costs about
-// 2 x k x n steps (measured), so 1,000 steps a byte admits linear matching with
-// a program of up to roughly 500 instructions, while the quadratic patterns, which
-// cost on the order of n squared, exceed it from a few thousand bytes. The
-// ceiling holds one expression to about 3-11 s of matching: a step measured
-// 2.8-5.8 ns for ordinary patterns, up to 7.8 ns for ones with thousands of
-// capture groups, whose capture copies are charged too (capIntsPerStep in
-// internal/rematch), and 9-11 ns for an alternation of thousands of branches. Those are floors from one fast host (Apple M2 Max), not
-// bounds: a slower or busier one takes longer.
+// 2 x k x n steps, so 1,000 steps a byte admits linear matching with a program
+// of up to roughly 500 instructions, while quadratic patterns, which cost on
+// the order of n squared, exceed it from a few thousand bytes. The ceiling
+// holds one expression to about 3-11 s of matching: a step takes 2.8-5.8 ns for
+// ordinary patterns, up to 7.8 ns for ones with thousands of capture groups,
+// whose capture copies are charged too (capIntsPerStep in internal/rematch),
+// and 9-11 ns for an alternation of thousands of branches. Those figures are
+// floors from one fast host (Apple M2 Max), not bounds: a slower or busier one
+// takes longer.
 const (
 	regexStepFloor    int64 = 10_000_000
 	regexStepsPerByte int64 = 1_000

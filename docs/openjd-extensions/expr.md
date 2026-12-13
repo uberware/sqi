@@ -108,8 +108,8 @@ The extension is implemented and tested as follows:
   it the call is refused with the same `errTooLarge` as the other bounds, so
   `re_findall`, `re_split` and `re_sub` over a long subject cannot run
   quadratically. Matching work is bounded at about 10^9 steps per expression,
-  measured at 3 to 11 s depending on the pattern (a floor: a slower or busier
-  host takes longer). The deadline is also checked from inside a match, so a
+  which takes 3 to 11 s depending on the pattern (a slower or busier host takes
+  longer). The deadline is also checked from inside a match, so a
   submission's wall-clock bound holds during a long match as well as between
   them. The three numbers are `regexStepFloor`, `regexStepsPerByte` and
   `regexStepCeiling` in `limits.go` and are not configurable.

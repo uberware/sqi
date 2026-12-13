@@ -108,7 +108,7 @@ func errText(err error) string {
 // TestReFindAll_RefusalBuildsNoMoreThanItCouldReturn pins that a pattern with
 // many groups, matched many more times than re_findall can return, is refused
 // without building every match: each one is 7,001 strings, and building them
-// all reached 725 MB in 2 s at the server's defaults.
+// all takes about 725 MB at the server's defaults.
 func TestReFindAll_RefusalBuildsNoMoreThanItCouldReturn(t *testing.T) {
 	if raceEnabled {
 		t.Skip("allocation is not asserted under the race detector")
@@ -123,8 +123,8 @@ func TestReFindAll_RefusalBuildsNoMoreThanItCouldReturn(t *testing.T) {
 		t.Fatalf("err = %v, want one containing %q", err, want)
 	}
 	t.Logf("allocated %d MB", alloc>>20)
-	// The 1,428 matches it could return are 160 MB of strings; all 10,000
-	// were 1.1 GB, and their capture slices as much again.
+	// The 1,428 matches it could return are 160 MB of strings; all 10,000 are
+	// 1.1 GB, and their capture slices as much again.
 	if alloc > 256<<20 {
 		t.Errorf("allocated %d MB, want under 256 MB", alloc>>20)
 	}

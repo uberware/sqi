@@ -45,17 +45,15 @@
 //   - Capture slices, in every engine: capSteps(ncap), one step per 32 ints,
 //     each time a whole slice is filled or copied (a search's result slice as
 //     it starts and as it returns, the backtracker's second slice, each NFA
-//     thread given a copy, each match recorded). Uncounted, a pattern with
-//     thousands of groups and thousands of threads a position ran at 300-480
-//     ns a step; a pattern with at most 14 groups pays nothing.
+//     thread given a copy, each match recorded). A pattern with at most 14
+//     groups pays nothing.
 //
-// Two upstream behaviors were changed, neither visible in results.
-// tryBacktrack takes and returns its step count and check distance so they
-// stay in registers across start positions. machine.init no longer reslices
-// every pooled thread's capture slice; alloc does it for the thread it takes.
-// The machine pool is shared by every regexp of a size class, so a regexp
-// with many live threads made each later search on another walk them all
-// (measured at about 400 ns per counted step).
+// Two upstream behaviors differ, neither visible in results. tryBacktrack
+// takes and returns its step count and check distance so they stay in
+// registers across start positions. machine.init does not reslice every
+// pooled thread's capture slice; alloc does it for the thread it takes. The
+// machine pool is shared by every regexp of a size class, so reslicing in init
+// would make a search walk all the threads another regexp left in the pool.
 //
 // Speed against the standard library (go1.26.7, Apple M2 Max,
 // FindAllStringIndex with one Work per benchmark, 10 interleaved runs,
@@ -72,22 +70,19 @@
 //	^[^#]*$        100 KB    1.203ms    1.294ms    +7.6%  (one-pass)
 //	geomean                                        +4.6%
 //
-// Before the check distances were coarsened as described above, the
-// backtracker rows were 8-13% slower than the standard library and the
-// one-pass rows 9%. Without counting, the fork ran at the standard library's
-// speed. The charges per search and per capture slice are constant adds
-// (capSteps is zero for these patterns), so they do not move these numbers.
+// The charges per search and per capture slice are constant adds (capSteps is
+// zero for these patterns), so they do not move these numbers.
+//
 // Time per counted step, NFA over 1 MB: [a-z]{30}X 3.5 ns; patterns that
 // match at every byte (x*, the empty pattern, \b, a) 2.6-2.9 ns through
 // ReplaceAllLiteralString and 3.8-4.3 ns through FindAllStringIndex and Split,
-// which allocate a result per match (9-19 ns before searchSetupSteps was
-// charged); \w+ over short words ("ab cd ") 3.6-4.6 ns at 11.3 steps a byte.
-// Capture-heavy patterns (100 to 8,300 groups) run at 4.1-7.8 ns a step, the
+// which allocate a result per match; \w+ over short words ("ab cd ") 3.6-4.6
+// ns at 11.3 steps a byte. Capture-heavy patterns (100 to 8,300 groups) run at 4.1-7.8 ns a step, the
 // slowest being thousands of empty groups walked at every position. A wide
 // alternation (5,000 branches) runs at 9-11 ns a step with or without groups.
 //
-// The byte-slice and io.RuneReader plumbing named above was left in place
-// rather than trimmed, to keep the diff against upstream small.
+// The byte-slice and io.RuneReader plumbing named above is kept, to keep the
+// diff against upstream small.
 //
 // To re-sync with a newer Go release, diff the four files against the new
 // $GOROOT/src/regexp, take the upstream changes, re-apply the deletions above

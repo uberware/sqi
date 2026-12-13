@@ -99,8 +99,8 @@ func (m *machine) init(ncap int) {
 	// sqi: alloc reslices a pooled thread's cap as it takes it, in place of
 	// reslicing every pooled thread here. The pool belongs to a machine that
 	// every regexp of a size class shares, so it can hold tens of thousands
-	// of threads another regexp left, and walking them made each search cost
-	// far more than the steps it counts.
+	// of threads another regexp left, and walking them would cost far more
+	// than the steps counted.
 	m.matchcap = m.matchcap[:ncap]
 }
 

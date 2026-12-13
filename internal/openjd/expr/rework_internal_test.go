@@ -15,10 +15,10 @@ import (
 // 'a' * quadraticBytes against quadraticPattern, and 'a' * largeProgramBytes
 // against largeProgramPattern. Without -race they are the sizes the time and
 // allocation bounds are asserted at. Under -race, which asserts neither bound
-// (see raceEnabled), each is the smallest round size that
-// crosses the allowance by about twice (measured: 4,000 bytes take 32,144,029
-// steps against an allowance of 14,000,000; 6,000 bytes 35,017,018 against
-// 16,000,000), so a refusal costs little more than the allowance's floor.
+// (see raceEnabled), each is the smallest round size that crosses the
+// allowance by about twice (4,000 bytes take 32,144,029 steps against an
+// allowance of 14,000,000; 6,000 bytes 35,017,018 against 16,000,000), so a
+// refusal costs little more than the allowance's floor.
 var (
 	quadraticBytes    = sizeForRace(20_000, 4_000)
 	largeProgramBytes = sizeForRace(100_000, 6_000)

@@ -13,10 +13,10 @@ const CheckInterval = 4096
 
 // searchSetupSteps is what each search is charged before it matches, for the
 // work of starting one: a pooled machine or bit state, its queues and capture
-// slices. Measured on the NFA over 1 MB (go1.26.7, Apple M2 Max), a pattern
-// that matches at every byte (x*, the empty pattern, \b, a) starts one search
-// per byte, and each start cost 35-40 ns more than its counted steps, about
-// 11 steps at the 3.5 ns per step of ordinary matching; FindAll and Split
+// slices. On the NFA over 1 MB (go1.26.7, Apple M2 Max), a pattern that
+// matches at every byte (x*, the empty pattern, \b, a) starts one search per
+// byte, and each start costs 35-40 ns beyond its counted steps, about 11
+// steps at the 3.5 ns per step of ordinary matching; FindAll and Split
 // allocate a result per match on top, about 25 ns more. 16 covers the first
 // and most of the second.
 const searchSetupSteps = 16
@@ -27,11 +27,11 @@ const searchSetupSteps = 16
 const visitedWordsPerStep = 64
 
 // capIntsPerStep is how many capture-slice ints the engines fill or copy for
-// one step. Measured on the NFA (go1.26.7, Apple M2 Max), copying costs
-// 0.14-0.25 ns an int, so 32 ints cost about one 3.5 ns step: charged at 32,
-// patterns of 100 to 8,300 groups ran at 4.1-7.8 ns a step against 2.8-5.8
-// for ordinary ones (at 16, 2.3-3.2 ns, overcharged). A pattern with at most
-// 14 groups (at most 30 ints, the whole match included) is charged nothing.
+// one step. On the NFA (go1.26.7, Apple M2 Max), copying costs 0.14-0.25 ns
+// an int, so 32 ints cost about one 3.5 ns step; at 32, patterns of 100 to
+// 8,300 groups run at 4.1-7.8 ns a step against 2.8-5.8 for ordinary ones (a
+// value of 16 overcharges: 2.3-3.2 ns). A pattern with at most 14 groups (at
+// most 30 ints, the whole match included) is charged nothing.
 const capIntsPerStep = 32
 
 // capSteps is what filling or copying a capture slice of ncap ints costs.

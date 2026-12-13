@@ -150,9 +150,9 @@ func TestWork_CountsTheBacktrackerReset(t *testing.T) {
 
 // TestWork_NFASearchCostIsIndependentOfThePool pins that an NFA search costs
 // the same however many threads the pooled machine holds. Machines are shared
-// by every regexp of a size class, so a regexp with many live threads used to
-// make each later search on another walk them all: about 400 ns per counted
-// step instead of a few. The test puts a machine holding 50,000 spare threads
+// by every regexp of a size class, so if init resliced every pooled thread, a
+// regexp with many live threads would make each later search on another walk
+// them all: about 400 ns per counted step instead of a few. The test puts a machine holding 50,000 spare threads
 // in the pool, as such a regexp would leave it. (If sync.Pool hands back a
 // different machine, the test passes without proving anything; it does not
 // fail spuriously.)
@@ -178,7 +178,7 @@ func TestWork_NFASearchCostIsIndependentOfThePool(t *testing.T) {
 	re.put(m)
 	after := timed()
 	t.Logf("with an empty pool %v, with 50,000 pooled threads %v", fresh, after)
-	// Walking the threads on every search made it hundreds of times slower;
+	// Walking the threads on every search would be hundreds of times slower;
 	// allow noise, not that.
 	if after > 5*fresh+50*time.Millisecond {
 		t.Fatalf("search took %v with a full pool, %v with an empty one", after, fresh)
@@ -188,7 +188,7 @@ func TestWork_NFASearchCostIsIndependentOfThePool(t *testing.T) {
 // TestWork_ChargesSearchSetup pins the fixed charge per search. A pattern
 // that matches at every byte starts one search per byte, and the setup of each
 // (pooled machine, queues, captures) costs more than the few steps the match
-// itself counts; uncharged, such calls ran at 9-19 ns per step against the
+// itself counts; uncharged, such calls run at 9-19 ns per step against the
 // 3.5 of ordinary matching.
 func TestWork_ChargesSearchSetup(t *testing.T) {
 	subject := strings.Repeat("a", 100000)

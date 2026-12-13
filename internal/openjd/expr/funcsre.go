@@ -28,8 +28,8 @@ var errControlCharacter = errors.New("a replacement string may not contain a con
 // Every pattern goes through translatePattern (repattern.go) before it reaches
 // the engine, a fork of Go's regexp (internal/rematch) that counts its steps
 // so a match can be refused past the evaluation's allowance (regexAllowance).
-// That is not a convenience: Go's regexp is neither Python's re
-// nor Rust's regex, and RFC 0006 defines the accepted dialect as the
+// The translation is required: Go's regexp is neither Python's re nor Rust's
+// regex, and RFC 0006 defines the accepted dialect as the
 // intersection of those two. See translatePattern's comment for the three
 // directions in which they differ.
 //
@@ -230,11 +230,12 @@ func reFindAllKeeping(ec evalCtx, s, pattern string, keep func(groups int) int) 
 	// maxStringBytes+1 submatch slices before checkElementCount below ever
 	// runs. maxElements+1 lets the engine itself stop at the bound.
 	//
-	// The engine also builds no more matches than the checks below can
-	// accept (reFindAllKeep) but goes on counting to maxElements+1, so the
-	// checks see the same count and the matching the same steps as if every
-	// match were built, and a refusal reads the same. Building them all cost
-	// groups+1 strings a match: 725 MB in 2 s for 7,000 groups.
+	// The engine builds no more matches than the checks below can accept
+	// (reFindAllKeep) but goes on counting to maxElements+1, so the checks see
+	// the same count and the matching the same steps as if every match were
+	// built, and a refusal reads the same. Building every match costs
+	// groups+1 strings each, which is large for a pattern with thousands of
+	// groups.
 	groups := re.NumSubexp()
 	matches, found, err := re.FindAllStringSubmatchCount(ec.m.regexWork("re_findall", len(s)), s,
 		keep(groups), maxElements+1)
