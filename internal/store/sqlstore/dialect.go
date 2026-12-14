@@ -185,7 +185,7 @@ type dbPool struct {
 }
 
 func newDBPool(db *sql.DB, d Dialect) *dbPool {
-	return &dbPool{dbConn: dbConn{q: db, d: d}, db: db}
+	return &dbPool{q: db, d: d, db: db}
 }
 
 // Stmt returns stmt itself: a statement prepared on the pool runs on it. It is
@@ -209,7 +209,7 @@ type dbTx struct {
 }
 
 func newDBTx(tx *sql.Tx, d Dialect) *dbTx {
-	return &dbTx{dbConn: dbConn{q: tx, d: d}, tx: tx, order: newLockOrder()}
+	return &dbTx{q: tx, d: d, tx: tx, order: newLockOrder()}
 }
 
 // Stmt returns stmt bound to this transaction.

@@ -28,7 +28,7 @@ C is the cross-browser sign-off.
 
 ## 0. Prerequisites per platform
 
-You need the Go toolchain (1.26+), Node.js (the version pinned in `.nvmrc`), and
+You need the Go toolchain (1.27+), Node.js (the version pinned in `.nvmrc`), and
 a POSIX shell for the smoke script.
 
 | Platform | Toolchain | Shell for `scripts/smoke.sh` |

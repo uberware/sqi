@@ -1388,14 +1388,14 @@ func (r *Remote) kickPass(ctx context.Context, sys *nats.Conn, subject, workerID
 		return 0, fmt.Errorf("bus: revoke %s: the system connection is %s; the worker stays connected until its user JWT expires",
 			workerID, st)
 	}
-	req, err := json.Marshal(natsserver.ConnzEventOptions{ConnzOptions: natsserver.ConnzOptions{
+	req, err := json.Marshal(natsserver.ConnzEventOptions{
 		// Username fills in each connection's authorized_user, which the
 		// check below reads; the user and account filters apply either way.
 		Username: true,
 		User:     workerID,
 		Account:  r.cfg.Account,
 		Limit:    math.MaxInt32,
-	}})
+	})
 	if err != nil {
 		return 0, fmt.Errorf("bus: revoke %s: %w", workerID, err)
 	}

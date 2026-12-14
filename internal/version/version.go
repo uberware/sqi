@@ -10,7 +10,7 @@
 //	-X github.com/uberware/sqi/internal/version.Version=v0.1.0
 //	-X github.com/uberware/sqi/internal/version.Commit=abc1234
 //	-X github.com/uberware/sqi/internal/version.BuildDate=2026-05-29T12:00:00Z
-//	-X github.com/uberware/sqi/internal/version.GoVersion=go1.26.3
+//	-X github.com/uberware/sqi/internal/version.GoVersion=go1.27.0
 package version
 
 import (

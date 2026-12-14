@@ -15,7 +15,7 @@ import (
 func TestLogsMaxBytes(t *testing.T) {
 	const gib = int64(1) << 30
 	flat := func(maxStore int64) *jetstream.AccountInfo {
-		return &jetstream.AccountInfo{Tier: jetstream.Tier{Limits: jetstream.AccountLimits{MaxStore: maxStore}}}
+		return &jetstream.AccountInfo{Limits: jetstream.AccountLimits{MaxStore: maxStore}}
 	}
 	tiered := func(tier string, maxStore int64) *jetstream.AccountInfo {
 		return &jetstream.AccountInfo{Tiers: map[string]jetstream.Tier{

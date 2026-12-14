@@ -885,7 +885,7 @@ func TestSweepBlockedJobs_FencedStops(t *testing.T) {
 	up := h.seedJob(t, store.JobStatusCompleted)
 	first := h.seedBlockedJobDependingOn(t, up.ID)
 	second := h.seedBlockedJobDependingOn(t, up.ID)
-	spy := &releaseCountingStore{sweepSpy: sweepSpy{Store: h.store}}
+	spy := &releaseCountingStore{Store: h.store}
 	s, rec := newFenceScheduler(t, spy, h.farmID)
 
 	err := s.sweepBlockedJobs(deposedCtx(t, h.store))

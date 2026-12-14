@@ -250,21 +250,19 @@ func (h *farmHandler) deleteFarm(w http.ResponseWriter, r *http.Request) {
 
 func toFarmResponse(f store.Farm) farmResponse {
 	return farmResponse{
-		ID:                 f.ID,
-		Name:               f.Name,
-		Description:        f.Description,
-		MaxConcurrentTasks: f.MaxConcurrentTasks,
-		CreatedAt:          f.CreatedAt,
-		UpdatedAt:          f.UpdatedAt,
-		retryOverridesJSON: retryOverridesJSON{
-			MaxAttempts:                  f.MaxAttempts,
-			RetryDelaySeconds:            f.RetryDelaySeconds,
-			FailureLimit:                 f.FailureLimit,
-			WorkerFailureLimit:           f.WorkerFailureLimit,
-			WorkerFailureCooldownSeconds: f.WorkerFailureCooldownSeconds,
-		},
-		StallTimeoutSeconds: f.StallTimeoutSeconds,
-		FailureAlertReason:  f.FailureAlertReason,
-		FailureAlertAt:      f.FailureAlertAt,
+		ID:                           f.ID,
+		Name:                         f.Name,
+		Description:                  f.Description,
+		MaxConcurrentTasks:           f.MaxConcurrentTasks,
+		CreatedAt:                    f.CreatedAt,
+		UpdatedAt:                    f.UpdatedAt,
+		MaxAttempts:                  f.MaxAttempts,
+		RetryDelaySeconds:            f.RetryDelaySeconds,
+		FailureLimit:                 f.FailureLimit,
+		WorkerFailureLimit:           f.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: f.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          f.StallTimeoutSeconds,
+		FailureAlertReason:           f.FailureAlertReason,
+		FailureAlertAt:               f.FailureAlertAt,
 	}
 }

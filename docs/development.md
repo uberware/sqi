@@ -10,7 +10,7 @@ guides for extending the worker.
 
 | Tool | Purpose | Install |
 |---|---|---|
-| Go ≥ 1.26 (the `go` directive in `go.mod` pins 1.26.3) | Build and test | [go.dev/dl](https://go.dev/dl/) |
+| Go ≥ 1.27 (the `go` directive in `go.mod` pins 1.27.0) | Build and test | [go.dev/dl](https://go.dev/dl/) |
 | Node.js ≥ 24 with npm ≥ 11 (see `.nvmrc` and `web/package.json` `engines`) | Build the web UI bundle embedded in `sqi-server` (`make build` runs it) | [nodejs.org](https://nodejs.org/) or `nvm use` |
 | `gofumpt` | Stricter formatter (superset of `gofmt`) | `go install mvdan.cc/gofumpt@latest` |
 | `goimports` | Import organizer | `go install golang.org/x/tools/cmd/goimports@latest` |
@@ -1282,7 +1282,7 @@ pre-commit:
 
 **Build fails with "toolchain not found"** — the `go.mod` file pins an exact
 Go toolchain. Install the matching version from [go.dev/dl](https://go.dev/dl/)
-or run `go install golang.org/dl/go1.26.3@latest && go1.26.3 download`.
+or run `go install golang.org/dl/go1.27.0@latest && go1.27.0 download`.
 
 **Tests fail with "database is locked"** — SQLite WAL mode is used, but
 concurrent tests that share the same file can still conflict. Ensure each test

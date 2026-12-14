@@ -1359,18 +1359,16 @@ func toJobResponse(j store.Job) jobResponse {
 		StartedAt:      j.StartedAt,
 		CompletedAt:    j.CompletedAt,
 
-		FailedAttempts: j.FailedAttempts,
-		ParkReason:     j.ParkReason,
-		retryOverridesJSON: retryOverridesJSON{
-			MaxAttempts:                  j.MaxAttempts,
-			RetryDelaySeconds:            j.RetryDelaySeconds,
-			FailureLimit:                 j.FailureLimit,
-			WorkerFailureLimit:           j.WorkerFailureLimit,
-			WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
-		},
-		EstimatedSeconds: j.EstimatedSeconds,
-		ProductName:      j.ProductName,
-		ProductVersion:   j.ProductVersion,
+		FailedAttempts:               j.FailedAttempts,
+		ParkReason:                   j.ParkReason,
+		MaxAttempts:                  j.MaxAttempts,
+		RetryDelaySeconds:            j.RetryDelaySeconds,
+		FailureLimit:                 j.FailureLimit,
+		WorkerFailureLimit:           j.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: j.WorkerFailureCooldownSeconds,
+		EstimatedSeconds:             j.EstimatedSeconds,
+		ProductName:                  j.ProductName,
+		ProductVersion:               j.ProductVersion,
 	}
 }
 

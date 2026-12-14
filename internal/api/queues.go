@@ -605,25 +605,23 @@ func (h *queueHandler) deleteQueue(w http.ResponseWriter, r *http.Request) {
 
 func toQueueResponse(qu store.Queue) queueResponse {
 	return queueResponse{
-		ID:                 qu.ID,
-		FarmID:             qu.FarmID,
-		Name:               qu.Name,
-		Description:        qu.Description,
-		Priority:           qu.Priority,
-		MaxConcurrentTasks: qu.MaxConcurrentTasks,
-		Paused:             qu.Paused,
-		CreatedAt:          qu.CreatedAt,
-		UpdatedAt:          qu.UpdatedAt,
-		retryOverridesJSON: retryOverridesJSON{
-			MaxAttempts:                  qu.MaxAttempts,
-			RetryDelaySeconds:            qu.RetryDelaySeconds,
-			FailureLimit:                 qu.FailureLimit,
-			WorkerFailureLimit:           qu.WorkerFailureLimit,
-			WorkerFailureCooldownSeconds: qu.WorkerFailureCooldownSeconds,
-		},
-		StallTimeoutSeconds: qu.StallTimeoutSeconds,
-		RunAsUser:           qu.RunAsUser,
-		RunAsGroup:          qu.RunAsGroup,
+		ID:                           qu.ID,
+		FarmID:                       qu.FarmID,
+		Name:                         qu.Name,
+		Description:                  qu.Description,
+		Priority:                     qu.Priority,
+		MaxConcurrentTasks:           qu.MaxConcurrentTasks,
+		Paused:                       qu.Paused,
+		CreatedAt:                    qu.CreatedAt,
+		UpdatedAt:                    qu.UpdatedAt,
+		MaxAttempts:                  qu.MaxAttempts,
+		RetryDelaySeconds:            qu.RetryDelaySeconds,
+		FailureLimit:                 qu.FailureLimit,
+		WorkerFailureLimit:           qu.WorkerFailureLimit,
+		WorkerFailureCooldownSeconds: qu.WorkerFailureCooldownSeconds,
+		StallTimeoutSeconds:          qu.StallTimeoutSeconds,
+		RunAsUser:                    qu.RunAsUser,
+		RunAsGroup:                   qu.RunAsGroup,
 	}
 }
 

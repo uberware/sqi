@@ -638,11 +638,11 @@ func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time
 				continue
 			}
 			step.DependsOn = copySlice(step.DependsOn)
-			g = &store.StepDemand{ReadyStep: store.ReadyStep{
+			g = &store.StepDemand{
 				QueueID: job.QueueID, FarmID: job.FarmID, JobPriority: job.Priority, JobCreatedAt: job.CreatedAt,
 				DeclaredExtensions: copySlice(job.DeclaredExtensions), ExtensionsRecorded: job.ExtensionsRecorded,
 				Step: step, RequiredCores: k.cores,
-			}}
+			}
 			groups[k] = g
 		}
 		g.Ready++

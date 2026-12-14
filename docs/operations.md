@@ -57,7 +57,7 @@ docker run -d \
 
 ### Build from source
 
-Requirements: Go 1.26 or later (the `go` directive in `go.mod` pins 1.26.3)
+Requirements: Go 1.27 or later (the `go` directive in `go.mod` pins 1.27.0)
 and Node.js 24 or later with npm 11 or later (see `.nvmrc`), used to build the
 web UI bundle that is embedded into the `sqi-server` binary.
 
