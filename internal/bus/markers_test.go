@@ -13,6 +13,8 @@ import (
 
 	nats "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/uberware/sqi/internal/testport"
 )
 
 func TestMarkerConstants(t *testing.T) {
@@ -165,7 +167,7 @@ func TestPublishMarkers_EachHasItsOwnTimeout(t *testing.T) {
 // TestInterruptedAt_SetOnReconnect: zero until something happens, then
 // recorded when the broker goes away and again when it comes back.
 func TestInterruptedAt_SetOnReconnect(t *testing.T) {
-	port := freePort(t)
+	port := testport.Port(t)
 	srv := startPlainServer(t, "127.0.0.1", port)
 	defer func() { srv.Shutdown() }()
 
@@ -220,7 +222,7 @@ func TestConsumeErrHandler_RecordsInterruption(t *testing.T) {
 // TestNewClient_SlowConsumerRecordsInterruption drives a real subscription
 // past its pending limit and checks the error handler NewClient installs.
 func TestNewClient_SlowConsumerRecordsInterruption(t *testing.T) {
-	port := freePort(t)
+	port := testport.Port(t)
 	srv := startPlainServer(t, "127.0.0.1", port)
 	defer srv.Shutdown()
 	url := "nats://" + net.JoinHostPort("127.0.0.1", itoa(port))

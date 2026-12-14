@@ -12,6 +12,8 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // startPlainServer runs a bare nats-server on addr (JetStream is not needed
@@ -45,7 +47,7 @@ func waitUntil(t *testing.T, within time.Duration, what string, cond func() bool
 // liveness grace reads: non-zero once connected, zero while the broker is
 // gone, and a later time once the client has reconnected.
 func TestBusUpSince_TracksConnectAndReconnect(t *testing.T) {
-	port := freePort(t)
+	port := testport.Port(t)
 	srv := startPlainServer(t, "127.0.0.1", port)
 	defer func() { srv.Shutdown() }()
 
@@ -80,7 +82,7 @@ func TestBusUpSince_TracksConnectAndReconnect(t *testing.T) {
 // that takes two minutes, during which the scheduler would judge every worker
 // by heartbeats that were never delivered while BusUpSince still says "up".
 func TestBusUpSince_SilentPartitionIsSeenAsDown(t *testing.T) {
-	port := freePort(t)
+	port := testport.Port(t)
 	srv := startPlainServer(t, "127.0.0.1", port)
 	defer srv.Shutdown()
 	p := startBlackholeProxy(t, net.JoinHostPort("127.0.0.1", itoa(port)))
@@ -192,7 +194,7 @@ func TestClientState_InitialUpDoesNotUndoAnEarlierDisconnect(t *testing.T) {
 // TestNewClient_PingSettingsDetectAPartitionWithinAWorkerTimeout pins the
 // options the silent-partition detection relies on.
 func TestNewClient_PingSettingsDetectAPartitionWithinAWorkerTimeout(t *testing.T) {
-	port := freePort(t)
+	port := testport.Port(t)
 	srv := startPlainServer(t, "127.0.0.1", port)
 	defer srv.Shutdown()
 	c, err := NewClient("nats://"+net.JoinHostPort("127.0.0.1", itoa(port)), slog.New(slog.DiscardHandler))

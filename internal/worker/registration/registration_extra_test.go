@@ -5,7 +5,7 @@ package registration_test
 // Additional registration tests covering Deregister, the reconnect
 // re-registration hook, the single-queue Register branch, capability storage,
 // and the publish-error paths. These complement registration_test.go and reuse
-// its helpers (startTestNATS, freePort, connectNATS, minimalCfg, discardLogger).
+// its helpers (startTestNATS, connectNATS, minimalCfg, discardLogger).
 
 import (
 	"bytes"

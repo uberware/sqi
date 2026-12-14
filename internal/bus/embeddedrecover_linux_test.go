@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,6 +17,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // fdChildEnv marks the child process TestRecovery_RealDescriptorExhaustion
@@ -47,7 +48,7 @@ func TestRecovery_RealDescriptorExhaustion(t *testing.T) {
 
 func fdChild(t *testing.T) {
 	cfg := EmbeddedConfig{
-		Addr:       net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+		Addr:       testport.Addr(t),
 		DataDir:    t.TempDir() + "/nats",
 		MaxStoreMB: 64,
 	}

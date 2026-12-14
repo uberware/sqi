@@ -294,7 +294,7 @@ func workerYAML(t *testing.T, natsURL, dataDir string) string {
 	t.Helper()
 	return "nats:\n  url: " + strconv.Quote(natsURL) +
 		"\ndiscovery:\n  enable_mdns: false\nworker:\n  data_dir: " + strconv.Quote(dataDir) +
-		"\nmetrics:\n  addr: " + strconv.Quote(hostPort(testport.Free(t, 1)[0])) + "\n"
+		"\nmetrics:\n  addr: " + strconv.Quote(testport.Addr(t)) + "\n"
 }
 
 // cleanupService uninstalls name (stopping it first) and removes its default
