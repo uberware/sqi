@@ -629,7 +629,7 @@ func TestResponder_ExpiredRequestStillAnsweredWithClockSkewWarning(t *testing.T)
 func TestResponder_RequestBudget(t *testing.T) {
 	g := newCalloutRig(t, staticLookup("w1"))
 	at := func(d time.Duration) *jwt.AuthorizationRequestClaims {
-		return &jwt.AuthorizationRequestClaims{ClaimsData: jwt.ClaimsData{Expires: g.now.Add(d).Unix()}}
+		return &jwt.AuthorizationRequestClaims{Expires: g.now.Add(d).Unix()}
 	}
 	tests := []struct {
 		name string

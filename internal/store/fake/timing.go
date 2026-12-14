@@ -86,9 +86,10 @@ func (s *Store) jobTimingsLocked(jobs []store.Job) []store.JobTiming {
 			continue
 		}
 		if a, ok := s.timingAttemptLocked(t.ID); ok {
-			running[i] = append(running[i], runningEntry{taskID: t.ID, RunningTiming: store.RunningTiming{
+			running[i] = append(running[i], runningEntry{
+				taskID: t.ID,
 				StepID: t.StepID, StartedAt: a.StartedAt, Progress: copyIntPtr(a.Progress),
-			}})
+			})
 		}
 	}
 	for i := range out {

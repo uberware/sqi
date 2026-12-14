@@ -14,7 +14,7 @@
 # bind-mounted; the comment above the Makefile's `test-isolation` target
 # explains why. The final RUN compiles both binaries and the chaos test binary once so
 # the image carries a warm build cache and a scenario run does not pay for it.
-FROM golang:1.26.3-bookworm
+FROM golang:1.27.0-bookworm
 
 WORKDIR /src
 

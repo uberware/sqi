@@ -308,12 +308,12 @@ func (c *natsCluster) workerConns(t *testing.T, workerID string) []*natsserver.C
 	t.Helper()
 	sys := c.mustDial(t, c.systemSeed)
 	defer sys.Close()
-	req, err := json.Marshal(natsserver.ConnzEventOptions{ConnzOptions: natsserver.ConnzOptions{
+	req, err := json.Marshal(natsserver.ConnzEventOptions{
 		Username: true,
 		User:     workerID,
 		Account:  clusterAccount,
 		Limit:    math.MaxInt32,
-	}})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

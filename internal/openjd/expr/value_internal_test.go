@@ -401,11 +401,10 @@ func TestValueString_ListQuotingIsJSONEverywhere(t *testing.T) {
 		// is the spelling that escapes it.
 		{"DEL U+007F", "\x7f", "[\"\u007f\"]"},
 		// Invalid UTF-8 has no JSON spelling; the encoder substitutes
-		// U+FFFD REPLACEMENT CHARACTER, and writes it as the six-character
-		// \ufffd escape rather than as the rune itself. The point of the row
-		// is that both renderings make the same substitution, not that the
-		// bytes survive.
-		{"invalid UTF-8", "\xff\xfe", `["\ufffd\ufffd"]`},
+		// U+FFFD REPLACEMENT CHARACTER and writes the rune itself, not a
+		// \ufffd escape. The point of the row is that both renderings make
+		// the same substitution, not that the bytes survive.
+		{"invalid UTF-8", "\xff\xfe", "[\"\ufffd\ufffd\"]"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

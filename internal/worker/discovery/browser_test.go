@@ -26,11 +26,9 @@ func testLogger() *slog.Logger {
 // fields in the outer composite literal.
 func buildZeroconfEntry(hostname string, txt []string, instance string) *zeroconf.ServiceEntry {
 	return &zeroconf.ServiceEntry{
-		ServiceRecord: zeroconf.ServiceRecord{
-			Instance: instance,
-			Service:  serviceType,
-			Domain:   domain,
-		},
+		Instance: instance,
+		Service:  serviceType,
+		Domain:   domain,
 		HostName: hostname,
 		Text:     txt,
 	}

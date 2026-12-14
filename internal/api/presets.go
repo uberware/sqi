@@ -211,10 +211,8 @@ func (h *presetHandler) getPreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, presetDetailResponse{
-		presetResponse: presetResponse{
-			Name: entry.Name, Title: def.Title, Description: def.Description,
-			Category: def.Category, Version: def.Version, Status: installStatus(entry, byRef),
-		},
+		Name: entry.Name, Title: def.Title, Description: def.Description,
+		Category: def.Category, Version: def.Version, Status: installStatus(entry, byRef),
 		Readme:   def.Readme,
 		Template: def.Template,
 		Format:   string(def.Format),

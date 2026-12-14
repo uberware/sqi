@@ -24,7 +24,7 @@ broker over NATS; clients interact with the server over HTTP and WebSocket.
 
 ## Build
 
-**Prerequisites:** Go 1.26 or newer (the `go` directive in `go.mod` pins 1.26.3).
+**Prerequisites:** Go 1.27 or newer (the `go` directive in `go.mod` pins 1.27.0).
 
 ```sh
 # Build just the server binary into ./bin/

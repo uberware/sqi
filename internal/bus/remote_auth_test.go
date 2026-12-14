@@ -86,7 +86,7 @@ func (c *testCreds) lookup(_ context.Context, pub string) (string, error) {
 func authRemoteConfig(c *bustest.Cluster, lookup bus.CredentialLookup) bus.RemoteConfig {
 	cfg := remoteConfig(c, bus.DefaultAccount, 1)
 	cfg.Auth = bus.RemoteAuthConfig{
-		AuthConfig:          bus.AuthConfig{Enabled: true, UserTTL: time.Hour, Lookup: lookup},
+		Enabled: true, UserTTL: time.Hour, Lookup: lookup,
 		CalloutNkeySeedFile: c.CalloutSeed,
 		IssuerSeedFile:      c.IssuerSeed,
 	}

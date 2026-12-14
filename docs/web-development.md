@@ -17,7 +17,7 @@ for the directory layout.
 | Tool | Purpose | Install |
 |---|---|---|
 | Node.js ≥ 24 with npm ≥ 11 | Build and develop the web UI | [nodejs.org](https://nodejs.org/) or `nvm use` |
-| Go ≥ 1.26 (the `go` directive in `go.mod` pins 1.26.3) | Build and run `sqi-server` / `sqi-worker` to develop against | [go.dev/dl](https://go.dev/dl/) |
+| Go ≥ 1.27 (the `go` directive in `go.mod` pins 1.27.0) | Build and run `sqi-server` / `sqi-worker` to develop against | [go.dev/dl](https://go.dev/dl/) |
 
 The Node and npm minimums are pinned in `.nvmrc` (repo root) and the `engines`
 field of `web/package.json`. From the repo root:
