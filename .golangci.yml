@@ -228,6 +228,41 @@ linters:
         linters:
           - lll
 
+      # internal/openjd/expr/internal/rematch is a trimmed copy of the Go
+      # standard library's regexp matchers; its style is upstream's. Style and
+      # complexity checks are off there, correctness checks stay on.
+      - path: "internal/openjd/expr/internal/rematch/"
+        linters:
+          - cyclop
+          - funlen
+          - gocritic
+          - revive
+          - nestif
+          - gocognit
+          - lll
+          - embeddedstructfieldcheck
+          - modernize
+
+      # The same copy's deliberate integer conversions (G115) and a staticcheck
+      # quick-fix suggestion (QF1001); no other gosec or staticcheck finding is
+      # excluded there.
+      - path: "internal/openjd/expr/internal/rematch/"
+        text: "G115"
+        linters:
+          - gosec
+      - path: "internal/openjd/expr/internal/rematch/"
+        text: "ineffectual assignment to (r|matchArg)"
+        linters:
+          - ineffassign
+      - path: "internal/openjd/expr/internal/rematch/"
+        text: "param cap has same name"
+        linters:
+          - predeclared
+      - path: "internal/openjd/expr/internal/rematch/"
+        text: "QF1001"
+        linters:
+          - staticcheck
+
 # ── Formatters ────────────────────────────────────────────────────────────────
 # gofumpt and goimports are formatters in golangci-lint v2, not linters.
 # Running `golangci-lint fmt` (or `make fmt`) invokes them.

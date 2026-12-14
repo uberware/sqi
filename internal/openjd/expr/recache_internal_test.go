@@ -6,19 +6,31 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 )
 
-// evalCtxFor parses src and evaluates it against syms through the package's own
-// entry points rather than through Eval, so a test can read the evalCtx the
-// evaluation used -- the regex cache lives there, and Eval discards it.
-func evalCtxFor(t *testing.T, src string, syms Symbols, opts ...Option) (Value, evalCtx) {
+// evalInCtx parses src and evaluates it against syms for target through the
+// package's own entry points rather than through Eval, so a test can read the
+// evalCtx the evaluation used -- the regex cache and the meter live there, and
+// Eval discards it. A parse failure fails the test; an evaluation error is
+// returned.
+func evalInCtx(t *testing.T, src string, syms Symbols, target Type, opts ...Option) (evalCtx, Value, error) {
 	t.Helper()
 	e, err := Parse(src)
 	if err != nil {
 		t.Fatalf("Parse(%q) failed: %v", src, err)
 	}
 	ec := newEvalCtx(e.src, syms, opts)
-	v, err := evalNode(e.root, ec, TAny, 0)
+	v, err := evalNode(e.root, ec, target, 0)
+	return ec, v, err
+}
+
+// evalCtxFor is evalInCtx for any type, failing the test on an evaluation
+// error.
+func evalCtxFor(t *testing.T, src string, syms Symbols, opts ...Option) (Value, evalCtx) {
+	t.Helper()
+	ec, v, err := evalInCtx(t, src, syms, TAny, opts...)
 	if err != nil {
 		t.Fatalf("evaluating %q failed: %v", src, err)
 	}
@@ -127,10 +139,10 @@ func TestRECache_MatchesTheUncachedResultAtEveryCallSite(t *testing.T) {
 	)
 	calls := map[string]func(ec evalCtx, pattern string) (Value, error){
 		"re_match": func(ec evalCtx, pattern string) (Value, error) {
-			return reFind(ec, subject, pattern, true)
+			return reFind(ec, subject, pattern, "re_match")
 		},
 		"re_search": func(ec evalCtx, pattern string) (Value, error) {
-			return reFind(ec, subject, pattern, false)
+			return reFind(ec, subject, pattern, "re_search")
 		},
 		"re_findall": func(ec evalCtx, pattern string) (Value, error) {
 			return reFindAll(ec, subject, pattern)
@@ -206,7 +218,7 @@ func TestRECache_NilCacheStillCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a nil cache failed to compile: %v", err)
 	}
-	if !re.MatchString("abc") {
+	if loc, err := re.FindStringSubmatchIndex(rematch.NewWork(nil), "abc"); err != nil || len(loc) == 0 {
 		t.Error("the pattern a nil cache compiled does not match")
 	}
 	if _, err := c.compile(`(?=x)`); err == nil {

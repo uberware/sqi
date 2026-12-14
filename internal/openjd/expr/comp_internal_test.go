@@ -163,11 +163,8 @@ func TestEvalListComp_Values(t *testing.T) {
 // that final step, observes the comprehension's own derivation.
 func evalRaw(t *testing.T, src string, syms Symbols, target Type) (Value, error) {
 	t.Helper()
-	e, err := Parse(src)
-	if err != nil {
-		t.Fatalf("Parse(%q): %v", src, err)
-	}
-	return evalNode(e.root, newEvalCtx(e.src, syms, nil), target, 0)
+	_, v, err := evalInCtx(t, src, syms, target)
+	return v, err
 }
 
 // TestEvalListComp_TargetFlowsInward pins that the element expression is an

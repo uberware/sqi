@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"regexp/syntax"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 )
 
 // errGroupReference is RFC 0006's rule that re_sub's replacement is literal
@@ -25,8 +26,10 @@ var errControlCharacter = errors.New("a replacement string may not contain a con
 // reFuncs is RFC 0006's regular-expression group.
 //
 // Every pattern goes through translatePattern (repattern.go) before it reaches
-// Go's engine. That is not a convenience: Go's regexp is neither Python's re
-// nor Rust's regex, and RFC 0006 defines the accepted dialect as the
+// the engine, a fork of Go's regexp (internal/rematch) that counts its steps
+// so a match can be refused past the evaluation's allowance (regexAllowance).
+// The translation is required: Go's regexp is neither Python's re nor Rust's
+// regex, and RFC 0006 defines the accepted dialect as the
 // intersection of those two. See translatePattern's comment for the three
 // directions in which they differ.
 //
@@ -48,12 +51,12 @@ var reFuncs = map[string][]Shape{
 	// match at index 0 followed by the capture groups, or null.
 	"re_match": {
 		{Params: []Type{TString, TString}, Ret: UnionOf(ListOf(TString), TNull), Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
-			return reFind(ec, args[0].AsStr(), args[1].AsStr(), true)
+			return reFind(ec, args[0].AsStr(), args[1].AsStr(), "re_match")
 		}},
 	},
 	"re_search": {
 		{Params: []Type{TString, TString}, Ret: UnionOf(ListOf(TString), TNull), Cost: Cost{ArgBytes: []int{0}}, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
-			return reFind(ec, args[0].AsStr(), args[1].AsStr(), false)
+			return reFind(ec, args[0].AsStr(), args[1].AsStr(), "re_search")
 		}},
 	},
 	// re_findall's result shape depends on the pattern's group count, which is
@@ -146,7 +149,7 @@ const reSplitUnlimited int64 = math.MaxInt64
 // keeping the result. The size is checked twice before anything is compiled:
 // roughly on the translated text before Go parses it (translatedPreParseSize),
 // then on the parsed tree (regexProgramSize). See maxRegexInstructions.
-func compilePattern(pattern string) (*regexp.Regexp, int64, error) {
+func compilePattern(pattern string) (*rematch.Regexp, int64, error) {
 	translated, err := translatePattern(pattern)
 	if err != nil {
 		return nil, 0, err
@@ -162,16 +165,18 @@ func compilePattern(pattern string) (*regexp.Regexp, int64, error) {
 	if err := checkRegexSize(pattern, size); err != nil {
 		return nil, 0, err
 	}
-	re, err := regexp.Compile(translated)
+	re, err := rematch.Compile(translated)
 	if err != nil {
 		return nil, 0, regexParseError(pattern, err)
 	}
 	return re, size, nil
 }
 
-// reFind backs re_match and re_search. anchored restricts the match to the
-// start of the string, which is re_match's whole difference from re_search.
-func reFind(ec evalCtx, s, pattern string, anchored bool) (Value, error) {
+// reFind backs re_match and re_search, named by fn. re_match restricts the
+// match to the start of the string, which is its whole difference from
+// re_search.
+func reFind(ec evalCtx, s, pattern, fn string) (Value, error) {
+	anchored := fn == "re_match"
 	re, err := ec.re.compile(pattern)
 	if err != nil {
 		return Value{}, err
@@ -180,7 +185,10 @@ func reFind(ec evalCtx, s, pattern string, anchored bool) (Value, error) {
 	// finds starts at 0. That makes "the leftmost match begins at 0" an exact
 	// test for Python's re.match anchoring — no second, anchored search is
 	// needed.
-	loc := re.FindStringSubmatchIndex(s)
+	loc, err := re.FindStringSubmatchIndex(ec.m.regexWork(fn, len(s)), s)
+	if err != nil {
+		return Value{}, err
+	}
 	if len(loc) == 0 || (anchored && loc[0] != 0) {
 		return Value{Type: TNull}, nil
 	}
@@ -206,6 +214,13 @@ func reFind(ec evalCtx, s, pattern string, anchored bool) (Value, error) {
 
 // reFindAll backs re_findall, whose result shape depends on the group count.
 func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
+	return reFindAllKeeping(ec, s, pattern, reFindAllKeep)
+}
+
+// reFindAllKeeping is reFindAll building no more than keep(groups) matches
+// for a pattern with groups groups. Its tests pass a keep past maxElements to
+// build every match.
+func reFindAllKeeping(ec evalCtx, s, pattern string, keep func(groups int) int) (Value, error) {
 	re, err := ec.re.compile(pattern)
 	if err != nil {
 		return Value{}, err
@@ -214,11 +229,22 @@ func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
 	// every byte position, so an unbounded -1 here would build up to
 	// maxStringBytes+1 submatch slices before checkElementCount below ever
 	// runs. maxElements+1 lets the engine itself stop at the bound.
-	matches := re.FindAllStringSubmatch(s, maxElements+1)
-	if err := checkElementCount(len(matches)); err != nil {
+	//
+	// The engine builds no more matches than the checks below can accept
+	// (reFindAllKeep) but goes on counting to maxElements+1, so the checks see
+	// the same count and the matching the same steps as if every match were
+	// built, and a refusal reads the same. Building every match costs
+	// groups+1 strings each, which is large for a pattern with thousands of
+	// groups.
+	groups := re.NumSubexp()
+	matches, found, err := re.FindAllStringSubmatchCount(ec.m.regexWork("re_findall", len(s)), s,
+		keep(groups), maxElements+1)
+	if err != nil {
 		return Value{}, err
 	}
-	groups := re.NumSubexp()
+	if err := checkElementCount(found); err != nil {
+		return Value{}, err
+	}
 	vals := make([]Value, 0, len(matches))
 	switch groups {
 	case 0:
@@ -239,7 +265,7 @@ func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
 		// checkRepeat guards that product itself, before any inner list is
 		// allocated; see its own doc for why forming the product first and
 		// checking the result is not a check at all.
-		if _, err := checkRepeat(groups, int64(len(matches)), maxElements); err != nil {
+		if _, err := checkRepeat(groups, int64(found), maxElements); err != nil {
 			return Value{}, err
 		}
 		for _, m := range matches {
@@ -251,6 +277,16 @@ func reFindAll(ec evalCtx, s, pattern string) (Value, error) {
 		}
 		return List(ListOf(TString), vals), nil
 	}
+}
+
+// reFindAllKeep is the most matches re_findall can return for a pattern with
+// groups groups: checkElementCount refuses more than maxElements, and for two
+// or more groups checkRepeat refuses more than maxRepeats(groups, maxElements).
+func reFindAllKeep(groups int) int {
+	if groups < 2 {
+		return maxElements
+	}
+	return int(maxRepeats(groups, maxElements))
 }
 
 // reSub backs re_sub. The replacement is literal: RFC 0006 states that group
@@ -281,7 +317,10 @@ func reSub(ec evalCtx, s, pattern, repl string) (Value, error) {
 	// Bounded even while only counting: an unbounded -1 here would let a
 	// zero-width pattern enumerate maxStringBytes+1 matches before anything
 	// downstream could object.
-	locs := re.FindAllStringIndex(s, maxElements+1)
+	locs, err := re.FindAllStringIndex(ec.m.regexWork("re_sub", len(s)), s, maxElements+1)
+	if err != nil {
+		return Value{}, err
+	}
 	if err := checkElementCount(len(locs)); err != nil {
 		return Value{}, err
 	}
@@ -300,7 +339,10 @@ func reSub(ec evalCtx, s, pattern, repl string) (Value, error) {
 	if err := checkStringBytes(int(outLen)); err != nil {
 		return Value{}, err
 	}
-	out := re.ReplaceAllLiteralString(s, repl)
+	out, err := re.ReplaceAllLiteralString(ec.m.regexWork("re_sub", len(s)), s, repl)
+	if err != nil {
+		return Value{}, err
+	}
 	return String(out), nil
 }
 
@@ -381,7 +423,10 @@ func reSplit(ec evalCtx, s, pattern string, maxsplit int64) (Value, error) {
 		}
 		n = int(maxsplit) + 1
 	}
-	parts := re.Split(s, n)
+	parts, err := re.Split(ec.m.regexWork("re_split", len(s)), s, n)
+	if err != nil {
+		return Value{}, err
+	}
 	if err := checkElementCount(len(parts)); err != nil {
 		return Value{}, err
 	}

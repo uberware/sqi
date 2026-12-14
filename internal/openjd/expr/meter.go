@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 )
 
 // The specification's recommended limits (sections 1.3.9 and 1.3.10), which are
@@ -68,6 +70,14 @@ type meter struct {
 	sinceCheck int64
 	// opsAtCheck is ops at the last clock read.
 	opsAtCheck int64
+	// reScanned is the subject bytes this evaluation has handed the regular
+	// expression engines; it sets regexAllowance.
+	reScanned int64
+	// reWork is the engines' shared step counter, created on first use.
+	reWork *rematch.Work
+	// reFn names the regex function whose engine pass is running, for the
+	// refusal message.
+	reFn string
 }
 
 func newMeter(memLimit, opLimit int64) *meter {
@@ -179,10 +189,10 @@ func (m *meter) charge(n int64) error {
 //
 // Precondition: a deadline is set. charge is the only caller and short-circuits
 // on m.deadline.IsZero() itself (see its doc comment on why that test is
-// inlined there rather than delegated here), and reserve bypasses
-// this function entirely, calling deadlinePassed directly. This function has
-// no IsZero test of its own; a new caller adds the guard rather than assuming
-// it.
+// inlined there rather than delegated here), and reserve and regexCheck bypass
+// this function entirely, reading the clock unsampled through checkClock. This
+// function has no IsZero test of its own; a new caller adds the guard rather
+// than assuming it.
 func (m *meter) checkDeadline() error {
 	m.sinceCheck++
 	if m.sinceCheck != 1 && m.sinceCheck < deadlineCheckInterval &&
@@ -283,6 +293,13 @@ func (m *meter) reserve(n int64) error {
 		return fmt.Errorf("%w: %d operations exceeds the limit of %d",
 			errOperationLimit, m.ops+n, m.opLimit)
 	}
+	return m.checkClock()
+}
+
+// checkClock reports ErrDeadlineExceeded if a deadline is set and has passed,
+// reading the clock on every call: for callers that run too rarely to need
+// checkDeadline's sampling. With no deadline it costs one comparison.
+func (m *meter) checkClock() error {
 	if m.deadline.IsZero() {
 		return nil
 	}
@@ -439,4 +456,30 @@ func EvalForBalanceCheck(src string, target Type) (live, resultSize int64, err e
 		return 0, 0, cerr
 	}
 	return ec.m.mem, sizeOf(out), nil
+}
+
+// regexWork returns this evaluation's matching-work counter after crediting
+// the allowance for subjectLen more bytes; fn names the calling regex function
+// for the refusal message. Every engine pass is preceded by one call, so a
+// function that makes two passes over a subject credits it twice. The counter
+// is shared, so steps accumulate across calls.
+func (m *meter) regexWork(fn string, subjectLen int) *rematch.Work {
+	m.reFn = fn
+	m.reScanned += int64(subjectLen)
+	if m.reWork == nil {
+		m.reWork = rematch.NewWork(m.regexCheck)
+	}
+	return m.reWork
+}
+
+// regexCheck is the check the engines call about every rematch.CheckInterval
+// steps: it refuses work past the allowance and, when a deadline is set,
+// checks the clock from inside the match.
+func (m *meter) regexCheck(steps int64) error {
+	if allowance := regexAllowance(m.reScanned); steps > allowance {
+		return fmt.Errorf("%w: %s: regular-expression matching work in one expression "+
+			"exceeds the limit (%d steps against an allowance of %d for %d subject bytes)",
+			errTooLarge, m.reFn, steps, allowance, m.reScanned)
+	}
+	return m.checkClock()
 }

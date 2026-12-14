@@ -1817,14 +1817,23 @@ Operations do not all cost the same time. Specification section 1.3.10 rule 3
 (`third_party/openjd-specifications/wiki/2026-02-Expression-Language.md`)
 prices a string operation at the value's length divided by 256, so byte-heavy
 work is charged very little. `("x" * 900000).title()` fits inside one
-position's default 10,000-operation budget, and the CPU time behind one
-operation differs by more than an order of magnitude between functions
-(`upper()` against `re_findall()` on the same string, for example), so no
-operation budget bounds time. A template of 10,000 positions that each run a
-regular expression twice over a 900 KB string (about 650 KB of template, inside the
-4 MiB request limit) can cost more than 15 minutes of server CPU with every
-default budget respected, and far longer with these limits raised. A
-construction with a higher cost per operation costs more.
+position's default 10,000-operation budget (it takes 10-20 ms), and the CPU
+time behind one operation differs by more than an order of magnitude between
+functions (`upper()` against `re_findall()` on the same string, for example),
+so no operation budget bounds time.
+
+Regular expressions are the most expensive construct per position. Their
+matching work is bounded separately, at about 10^9 matching steps per
+expression (3 to 11 s depending on the pattern, on a fast host; slower or
+busier hosts take longer), which is still far more than the operation budget
+prices. `re_search('a' * 990000, '[a-z]{450}X')` fits the defaults (10,000
+operations, 1,000,000 bytes), takes 3.0-3.3 s on one position and needs about
+40 bytes of template. A template of 10,000 such positions (about
+400 KB, inside the 4 MiB request limit) therefore costs more than 8 hours of
+server CPU with every default budget respected, and longer with these limits
+raised. Only the submission deadline
+([`openjd.expr_submission_deadline`](#openjdexpr_submission_deadline)) bounds
+the total at submission.
 
 Raising these limits therefore lengthens the worst request the server can be
 asked to serve, roughly in proportion. The time is bounded by a separate key,
@@ -2120,12 +2129,12 @@ no preset library is configured). On every route the 4xx is a verdict on the
 template and the 503 is not.
 
 It exists because none of the four limits bounds time (caveat 2): a template
-within every default budget can cost more than 15 minutes of server CPU
+within every default budget can cost more than 8 hours of server CPU
 without this deadline. It is the only bound on evaluation time.
 
 The floor is `1s` because below it a legitimate large template (a body near
 the 4 MiB request cap, on a busy host) could be refused. The ceiling is `60s`
-because a ceiling anywhere near the worst case of more than 15 minutes would
+because a ceiling anywhere near the worst case of more than 8 hours would
 bound nothing.
 
 > The headroom against real work is about 6x. The largest template in
