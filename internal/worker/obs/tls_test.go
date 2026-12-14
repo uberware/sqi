@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/uberware/sqi/internal/certgen"
 	"github.com/uberware/sqi/internal/health"
+	"github.com/uberware/sqi/internal/testport"
 	workmetrics "github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/obs"
 )
@@ -44,15 +46,11 @@ func obsCerts(t *testing.T) (certFile, keyFile, caFile string) {
 	return filepath.Join(dir, "obs.crt"), filepath.Join(dir, "obs.key"), filepath.Join(dir, "ca.crt")
 }
 
+// freeAddr returns "127.0.0.1:<port>" with the port reserved by
+// [testport.Free] until t ends.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	var lc net.ListenConfig
-	l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(testport.Free(t, 1)[0]))
 }
 
 // runObs starts a server and returns its address once it accepts connections.

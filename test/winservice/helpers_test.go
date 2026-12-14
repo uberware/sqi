@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/winsvc"
 )
 
@@ -193,24 +194,11 @@ func ownByAdministrators(path string) error {
 	return nil
 }
 
-// freePorts returns n distinct free loopback ports. Every listener stays open
-// until all n are chosen, so the same port cannot be handed out twice.
+// freePorts returns n distinct loopback ports reserved by [testport.Free]
+// until t ends.
 func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	ports := make([]int, 0, n)
-	for range n {
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		addr, ok := l.Addr().(*net.TCPAddr)
-		if !ok {
-			t.Fatalf("listener address %T is not TCP", l.Addr())
-		}
-		ports = append(ports, addr.Port)
-	}
-	return ports
+	return testport.Free(t, n)
 }
 
 // hostPort is 127.0.0.1:port.

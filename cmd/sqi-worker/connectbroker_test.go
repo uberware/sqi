@@ -13,24 +13,15 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/testport"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 )
 
-// freeTestPort asks the OS for an unused loopback TCP port, for booting a
-// throwaway embedded broker.
+// freeTestPort returns a loopback port for a throwaway embedded broker,
+// reserved by [testport.Free] until t ends.
 func freeTestPort(t *testing.T) int {
 	t.Helper()
-	var lc net.ListenConfig
-	l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freeTestPort: listen: %v", err)
-	}
-	defer func() { _ = l.Close() }()
-	addr, ok := l.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("freeTestPort: listener address is %T, want *net.TCPAddr", l.Addr())
-	}
-	return addr.Port
+	return testport.Free(t, 1)[0]
 }
 
 // startEmbeddedBroker boots a real embedded NATS broker on a throwaway

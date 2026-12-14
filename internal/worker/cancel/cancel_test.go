@@ -3,11 +3,9 @@
 package cancel_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"slices"
 	"sync"
@@ -19,6 +17,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/worker/cancel"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -51,22 +50,10 @@ func startTestNATSServer(t *testing.T) string {
 	return fmt.Sprintf("nats://127.0.0.1:%d", port)
 }
 
-// freePort returns a free TCP port on loopback.
+// freePort returns a loopback port reserved by [testport.Free] until t ends.
 func freePort(t *testing.T) int {
 	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freePort: %v", err)
-	}
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("freePort: unexpected addr type %T", ln.Addr())
-	}
-	port := tcpAddr.Port
-	if closeErr := ln.Close(); closeErr != nil {
-		t.Fatalf("freePort: close: %v", closeErr)
-	}
-	return port
+	return testport.Free(t, 1)[0]
 }
 
 // connectTestNATS opens a *nats.Conn to the given URL and registers cleanup.

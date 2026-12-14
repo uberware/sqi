@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/uberware/sqi/internal/loadtest/observe"
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 	"github.com/uberware/sqi/internal/loadtest/simworker"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // fakeTarget is a target.Target whose addresses and data directory the test
@@ -65,19 +67,11 @@ func serve(body []byte) http.HandlerFunc {
 
 func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// deadPort returns a loopback address nothing listens on.
+// deadPort returns a loopback address nothing listens on: its port is reserved
+// by [testport.Free], so no other test's listener is given it before t ends.
 func deadPort(t *testing.T) string {
 	t.Helper()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(testport.Free(t, 1)[0]))
 }
 
 func seriesNames(rec *measure.Recorder) []string {
