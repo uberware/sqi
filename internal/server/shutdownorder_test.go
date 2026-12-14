@@ -18,6 +18,7 @@ import (
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/backend"
 	"github.com/uberware/sqi/internal/store/fake"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // closeObservingStore records, as it is closed, whether the scheduler had
@@ -261,9 +262,9 @@ func (b orderedCloseBackend) Close() error {
 func TestRun_ClosesTheStoreOnlyAfterTheSchedulerStops(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := Config{
-		HTTPAddr: freeLoopbackAddr(t),
+		HTTPAddr: testport.Addr(t),
 		NATS: config.NATSConfig{Embedded: config.NATSEmbeddedConfig{
-			Addr: freeLoopbackAddr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
+			Addr: testport.Addr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
 		}},
 		SQLitePath:         filepath.Join(tmp, "test.db"),
 		CheckpointInterval: time.Minute,

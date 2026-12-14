@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -203,14 +202,6 @@ func TestBuildOptions_NoNkeyOptionWhenSeedEmpty(t *testing.T) {
 // ClientURL reports the port it got.
 const randomPortAddr = "127.0.0.1:-1"
 
-// freePort returns a loopback port for a test that must bring a broker back
-// up at the same address. [testport.Free] reserves it until t ends, so no
-// other test is handed it while the broker is down.
-func freePort(t *testing.T) int {
-	t.Helper()
-	return testport.Free(t, 1)[0]
-}
-
 // enrolment is the one worker credential a test broker's auth callout
 // accepts, until it is revoked.
 type enrolment struct {
@@ -294,10 +285,6 @@ func startTestBrokerAuth(t *testing.T, addr, dataDir string, auth bus.AuthConfig
 	}
 	t.Cleanup(b.Shutdown)
 	return b
-}
-
-func itoa(p int) string {
-	return (&net.TCPAddr{Port: p}).String()[1:] // ":<port>"[1:] == "<port>"
 }
 
 // logBuffer is a log sink safe to read while nats.go's callback goroutine
@@ -787,7 +774,7 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 // judged against a start that predates the outage.
 func TestConnect_RefusalThenUnreachableThenBackDoesNotSpin(t *testing.T) {
 	seed, pub, enrolled := enrolledWorker(t)
-	addr := net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
+	addr := testport.Addr(t)
 	dataDir := t.TempDir() + "/nats"
 	first := startTestBrokerAt(t, addr, dataDir, enrolled, time.Hour)
 	grace := time.Second
@@ -856,7 +843,7 @@ func TestConnect_RefusalThenUnreachableThenBackDoesNotSpin(t *testing.T) {
 // on the callout's clock instead, an hour past the TTL.
 func TestConnect_ClockSkewPastUserTTLGivesUp(t *testing.T) {
 	seed, pub, enrolled := enrolledWorker(t)
-	addr := net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
+	addr := testport.Addr(t)
 	dataDir := t.TempDir() + "/nats"
 	healthy := startTestBrokerAt(t, addr, dataDir, enrolled, time.Hour)
 	grace := time.Second

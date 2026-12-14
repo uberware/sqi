@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,11 +43,10 @@ func writeExternalRestoreConfig(t *testing.T, db string, urls []string, seed str
 	return path
 }
 
-// unreachableURL is a nats:// URL nothing listens on: its port is reserved by
-// [testport.Free], so no other test's listener is given it before t ends.
+// unreachableURL is a nats:// URL nothing listens on.
 func unreachableURL(t *testing.T) string {
 	t.Helper()
-	return "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(testport.Free(t, 1)[0]))
+	return "nats://" + testport.Addr(t)
 }
 
 // requireNotRestored fails t if restore moved the database aside.

@@ -5,13 +5,11 @@ package observe_test
 import (
 	"context"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,11 +65,10 @@ func serve(body []byte) http.HandlerFunc {
 
 func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// deadPort returns a loopback address nothing listens on: its port is reserved
-// by [testport.Free], so no other test's listener is given it before t ends.
+// deadPort returns a loopback address nothing listens on.
 func deadPort(t *testing.T) string {
 	t.Helper()
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(testport.Free(t, 1)[0]))
+	return testport.Addr(t)
 }
 
 func seriesNames(rec *measure.Recorder) []string {

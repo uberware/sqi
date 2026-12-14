@@ -17,6 +17,7 @@ import (
 	"github.com/uberware/sqi/internal/bus"
 	"github.com/uberware/sqi/internal/config"
 	"github.com/uberware/sqi/internal/scheduler"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // reconcileProbe wraps the started broker and runs onReconcile the first
@@ -80,9 +81,9 @@ func countConsumers(ctx context.Context, url string) (int, error) {
 func TestStart_ReconcilesBrokerIdentityBeforeAnyConsumer(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := Config{
-		HTTPAddr: freeLoopbackAddr(t),
+		HTTPAddr: testport.Addr(t),
 		NATS: config.NATSConfig{Embedded: config.NATSEmbeddedConfig{
-			Addr: freeLoopbackAddr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
+			Addr: testport.Addr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
 		}},
 		SQLitePath:         filepath.Join(tmp, "test.db"),
 		CheckpointInterval: time.Minute,

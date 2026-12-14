@@ -50,6 +50,24 @@ func Free(t testing.TB, n int) []int {
 	return ports
 }
 
+// Port reserves one port, as [Free] does, and returns it.
+func Port(t testing.TB) int {
+	t.Helper()
+	return Free(t, 1)[0]
+}
+
+// Addr reserves one port, as [Free] does, and returns its loopback address,
+// "127.0.0.1:<port>".
+func Addr(t testing.TB) string {
+	t.Helper()
+	return hostPort(Port(t))
+}
+
+// hostPort is port's loopback address, the one bindable checks.
+func hostPort(port int) string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+}
+
 // reserve finds n distinct loopback ports in [lo, hi) that no other caller
 // has reserved and that can be bound now, and reserves them until release is
 // called. It tries them from a random starting point so callers running at
@@ -89,7 +107,7 @@ func reserve(n, lo, hi int) (ports []int, release func(), err error) {
 
 // bindable reports whether a listener can bind port now.
 func bindable(port int) bool {
-	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", hostPort(port))
 	if err != nil {
 		return false
 	}

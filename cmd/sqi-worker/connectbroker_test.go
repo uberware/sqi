@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +15,6 @@ import (
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 )
 
-// freeTestPort returns a loopback port for a throwaway embedded broker,
-// reserved by [testport.Free] until t ends.
-func freeTestPort(t *testing.T) int {
-	t.Helper()
-	return testport.Free(t, 1)[0]
-}
-
 // startEmbeddedBroker boots a real embedded NATS broker on a throwaway
 // loopback port and JetStream dir, with or without auth, and registers
 // cleanup. A real broker is used rather than a fake so these tests exercise
@@ -32,7 +23,7 @@ func freeTestPort(t *testing.T) int {
 func startEmbeddedBroker(t *testing.T, auth bus.AuthConfig) *bus.Embedded {
 	t.Helper()
 	b := bus.NewEmbedded(bus.EmbeddedConfig{
-		Addr:    net.JoinHostPort("127.0.0.1", strconv.Itoa(freeTestPort(t))),
+		Addr:    testport.Addr(t),
 		DataDir: t.TempDir() + "/nats",
 		Auth:    auth,
 	}, slog.New(slog.DiscardHandler))
@@ -110,7 +101,7 @@ func TestConnectToBroker_AuthOnFarmWithNoCredentialNamesBothRemediations(t *test
 // so the service host can tell a stop-initiated failure from a real one.
 func TestConnectToBroker_FailedDialAfterCancelWrapsCanceled(t *testing.T) {
 	var cfg workerconfig.WorkerConfig
-	cfg.NATS.URL = "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(freeTestPort(t))) // nothing listens
+	cfg.NATS.URL = "nats://" + testport.Addr(t) // nothing listens
 	cfg.NATS.CredentialFile = t.TempDir() + "/worker.nk"
 	cfg.NATS.MaxReconnectAttempts = 0
 	cfg.NATS.ReconnectWait = 10 * time.Millisecond

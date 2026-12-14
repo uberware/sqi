@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -285,14 +284,12 @@ func TestRemote_ReconnectToOldNodeWarns(t *testing.T) {
 	}
 }
 
-// closedPorts returns URLs on loopback ports nothing listens on: the ports are
-// reserved by [testport.Free], so no other test's listener is given one before
-// t ends.
+// closedPorts returns URLs on loopback ports nothing listens on.
 func closedPorts(t *testing.T, n int) []string {
 	t.Helper()
-	var urls []string
-	for _, port := range testport.Free(t, n) {
-		urls = append(urls, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	urls := make([]string, n)
+	for i := range urls {
+		urls[i] = "nats://" + testport.Addr(t)
 	}
 	return urls
 }

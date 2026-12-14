@@ -51,7 +51,7 @@ func startTestNATS(tb testing.TB) string {
 func startTestNATSNoStream(tb testing.TB) string {
 	tb.Helper()
 
-	port := freePort(tb)
+	port := testport.Port(tb)
 	ns := startNATSOnPort(tb, port)
 	tb.Cleanup(ns.Shutdown)
 	return fmt.Sprintf("nats://127.0.0.1:%d", port)
@@ -99,12 +99,6 @@ func createWorkerStream(url string) error {
 		return fmt.Errorf("CreateStream: %w", err)
 	}
 	return nil
-}
-
-// freePort returns a loopback port reserved by [testport.Free] until tb ends.
-func freePort(tb testing.TB) int {
-	tb.Helper()
-	return testport.Free(tb, 1)[0]
 }
 
 // connectNATS opens a *nats.Conn to url and registers cleanup.

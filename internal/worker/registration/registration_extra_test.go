@@ -22,6 +22,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/worker/capabilities"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/protocol"
@@ -306,7 +307,7 @@ func TestCapabilities_ReturnsStored(t *testing.T) {
 // NATS client restores subscriptions during reconnect before invoking the
 // ReconnectHandler, so the re-registration publish is reliably observed.
 func TestSetupReconnectHook_ReregistersOnReconnect(t *testing.T) {
-	port := freePort(t)
+	port := testport.Port(t)
 	url := fmt.Sprintf("nats://127.0.0.1:%d", port)
 
 	ns := startNATSOnPort(t, port)

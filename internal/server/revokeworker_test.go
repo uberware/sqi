@@ -16,6 +16,7 @@ import (
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/fake"
 	"github.com/uberware/sqi/internal/store/storetest"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // Unit tests for [Server.RevokeWorker], which turns DELETE
@@ -35,7 +36,7 @@ import (
 func startTestBroker(t *testing.T, st store.WorkerCredentialStore, mutate ...func(*bus.EmbeddedConfig)) *bus.Embedded {
 	t.Helper()
 	cfg := bus.EmbeddedConfig{
-		Addr:       freeLoopbackAddr(t),
+		Addr:       testport.Addr(t),
 		DataDir:    t.TempDir() + "/nats",
 		MaxStoreMB: 64,
 		Auth:       bus.AuthConfig{Enabled: true, UserTTL: time.Hour, Lookup: credentialLookup(st)},

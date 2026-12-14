@@ -29,7 +29,7 @@ import (
 // when t.Cleanup runs.
 func startTestNATSServer(t *testing.T) string {
 	t.Helper()
-	port := freePort(t)
+	port := testport.Port(t)
 	opts := &natsserver.Options{
 		Host:           "127.0.0.1",
 		Port:           port,
@@ -48,12 +48,6 @@ func startTestNATSServer(t *testing.T) string {
 	}
 	t.Cleanup(func() { ns.Shutdown() })
 	return fmt.Sprintf("nats://127.0.0.1:%d", port)
-}
-
-// freePort returns a loopback port reserved by [testport.Free] until t ends.
-func freePort(t *testing.T) int {
-	t.Helper()
-	return testport.Free(t, 1)[0]
 }
 
 // connectTestNATS opens a *nats.Conn to the given URL and registers cleanup.

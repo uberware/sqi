@@ -21,6 +21,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -605,18 +606,7 @@ func TestNewControllerRejectsMissingDeps(t *testing.T) {
 
 func startNATS(t *testing.T) *nats.Conn {
 	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tcp, ok := ln.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("address type %T", ln.Addr())
-	}
-	port := tcp.Port
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
+	port := testport.Port(t)
 	ns, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: port, NoLog: true, NoSigs: true})
 	if err != nil {
 		t.Fatal(err)

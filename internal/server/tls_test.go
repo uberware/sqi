@@ -19,6 +19,7 @@ import (
 	"github.com/uberware/sqi/internal/certgen"
 	"github.com/uberware/sqi/internal/config"
 	"github.com/uberware/sqi/internal/scheduler"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // writeServerCerts generates a farm CA and a server keypair covering
@@ -62,8 +63,8 @@ func get(t *testing.T, client *http.Client, url string) (*http.Response, error) 
 // difference in how they boot a server is the TLS config.
 func startTestServer(t *testing.T, scheme string, mutate func(*Config)) (*Server, string) {
 	t.Helper()
-	httpAddr := freeLoopbackAddr(t)
-	natsAddr := freeLoopbackAddr(t)
+	httpAddr := testport.Addr(t)
+	natsAddr := testport.Addr(t)
 	tmpDir := t.TempDir()
 
 	cfg := Config{

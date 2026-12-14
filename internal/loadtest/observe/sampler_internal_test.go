@@ -3,11 +3,9 @@
 package observe
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,8 +37,7 @@ func TestSampler_ReadsGeneratorBeforeSlowCalls(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Nothing listens on a port testport reserves for this test.
-	dead := net.JoinHostPort("127.0.0.1", strconv.Itoa(testport.Free(t, 1)[0]))
+	dead := testport.Addr(t) // nothing listens on it
 
 	rec := measure.NewRecorder()
 	o := New(noDataDir{}, rec, Config{}, nil)

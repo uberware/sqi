@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -46,17 +45,10 @@ func obsCerts(t *testing.T) (certFile, keyFile, caFile string) {
 	return filepath.Join(dir, "obs.crt"), filepath.Join(dir, "obs.key"), filepath.Join(dir, "ca.crt")
 }
 
-// freeAddr returns "127.0.0.1:<port>" with the port reserved by
-// [testport.Free] until t ends.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(testport.Free(t, 1)[0]))
-}
-
 // runObs starts a server and returns its address once it accepts connections.
 func runObs(t *testing.T, tlsCfg obs.TLSConfig) string {
 	t.Helper()
-	addr := freeAddr(t)
+	addr := testport.Addr(t)
 	srv := obs.New(addr, false, slog.New(slog.DiscardHandler),
 		workmetrics.New(), health.NewRegistry(), tlsCfg)
 

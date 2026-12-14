@@ -16,6 +16,7 @@ import (
 	"github.com/uberware/sqi/internal/bus/bustest"
 	"github.com/uberware/sqi/internal/config"
 	"github.com/uberware/sqi/internal/store/fake"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // syncLog is a log sink safe for nats.go callback goroutines.
@@ -221,7 +222,7 @@ func TestRun_StartFailureReleasesExternalBroker(t *testing.T) {
 	c := bustest.StartCluster(t, 1, bustest.Options{})
 
 	cfg := DefaultConfig()
-	cfg.HTTPAddr = freeLoopbackAddr(t)
+	cfg.HTTPAddr = testport.Addr(t)
 	cfg.NATS = externalNATS(c)
 	cfg.NATS.External.AdvertiseURLs = []string{"http://not-a-broker:4222"}
 	cfg.SQLitePath = filepath.Join(t.TempDir(), "test.db")
