@@ -202,12 +202,8 @@ func TestTypeForms(t *testing.T) {
 		{ListOf(ListOf(UnionOf(TInt, TString))), "list[list[int]], list[list[string]]"},
 	} {
 		forms := typeForms(tc.in)
-		got := make([]string, len(forms))
-		for i, f := range forms {
-			got[i] = f.String()
-		}
-		if strings.Join(got, ", ") != tc.want {
-			t.Errorf("typeForms(%s) = %s, want %s", tc.in, strings.Join(got, ", "), tc.want)
+		if got := joinTypes(forms); got != tc.want {
+			t.Errorf("typeForms(%s) = %s, want %s", tc.in, got, tc.want)
 		}
 		if hasForms(tc.in) != (len(forms) > 1) {
 			t.Errorf("hasForms(%s) = %v, want %v", tc.in, hasForms(tc.in), len(forms) > 1)

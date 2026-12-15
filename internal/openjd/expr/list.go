@@ -324,22 +324,11 @@ func errNotSubscriptable(t Type) error {
 }
 
 // unionResultType answers a subscript's or a slice's result type for a union
-// receiver, one member at a time: the result is the union of the members'
-// results, a member that cannot be subscripted (or sliced) contributes
-// nothing, and the receiver is refused only when no member can be, with the
-// first member's error.
-//
-// This is section 1.2.1's rule for an argument whose type is a union, which
-// subscript and slice need here because they are not dispatched through the
-// shape tables (see dispatchForms, memberwise.go): "(names if flag else
-// counts)[0] has type string | int". A union receiver is some one of its
-// members at run time, so refusing it whenever one member cannot be
-// subscripted would refuse "(Param.N if Param.Flag else 'ab')[0]" with an INT
-// N, which every run with Flag false evaluates.
-//
-// The members' results are combined by UnionOf, not unified: a
-// "list[int] | list[float]" receiver gives "float | int", because the run that
-// takes the list[int] gets an int.
+// receiver by section 1.2.1's member-wise rule (memberwise.go): the union of
+// the members' results, a member that cannot be subscripted (or sliced)
+// contributing nothing, and the first member's error when none can be. So
+// "(names if flag else counts)[0]" is a string | int, and a
+// "list[int] | list[float]" receiver gives float | int, not float.
 func unionResultType(t Type, fn func(Type) (Type, error)) (Type, error) {
 	var results []Type
 	var firstErr error

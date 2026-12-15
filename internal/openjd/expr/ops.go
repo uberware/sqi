@@ -323,7 +323,7 @@ var binaryShapes = map[Op][]Shape{
 	// convention, so the item is each shape's first parameter.
 	//
 	// The item and the list's element use two distinct variables (varT,
-	// varT1), not the same one twice, and membershipAdmits (memberwise.go)
+	// varT1), not the same one twice, and membershipAdmits (below)
 	// requires the two to unify as section 2.1.3's one shared T does: '"1" in
 	// [1, 2]' is refused and "2.0 in [1, 2, 3]" reaches containsElem's
 	// cross-type valuesEqual without the list being converted first.
@@ -365,6 +365,28 @@ var binaryShapes = map[Op][]Shape{
 	OpGt: orderingShapes(OpGt),
 	OpLe: orderingShapes(OpLe),
 	OpGe: orderingShapes(OpGe),
+}
+
+// membershipAdmits is the membership rows' Shape.Admit. Section 2.1.3 gives
+// list membership the signature __contains__(list: list[T], item: T), so the
+// item and the list's elements share one type variable, reached by section
+// 1.2.6's unification (unifyElemPair): "2.0 in [1, 2, 3]" is true and
+// '"1" in [1, 2]' is refused (spec PR #231's fixture). An empty list admits any
+// item, and an item or element whose type is not known (any) admits any other.
+//
+// The rows bind the item and the element to two variables and check them here,
+// rather than binding one shared variable, so that a match converts nothing:
+// a shared variable would have callShape coerce the whole list to the unified
+// element type (list[int] to list[float] for "2.0 in [1, 2, 3]") before
+// containsElem's cross-type equality, which answers the question without it.
+func membershipAdmits(b bindings) bool {
+	item, _ := b.get(CodeVarT)
+	elem, _ := b.get(CodeVarT1)
+	if emptyListBinding(elem, item) || item.Code == CodeAny || elem.Code == CodeAny {
+		return true
+	}
+	_, ok := unifyElemPair(item, elem)
+	return ok
 }
 
 // orderingShapes builds the four same-type ordering signatures for one
@@ -458,11 +480,8 @@ func applyBinary(ec evalCtx, op Op, l, r Value) (Value, error) {
 		return applyEquality(ec, op, l, r)
 	}
 
-	if l.IsUnresolved() || r.IsUnresolved() {
-		if v, tried, err := applyMemberwise(ec, binaryShapes[op], []Value{l, r}, false); tried {
-			if errors.Is(err, errNoFormMatches) {
-				return Value{}, fmt.Errorf("unsupported operand types for %s: %s and %s", op, l.Type, r.Type)
-			}
+	if hasArgForms(l) || hasArgForms(r) {
+		if v, ok, err := applyMemberwise(ec, binaryShapes[op], []Value{l, r}, false); ok || err != nil {
 			return v, err
 		}
 	}
@@ -486,8 +505,7 @@ func applyBinary(ec evalCtx, op Op, l, r Value) (Value, error) {
 	return callShape(ec, s, b, []Value{l, r})
 }
 
-// applyEquality dispatches == and !=, which no shape table holds: equality is
-// total across types (section 1.2.5).
+// applyEquality dispatches == and !=, which no shape table holds.
 func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
 	// Equality is total across types (section 1.2.5), so it is never
 	// unsupported — but with a placeholder it has no concrete answer
@@ -537,11 +555,8 @@ func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
 //
 // See applyBinary on why ec is threaded rather than zero-valued.
 func applyUnary(ec evalCtx, op Op, v Value) (Value, error) {
-	if v.IsUnresolved() {
-		if out, tried, err := applyMemberwise(ec, unaryShapes[op], []Value{v}, false); tried {
-			if errors.Is(err, errNoFormMatches) {
-				return Value{}, fmt.Errorf("unsupported operand type for %s: %s", op, v.Type)
-			}
+	if hasArgForms(v) {
+		if out, ok, err := applyMemberwise(ec, unaryShapes[op], []Value{v}, false); ok || err != nil {
 			return out, err
 		}
 	}

@@ -2,7 +2,7 @@
 
 package expr
 
-import "errors"
+import "slices"
 
 // Member-wise dispatch of union-typed arguments (section 1.2.1, "list types
 // with union element types").
@@ -18,26 +18,31 @@ import "errors"
 //
 // Only an unresolved argument can have more than one form: a value's own type
 // is never a union, and a list value's element type never is either.
+//
+// Subscript and slice are not shape-dispatched and apply the same rule in
+// unionResultType (list.go).
 
 // maxFormCombinations bounds how many combinations of argument forms one call
-// tries. A union has a handful of members in any real template, so the bound
-// is far above what a template reaches; past it the call is matched on its
-// whole argument types instead, as it was before member-wise dispatch, which
-// accepts a subset of what member-wise dispatch would and can never accept an
-// expression every run fails.
+// tries, far above what a real template reaches. Past it the call is matched
+// on its whole argument types (argCost's unionArgValueCost), which accepts a
+// subset of what member-wise dispatch would.
 const maxFormCombinations = 64
 
-// typeForms lists the forms of a type: the types a value of it can have at run
-// time, as section 1.2.1 counts them. A placeholder's forms are its
-// constraint's. A union's forms are its members' forms, and a list's forms are
-// one list per form of its element type. Every other type is its own one form.
+// typeForms lists the forms of a type. A placeholder's forms are its
+// constraint's, a union's are its members' forms, and a list's are one list
+// per form of its element type. Every other type is its own one form.
 func typeForms(t Type) []Type {
 	if c, ok := unresolvedConstraint(t); ok {
 		return typeForms(c)
 	}
 	switch t.Code {
 	case CodeUnion:
-		var out []Type
+		// UnionOf leaves no union or placeholder among the members, so the
+		// members are the forms unless one is a list with forms of its own.
+		if !slices.ContainsFunc(t.Params, hasForms) {
+			return t.Params
+		}
+		out := make([]Type, 0, len(t.Params))
 		for _, m := range t.Params {
 			out = append(out, typeForms(m)...)
 		}
@@ -59,13 +64,10 @@ func typeForms(t Type) []Type {
 	return []Type{t}
 }
 
-// argForms lists each argument's forms, and reports whether member-wise
-// dispatch applies: some argument has more than one form, and the
-// combinations stay within maxFormCombinations.
+// argForms lists each argument's forms, and reports false when the
+// combinations exceed maxFormCombinations. The caller has established that
+// some argument has more than one form (hasArgForms).
 func argForms(args []Value) ([][]Type, bool) {
-	if !anyHasForms(args) {
-		return nil, false
-	}
 	forms := make([][]Type, len(args))
 	combinations := 1
 	for i, a := range args {
@@ -79,19 +81,19 @@ func argForms(args []Value) ([][]Type, bool) {
 			return nil, false
 		}
 	}
-	return forms, combinations > 1
+	return forms, true
 }
 
-// anyHasForms reports whether some unresolved argument has more than one form,
-// without allocating: every operator and call with an unresolved argument
-// asks, and almost none has a union argument.
-func anyHasForms(args []Value) bool {
-	for _, a := range args {
-		if a.IsUnresolved() && hasForms(a.Type) {
-			return true
-		}
-	}
-	return false
+// hasArgForms reports whether v is an argument with more than one form. Every
+// operator and call with an unresolved argument asks before building
+// anything, and almost none has a union argument.
+func hasArgForms(v Value) bool {
+	return v.IsUnresolved() && hasForms(v.Type)
+}
+
+// anyHasArgForms is hasArgForms over a call's arguments.
+func anyHasArgForms(args []Value) bool {
+	return slices.ContainsFunc(args, hasArgForms)
 }
 
 // hasForms reports whether t has more than one form (see typeForms).
@@ -117,7 +119,7 @@ func dispatchForms(shapes []Shape, args []Value, forms [][]Type, exactFirst bool
 	types := make([]Type, len(args))
 	formArgs := make([]Value, len(args))
 	idx := make([]int, len(args))
-	var results []Type
+	results := make([]Type, 0, len(forms[0]))
 	for {
 		for i, a := range args {
 			f := forms[i][idx[i]]
@@ -135,8 +137,11 @@ func dispatchForms(shapes []Shape, args []Value, forms [][]Type, exactFirst bool
 			break
 		}
 	}
-	if len(results) == 0 {
+	switch len(results) {
+	case 0:
 		return Value{}, false
+	case 1:
+		return Unresolved(results[0]), true
 	}
 	return Unresolved(UnionOf(results...)), true
 }
@@ -154,63 +159,24 @@ func nextCombination(idx []int, forms [][]Type) bool {
 	return false
 }
 
-// membershipAdmits is the membership rows' Shape.Admit. Section 2.1.3 gives
-// list membership the signature __contains__(list: list[T], item: T), so the
-// item and the list's elements share one type variable, reached by section
-// 1.2.6's unification: int with float, path with string, and both through
-// nested lists. "2.0 in [1, 2, 3]" is true and '"1" in [1, 2]' is refused
-// (spec PR #231's fixture). The empty list, whose element type is nulltype,
-// admits any item, and an element or item whose type is not known (any) admits
-// any other.
-//
-// The rows bind the item and the element to two variables and check them here,
-// rather than binding one shared variable, so that a match converts nothing:
-// a shared variable would have callShape coerce the whole list to the unified
-// element type (list[int] to list[float] for "2.0 in [1, 2, 3]") before
-// containsElem's cross-type equality, which answers the question without it.
-func membershipAdmits(b bindings) bool {
-	item, _ := b.get(CodeVarT)
-	elem, _ := b.get(CodeVarT1)
-	if elem.Code == CodeNull || item.Equal(elem) {
-		return true
-	}
-	if isAnyType(item) || isAnyType(elem) {
-		return true
-	}
-	_, ok := unifyElemPair(item, elem)
-	return ok
-}
-
-// isAnyType reports whether t is a type that is not known: any, or a
-// placeholder constrained to nothing more.
-func isAnyType(t Type) bool {
-	return t.Code == CodeAny || t.Code == CodeUnresolved && len(t.Params) == 0
-}
-
-// errNoFormMatches is applyMemberwise's report that no combination of the
-// arguments' forms matched any shape. Each caller turns it into its own
-// "unsupported operand" or "no signature" message.
-var errNoFormMatches = errors.New("no form of the arguments matches")
-
-// applyMemberwise is the member-wise path of a call, an operator or a
-// property. tried is false when it does not apply, because no argument has
-// more than one form (or the forms are past maxFormCombinations), and the
-// caller then matches the whole argument types as usual. Otherwise err is
-// errNoFormMatches when no combination of forms matched, and when one did the
-// call is charged as any call with an unresolved argument is: one operation,
-// because it was dispatched although nothing ran (see doc.go). A charge past
-// the limit is returned as it is.
-func applyMemberwise(ec evalCtx, shapes []Shape, args []Value, exactFirst bool) (out Value, tried bool, err error) {
-	forms, applies := argForms(args)
-	if !applies {
+// applyMemberwise types a call, an operator or a property member-wise when
+// some argument has more than one form. ok is false when it does not apply
+// (past maxFormCombinations) or no combination of forms matched; the caller
+// then matches the whole argument types, which accepts a subset of what
+// member-wise dispatch does, so it reports the caller's own no-match error. A
+// match is charged as any call with an unresolved argument is: one operation,
+// because it was dispatched although nothing ran (see doc.go).
+func applyMemberwise(ec evalCtx, shapes []Shape, args []Value, exactFirst bool) (Value, bool, error) {
+	forms, ok := argForms(args)
+	if !ok {
 		return Value{}, false, nil
 	}
 	v, ok := dispatchForms(shapes, args, forms, exactFirst)
 	if !ok {
-		return Value{}, true, errNoFormMatches
+		return Value{}, false, nil
 	}
 	if err := ec.m.charge(1); err != nil {
-		return Value{}, true, err
+		return Value{}, false, err
 	}
 	return v, true, nil
 }

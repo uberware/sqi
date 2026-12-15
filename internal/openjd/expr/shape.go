@@ -543,7 +543,7 @@ func typeVarCost(code Code, arg Type, b *bindings, pr promotion) (int, bool) {
 // The reference implementation agrees on the result ("[1] < [1.0]" is false
 // there, "[1.0] < [1]" false, "[1] <= [1.0]" true), which is corroboration and
 // not the reason. List membership applies the same unification to its item
-// and elements (membershipAdmits, memberwise.go).
+// and elements (membershipAdmits, ops.go).
 func orderingUnified(pr promotion, bound, arg Type) (Type, bool) {
 	if pr != promoteOrdering {
 		return Type{}, false
