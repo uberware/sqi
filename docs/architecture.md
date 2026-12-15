@@ -2314,7 +2314,11 @@ The guard is the key `active` in the JetStream KV bucket `SQI_SERVER`, with a
   older than 30 s the `nats` readiness check, and `/readyz` with it,
   reports degraded; once another server has taken the key it reports
   degraded until this server restarts. A key that merely expired, with no
-  other holder in between, is retaken with a WARN.
+  other holder in between, is retaken with a WARN. So is one whose only
+  later write may be this server's own refresh whose reply was lost: a
+  refresh accepted just before the broker lost quorum is written when it
+  recovers, stamped with the time it was accepted, and can expire unseen.
+  Another server that took the key and released it meanwhile is still seen.
 - A clean shutdown deletes the key.
 - `sqi-server restore` takes the guard as well, and holds it for the whole
   restore, so no server can start on the account while it runs; a server

@@ -131,6 +131,12 @@ type Guard struct {
 	revision uint64
 	lastOK   time.Time
 	lost     error
+	// refreshUnconfirmed and retakesUnconfirmed record this guard's writes
+	// since revision whose replies it never got, each of which may have been
+	// written. Every refresh writes at revision, so at most one of them can
+	// land however many went unanswered; each retake can land once.
+	refreshUnconfirmed bool
+	retakesUnconfirmed uint64
 }
 
 // acquireGuard creates the guard bucket if needed, with the stream replica
@@ -688,6 +694,9 @@ func (g *Guard) refreshOnce(ctx context.Context) (lost bool) {
 	case isWrongRevision(err):
 		return g.reconcile(opCtx)
 	default:
+		g.mu.Lock()
+		g.refreshUnconfirmed = true
+		g.mu.Unlock()
 		g.logger.ErrorContext(
 			ctx, "bus: could not refresh the broker account guard",
 			slog.Any("error", err),
@@ -700,7 +709,18 @@ func (g *Guard) refreshOnce(ctx context.Context) (lost bool) {
 func (g *Guard) refreshed(rev uint64) {
 	g.mu.Lock()
 	g.revision, g.lastOK = rev, time.Now()
+	g.refreshUnconfirmed, g.retakesUnconfirmed = false, 0
 	g.mu.Unlock()
+}
+
+// unconfirmedWrites is how many of this guard's writes since its revision may
+// have been written without its knowing.
+func (g *Guard) unconfirmedWrites() uint64 {
+	n := g.retakesUnconfirmed
+	if g.refreshUnconfirmed {
+		n++
+	}
+	return n
 }
 
 // reconcile handles a refused refresh: the key expired and nobody took it,
@@ -801,6 +821,17 @@ func (g *Guard) setLost(err error) {
 // bucket since this server's last refresh, the key only expired, and it is
 // retaken. If anything was, another server held the account in between, even
 // if it has since left, so the guard is lost.
+//
+// The exception is this server's own writes whose replies were lost: a
+// refresh accepted just before the broker lost quorum is written when it
+// recovers, stamped with the time it was accepted, and can expire before this
+// server reads it. Each such write adds at most one message (and all the
+// unanswered refreshes together at most one), so a bucket at most that many
+// messages past the last refresh is retaken too. Another server that took the
+// key and released it adds two (its write and its delete), so it is still
+// seen unless this server's unanswered writes cover both; a server that took
+// the key and then stopped refreshing it, unseen while this server's own
+// writes were going unanswered, is missed.
 func (g *Guard) retakeExpired(ctx context.Context) bool {
 	last, err := g.bucketLastSeq(ctx)
 	if err != nil {
@@ -808,14 +839,19 @@ func (g *Guard) retakeExpired(ctx context.Context) bool {
 		return false
 	}
 	g.mu.Lock()
-	rev := g.revision
+	rev, unconfirmed := g.revision, g.unconfirmedWrites()
 	g.mu.Unlock()
-	if last != rev {
+	if last < rev || last-rev > unconfirmed {
 		g.markLost(ctx, nil)
 		return true
 	}
 	newRev, err := g.kv.Create(ctx, guardKey, g.value)
 	if err != nil {
+		if !isWrongRevision(err) {
+			g.mu.Lock()
+			g.retakesUnconfirmed++
+			g.mu.Unlock()
+		}
 		g.logger.ErrorContext(ctx, "bus: could not retake the broker account guard", slog.Any("error", err))
 		return false
 	}
