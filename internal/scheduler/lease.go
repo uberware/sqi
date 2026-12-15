@@ -134,32 +134,9 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		}
 		return s.refuseLeaseAfterDelay(ctx, nil)
 	}
-	// A disabled worker drains: it finishes the tasks it holds and is leased
-	// nothing new (docs/api.md). A disable that lands between this check and
-	// the lease can still let one batch through, which is the documented drain.
-	// A capacity-group member that is retiring or asleep is held the same way:
-	// it keeps asking until its machine suspends, and LeaseTask, the
-	// authoritative check, would refuse it anyway. Neither refusal is answered
-	// at once: see holdDisabledLease and refuseLeaseAfterDelay. A worker that
-	// may not take new work is refused without the instance-mismatch check or
-	// its Debug log. A worker whose credential was revoked is held the same
-	// way ([Scheduler.NoteWorkerRevoked]).
-	if s.offlinePredecessorBlocks(worker, workerID) {
-		// A process refused for another process's registration on a row the
-		// sweep has taken offline is told to register again even if that row
-		// may not take new work: its health reason (or sleep) is the dead
-		// process's, and only a registration clears it.
-		if r := s.leaseFromUnregisteredInstance(ctx, worker, req.InstanceID); r != nil {
-			return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now()))
-		}
+	if reply, held := s.gateLeaseRequest(ctx, worker, workerID, req.InstanceID, enabled); held {
+		return reply
 	}
-	if !worker.MayTakeNewWork() || s.workerRevoked(workerID) {
-		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, req.InstanceID, enabled))
-	}
-	if r := s.leaseFromUnregisteredInstance(ctx, worker, req.InstanceID); r != nil {
-		return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now()))
-	}
-	s.instanceRefusals.Delete(instanceRefusalKey{workerID, req.InstanceID})
 
 	reqID := s.waiters.newRequestID()
 	deadline := time.Now().Add(s.leaseHoldTimeout)
@@ -190,6 +167,42 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		slog.Duration("hold", s.leaseHoldTimeout))
 	p := parkSpec{reqID: reqID, key: queueID, workerID: workerID, farmID: s.leaseFarm(worker), busy: v.busy}
 	return marshalLeaseReply(s.parkLeaseRequest(ctx, p, woken, deadline, req.InstanceID))
+}
+
+// gateLeaseRequest answers a lease request the worker's row says may not be
+// served now, and reports whether it did; it returns false for a request to
+// serve.
+//
+// A disabled worker drains: it finishes the tasks it holds and is leased
+// nothing new (docs/api.md). A disable that lands between this check and
+// the lease can still let one batch through, which is the documented drain.
+// A capacity-group member that is retiring or asleep is held the same way:
+// it keeps asking until its machine suspends, and LeaseTask, the
+// authoritative check, would refuse it anyway. Neither refusal is answered
+// at once: see holdDisabledLease and refuseLeaseAfterDelay. A worker that
+// may not take new work is refused without the instance-mismatch check or
+// its Debug log. A worker whose credential was revoked is held the same
+// way ([Scheduler.NoteWorkerRevoked]).
+func (s *Scheduler) gateLeaseRequest(
+	ctx context.Context, worker store.Worker, workerID, instanceID string, enabled waitTicket,
+) ([]byte, bool) {
+	if s.offlinePredecessorBlocks(worker, workerID) {
+		// A process refused for another process's registration on a row the
+		// sweep has taken offline is told to register again even if that row
+		// may not take new work: its health reason (or sleep) is the dead
+		// process's, and only a registration clears it.
+		if r := s.leaseFromUnregisteredInstance(ctx, worker, instanceID); r != nil {
+			return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now())), true
+		}
+	}
+	if !worker.MayTakeNewWork() || s.workerRevoked(workerID) {
+		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, instanceID, enabled)), true
+	}
+	if r := s.leaseFromUnregisteredInstance(ctx, worker, instanceID); r != nil {
+		return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now())), true
+	}
+	s.instanceRefusals.Delete(instanceRefusalKey{workerID, instanceID})
+	return nil, false
 }
 
 // Lease walk triggers, the trigger label of [metrics.Metrics.SchedulerLeaseWalks].
