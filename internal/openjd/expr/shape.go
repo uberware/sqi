@@ -441,9 +441,9 @@ func argCost(param, arg Type, b *bindings, pr promotion) (int, bool) {
 	// decided at runtime, so here it is admissible only where every member
 	// would be: the caller must be prepared to pay for whichever member shows
 	// up, so the cost is the worst of them rather than the best. A call with
-	// a union argument is normally typed one form at a time instead
-	// (memberwise.go), which never reaches this; it applies to a call past
-	// maxFormCombinations.
+	// a union argument is normally typed one form at a time first
+	// (memberwise.go); this rule is what remains past maxFormCombinations,
+	// after a member-wise no-match, and inside a list argument.
 	if arg.Code == CodeUnion {
 		return unionArgValueCost(param, arg, b, pr)
 	}
@@ -540,10 +540,8 @@ func typeVarCost(code Code, arg Type, b *bindings, pr promotion) (int, bool) {
 // inadmissible, which is what keeps "['a'] < [1]" and "[1] < [[]]" reported as
 // unsupported operand types rather than failing later inside coerce().
 //
-// The reference implementation agrees on the result ("[1] < [1.0]" is false
-// there, "[1.0] < [1]" false, "[1] <= [1.0]" true), which is corroboration and
-// not the reason. List membership applies the same unification to its item
-// and elements (membershipAdmits, ops.go).
+// List membership applies the same unification to its item and elements
+// (membershipAdmits, ops.go).
 func orderingUnified(pr promotion, bound, arg Type) (Type, bool) {
 	if pr != promoteOrdering {
 		return Type{}, false

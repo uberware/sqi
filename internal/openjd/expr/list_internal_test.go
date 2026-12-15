@@ -274,8 +274,8 @@ func TestEvalIndexAndSlice_UnionReceiver(t *testing.T) {
 		// collapsing to list[int] — see unionResultType.
 		{"Param.Range[:][0:1]", "unresolved[list[int] | range_expr]"},
 		// A conditional with an unknown condition, its branches two list types
-		// with different elements. The members' results are not unified: the
-		// run that takes [1, 2] gets an int (section 1.2.1).
+		// with different elements. The members' results are combined as a
+		// union: the run that takes [1, 2] gets an int (section 1.2.1).
 		{"([1, 2] if Param.Flag else [3.0])[0]", "unresolved[float | int]"},
 		{"([1, 2] if Param.Flag else [3.0])[0:1]", "unresolved[list[float] | list[int]]"},
 		// Branches of the same type need no unification at all.

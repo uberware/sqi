@@ -90,7 +90,8 @@
 //     [3.0])[0]" a float | int, and "(Param.N if Param.Flag else 'ab')[0]"
 //     with an INT N a string; the operation is rejected only when no member
 //     can be indexed. Operators, functions, methods and properties type a
-//     union-typed argument the same way, one form at a time (memberwise.go).
+//     union-typed argument the same way, one form at a time (memberwise.go),
+//     and so does a list literal's element unification (unifyElemForms).
 //     list[T] also has its own operators: concatenation
 //     ("+"), repetition ("*" by an int, section 2.1.3) and membership
 //     ("in"/"not in"), plus list comprehensions (section 1.3.7), described in

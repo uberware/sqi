@@ -143,12 +143,36 @@ func unifyElemTypes(ts []Type) (Type, bool) {
 	acc := unwrapUnresolved(ts[0])
 	for _, t := range ts[1:] {
 		var ok bool
-		acc, ok = unifyElemPair(acc, unwrapUnresolved(t))
+		acc, ok = unifyElemForms(acc, unwrapUnresolved(t))
 		if !ok {
 			return Type{}, false
 		}
 	}
 	return acc, true
+}
+
+// unifyElemForms is unifyElemPair for element types that may be unions, typed
+// one member at a time as section 1.2.1 types any union argument
+// (memberwise.go): the union of the unifications of each pair of forms that
+// succeed, and incompatible only when none does. "[x, 2]" with x an int | float
+// is a list[float | int]: a list[int] from the runs where x is an int and a
+// list[float] from the others.
+func unifyElemForms(a, b Type) (Type, bool) {
+	if !hasForms(a) && !hasForms(b) {
+		return unifyElemPair(a, b)
+	}
+	var results []Type
+	for _, af := range typeForms(a) {
+		for _, bf := range typeForms(b) {
+			if u, ok := unifyElemPair(af, bf); ok {
+				results = append(results, u)
+			}
+		}
+	}
+	if len(results) == 0 {
+		return Type{}, false
+	}
+	return UnionOf(results...), true
 }
 
 // unifyElemPair combines two element types into the one that holds both, or
@@ -328,7 +352,7 @@ func errNotSubscriptable(t Type) error {
 // the members' results, a member that cannot be subscripted (or sliced)
 // contributing nothing, and the first member's error when none can be. So
 // "(names if flag else counts)[0]" is a string | int, and a
-// "list[int] | list[float]" receiver gives float | int, not float.
+// "list[int] | list[float]" receiver gives float | int.
 func unionResultType(t Type, fn func(Type) (Type, error)) (Type, error) {
 	var results []Type
 	var firstErr error

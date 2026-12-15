@@ -356,12 +356,11 @@ bool :: 1 in []
 # "in"/"not in" reference over-count on top of an agreeing container-length charge (see section header).
 bool :: None in []
 
-# A list item against a list of lists: sqi is WRONG here, by one operation.
+# A list item against a list of lists: sqi is wrong here, by one operation.
 # Membership compares the item with each element by list equality, which
 # section 1.3.10 rule 2 charges by element count, as applyBinary's "==" does.
 # The reference charges it (+1 for the one element of [1] it compares, on top
 # of its flat +1); sqi's membership row charges only the container's length.
-# Pre-existing, found when U19 added the case; tracked in phase-5-tracker.md.
 bool :: [1] in [[1.0]]
 
 # ── sqi is right: unary negation of a non-literal or float operand ──────────

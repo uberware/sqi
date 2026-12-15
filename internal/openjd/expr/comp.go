@@ -38,8 +38,8 @@ func (s *scopedSymbols) Lookup(name string) (Value, bool) {
 // A union is iterable only when every member is, and its element type is the
 // unification of the members' own. That is stricter than the member-wise rule
 // a subscript, a slice and a call apply to a union (unionResultType,
-// memberwise.go): section 1.3.7 as revised by spec #245 lets a member that
-// cannot be iterated contribute nothing, which D60 is to implement.
+// memberwise.go), and than section 1.3.7 as revised by spec #245, which lets a
+// member that cannot be iterated contribute nothing.
 //
 // It is stated here rather than delegated to listElem, which answers a
 // different question. listElem skips a union's non-list members, so it calls

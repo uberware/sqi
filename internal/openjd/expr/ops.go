@@ -382,8 +382,21 @@ var binaryShapes = map[Op][]Shape{
 func membershipAdmits(b bindings) bool {
 	item, _ := b.get(CodeVarT)
 	elem, _ := b.get(CodeVarT1)
-	if emptyListBinding(elem, item) || item.Code == CodeAny || elem.Code == CodeAny {
+	return elemTypesMeet(item, elem)
+}
+
+// elemTypesMeet reports whether some value could have both item and elem as its
+// type under section 1.2.6's unification: an empty list (nulltype elements) or
+// a type that is not known (any) meets anything at any depth, list layers are
+// compared element by element, and every other pair must unify.
+func elemTypesMeet(item, elem Type) bool {
+	if elem.Code == CodeNull || item.Code == CodeAny || elem.Code == CodeAny {
 		return true
+	}
+	itemElem, itemIsList := listElem(item)
+	elemElem, elemIsList := listElem(elem)
+	if itemIsList && elemIsList {
+		return itemElem.Code == CodeNull || elemTypesMeet(itemElem, elemElem)
 	}
 	_, ok := unifyElemPair(item, elem)
 	return ok
@@ -514,7 +527,7 @@ func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
 	if l.IsUnresolved() || r.IsUnresolved() {
 		// The call was dispatched even though nothing ran, so rule 1
 		// applies. Rules 2 and 3 do not: no list was iterated and no
-		// string was processed. See doc.go for the ruling.
+		// string was processed. See doc.go.
 		if err := ec.m.charge(1); err != nil {
 			return Value{}, err
 		}
@@ -528,20 +541,18 @@ func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
 	// Section 1.3.10 rule 2 names "list/range equality comparisons"
 	// explicitly. elementCount is 0 for any non-collection operand, so
 	// this is a no-op charge for every other type pair; it only fires
-	// when the left operand is a list or range_expr. Charged against the
-	// left operand only, the ruling pinned by cost_eval_internal_test.go's
-	// TestOperationCount_ListEquality: 1 (call) + 2 (elements) = 3 for a
-	// two-element comparison, where the reference charges 2.
+	// when the left operand is a list or range_expr. It is charged against
+	// the left operand only (TestOperationCount_ListEquality): 1 (call) + 2
+	// (elements) = 3 for a two-element comparison.
 	if n, err := elementCountBounded(ec, l); err != nil {
 		return Value{}, err
 	} else if err := ec.m.chargeElements(n); err != nil {
 		return Value{}, err
 	}
-	// The right operand is reserved, never charged -- see
-	// reserveEqualityExpansion (rangeexpr.go). The left-only charge above
-	// is unchanged by this; this adds a refusal in front of the expansion
-	// listOrRangeEqual performs on whichever side is a range_expr, which
-	// for a right-hand one would otherwise have nothing in front of it.
+	// The right operand is reserved, never charged (reserveEqualityExpansion,
+	// rangeexpr.go): the reservation refuses the expansion listOrRangeEqual
+	// performs on whichever side is a range_expr, which nothing else bounds
+	// for a right-hand one.
 	if err := reserveEqualityExpansion(ec, l, r); err != nil {
 		return Value{}, err
 	}

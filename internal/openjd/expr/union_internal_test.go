@@ -14,6 +14,7 @@ func unionSyms() MapSymbols {
 	return MapSymbols{
 		"Param.C":  Unresolved(TBool),
 		"Param.I":  Unresolved(TInt),
+		"Param.J":  Unresolved(TInt),
 		"Param.F":  Unresolved(TFloat),
 		"Param.S":  Unresolved(TString),
 		"Param.P":  Unresolved(TPath),
@@ -58,7 +59,7 @@ func runUnionCases(t *testing.T, cases []unionCase) {
 	}
 }
 
-// TestUnionReceiver_SubscriptAndSlice pins U13: a union receiver is
+// TestUnionReceiver_SubscriptAndSlice checks that a union receiver is
 // subscripted or sliced one member at a time, a member that cannot be
 // subscripted contributes nothing, and the receiver is refused only when no
 // member can be (section 1.2.1, list types with union element types).
@@ -73,8 +74,8 @@ func TestUnionReceiver_SubscriptAndSlice(t *testing.T) {
 		// string | int".
 		{src: "(Param.N if Param.C else Param.K)[0]", wantType: "unresolved[int | string]"},
 		// list[int] | list[float] has the forms list[int] and list[float], so
-		// indexing it gives int | float, not float: a run that takes the
-		// list[int] gets an int.
+		// indexing it gives int | float: a run that takes the list[int] gets
+		// an int.
 		{src: "([1, 2] if Param.C else [3.0])[0]", wantType: "unresolved[float | int]"},
 		// No member can be subscripted: every run fails.
 		{src: "(Param.I if Param.C else Param.F)[0]", wantErr: "cannot be subscripted"},
@@ -83,7 +84,7 @@ func TestUnionReceiver_SubscriptAndSlice(t *testing.T) {
 	})
 }
 
-// TestUnionOperand_MemberwiseDispatch pins U14: an operand or argument whose
+// TestUnionOperand_MemberwiseDispatch checks that an operand or argument whose
 // type is a union is typed one member at a time, the result is the union of
 // the forms that match, and the call is refused only when none does (section
 // 1.2.1).
@@ -118,8 +119,8 @@ func TestUnionOperand_MemberwiseDispatch(t *testing.T) {
 		// cannot be a startswith receiver, the string form can.
 		{src: "(Param.P if Param.C else Param.S).startswith('/')", wantType: "unresolved[bool]"},
 		{src: "Param.P.startswith('/')", wantErr: `no signature of "startswith"`},
-		// U7: round's two rows apply per form, so an int x keeps its int
-		// result even with ndigits known positive.
+		// round's two rows apply per form, so an int x keeps its int result
+		// even with ndigits known positive.
 		{src: "round(Param.I if Param.C else Param.F, 2)", wantType: "unresolved[float | int]"},
 		{src: "round(Param.I if Param.C else Param.F, 2).round()", wantType: "unresolved[int]"},
 		// A list with a union element type has one form per member, the empty
@@ -128,7 +129,7 @@ func TestUnionOperand_MemberwiseDispatch(t *testing.T) {
 	})
 }
 
-// TestListMembership_ElementType pins U19: membership is section 2.1.3's
+// TestListMembership_ElementType checks that membership is section 2.1.3's
 // __contains__(list[T], T), so the item and the list's elements must share T,
 // reached by section 1.2.6's unification (int/float, path/string, applied
 // through nested lists). The empty list admits any item.
@@ -143,6 +144,7 @@ func TestListMembership_ElementType(t *testing.T) {
 		{src: "None in [1]", wantErr: "unsupported operand types for in"},
 		{src: "[1] in [1]", wantErr: "unsupported operand types for in"},
 		{src: "1 in [[1]]", wantErr: "unsupported operand types for in"},
+		{src: "1 in [[]]", wantErr: "unsupported operand types for in"},
 		{src: "True in [1.0]", wantErr: "unsupported operand types for in"},
 		{src: "None in []", wantType: "bool"},
 		{src: "[1] in [[]]", wantType: "bool"},
@@ -158,6 +160,31 @@ func TestListMembership_ElementType(t *testing.T) {
 		{src: "1 in Param.LA", wantType: "unresolved[bool]"},
 		{src: "(Param.I if Param.C else Param.S) in Param.N", wantType: "unresolved[bool]"},
 		{src: "2 in Param.R", wantType: "unresolved[bool]"},
+		// An element type that is not known admits any other at any depth.
+		{src: "Param.LA in [[1]]", wantType: "unresolved[bool]"},
+		{src: "Param.LA in Param.LL", wantType: "unresolved[bool]"},
+		{src: "[Param.A] in [[1]]", wantType: "unresolved[bool]"},
+		{src: "[Param.A] in Param.LL", wantType: "unresolved[bool]"},
+	})
+}
+
+// TestListLiteral_UnionElement checks that a list literal with a union-typed
+// element is typed one member at a time, like any other union argument: the
+// element type is the union of the unifications that succeed, and the literal
+// is refused only when none does.
+func TestListLiteral_UnionElement(t *testing.T) {
+	runUnionCases(t, []unionCase{
+		{src: "[Param.I ** Param.J + 1, 2]", wantType: "unresolved[list[float | int]]"},
+		{src: "[(Param.I if Param.C else Param.F) + 1, 2.0]", wantType: "unresolved[list[float]]"},
+		{src: "[([1, 2] if Param.C else [3.0])[0], 1]", wantType: "unresolved[list[float | int]]"},
+		{src: "max([Param.I * (1 if Param.C else 0.5), 0])", wantType: "unresolved[float | int]"},
+		{src: "[2, Param.I if Param.C else Param.S]", wantType: "unresolved[list[int]]"},
+		{src: "[Param.I if Param.C else Param.S, 'a']", wantType: "unresolved[list[string]]"},
+		{src: "[Param.P if Param.C else Param.I, 'a']", wantType: "unresolved[list[string]]"},
+		{src: "[Param.K if Param.C else Param.N, [1.0]]", wantType: "unresolved[list[list[float]]]"},
+		{src: "[Param.I if Param.C else Param.S, Param.F if Param.C else Param.P]", wantType: "unresolved[list[float | string]]"},
+		{src: "[Param.I if Param.C else Param.F, [1]]", wantErr: "the elements of this list have incompatible types"},
+		{src: "[Param.S if Param.C else Param.P, 1]", wantErr: "the elements of this list have incompatible types"},
 	})
 }
 
@@ -217,7 +244,10 @@ func TestMemberwise_PastTheCombinationCap(t *testing.T) {
 	members := []Type{TInt, TFloat, TString, TBool, TPath, ListOf(TInt), ListOf(TString), TRangeExpr, ListOf(TFloat)}
 	wide := Unresolved(UnionOf(members...))
 	syms := MapSymbols{"Param.W": wide, "Param.C": Unresolved(TBool), "Param.I": Unresolved(TInt), "Param.F": Unresolved(TFloat)}
-	// 9 × 9 = 81 combinations, past maxFormCombinations.
+	// 9 × 9 = 81 combinations, past maxFormCombinations. Section 1.2.1 would
+	// accept it, since a run with two ints succeeds, but past the cap
+	// whole-type matching requires every member to match and refuses it. No
+	// real template has a union this wide.
 	if _, err := Eval("Param.W + Param.W", syms, TAny); err == nil {
 		t.Fatal("Param.W + Param.W: no error past the cap, want whole-type matching to refuse it")
 	}
