@@ -1005,6 +1005,20 @@ float | int :: round(3.14159, 2)
 # round(x, ndigits>0): reference count scales with ndigits, which sqi's Cost model does not track (see section header).
 float | int :: round(3.5, 2)
 
+# round(2.0, 309): the reference charges ceil(ndigits/256) on top of the call, tracking
+# the length of the RENDERED decimal string. That string lives on Value.fs, a
+# presentation-only field Cost's ArgBytes/ResultBytes deliberately never read
+# (section 1.3.4's rule), and ndigits is an int, which rule 3 does not name
+# ("a string or path value"). go=1, ref=3. Same adjudication as the family
+# header for round above.
+int | float :: round(2.0, 309)
+
+# round(x, ndigits>0): reference count scales with ndigits, which sqi's Cost model does not track (see section header).
+int | float :: round(2.0, 308)
+
+# round(x, ndigits>0): reference count scales with ndigits, which sqi's Cost model does not track (see section header).
+int | float :: round(1e300, 300)
+
 # ── sqi is right: unique() charges its real quadratic scan; reference charges only the linear input ──
 #
 # Measured with TestUnique_IsBoundedByTheOperationLimit
@@ -1035,15 +1049,6 @@ list[int] :: unique([2, 1, 2, 3, 1])
 # operation per valuesEqual comparison (the real O(n^2) scan); the reference's
 # count does not track the scan (see section header).
 list[string] :: unique(["a", "b", "a"])
-
-# round(2.0, 309) joins the positive-ndigits count family already recorded
-# above: the reference charges ceil(ndigits/256) on top of the call, tracking
-# the length of the RENDERED decimal string. That string lives on Value.fs, a
-# presentation-only field Cost's ArgBytes/ResultBytes deliberately never read
-# (section 1.3.4's rule), and ndigits is an int, which rule 3 does not name
-# ("a string or path value"). go=1, ref=3. Same adjudication as the family
-# header for round above.
-int | float :: round(2.0, 309)
 
 # ── sqi is right: "+" with a range_expr operand is string concatenation ─────
 #
@@ -1136,3 +1141,135 @@ string | int :: '42'.zfill(5)
 
 # Padding: the reference charges the argument's length AND the added padding's; rule 3 names one value (see section header).
 string | int :: (42).zfill(5)
+
+# ── sqi is right: a regex call charges its subject; the reference charges its pattern ──
+#
+# Reference behavior since openjd-model 0.15.0 (openjd-expr 0.18.1, which
+# carries openjd-rs #368).
+#
+# Section 1.3.10 rule 3 names "regex functions" among the functions that add
+# "the length of the value divided by 256 (rounded up)". sqi charges the
+# subject (Cost{ArgBytes: []int{0}} on every row in funcsre.go): 1 + ceil(len(subject)/256).
+#
+# The reference now adds a charge for compiling the pattern, which grows with
+# the pattern's structure and not with any string's length over 256. Probed
+# directly against openjd-model 0.15.0, each against the subject 'abc', where
+# nothing matches:
+#
+#   'x' 3    'xy' 4    'xyz' 5    'x+' 4    'x|y' 5    'x{3}' 6
+#   '(x)' 5    '(x)(y)' 8    '[a-z]' 7
+#
+# -- one operation per pattern character, parentheses and escapes included
+# ('((x))' and '(?:x)' are 7, r'\w' is 4). The number of matches does not move
+# it: re_findall over 'a1' repeated 1, 10 and 100 times with '[0-9]' (1 to 100
+# matches) is 7 each time.
+# A per-character charge on the pattern is not rule 3's per-256-byte charge on
+# a value, so the reference is wrong. sqi charges no part of the pattern
+# because it reads rule 3 as charging the one value a function works through,
+# the subject, as it does for replace() and for padding (see the padding
+# section). Read rule 3 as also charging the pattern and sqi would undercount
+# by ceil(len(pattern)/256), one operation for any pattern under 256 bytes.
+# Compiling and matching are bounded outside the operation count instead, by
+# maxRegexInstructions and regexAllowance (internal/openjd/expr/limits.go).
+# Every entry below is this divergence and nothing else: values agree, and
+# sqi's count is rule 1 plus rule 3 on the subject (plus the charge of any
+# surrounding call).
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_search('asset_v042_final.abc', '_v(\d+)')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_search('hello123', '\d+')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_search('abc', 'z')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_search('٣', '\d')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_search('shot010_v003', 'shot(\d+)_v(\d+)')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_match('v042_final', 'v(\d+)')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_match('asset_v042', 'v(\d+)')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string :: re_findall('shot010_shot020_shot035', 'shot(\d+)')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string :: re_findall('shot010_shot020_shot035', 'shot\d+')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[list[string]] | list[string] | string :: re_findall('v1.2 and v4.5', 'v(\d+)\.(\d+)')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string :: re_sub('frame_001', '\d+', '002')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string :: re_sub('abc', '\d', 'x')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | nulltype :: re_search('b', '[' + re_escape('a-z') + ']')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string :: re_split('a1b2c', '\d')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | int :: re_split('a1b2c', '\d', 1)
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | string | int :: re_split('a1b2c', '\d', -1)
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+int | list[string] | string :: len(re_findall('shot010_shot020_shot035', 'shot(\d+)'))
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+int | list[string] | string :: len(re_findall('abc', '\d'))
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+int | list[string] | string :: len(re_split('a1b2c', '\d'))
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] :: join(re_findall('shot010_shot020', 'shot(\d+)'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] :: join(re_split('a1b2c', '\d'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | int :: join(re_split('a1b2c', '\d', 1), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('asset_v042', '_v(\d+)'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | nulltype :: re_match('b', 'a{1000}' * 30)
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+list[string] | nulltype :: re_match('b', r'\w' * 20)
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string :: re_sub('a,b', ',', '\t')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string :: re_sub('a\x01b', '\x01', '-')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('-', r'[\w-]'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('-', r'[\w\-a]'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('b', r'[\wa-c]'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('-', r'[\W-]'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('-', r'[a\W-]'), '|')
+
+# Regex: the reference adds a pattern-compile charge rule 3 does not name (see section header).
+string | list[string] | nulltype :: join(re_search('c', r'[a\Wc]'), '|')

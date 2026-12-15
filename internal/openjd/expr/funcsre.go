@@ -41,11 +41,10 @@ var errControlCharacter = errors.New("a replacement string may not contain a con
 //
 // Cost: section 1.3.10 rule 3 names "regex functions" outright, so every row
 // here declares Cost{ArgBytes: []int{0}} on the subject string (the value being
-// matched against), never the pattern or the replacement/repl text: in the
-// reference only the subject's length moves the count. re_findall and re_split
-// each produce a list, and in the reference ArgBytes on the subject alone
-// accounts for the total, with no additional ResultElements charge for either.
-// See cost_misc_internal_test.go.
+// matched against), never the pattern or the replacement/repl text. re_findall
+// and re_split each produce a list, and charge no ResultElements for it: the
+// number of matches does not move the count. See cost_misc_internal_test.go;
+// where the reference counts differently, test/oracle/baseline-ops.txt.
 var reFuncs = map[string][]Shape{
 	// re_match and re_search differ only in anchoring. Both return the full
 	// match at index 0 followed by the capture groups, or null.

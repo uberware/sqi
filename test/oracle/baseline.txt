@@ -19,93 +19,6 @@
 # — this file is a list of open questions, and one answering itself is worth
 # knowing about.
 
-# ── sqi is right: the reference widens round(x, ndigits <= 0) to float ───────
-#
-# RFC 0006's signature table is explicit: "round(x: float, ndigits: int) ->
-# float | int" returns "int when ndigits <= 0, float when ndigits > 0". The
-# reference returns 1230.0 typed float. sqi returns 1230 typed int.
-#
-# This is not a rendering difference — the reference reports the TYPE as float —
-# so it cannot be explained by the float pass-through rule, and the same query
-# with a positive ndigits returns a float correctly. The specification outranks
-# the reference (openjd-expr is Beta). Reported upstream.
-
-# round(x, ndigits <= 0): reference widens to 1230.0 : float, sqi returns
-# 1230 : int per RFC 0006's signature table — see the shared explanation above.
-int | float :: round(1234.5, -1)
-
-# Same widen-to-float divergence, at the far end of the negative-ndigits
-# range this time: -400 pushes roundToDigits's internal scale past what
-# float64 can represent, and the correctly-rounded answer at that resolution
-# is 0 either way. The reference reports 0.0 : float; sqi reports 0 : int per
-# RFC 0006's signature table — see the shared explanation above.
-int | float :: round(3.5, -400)
-
-# ── sqi is right: the reference reports an intermediate infinity as the result
-#    of a rounding whose answer is finite ────────────────────────────────────
-#
-# Rounding a float64 to a large number of decimal places is the IDENTITY. No
-# float64 carries enough precision for a rounding at 1e-308 resolution to
-# change it, so the answer is the input, rendered to that many places. Both
-# implementations scale by 10^ndigits and divide back, and both can overflow
-# doing so: 10^ndigits is +Inf from 309 up, and below that f*10^ndigits can
-# still overflow on its own once f is large enough. That overflow is an
-# artifact of the ALGORITHM, not a property of the operation — section 1.3.4's
-# "operations that would produce infinity are errors" is about the result, and
-# the result here is 2.0 and 1e300 respectively.
-#
-# sqi computes the identity directly in that window rather than discovering it
-# through an Inf, as its negative-ndigits branch does. The reference reports
-# "Float operation produced infinity".
-#
-# The reference gets ndigits >= 309 right (round(2.0, 309) returns 2.000...0 on
-# both sides, and that case is in the corpus and agrees) — it fails only in the
-# narrower window where the scale is finite but the product is not.
-
-# The scale (1e308) is finite but 2.0*1e308 overflows. Answer is 2.0.
-int | float :: round(2.0, 308)
-
-# Same window reached from the other direction: 1e300 is large enough that
-# even ndigits=300 overflows the product. Answer is 1e300.
-int | float :: round(1e300, 300)
-
-# ── sqi is right: the reference rounds an int through float64 and loses the
-#    digit that decides the tie ───────────────────────────────────────────────
-#
-# 5000000000000000001 rounded to the nearest 10^19 is 1e19, because the value
-# is strictly ABOVE half the scale. 1e19 does not fit in int64, so the correct
-# answer is an integer overflow, which is what sqi reports.
-#
-# The reference answers 0. As a float64, 5000000000000000001 IS 5e18 — the
-# trailing 1 is not representable — so it sees an exact tie and rounds to the
-# even quotient. roundIntToDigits avoids that: its doc comment says it rounds
-# "without going through float64 and its precision".
-#
-# The neighbouring cases agree on both sides, which isolates the cause:
-# round(5000000000000000000, -19) is a genuine tie and gives 0 on both, and
-# round(1234, -19) gives 0 on both. Only the value one above the tie diverges.
-int :: round(5000000000000000001, -19)
-
-# ── sqi is right: a range_expr's string form is its canonical form ──────────
-#
-# openjd-specifications#202 defines the canonical form of a range expression
-# value (Template Schemas §3.4.1.1.1) and makes it the string form of every
-# range_expr (Expression Language §1.2.2/§1.2.3): the list of values is split,
-# from the left, into runs of a constant difference, and a run
-# of three or more values is written x-y or x-y:s, anything shorter one value
-# at a time. For [1,3,5,6,7] that takes 1,3,5 (difference 2) as the first run,
-# leaving 6,7 too short for a run of their own: "1-5:2,6,7". The rule is
-# deterministic, so the canonical form exists for every value.
-#
-# The pinned reference (openjd-model 0.14.0, openjd-expr 0.12.0) predates #202
-# and keeps the elements as written here. Every other range_expr case in the
-# corpus agrees: the reference writes "1-10:2" as "1-9:2", which is #202's
-# answer too.
-
-# range_expr("1,3,5-7"): sqi writes the canonical "1-5:2,6,7", the reference
-# keeps "1,3,5-7"; see the explanation above.
-range_expr | string :: range_expr("1,3,5-7")
-
 # ── sqi is right: [^\Wa] asks for set subtraction RE2 cannot express ─────────
 #
 # A negated class containing \W alongside an ordinary character reads as "word
@@ -228,28 +141,6 @@ list[string] | string | nulltype :: re_search('5', r'[0\W-9]')
 # [0\W-9] on the ordinary member the class always meant to hold: sqi
 # matches '0', the reference refuses to parse the pattern at all.
 list[string] | string | nulltype :: re_search('0', r'[0\W-9]')
-
-# ── sqi is right: re_sub refuses a control character in its replacement ───────
-#
-# Expression Language §2.2.5 (openjd-specifications#219): a re_sub replacement
-# holding a Unicode Cc character other than tab, LF or CR is an error, whether
-# or not the pattern matches. The rule catches a group reference written in a
-# non-raw string, since '\1' decodes to U+0001 (§1.1.5). The pinned reference
-# (openjd-model 0.14.0) predates the rule (openjd-rs #570) and returns a
-# replacement holding the control character.
-
-# U+0001 from '\1', a group reference written without the r prefix.
-string :: re_sub('ab', '(a)', '\1')
-
-# U+007F (DEL), outside the C0 range; see the explanation above.
-string :: re_sub('a-b', '-', '\x7f')
-
-# U+0085 (next line), in the C1 range; see the explanation above.
-string :: re_sub('a-b', '-', '\x85')
-
-# The pattern does not match, and the replacement is refused all the same; see
-# the explanation above.
-string :: re_sub('abc', '\d', '\x01')
 
 # ── both conform: repr_sh is defined by a property, not by its bytes ──────────
 #
@@ -505,8 +396,9 @@ path | string :: path('a/b').relative_to(path('.'))
 # ── sqi is right: "/" and "+" re-normalize their result ──────────────────────
 #
 # The reference's path() normalizes (path("/a/b/") is "/a/b", path("/a/./b") is
-# "/a/b", path("a//b") is "a/b") but its "/" and "+" store the joined TEXT raw
-# and never re-parse it. It then contradicts itself about the value it built:
+# "/a/b", path("a//b") is "a/b") but its "/" and "+" do not re-parse the joined
+# TEXT. Since openjd-model 0.15.0 it drops an empty or "." operand, so only
+# the shapes below still diverge. It contradicts itself about the value it built:
 # path("/a/b") / "c/" renders "/a/b/c/" while reporting that same value's
 # .parts as ["/", "a", "b", "c"] and its .name as "c".
 #
@@ -521,14 +413,6 @@ path | string :: path('a/b').relative_to(path('.'))
 # or more), the reference keeps "///b" verbatim. See the explanation above.
 path | string :: path('/a') / '///b'
 
-# An empty child: sqi leaves the parent alone, the reference appends a trailing
-# separator. See the explanation above.
-path | string :: path('/a/b') / ''
-
-# A "." child: sqi drops the no-op segment, the reference keeps "/a/b/.". See
-# the explanation above.
-path | string :: path('/a/b') / '.'
-
 # A child with a trailing separator: sqi "/a/b/c", the reference "/a/b/c/".
 # See the explanation above.
 path | string :: path('/a/b') / 'c/'
@@ -540,15 +424,6 @@ path | string :: path('/a/b') / 'd/./e'
 # Consecutive separators inside the child: sqi collapses them, the reference
 # keeps "/a/b/d//e". See the explanation above.
 path | string :: path('/a/b') / 'd//e'
-
-# An empty parent: sqi "b", the reference "./b" — the parent's "." is a render
-# of the empty path, not a component, and CPython agrees with sqi. See the
-# explanation above.
-path | string :: path('') / 'b'
-
-# A "." parent, the same case reached through explicit text: sqi "b", the
-# reference "./b". See the explanation above.
-path | string :: path('.') / 'b'
 
 # ── sqi is right: a POSIX "//" parent keeps both slashes through a join ──────
 #

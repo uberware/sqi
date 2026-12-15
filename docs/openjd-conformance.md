@@ -122,12 +122,17 @@ scope-checked, expression-checked at submission with concrete parameters, and
 resolved on the worker at run time. `EXPR/job_templates` is scored by
 `TestConformance_Templates` through the same `openjd.Parse` +
 `openjd.ValidateWithOptions` path as every other live directory. It scores
-232 / 236 pass, 4 baselined.
+234 / 240 pass, 6 baselined.
 
-One of the baselined fixtures is an EXPR gap.
+Three of the baselined fixtures are EXPR gaps.
 `7.3--task-rawparam-path-property.invalid.yaml` is invalid, and `sqi` accepts
 it. `Task.RawParam.<name>` of a `PATH` task parameter is a string, but `sqi`
 types it as a path, so it allows the path property `name` on it.
+`expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml` (rejected)
+and `expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml`
+(accepted) follow §1.3.7 as revised by openjd-specifications#245, which `sqi`
+does not implement yet; see the
+[EXPR known gaps](openjd-extensions/expr.md#known-gaps).
 
 The other three are not EXPR failures. All three are valid
 templates that `sqi` rejects for the same reason:
@@ -192,16 +197,20 @@ by re-running the pipeline on the side.
 [rfc0004]: https://github.com/OpenJobDescription/openjd-specifications/blob/mainline/rfcs/0004-enhanced-limits-and-capabilities.md
 
 This is why the portability claim in `README.md` and `ROADMAP.md` carries a
-caveat. The gaps fall into two classes:
+caveat. The gaps fall into three classes:
 
 - **Unimplemented extensions**, rejected by name at submission time, as
   described above. A template hits this only by opting in explicitly. This is
-  what three of the four baselined `EXPR/job_templates` fixtures are: valid
+  what three of the six baselined `EXPR/job_templates` fixtures are: valid
   templates turned away because they also declare `FEATURE_BUNDLE_1`.
 - **Over-permissiveness**: templates the spec says are invalid that `sqi`
-  accepts. One template-validation fixture,
-  `7.3--task-rawparam-path-property.invalid.yaml`, is accepted (see
-  [EXPR](#expr)).
+  accepts. Two template-validation fixtures are accepted:
+  `7.3--task-rawparam-path-property.invalid.yaml` and
+  `expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml`
+  (see [EXPR](#expr)).
+- **Over-strictness**: valid templates `sqi` rejects for an EXPR reason. One
+  fixture, `expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml`,
+  is rejected (see [EXPR](#expr)).
 
 `test/conformance/baseline.txt` lists every failing template fixture. CI fails
 if an entry is added for a test that does not fail, or is left after its test
@@ -340,22 +349,22 @@ one of `onEnter` and `onExit`).
 
 `sqi` runs the official [OpenJD conformance test
 suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests)
-on every CI build, from a pinned submodule (commit `c8e579a43227`). These are the
+on every CI build, from a pinned submodule (commit `ed60801`). These are the
 results:
 
 | Suite | Result |
 |---|---|
 | `base/job_templates` | 459 / 459 pass |
-| `base/env_templates` | not applicable — standalone environment templates unsupported (39 tests) |
+| `base/env_templates` | not applicable — standalone environment templates unsupported (45 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 155 / 184 pass, 29 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 158 / 184 pass, 26 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
-| `EXPR/job_templates` | 232 / 236 pass, 4 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 196 / 242 pass, 46 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/job_templates` | 234 / 240 pass, 6 baselined — see [EXPR](#expr) |
+| `EXPR/jobs` | 195 / 242 pass, 47 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
-| `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (4 tests) |
+| `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
 | `WRAP_ACTIONS/env_templates` | not applicable — extension not registered (9 tests) |
 | `ENV_PARAMS/job_templates` | not applicable — extension not registered (214 tests) |
 | `ENV_PARAMS/env_templates` | not applicable — extension not registered (50 tests) |
@@ -376,8 +385,8 @@ The six `EXPR/env_templates` fixtures are `environment-2023-09` documents, a
 top-level format `sqi` does not implement, so they are not applicable whichever
 extension they declare.
 
-1,071 template fixtures collected in total: 703 live passes, 4 baselined
-failures, 364 not applicable.
+1,087 template fixtures collected in total: 705 live passes, 6 baselined
+failures, 376 not applicable.
 
 **Scope.** Template-validation tests run for every directory. Job-execution
 tests run only for `TASK_CHUNKING`, `base` and `EXPR`.

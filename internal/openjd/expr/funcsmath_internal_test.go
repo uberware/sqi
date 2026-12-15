@@ -627,12 +627,10 @@ func TestRoundIntToDigits_CoarserThanTheValueIsZeroNotOverflow(t *testing.T) {
 // ±scale, and no scale in this branch is representable.
 //
 // The 5e18 boundary is exact and is the tie: at exactly half, round-to-even
-// keeps the already-even quotient 0, and one above it rounds away. The
-// reference disagrees on that single value — it answers 0 for
-// round(5000000000000000001, -19) because it scales through float64, where
-// 5000000000000000001 is 5e18 and the +1 is gone. roundIntToDigits exists to
-// avoid exactly that ("without going through float64 and its precision"), so
-// sqi is right here; see test/oracle/baseline.txt.
+// keeps the already-even quotient 0, and one above it rounds away. Scaling
+// through float64 would lose it (5000000000000000001 is 5e18 there), which is
+// why roundIntToDigits works "without going through float64 and its
+// precision".
 func TestRoundIntToDigits_BeyondScaleStillReportsRealOverflow(t *testing.T) {
 	tests := []struct {
 		name string
