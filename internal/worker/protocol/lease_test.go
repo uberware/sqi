@@ -25,6 +25,9 @@ func TestLeaseReply_FrozenWireNames(t *testing.T) {
 	if LeaseRefusalProtocolMismatch != "protocol_mismatch" {
 		t.Fatalf("LeaseRefusalProtocolMismatch = %q, want %q", LeaseRefusalProtocolMismatch, "protocol_mismatch")
 	}
+	if LeaseRefusalWorkerIDInUse != "worker_id_in_use" {
+		t.Fatalf("LeaseRefusalWorkerIDInUse = %q, want %q", LeaseRefusalWorkerIDInUse, "worker_id_in_use")
+	}
 }
 
 // TestLeaseReply_NoRefusalOmitted pins that a reply without a refusal has the

@@ -454,13 +454,13 @@ type Scheduler struct {
 	// exprCapWarned: a few entries per worker that ever drew one.
 	capWarned sync.Map // capWarnKey -> string
 
-	// instanceRefusals counts, per worker process, the lease requests refused
-	// in a row because that process's registration has not landed, so one
-	// that never lands is reported at Warn (see
-	// [Scheduler.noteInstanceRefusal]). An entry is dropped when that
-	// process's request is next served. A process that is refused and then
-	// gone for good leaves its entry until this server restarts: one small
-	// record per such process.
+	// instanceRefusals holds, per worker process, the run of lease requests
+	// refused because that process's registration has not landed: its count,
+	// so one that never lands is reported at Warn, and its start, which the
+	// refusal's reason is judged by (see [Scheduler.noteInstanceRefusal] and
+	// [Scheduler.instanceRefusalReason]). An entry is dropped when that
+	// process's request is next served, and by the sweep once it has asked
+	// nothing for WorkerTimeout ([Scheduler.pruneInstanceRefusals]).
 	instanceRefusals sync.Map // instanceRefusalKey -> *instanceRefusal
 
 	// instanceRefusalWarnAfter and instanceRefusalWarnEvery set when that Warn
@@ -2004,6 +2004,7 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		s.finalizeSettledJobs,
 		s.sweepBlockedJobsOnce,
 		s.pruneReregisterAsks,
+		s.pruneInstanceRefusals,
 		func(context.Context) { s.waiters.pruneMarks() },
 		// The gauges refresh on the same tick, so there is no separate
 		// metrics loop.

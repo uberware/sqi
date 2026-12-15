@@ -1232,6 +1232,73 @@ func TestRepeatedInstanceRefusalsWarn(t *testing.T) {
 	}
 }
 
+// TestInstanceRefusalRunRestartsAfterServed pins that a process served once
+// starts a fresh run of refusals when it is refused again, for example after
+// another process re-registered over it: the in-use verdict needs a run of
+// heartbeat_timeout from the new run's start, not from the old one's.
+func TestInstanceRefusalRunRestartsAfterServed(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	s.ctx = t.Context()
+	s.leaseRefusalDelay = time.Millisecond
+	s.leaseHoldTimeout = time.Millisecond
+	s.cfg.WorkerTimeout = 30 * time.Second
+	w, _ := seedLeaseFixture(t, st, nil)
+	mustRegisterInstance(t, st, w, "p1")
+	start := time.Now().UTC().Add(time.Second)
+	clock := start
+	s.now = func() time.Time { return clock }
+
+	refusal := func() *protocol.LeaseRefusal {
+		t.Helper()
+		rep, _ := leaseReplyAs(t, s, protocol.LeaseRequest{WorkerID: w.ID, InstanceID: "p2", ProtocolVersion: protocol.ProtocolVersion})
+		if len(rep.Assignments) != 0 {
+			t.Fatalf("lease as p2 leased %d tasks, want a refusal", len(rep.Assignments))
+		}
+		return rep.Refusal
+	}
+
+	if r := refusal(); r != nil {
+		t.Fatalf("first refusal = %+v, want none", *r)
+	}
+	mustRegisterInstance(t, st, w, "p2")
+	clock = start.Add(time.Second)
+	leaseAs(t, s, w.ID, "p2") // served: ends p2's run
+	mustRegisterInstance(t, st, w, "p1")
+	beat := start.Add(40 * time.Second)
+	if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "p1", beat, &beat, nil, ""); err != nil {
+		t.Fatalf("UpdateWorkerHeartbeat: %v", err)
+	}
+	clock = start.Add(41 * time.Second)
+	if r := refusal(); r != nil {
+		t.Fatalf("refusal after being served = %+v, want none: a new run started now", *r)
+	}
+}
+
+// TestPruneInstanceRefusals pins that the sweep drops a process's run of
+// refusals once it has asked nothing for heartbeat_timeout (the process is
+// gone or was served elsewhere), and keeps a recent one.
+func TestPruneInstanceRefusals(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newMetricsScheduler(st, &recordBus{}, "f1")
+	s.cfg.WorkerTimeout = 30 * time.Second
+	now := time.Now().UTC()
+	s.now = func() time.Time { return now }
+	old := instanceRefusalKey{"w1", "gone"}
+	recent := instanceRefusalKey{"w1", "asking"}
+	s.instanceRefusals.Store(old, &instanceRefusal{firstAt: now.Add(-time.Hour), lastAt: now.Add(-31 * time.Second)})
+	s.instanceRefusals.Store(recent, &instanceRefusal{firstAt: now.Add(-time.Hour), lastAt: now.Add(-time.Second)})
+
+	s.pruneInstanceRefusals(t.Context())
+
+	if _, ok := s.instanceRefusals.Load(old); ok {
+		t.Fatal("a run idle for longer than heartbeat_timeout was kept")
+	}
+	if _, ok := s.instanceRefusals.Load(recent); !ok {
+		t.Fatal("a recent run was pruned")
+	}
+}
+
 // TestParkedLeaseOfAWorkerTakenOfflineMeanwhileGetsNoWork pins that a request
 // that parked while its worker was online, and is woken after the worker went
 // offline (a graceful deregister, or the heartbeat sweep), gets no work. Its

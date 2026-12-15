@@ -48,9 +48,15 @@ type LeaseRefusal struct {
 // The [LeaseRefusal] codes. Frozen (see [LeaseReply.Refusal]).
 const (
 	// LeaseRefusalNotRegistered: the server holds no registration for this
-	// worker ID. The worker registers again.
+	// worker process: none for the worker ID, or one from an earlier process
+	// that has stopped heartbeating. The worker registers again.
 	LeaseRefusalNotRegistered = "not_registered"
 	// LeaseRefusalProtocolMismatch: the request's protocol version differs
 	// from the server's. The worker logs both versions.
 	LeaseRefusalProtocolMismatch = "protocol_mismatch"
+	// LeaseRefusalWorkerIDInUse: another live process holds this worker ID's
+	// registration and is leased its work. The worker logs an Error asking
+	// for a worker.data_dir of its own, and does not register again: that
+	// would take the ID from the live process.
+	LeaseRefusalWorkerIDInUse = "worker_id_in_use"
 )
