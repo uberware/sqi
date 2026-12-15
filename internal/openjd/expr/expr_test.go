@@ -201,30 +201,25 @@ func TestLanguage_TargetAndPlaceholders(t *testing.T) {
 		},
 		// A union-typed value can be used, not just produced: __pow__'s
 		// declared return, int | float, which an unknown exponent leaves
-		// unnarrowed, feeds "+ 1" here. Every member has a
-		// route into the (float, float) shape (int by widening, float
-		// exactly), so it is the only admissible candidate; neither member
-		// alone would pick (int, int), since float has no lossless route to
-		// int. The result is unresolved[float], not unresolved[float | int]:
-		// once "+" has selected its shape, the shape's own declared return —
-		// float, not a union — is what propagates, same as any other
-		// operator call.
+		// unnarrowed, feeds "+ 1" here. "+" is typed one member at a time
+		// (section 1.2.1): the int member takes the (int, int) shape and the
+		// float member the (float, float) one, so the result is the union of
+		// both, int | float. A run with a non-negative exponent adds two ints.
 		{
 			name:   "a union produced by ** is usable by + that consumes it",
 			src:    "Param.X ** Param.Y + 1",
 			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt), "Param.Y": expr.Unresolved(expr.TInt)},
 			target: expr.TAny,
-			want:   "unresolved[float]",
+			want:   "unresolved[float | int]",
 		},
-		// The same union, unary-negated: -(int | float) has a route through
-		// both members (OpNeg has both an (int) and a (float) shape), so it
-		// is admissible too, and by the same reasoning settles on float.
+		// The same union, unary-negated: OpNeg has both an (int) and a (float)
+		// shape, one per member.
 		{
 			name:   "a union produced by ** is usable by unary minus",
 			src:    "-(Param.X ** Param.Y)",
 			syms:   expr.MapSymbols{"Param.X": expr.Unresolved(expr.TInt), "Param.Y": expr.Unresolved(expr.TInt)},
 			target: expr.TAny,
-			want:   "unresolved[float]",
+			want:   "unresolved[float | int]",
 		},
 		// The same union reaching an explicit target directly: both members
 		// (int, float) are individually coercible to float, so the whole

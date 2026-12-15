@@ -84,10 +84,15 @@
 //     this package produces itself: slicing a range_expr whose length is not
 //     yet known is typed "range_expr | list[int]", and section 1.3.1's
 //     unknown-condition rule types a conditional as the union of both
-//     branches. Every member is indexed and the results combined, so
-//     "Param.Range[:][0]" is an int and "([1, 2] if Param.Flag else
-//     [3.0])[0]" a float; the operation is rejected only when some member
-//     cannot be indexed. list[T] also has its own operators: concatenation
+//     branches. Every member is indexed and the results combined as a
+//     union, a member that cannot be indexed contributing nothing (section
+//     1.2.1), so "Param.Range[:][0]" is an int, "([1, 2] if Param.Flag else
+//     [3.0])[0]" a float | int, and "(Param.N if Param.Flag else 'ab')[0]"
+//     with an INT N a string; the operation is rejected only when no member
+//     can be indexed. Operators, functions, methods and properties type a
+//     union-typed argument the same way, one form at a time (memberwise.go),
+//     and so does a list literal's element unification (unifyElemForms).
+//     list[T] also has its own operators: concatenation
 //     ("+"), repetition ("*" by an int, section 2.1.3) and membership
 //     ("in"/"not in"), plus list comprehensions (section 1.3.7), described in
 //     the next bullet.
@@ -115,8 +120,7 @@
 //     ambiguity (comp_for and comp_if both take an or_test). A string is not
 //     iterable: the spec never defines iterating one, and section 2.1.2 gives
 //     "in" over a string a different meaning, a substring test, so "[c for c
-//     in 'abc']" is a "cannot be iterated" error. A union iterable follows
-//     the rule a subscript and a slice apply to a union receiver: it is
+//     in 'abc']" is a "cannot be iterated" error. A union iterable is
 //     iterable only when every member is, with the members' element types
 //     unified per section 1.2.6. So "range_expr | list[int]" is iterable as
 //     int, while "list[int] | nulltype" and "range_expr | list[string]" are

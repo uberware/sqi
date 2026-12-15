@@ -249,6 +249,24 @@ bool	2 in [1, 2, 3]
 bool	9 in [1, 2, 3]
 bool	9 not in [1, 2, 3]
 bool	2.0 in [1, 2, 3]
+# Membership is __contains__(list[T], T): the item and the elements share T,
+# reached by section 1.2.6's unification (spec PR #231's fixture).
+bool	1 in [1.0, 2.0]
+bool	2.5 in [1, 2]
+bool	path('/a') in ['/a']
+bool	'/a' in [path('/a')]
+bool	[1] in [[1.0]]
+bool	[1] in [[]]
+bool	1 in []
+bool	None in []
+bool	'1' in [1, 2]
+bool	'a' not in [1]
+bool	True in [1]
+bool	True in [1.0]
+bool	1 in ['1']
+bool	None in [1]
+bool	[1] in [1]
+bool	1 in [[1]]
 
 # ── String repetition (spec section 2.1.2) ───────────────────────────────────
 string	'ab' * 3

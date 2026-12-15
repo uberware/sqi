@@ -118,8 +118,12 @@ func TestCheckTemplateExpressions_HostPathFormatUnknown(t *testing.T) {
 		{"step let path in a step environment", posEnvVar, `root.parts[2]`, false},
 		{"type error in an arg", posArg, `path("/a").startswith("/")`, true},
 		// The branch taken depends on the host, so the conditional's type is
-		// int | string, and + rejects it as it does for an unbound parameter.
-		{"branch on a literal path's property in an arg", posArg, `(1 if path("/a").is_absolute() else "s") + 1`, true},
+		// int | string. + is typed one member at a time, and the int member
+		// adds, so the arg is accepted: on a host where the path is absolute
+		// it runs (spec PR #195's expr1.2.1--host-scope-path-format-is-the-workers).
+		{"branch on a literal path's property in an arg", posArg, `(1 if path("/a").is_absolute() else "s") + 1`, false},
+		// No member of int | float has upper(), so every host fails it.
+		{"no branch of a host-dependent conditional fits", posArg, `(1 if path("/a").is_absolute() else 2.0).upper()`, true},
 		{"literal Windows path in the job name", posName, `int(path("C:\\a\\5").name)`, true},
 		{"step let path in host requirements", posHostRequirements, `root.parts[2]`, true},
 	}

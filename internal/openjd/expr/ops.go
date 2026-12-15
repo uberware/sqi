@@ -323,11 +323,10 @@ var binaryShapes = map[Op][]Shape{
 	// convention, so the item is each shape's first parameter.
 	//
 	// The item and the list's element use two distinct variables (varT,
-	// varT1), not the same one twice: a shared variable requires both
-	// occurrences to bind to the exactly equal type (shape.go's argCost), which
-	// would reject "2.0 in [1, 2, 3]" outright since it never reaches
-	// containsElem's cross-type valuesEqual at all (TestListOperators's
-	// "2.0 in [1, 2, 3]" case).
+	// varT1), not the same one twice, and membershipAdmits (below)
+	// requires the two to unify as section 2.1.3's one shared T does: '"1" in
+	// [1, 2]' is refused and "2.0 in [1, 2, 3]" reaches containsElem's
+	// cross-type valuesEqual without the list being converted first.
 	//
 	// The substring rows carry promoteNoRangeText for the same reason OpMul's
 	// string row does: without it a range_expr operand would coerce to its own
@@ -339,7 +338,7 @@ var binaryShapes = map[Op][]Shape{
 	// "'1' in range_expr('1-10')".
 	OpIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(containsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Fn: shapeBinary(containsElem)},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, Fn: shapeBinary(containsElem)},
 		// This row and its OpNotIn twin charge although the reference's
 		// count does not scale with the range's size (see
 		// TestOperationCount_InOperator). The specification outranks the
@@ -358,7 +357,7 @@ var binaryShapes = map[Op][]Shape{
 	},
 	OpNotIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(notContainsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Fn: shapeBinary(negate(containsElem))},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, Fn: shapeBinary(negate(containsElem))},
 		{Params: []Type{TInt, TRangeExpr}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Fn: shapeBinary(negate(containsRangeInt))},
 	},
 
@@ -366,6 +365,41 @@ var binaryShapes = map[Op][]Shape{
 	OpGt: orderingShapes(OpGt),
 	OpLe: orderingShapes(OpLe),
 	OpGe: orderingShapes(OpGe),
+}
+
+// membershipAdmits is the membership rows' Shape.Admit. Section 2.1.3 gives
+// list membership the signature __contains__(list: list[T], item: T), so the
+// item and the list's elements share one type variable, reached by section
+// 1.2.6's unification (unifyElemPair): "2.0 in [1, 2, 3]" is true and
+// '"1" in [1, 2]' is refused (spec PR #231's fixture). An empty list admits any
+// item, and an item or element whose type is not known (any) admits any other.
+//
+// The rows bind the item and the element to two variables and check them here,
+// rather than binding one shared variable, so that a match converts nothing:
+// a shared variable would have callShape coerce the whole list to the unified
+// element type (list[int] to list[float] for "2.0 in [1, 2, 3]") before
+// containsElem's cross-type equality, which answers the question without it.
+func membershipAdmits(b bindings) bool {
+	item, _ := b.get(CodeVarT)
+	elem, _ := b.get(CodeVarT1)
+	return elemTypesMeet(item, elem)
+}
+
+// elemTypesMeet reports whether some value could have both item and elem as its
+// type under section 1.2.6's unification: an empty list (nulltype elements) or
+// a type that is not known (any) meets anything at any depth, list layers are
+// compared element by element, and every other pair must unify.
+func elemTypesMeet(item, elem Type) bool {
+	if elem.Code == CodeNull || item.Code == CodeAny || elem.Code == CodeAny {
+		return true
+	}
+	itemElem, itemIsList := listElem(item)
+	elemElem, elemIsList := listElem(elem)
+	if itemIsList && elemIsList {
+		return itemElem.Code == CodeNull || elemTypesMeet(itemElem, elemElem)
+	}
+	_, ok := unifyElemPair(item, elem)
+	return ok
 }
 
 // orderingShapes builds the four same-type ordering signatures for one
@@ -455,52 +489,15 @@ var unaryShapes = map[Op][]Shape{
 // nil meter, so a fresh context here would silently un-count every operator in
 // the language.
 func applyBinary(ec evalCtx, op Op, l, r Value) (Value, error) {
-	switch op {
-	case OpEq, OpNe:
-		// Equality is total across types (section 1.2.5), so it is never
-		// unsupported — but with a placeholder it has no concrete answer
-		// either. A bare false would be wrong: the values may be equal at
-		// runtime.
-		if l.IsUnresolved() || r.IsUnresolved() {
-			// The call was dispatched even though nothing ran, so rule 1
-			// applies. Rules 2 and 3 do not: no list was iterated and no
-			// string was processed. See doc.go for the ruling.
-			if err := ec.m.charge(1); err != nil {
-				return Value{}, err
-			}
-			return Unresolved(TBool), nil
-		}
-		// This path returns before matchShapes, so it never reaches callShape.
-		// Rule 1 still applies: an equality comparison is a call.
-		if err := ec.m.charge(1); err != nil {
-			return Value{}, err
-		}
-		// Section 1.3.10 rule 2 names "list/range equality comparisons"
-		// explicitly. elementCount is 0 for any non-collection operand, so
-		// this is a no-op charge for every other type pair; it only fires
-		// when the left operand is a list or range_expr. Charged against the
-		// left operand only, the ruling pinned by cost_eval_internal_test.go's
-		// TestOperationCount_ListEquality: 1 (call) + 2 (elements) = 3 for a
-		// two-element comparison, where the reference charges 2.
-		if n, err := elementCountBounded(ec, l); err != nil {
-			return Value{}, err
-		} else if err := ec.m.chargeElements(n); err != nil {
-			return Value{}, err
-		}
-		// The right operand is reserved, never charged -- see
-		// reserveEqualityExpansion (rangeexpr.go). The left-only charge above
-		// is unchanged by this; this adds a refusal in front of the expansion
-		// listOrRangeEqual performs on whichever side is a range_expr, which
-		// for a right-hand one would otherwise have nothing in front of it.
-		if err := reserveEqualityExpansion(ec, l, r); err != nil {
-			return Value{}, err
-		}
-		if op == OpEq {
-			return Bool(valuesEqual(l, r)), nil
-		}
-		return Bool(!valuesEqual(l, r)), nil
+	if op == OpEq || op == OpNe {
+		return applyEquality(ec, op, l, r)
 	}
 
+	if hasArgForms(l) || hasArgForms(r) {
+		if v, ok, err := applyMemberwise(ec, binaryShapes[op], []Value{l, r}, false); ok || err != nil {
+			return v, err
+		}
+	}
 	s, b, ok := matchShapes(binaryShapes[op], []Type{l.Type, r.Type})
 	if !ok {
 		return Value{}, fmt.Errorf("unsupported operand types for %s: %s and %s", op, l.Type, r.Type)
@@ -521,10 +518,59 @@ func applyBinary(ec evalCtx, op Op, l, r Value) (Value, error) {
 	return callShape(ec, s, b, []Value{l, r})
 }
 
+// applyEquality dispatches == and !=, which no shape table holds.
+func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
+	// Equality is total across types (section 1.2.5), so it is never
+	// unsupported — but with a placeholder it has no concrete answer
+	// either. A bare false would be wrong: the values may be equal at
+	// runtime.
+	if l.IsUnresolved() || r.IsUnresolved() {
+		// The call was dispatched even though nothing ran, so rule 1
+		// applies. Rules 2 and 3 do not: no list was iterated and no
+		// string was processed. See doc.go.
+		if err := ec.m.charge(1); err != nil {
+			return Value{}, err
+		}
+		return Unresolved(TBool), nil
+	}
+	// This path returns before matchShapes, so it never reaches callShape.
+	// Rule 1 still applies: an equality comparison is a call.
+	if err := ec.m.charge(1); err != nil {
+		return Value{}, err
+	}
+	// Section 1.3.10 rule 2 names "list/range equality comparisons"
+	// explicitly. elementCount is 0 for any non-collection operand, so
+	// this is a no-op charge for every other type pair; it only fires
+	// when the left operand is a list or range_expr. It is charged against
+	// the left operand only (TestOperationCount_ListEquality): 1 (call) + 2
+	// (elements) = 3 for a two-element comparison.
+	if n, err := elementCountBounded(ec, l); err != nil {
+		return Value{}, err
+	} else if err := ec.m.chargeElements(n); err != nil {
+		return Value{}, err
+	}
+	// The right operand is reserved, never charged (reserveEqualityExpansion,
+	// rangeexpr.go): the reservation refuses the expansion listOrRangeEqual
+	// performs on whichever side is a range_expr, which nothing else bounds
+	// for a right-hand one.
+	if err := reserveEqualityExpansion(ec, l, r); err != nil {
+		return Value{}, err
+	}
+	if op == OpEq {
+		return Bool(valuesEqual(l, r)), nil
+	}
+	return Bool(!valuesEqual(l, r)), nil
+}
+
 // applyUnary dispatches a prefix operator.
 //
 // See applyBinary on why ec is threaded rather than zero-valued.
 func applyUnary(ec evalCtx, op Op, v Value) (Value, error) {
+	if hasArgForms(v) {
+		if out, ok, err := applyMemberwise(ec, unaryShapes[op], []Value{v}, false); ok || err != nil {
+			return out, err
+		}
+	}
 	s, b, ok := matchShapes(unaryShapes[op], []Type{v.Type})
 	if !ok {
 		return Value{}, fmt.Errorf("unsupported operand type for %s: %s", op, v.Type)
