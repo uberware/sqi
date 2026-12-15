@@ -57,8 +57,8 @@ reuse the real worker packages for leasing, heartbeats, status, log streaming,
 cancel and the server's control requests (a simulated worker accepts a request
 to register again and refuses sleep, shutdown and wake). They run no
 processes: a task is a timer. The design target is 10,000 simulated workers
-per generator process, which one generator held at about 1 core (see
-[10,000 workers on PostgreSQL](#10000-workers-on-postgresql)). Scenarios can
+per generator process, measured in
+[10,000 workers on PostgreSQL](#10000-workers-on-postgresql). Scenarios can
 also start a few real `sqi-worker` processes beside the simulated fleet so the
 real execution path sees the same load.
 
@@ -529,7 +529,7 @@ PostgreSQL. Sizes are starting points.
 | Scenario | Axis | Shape | Duration |
 |---|---|---|---|
 | `smoke` | all, tiny | 20 workers (8 cores each); 50 jobs of 2 steps x 10 tasks (1,000 tasks) with 20 log lines each; 5 WebSocket clients; crash rate sized for about one crash with a 10 s restart. Run by CI (`load-smoke`). | 1m |
-| `workers-ramp` | nodes | 10,000 idle workers ramping at 250/s, then 1 job/s of 10 tasks; 2 pollers on `workers-list`. Heartbeat and parked-lease cost. | 20m |
+| `workers-ramp` | nodes | 10,000 idle workers ramping at 250/s, then 1 job/s of 10 tasks; 2 pollers on `workers-list`. Heartbeat and parked-lease cost. Raises `workers-offline-under-load` on every run: the last workers register after the 2m warmup. | 20m |
 | `workers-churn` | nodes | 2,000 workers with 6 crashes and 12 disconnects per worker per hour, 30 s restarts; 5 jobs/s of 2 x 20 tasks. Reclaim correctness. | 30m |
 | `jobs-flood` | jobs | 200 workers (16 cores); 100,000 one-task jobs submitted as fast as accepted; 5 pollers on `jobs-list` and `job-detail`. Submission path and `GET /jobs` cost. | 1h |
 | `tasks-wide` | tasks | 1,000 workers (32 cores); one job of 1,000,000 tasks (sqi's per-job ceiling), 1 s each. Submission write time and drain rate. | 1h |
@@ -691,7 +691,7 @@ Neither changes the exit status.
 | `ws-drops` | error | WebSocket clients saw gaps in the push sequence: the server dropped pushes to a client whose buffer was full. |
 | `rate-limited` | error | Any submission was answered 429. The server's rate limiter throttled the run; set `http.rate_limit.enabled: false` or use more source addresses. |
 | `submissions-rejected` | warn, or error above 1% | Submissions the server did not accept: any status outside 2xx, or no answer. The message counts them per status. Their jobs are not in the run, so it measured less load than the scenario offers. |
-| `workers-offline-under-load` | error | The scenario has no churn, yet `workers.online` fell below the live fleet in some sample between warmup and the end of the run. |
+| `workers-offline-under-load` | error | The scenario has no churn, yet `workers.online` fell below the live fleet in some sample between warmup and the end of the run. A fleet still registering after the warmup raises it too, as `workers-ramp` does on every run (see [A fast registration ramp loses registrations](#a-fast-registration-ramp-loses-registrations)). |
 | `churn-failed` | error | A churn event failed to restart or reconnect its worker, so the fleet ran short. |
 | `goroutine-growth` | warn | Server goroutines rose steadily after warmup (slope above 0, r² above 0.8). |
 | `rss-growth` | warn | Server RSS rose with r² of at least 0.5 and projects to more than 1 GiB of growth over 7 days. |
@@ -1033,9 +1033,7 @@ Each comes from a single run on one laptop.
 - **The SQLite WAL never shrinks** across the 17-minute WSL `ci-medium` run
   (3.9 to 9.6 MiB), and `wal-never-shrank` warns. See question 9.
 - **The generator is cheap at small scale.** Smoke (20 simulated workers)
-  costs the harness about 0.1 to 0.3 cores. At 10,000 workers from one
-  generator it peaks at about 1 core (see
-  [10,000 workers on PostgreSQL](#10000-workers-on-postgresql)).
+  costs the harness about 0.1 to 0.3 cores.
 
 ### PostgreSQL read pool size
 
@@ -1196,65 +1194,55 @@ cores or less.
 
 ### 10,000 workers on PostgreSQL
 
-`workers-ramp` starts 10,000 simulated workers from one generator at 250 a
-second, each sending a heartbeat every 15 s. It then submits one 10-task job a
-second for 20 minutes, after a 2 minute warmup. Both runs below are on
-PostgreSQL 18.6 (Docker, same WSL host as the baselines above, commit
-`cc6b2d02`, 2026-12-14). Run B is the same commit with the lease walk's
-job-exclusion and retry-avoidance filters removed, to measure what they cost.
-No worker fails in this scenario, so the filters exclude nothing, and the two
-runs are best read as two samples of the same server. Both runs were valid,
-with 7 of 7 invariants held and the generator at 1.01 cores or less of 12.
+Two runs of `workers-ramp` (see [The scenario library](#the-scenario-library);
+each worker sends a heartbeat every 15 s) on PostgreSQL 18.6 (Docker, same WSL
+host as the baselines above, commit `cc6b2d02`, 2026-12-14). Run B is the same
+commit with the lease walk's job-exclusion and retry-avoidance filters removed,
+to measure what they cost. No worker fails in this scenario, so the filters
+exclude nothing, and the two runs are best read as two samples of the same
+server.
 
 | | Run A | Run B |
 |---|---|---|
 | Ramp start to 10,000 workers online | 5m10s | 7m10s |
 | Registrations the workers repeated | 11,675 | 14,163 |
 | `SQI_WORKER` consumer backlog, peak | 90,870 | 91,944 |
-| Ramp start to an empty backlog | 11m05s | 13m30s |
-| Backlog from then to the end of the run | 0 | 0 |
-| Submit→first lease p50 / p95 / p99 | 16.6 / 26.3 / 35.5 ms | 17.0 / 27.2 / 42.1 ms |
-| `terminal_ingest` p50 / p99 | 1.55 / 34.2 ms | 1.59 / 38.4 ms |
-| Lease walks per finished task (`broadcast` walks) | 37.6 (0) | 37.4 (0) |
+| Ramp start to an empty backlog, for the rest of the run | 11m05s | 13m30s |
+| Submit→first lease p50 / p95 / p99 | 16.6 ms / 26.3 ms / 35.5 ms | 17.0 ms / 27.2 ms / 42.1 ms |
+| `terminal_ingest` p50 / p99 | 1.55 ms / 34.2 ms | 1.59 ms / 38.4 ms |
+| Lease walks per finished task | 37.6 | 37.4 |
 | Ready-steps query, mean per call (`pg_stat_statements`) | 0.013 ms | 0.014 ms |
 | Server goroutines, peak | 30,092 | 30,092 |
 | Server open files, peak | 10,045 | 10,045 |
 | Server heap, peak | 704 MiB | 692 MiB |
 | Server RSS, peak | 1.5 GiB | 1.6 GiB |
 | Server CPU, peak | 2.00 cores | 2.20 cores |
+| Generator CPU, peak (of 12) | 0.93 cores | 1.01 cores |
+| Invariants | 7/7 | 7/7 |
 
-- **Steady heartbeats keep up.** 10,000 workers at one heartbeat per 15 s
-  is about 667 messages a second. Once every worker was online and the
-  startup backlog had drained, the `SQI_WORKER` consumer had nothing pending
-  at any sample until the run ended. While the backlog drained it fell by
-  about 220 messages a second with every worker still sending heartbeats, so
-  the consumer handled roughly 900 a second, about a third more than the
-  steady load. That is derived from one drain, not a measured saturation
-  point. Question 1's sweep would find the real one, and SQLite at this size
-  is unmeasured.
-- **A 250-a-second registration ramp does not keep up.** The backlog grew
-  through the whole 40 second ramp and then held at 80,000 to 90,000 messages
-  for about five minutes. That is about two minutes of heartbeats, the
-  `SQI_WORKER` stream's age limit, so the oldest messages were most likely
-  expiring unread, registrations among them. A heartbeat that arrives before
-  its worker's registration is retried a second later, which adds to the
-  backlog while workers are registering. A worker whose registration was lost
-  found out at its next lease request and registered again, so the online
-  count rose in steps for 5 to 7 minutes after a 40 second ramp. No worker
-  went offline once it was online. Every run's `workers-offline-under-load`
-  finding comes from this: it counts samples taken after the warmup, and the
-  last workers registered after the warmup had ended.
+- **Steady heartbeats keep up.** 10,000 workers at one heartbeat per 15 s is
+  about 667 messages a second, and once the startup backlog had drained the
+  `SQI_WORKER` consumer had nothing pending at any sample. While the backlog
+  drained it fell by about 220 messages a second with every worker still
+  sending heartbeats, so the consumer handled roughly 900 a second, about a
+  third more than the steady load. That is derived from one drain, not a
+  measured saturation point ([question 1](#open-questions)).
+- **The 250-a-second registration ramp does not keep up.** The backlog grew
+  through the 40 second ramp, then held at 80,000 to 90,000 messages, about two
+  minutes of heartbeats, for about five minutes. The online count reached
+  10,000 5 to 7 minutes after the ramp began. See
+  [A fast registration ramp loses registrations](#a-fast-registration-ramp-loses-registrations).
 - **Parked lease requests are cheap at this size.** The server held about
-  three goroutines and one open file per worker. First-lease latency stayed
-  at a p50 of 17 ms with about 10,000 requests parked. A parked request gives
-  up after the 30 s lease hold and the worker asks again, so the idle fleet
-  starts about 330 walks a second (`fresh`, about 36 of the 37.6 walks per
-  finished task). Almost all of them find nothing to lease, and the
-  ready-steps query behind each walk averages 0.013 ms of database time.
+  three goroutines and one open file per worker, and first-lease latency
+  stayed at a p50 of 17 ms. The idle fleet's lease requests, each asked again
+  after the 30 s lease hold, made about 430,000 `fresh` walks over the
+  22-minute run (about 36 of the 37.6 per finished task), almost all finding
+  nothing to lease. See [Lease walks](#lease-walks) for how the walk counts
+  are read.
 - **`WakeQueue` waking every waiter was not exercised.** The `broadcast`
-  trigger counted no walks. A new job woke only as many parked requests as it
-  had tasks (`new_work`), and a finished task woke one (`handoff`). The cost
-  of waking every waiter at 10,000 workers is still unmeasured.
+  trigger counted no walks. New jobs and finished tasks woke parked requests
+  through `new_work` and `handoff` instead (see
+  [Lease wake metrics](observability.md#lease-wake-metrics)).
 
 ---
 
@@ -1282,6 +1270,23 @@ worker's heartbeats stop reporting, after `scheduler.reconcile_grace` (default
 2 minutes). `chaos-churn-instant-restart`, whose churn restarts a worker at
 once, tests this path.
 
+### A fast registration ramp loses registrations
+
+When workers register faster than the server applies the `SQI_WORKER` stream,
+the consumer falls up to the stream's 2-minute age limit behind, and
+registrations still queued when they age out are lost. A heartbeat that
+arrives before its worker's registration is retried a second later, which
+adds to the backlog while workers are registering. A worker whose registration
+was lost finds out at its next lease request and registers again, at most once
+every 30 s (see [Verifying the deployment](worker-deployment.md#verifying-the-deployment)),
+so the online count rises in steps for minutes after the ramp ends. No worker
+goes offline meanwhile, because the server holds the heartbeat sweep while its
+consumer is at the expiry front
+([Ingest lag and liveness](observability.md#ingest-lag-and-liveness)).
+`workers-ramp` hits this on every run: at 250 a second on PostgreSQL the last
+of 10,000 workers registered 5 to 7 minutes after the ramp began (see
+[10,000 workers on PostgreSQL](#10000-workers-on-postgresql)).
+
 ---
 
 ## Open questions
@@ -1292,8 +1297,8 @@ Status column gives what the baselines show.
 
 | # | Question | Scenario and signal | Status |
 |---|---|---|---|
-| 1 | Heartbeat ingest is one serialized store write per heartbeat. At what worker count does N workers / 15 s saturate it on SQLite and on PostgreSQL? The `SQI_WORKER` stream drops messages older than 2 minutes, so saturation means lost heartbeats and workers marked offline. | `workers-ramp` swept over `workers[0].count`; `workers-offline-under-load`, `workers.online`, `server.cpu_cores`. | Partly measured: on PostgreSQL at 10,000 workers, steady heartbeats keep up with roughly a third to spare, but a 250-a-second registration ramp backs the consumer up for about 10 minutes (see [10,000 workers on PostgreSQL](#10000-workers-on-postgresql)). The saturation point and SQLite are unmeasured. |
-| 2 | What do parked lease goroutines and timers cost at 10,000 workers across queues, and what does `WakeQueue` waking every waiter on a busy queue cost? | `workers-ramp`; `server.goroutines`, `server.rss_bytes`, `first_lease`. | Parked requests measured on PostgreSQL: about three goroutines and one open file per worker, 1.5 to 1.6 GiB RSS, first lease p50 17 ms (see [10,000 workers on PostgreSQL](#10000-workers-on-postgresql)). `WakeQueue` waking every waiter is unmeasured: `workers-ramp` never triggers it. |
+| 1 | Heartbeat ingest is one serialized store write per heartbeat. At what worker count does N workers / 15 s saturate it on SQLite and on PostgreSQL? The `SQI_WORKER` stream drops messages older than 2 minutes, so saturation means lost heartbeats and workers marked offline. | `workers-ramp` swept over `workers[0].count`; `workers-offline-under-load`, `workers.online`, `server.cpu_cores`. | Partly measured on PostgreSQL at 10,000 workers (see [10,000 workers on PostgreSQL](#10000-workers-on-postgresql)). The saturation point and SQLite are unmeasured. |
+| 2 | What do parked lease goroutines and timers cost at 10,000 workers across queues, and what does `WakeQueue` waking every waiter on a busy queue cost? | `workers-ramp`; `server.goroutines`, `server.rss_bytes`, `first_lease`. | Parked requests measured on PostgreSQL (see [10,000 workers on PostgreSQL](#10000-workers-on-postgresql)). `WakeQueue` waking every waiter is unmeasured: `workers-ramp` never triggers it. |
 | 3 | `sweepUnschedulable` considers at most 1,000 online workers. Above 1,000 workers, are tasks wrongly flagged unschedulable? | `workers-ramp`, `mixed-medium` (1,800 workers); watch for tasks flagged unschedulable that the fleet could run. | Unmeasured. |
 | 4 | Per-worker `sync.Map` entries are never pruned. Does churn grow server memory without bound in a soak? | `soak-steady` or `workers-churn` as a soak; `rss-growth`, `goroutine-growth`. | Measured, no growth. An 8 hour `soak-steady` run on SQLite (WSL2, 12 CPUs, 500 workers, `nats.embedded.max_store_mb` raised to 16384 so `SQI_LOGS` could not fill the store) has server RSS rising at +5.2 MiB/h (r² 0.07), peaking at 692 MiB and ending at 371 MiB, with no `rss-growth` or `goroutine-growth` finding. The WebSocket hub drops a subject's replay ring after five minutes with no subscriber, and the rings' heap went from 24 MiB after warmup to 8 MiB at the end of the run. The `sync.Map` entries do not show as growth. The same run failed its `terminal` and `outcomes` invariants for another reason: the farm ran saturated, with about 3,500 task-status messages waiting throughout (`terminal_ingest` p50 6 minutes), and the 10 minute drain ended before that backlog cleared. |
 | 5 | `GET /api/v1/jobs` issues two count queries per job on the page. How does read latency grow with job count? | `jobs-flood`; the `rest.jobs-list` histogram. | Unmeasured as job count grows. At `ci-medium` the baseline has `GET /jobs` (50 per page) at p50 2.79 s on PostgreSQL against 8.6 ms on SQLite. The gap comes from read-pool queuing, not the count queries: with the default 16-connection read pool the same request has a p50 of 54 ms (see [PostgreSQL read pool size](#postgresql-read-pool-size)). How the cost grows with job count is still unmeasured. |
@@ -1303,8 +1308,7 @@ Status column gives what the baselines show.
 | 9 | How large does the WAL grow between the 5 minute PASSIVE checkpoints under sustained writes? | Any SQLite run of 5 minutes or more; `disk.sqlite_wal_bytes`, `wal-never-shrank`. | In the baseline the WAL never shrinks across the 17-minute WSL `ci-medium` run (3.9 to 9.6 MiB) and `wal-never-shrank` warns. In the 8 hour `soak-steady` run it grows from 4.0 to 63.1 MiB without shrinking once (+3.9 MiB/h, r² 0.38) while the database grows to 4.9 GiB. |
 | 10 | The diagnostics buffer has a 512-component ceiling. What happens with more than 512 workers publishing diagnostics? | Not testable with the harness as built. | Not covered: simulated workers do not publish worker diagnostics (`worker.diag.<workerID>`), so this needs either a simulator addition or real workers. |
 
-Also unmeasured: the generator's own cost at 10,000 workers per process (the
-design target), and the knee of each sweep.
+Also unmeasured: the knee of each sweep.
 
 ---
 
