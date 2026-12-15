@@ -79,12 +79,15 @@ func removeWorkerRow(t *testing.T, st store.Store, w store.Worker) {
 
 // startServerWithShortWorkerTimeout starts a server that takes a silent
 // worker offline after 10 s, sweeping every 2 s, so a test of what follows
-// does not wait out the 30 s default.
+// does not wait out the 30 s default. The sweep's grace after the bus comes
+// up is cut to 1 s as well: by default it covers a worker's longest redial
+// wait (about 2.8 min here), and the sweep acts on nothing until it passes.
 func startServerWithShortWorkerTimeout(t *testing.T) *testServer {
 	t.Helper()
 	return startServerWith(t, func(c *server.Config) {
 		c.Scheduler.WorkerTimeout = 10 * time.Second
 		c.Scheduler.HeartbeatSweepInterval = 2 * time.Second
+		c.Scheduler.BusReconnectGrace = time.Second
 	})
 }
 
