@@ -13,6 +13,7 @@ import (
 
 	"github.com/uberware/sqi/internal/config"
 	"github.com/uberware/sqi/internal/scheduler"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // TestRun_FailsWhenTheHTTPPortIsTaken pins that a server whose HTTP port is
@@ -30,7 +31,7 @@ func TestRun_FailsWhenTheHTTPPortIsTaken(t *testing.T) {
 	cfg := Config{
 		HTTPAddr: hog.Addr().String(),
 		NATS: config.NATSConfig{Embedded: config.NATSEmbeddedConfig{
-			Addr: freeLoopbackAddr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
+			Addr: testport.Addr(t), DataDir: filepath.Join(tmp, "nats"), MaxStoreMB: 64,
 		}},
 		SQLitePath:         filepath.Join(tmp, "test.db"),
 		CheckpointInterval: time.Minute,

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"github.com/uberware/sqi/internal/bus"
 	"github.com/uberware/sqi/internal/bus/bustest"
 	"github.com/uberware/sqi/internal/config"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // writeExternalRestoreConfig writes a configuration in external broker mode
@@ -46,15 +46,7 @@ func writeExternalRestoreConfig(t *testing.T, db string, urls []string, seed str
 // unreachableURL is a nats:// URL nothing listens on.
 func unreachableURL(t *testing.T) string {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := "nats://" + l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return u
+	return "nats://" + testport.Addr(t)
 }
 
 // requireNotRestored fails t if restore moved the database aside.

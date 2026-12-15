@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // hammerChildEnv makes the test binary run [hammerShutdownChild] instead of
@@ -76,7 +78,7 @@ func hammerShutdownChild(t *testing.T) {
 	var sent atomic.Int64
 	for round := range hammerRounds {
 		b := NewEmbedded(EmbeddedConfig{
-			Addr:       net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+			Addr:       testport.Addr(t),
 			DataDir:    t.TempDir() + "/nats",
 			MaxStoreMB: 64,
 			Auth:       AuthConfig{Enabled: true, UserTTL: time.Hour, Lookup: newCredentialMap().lookup},

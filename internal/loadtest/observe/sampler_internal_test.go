@@ -3,7 +3,6 @@
 package observe
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"github.com/uberware/sqi/internal/loadtest/client"
 	"github.com/uberware/sqi/internal/loadtest/measure"
 	"github.com/uberware/sqi/internal/loadtest/target"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // noDataDir is a target that exposes no data directory; the sampler asks it
@@ -37,15 +37,7 @@ func TestSampler_ReadsGeneratorBeforeSlowCalls(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
+	dead := testport.Addr(t) // nothing listens on it
 
 	rec := measure.NewRecorder()
 	o := New(noDataDir{}, rec, Config{}, nil)

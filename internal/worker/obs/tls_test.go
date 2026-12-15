@@ -16,6 +16,7 @@ import (
 
 	"github.com/uberware/sqi/internal/certgen"
 	"github.com/uberware/sqi/internal/health"
+	"github.com/uberware/sqi/internal/testport"
 	workmetrics "github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/obs"
 )
@@ -44,21 +45,10 @@ func obsCerts(t *testing.T) (certFile, keyFile, caFile string) {
 	return filepath.Join(dir, "obs.crt"), filepath.Join(dir, "obs.key"), filepath.Join(dir, "ca.crt")
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	var lc net.ListenConfig
-	l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
-}
-
 // runObs starts a server and returns its address once it accepts connections.
 func runObs(t *testing.T, tlsCfg obs.TLSConfig) string {
 	t.Helper()
-	addr := freeAddr(t)
+	addr := testport.Addr(t)
 	srv := obs.New(addr, false, slog.New(slog.DiscardHandler),
 		workmetrics.New(), health.NewRegistry(), tlsCfg)
 

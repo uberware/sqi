@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	"github.com/uberware/sqi/internal/server"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/backend"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 const (
@@ -33,7 +33,7 @@ const (
 
 // nextPort supplies the ports a server binds. It is a variable so a test can
 // hand out a port that something else already holds.
-var nextPort = freePort
+var nextPort = testport.Port
 
 // errStartupFailed marks a server that stopped before it was ready: what a
 // lost race for a port looks like, since sqi-server fails to start when its
@@ -247,50 +247,6 @@ func enableBrokerAuth(tb testing.TB, cfg *server.Config) string {
 		tb.Fatalf("testserver: seed join token: %v", err)
 	}
 	return raw
-}
-
-var (
-	handedOutMu    sync.Mutex
-	handedOutPorts = map[int]struct{}{}
-)
-
-// freePort returns a loopback port the OS reports free, never the same one
-// twice in a process: two listeners of one server sharing a port makes the
-// second bind fail while a TCP probe of the first still succeeds.
-func freePort(tb testing.TB) int {
-	tb.Helper()
-	const maxDraws = 100
-	for range maxDraws {
-		port := drawPort(tb)
-		handedOutMu.Lock()
-		_, seen := handedOutPorts[port]
-		if !seen {
-			handedOutPorts[port] = struct{}{}
-		}
-		handedOutMu.Unlock()
-		if !seen {
-			return port
-		}
-	}
-	tb.Fatalf("testserver: %d port draws all returned a port already handed out", maxDraws)
-	return 0
-}
-
-func drawPort(tb testing.TB) int {
-	tb.Helper()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		tb.Fatalf("testserver: free port: %v", err)
-	}
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if err := ln.Close(); err != nil {
-		tb.Fatalf("testserver: close listener: %v", err)
-	}
-	if !ok {
-		tb.Fatalf("testserver: unexpected address type %T", ln.Addr())
-	}
-	return tcpAddr.Port
 }
 
 // awaitReady waits for the server's ready record, then polls /readyz until it

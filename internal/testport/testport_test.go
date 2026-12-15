@@ -60,3 +60,30 @@ func TestFree_KeepsPortsReservedUntilCleanup(t *testing.T) {
 		t.Errorf("reserve = %v, want [%d]", got, port)
 	}
 }
+
+// TestPortAndAddr_DistinctLoopbackPorts pins the single-port forms: each call
+// reserves a port of its own in [RangeLow, RangeHigh), and Addr returns it as
+// a 127.0.0.1 address.
+func TestPortAndAddr_DistinctLoopbackPorts(t *testing.T) {
+	seen := map[int]bool{}
+	for _, addr := range []string{Addr(t), Addr(t), net.JoinHostPort("127.0.0.1", strconv.Itoa(Port(t)))} {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatalf("address %q: %v", addr, err)
+		}
+		if host != "127.0.0.1" {
+			t.Errorf("address %q, want host 127.0.0.1", addr)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			t.Fatalf("address %q: %v", addr, err)
+		}
+		if port < RangeLow || port >= RangeHigh {
+			t.Errorf("port %d is outside [%d, %d)", port, RangeLow, RangeHigh)
+		}
+		if seen[port] {
+			t.Errorf("port %d handed out twice", port)
+		}
+		seen[port] = true
+	}
+}

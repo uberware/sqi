@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/uberware/sqi/internal/testport"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 )
 
@@ -87,7 +88,7 @@ func TestWinService_ConfigInitRefusesSquattedDir(t *testing.T) {
 // under %ProgramData% is, and registers nothing.
 func TestWinService_InstallRefusesUserWritableConfigDir(t *testing.T) {
 	dir := userWritableDir(t)
-	ports := freePorts(t, 2)
+	ports := testport.Free(t, 2)
 	cfg := filepath.Join(dir, "sqi-server.yaml")
 	writeFile(t, cfg, serverYAML(ports[0], ports[1], ""))
 	name := uniqueName(t, "sqi-test-open")
@@ -158,7 +159,7 @@ func TestWinService_InstallRefusesSquattedSqiDirWithConfigElsewhere(t *testing.T
 		t.Fatal(err)
 	}
 	before := securityString(t, sqi)
-	ports := freePorts(t, 2)
+	ports := testport.Free(t, 2)
 	cfg := filepath.Join(testDir(t), "sqi-server.yaml")
 	writeFile(t, cfg, serverYAML(ports[0], ports[1], ""))
 	name := uniqueName(t, "sqi-test-squat")

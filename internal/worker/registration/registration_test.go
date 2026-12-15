@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"testing"
 	"time"
@@ -27,6 +26,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/uberware/sqi/internal/bus"
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/worker/capabilities"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 	"github.com/uberware/sqi/internal/worker/fmtres"
@@ -51,7 +51,7 @@ func startTestNATS(tb testing.TB) string {
 func startTestNATSNoStream(tb testing.TB) string {
 	tb.Helper()
 
-	port := freePort(tb)
+	port := testport.Port(tb)
 	ns := startNATSOnPort(tb, port)
 	tb.Cleanup(ns.Shutdown)
 	return fmt.Sprintf("nats://127.0.0.1:%d", port)
@@ -99,24 +99,6 @@ func createWorkerStream(url string) error {
 		return fmt.Errorf("CreateStream: %w", err)
 	}
 	return nil
-}
-
-// freePort asks the OS for an available TCP port on loopback.
-func freePort(tb testing.TB) int {
-	tb.Helper()
-	lc := &net.ListenConfig{}
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		tb.Fatalf("freePort: %v", err)
-	}
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if closeErr := ln.Close(); closeErr != nil {
-		tb.Fatalf("freePort: close listener: %v", closeErr)
-	}
-	if !ok {
-		tb.Fatalf("freePort: unexpected address type %T", ln.Addr())
-	}
-	return tcpAddr.Port
 }
 
 // connectNATS opens a *nats.Conn to url and registers cleanup.

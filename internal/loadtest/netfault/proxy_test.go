@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // echoServer echoes every connection until closed. accepted counts
@@ -342,7 +344,9 @@ func TestProxy_BandwidthCap(t *testing.T) {
 }
 
 func TestProxy_TargetDownThenUp(t *testing.T) {
-	e := listenEcho(t, "127.0.0.1:0")
+	// The target comes back on the same address, so its port stays reserved
+	// while the target is down.
+	e := listenEcho(t, testport.Addr(t))
 	addr := e.addr()
 	p := newProxy(t, addr)
 	e.close()

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/uberware/sqi/internal/brokerauth"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // credentialMap is a [CredentialLookup] over an in-memory map, standing in
@@ -740,7 +740,7 @@ func TestEmbedded_AuthOnRefusesIncompleteConfig(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := NewEmbedded(EmbeddedConfig{
-				Addr:    net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+				Addr:    testport.Addr(t),
 				DataDir: t.TempDir() + "/nats",
 				Auth:    auth,
 			}, slog.New(slog.DiscardHandler))
@@ -759,7 +759,7 @@ func TestEmbedded_AuthOnRefusesIncompleteConfig(t *testing.T) {
 // has no deadline, which is how sqi-server starts the broker.
 func TestEmbedded_StartWithoutDeadline(t *testing.T) {
 	b := NewEmbedded(EmbeddedConfig{
-		Addr:    net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+		Addr:    testport.Addr(t),
 		DataDir: t.TempDir() + "/nats",
 		Auth:    AuthConfig{Enabled: true, UserTTL: time.Hour, Lookup: newCredentialMap().lookup},
 	}, slog.New(slog.DiscardHandler))
@@ -953,7 +953,7 @@ func TestEmbedded_MaxStoreZeroIsUnlimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := NewEmbedded(EmbeddedConfig{
-		Addr:    net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+		Addr:    testport.Addr(t),
 		DataDir: t.TempDir() + "/nats",
 	}, slog.New(slog.DiscardHandler))
 	opts, err := e.serverOptions(Layout{Account: DefaultAccount, DataUserPub: keys.dataPub, JetStreamMaxStore: e.maxStoreBytes()})

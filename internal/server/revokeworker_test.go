@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"errors"
-	"net"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/fake"
 	"github.com/uberware/sqi/internal/store/storetest"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // Unit tests for [Server.RevokeWorker], which turns DELETE
@@ -31,29 +31,12 @@ import (
 // test/integration's broker-auth suite, in which the heartbeat-sweep reclaim
 // path returns a revoked worker's task to ready.
 
-// freeLoopbackAddr asks the OS for an available loopback TCP port and
-// returns "127.0.0.1:<port>", releasing it immediately so the broker under
-// test can bind it.
-func freeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	lc := &net.ListenConfig{}
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freeLoopbackAddr: listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("freeLoopbackAddr: close: %v", err)
-	}
-	return addr
-}
-
 // startTestBroker boots a real embedded broker with authentication enabled,
 // answering connects from st's active credentials, and registers cleanup.
 func startTestBroker(t *testing.T, st store.WorkerCredentialStore, mutate ...func(*bus.EmbeddedConfig)) *bus.Embedded {
 	t.Helper()
 	cfg := bus.EmbeddedConfig{
-		Addr:       freeLoopbackAddr(t),
+		Addr:       testport.Addr(t),
 		DataDir:    t.TempDir() + "/nats",
 		MaxStoreMB: 64,
 		Auth:       bus.AuthConfig{Enabled: true, UserTTL: time.Hour, Lookup: credentialLookup(st)},

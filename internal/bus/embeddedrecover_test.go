@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // switchProbe is a recovery probe a test turns on and off.
@@ -33,7 +35,7 @@ func (p *switchProbe) probe(string) error {
 func recoveryBroker(t *testing.T, clock *fakeClock, probe *switchProbe, logger *slog.Logger) *Embedded {
 	t.Helper()
 	cfg := EmbeddedConfig{
-		Addr:       net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+		Addr:       testport.Addr(t),
 		DataDir:    t.TempDir() + "/nats",
 		MaxStoreMB: 64,
 	}

@@ -22,14 +22,6 @@ import (
 
 // ── Test harness ──────────────────────────────────────────────────────────────
 
-// freePort returns a loopback port from [testport.Free], below the ephemeral
-// range and reserved for the test, so a broker restarted in place finds its
-// port free again.
-func freePort(t *testing.T) int {
-	t.Helper()
-	return testport.Free(t, 1)[0]
-}
-
 // startBroker boots an embedded broker with auth off on a temp JetStream dir
 // and an OS-assigned loopback port, waits for it to be ready, and registers
 // cleanup.
@@ -49,7 +41,7 @@ func startEmbedded(t *testing.T, cfg EmbeddedConfig) *Embedded {
 func startEmbeddedWithLogger(t *testing.T, cfg EmbeddedConfig, logger *slog.Logger) *Embedded {
 	t.Helper()
 	if cfg.Addr == "" {
-		cfg.Addr = net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
+		cfg.Addr = testport.Addr(t)
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = t.TempDir() + "/nats"
@@ -114,7 +106,7 @@ func TestBrokerLifecycle(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	dataDir := t.TempDir() + "/nats"
 	b := NewEmbedded(EmbeddedConfig{
-		Addr:    net.JoinHostPort("127.0.0.1", itoa(freePort(t))),
+		Addr:    testport.Addr(t),
 		DataDir: dataDir,
 	}, logger)
 
@@ -208,7 +200,7 @@ func TestBrokerStart_ReportsAnUnusableDataDir(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	b := NewEmbedded(EmbeddedConfig{Addr: net.JoinHostPort("127.0.0.1", itoa(freePort(t))), DataDir: filepath.Join(file, "nats")},
+	b := NewEmbedded(EmbeddedConfig{Addr: testport.Addr(t), DataDir: filepath.Join(file, "nats")},
 		slog.New(slog.DiscardHandler))
 	start := time.Now()
 	err := b.Start(context.Background())
@@ -570,8 +562,8 @@ func fetchOne(t *testing.T, consumer jetstream.Consumer) jetstream.Msg {
 // TestNewClient_ConnectErrorRedactsCredentials checks that a failed dial
 // names each URL of the comma-separated list without its credentials.
 func TestNewClient_ConnectErrorRedactsCredentials(t *testing.T) {
-	a := net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
-	b := net.JoinHostPort("127.0.0.1", itoa(freePort(t)))
+	a := testport.Addr(t)
+	b := testport.Addr(t)
 	_, err := NewClient("nats://sqi:hunter2@"+a+",nats://s3cr3tt0ken@"+b, slog.New(slog.DiscardHandler),
 		nats.MaxReconnects(0), nats.Timeout(200*time.Millisecond))
 	if err == nil {

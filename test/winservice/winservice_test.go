@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/winsvc"
 )
 
@@ -165,7 +166,7 @@ func TestWinService_UserAccount(t *testing.T) {
 	if err := winsvc.PrepareDataDir(dataDir, account); err != nil {
 		t.Fatal(err)
 	}
-	ports := freePorts(t, 2)
+	ports := testport.Free(t, 2)
 	cfg := filepath.Join(dir, "sqi-server.yaml")
 	writeFile(t, cfg, serverYAML(ports[0], ports[1], dataDir))
 	name := uniqueName(t, "sqi-test-user")
@@ -204,7 +205,7 @@ func TestWinService_UserAccount(t *testing.T) {
 	other := uniqueName(t, "sqi-test-after-user")
 	cleanupService(t, bin("sqi-server"), other)
 	otherDir := testDir(t)
-	otherPorts := freePorts(t, 2)
+	otherPorts := testport.Free(t, 2)
 	otherCfg := filepath.Join(otherDir, "sqi-server.yaml")
 	writeFile(t, otherCfg, serverYAML(otherPorts[0], otherPorts[1], ""))
 	if out, err := run(t.Context(), "", bin("sqi-server"), "service", "install", "--name", other, "--config", otherCfg); err != nil {

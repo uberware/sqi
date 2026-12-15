@@ -5,7 +5,6 @@ package observe_test
 import (
 	"context"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"github.com/uberware/sqi/internal/loadtest/observe"
 	"github.com/uberware/sqi/internal/loadtest/scenario"
 	"github.com/uberware/sqi/internal/loadtest/simworker"
+	"github.com/uberware/sqi/internal/testport"
 )
 
 // fakeTarget is a target.Target whose addresses and data directory the test
@@ -68,16 +68,7 @@ func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 // deadPort returns a loopback address nothing listens on.
 func deadPort(t *testing.T) string {
 	t.Helper()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
+	return testport.Addr(t)
 }
 
 func seriesNames(rec *measure.Recorder) []string {

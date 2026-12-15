@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/uberware/sqi/internal/testport"
 	"github.com/uberware/sqi/internal/winsvc"
 )
 
@@ -193,26 +194,6 @@ func ownByAdministrators(path string) error {
 	return nil
 }
 
-// freePorts returns n distinct free loopback ports. Every listener stays open
-// until all n are chosen, so the same port cannot be handed out twice.
-func freePorts(t *testing.T, n int) []int {
-	t.Helper()
-	ports := make([]int, 0, n)
-	for range n {
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		addr, ok := l.Addr().(*net.TCPAddr)
-		if !ok {
-			t.Fatalf("listener address %T is not TCP", l.Addr())
-		}
-		ports = append(ports, addr.Port)
-	}
-	return ports
-}
-
 // hostPort is 127.0.0.1:port.
 func hostPort(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
@@ -281,7 +262,7 @@ type serverFixture struct {
 func startServer(t *testing.T) serverFixture {
 	t.Helper()
 	dir := testDir(t)
-	ports := freePorts(t, 2)
+	ports := testport.Free(t, 2)
 	cfg := filepath.Join(dir, "sqi-server.yaml")
 	writeFile(t, cfg, serverYAML(ports[0], ports[1], ""))
 	name := uniqueName(t, "sqi-test-server")
@@ -313,7 +294,7 @@ func workerYAML(t *testing.T, natsURL, dataDir string) string {
 	t.Helper()
 	return "nats:\n  url: " + strconv.Quote(natsURL) +
 		"\ndiscovery:\n  enable_mdns: false\nworker:\n  data_dir: " + strconv.Quote(dataDir) +
-		"\nmetrics:\n  addr: " + strconv.Quote(hostPort(freePorts(t, 1)[0])) + "\n"
+		"\nmetrics:\n  addr: " + strconv.Quote(testport.Addr(t)) + "\n"
 }
 
 // cleanupService uninstalls name (stopping it first) and removes its default
