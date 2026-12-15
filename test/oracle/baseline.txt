@@ -397,8 +397,8 @@ path | string :: path('a/b').relative_to(path('.'))
 #
 # The reference's path() normalizes (path("/a/b/") is "/a/b", path("/a/./b") is
 # "/a/b", path("a//b") is "a/b") but its "/" and "+" do not re-parse the joined
-# TEXT. Since openjd-model 0.15.0 it drops an empty or "." operand, so only
-# the shapes below still diverge. It contradicts itself about the value it built:
+# TEXT. It drops an empty or "." operand, so only the shapes below diverge.
+# It contradicts itself about the value it built:
 # path("/a/b") / "c/" renders "/a/b/c/" while reporting that same value's
 # .parts as ["/", "a", "b", "c"] and its .name as "c".
 #

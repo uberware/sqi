@@ -131,7 +131,7 @@ types it as a path, so it allows the path property `name` on it.
 `expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml` (rejected)
 and `expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml`
 (accepted) follow §1.3.7 as revised by openjd-specifications#245, which `sqi`
-does not implement yet; see the
+does not implement; see the
 [EXPR known gaps](openjd-extensions/expr.md#known-gaps).
 
 The other three are not EXPR failures. All three are valid

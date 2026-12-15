@@ -1006,8 +1006,8 @@ float | int :: round(3.14159, 2)
 float | int :: round(3.5, 2)
 
 # round(2.0, 309): the reference charges ceil(ndigits/256) on top of the call, tracking
-# the length of the RENDERED decimal string. That string lives on Value.fs, a
-# presentation-only field Cost's ArgBytes/ResultBytes deliberately never read
+# the length of the rendered decimal string. That string lives on Value.fs, a
+# presentation-only field Cost's ArgBytes/ResultBytes never read
 # (section 1.3.4's rule), and ndigits is an int, which rule 3 does not name
 # ("a string or path value"). go=1, ref=3. Same adjudication as the family
 # header for round above.
@@ -1144,17 +1144,16 @@ string | int :: (42).zfill(5)
 
 # ── sqi is right: a regex call charges its subject; the reference charges its pattern ──
 #
-# Reference behavior since openjd-model 0.15.0 (openjd-expr 0.18.1, which
-# carries openjd-rs #368).
+# Reference behavior in openjd-model 0.15.0 (openjd-expr 0.18.1, which carries
+# openjd-rs #368).
 #
 # Section 1.3.10 rule 3 names "regex functions" among the functions that add
 # "the length of the value divided by 256 (rounded up)". sqi charges the
 # subject (Cost{ArgBytes: []int{0}} on every row in funcsre.go): 1 + ceil(len(subject)/256).
 #
-# The reference now adds a charge for compiling the pattern, which grows with
-# the pattern's structure and not with any string's length over 256. Probed
-# directly against openjd-model 0.15.0, each against the subject 'abc', where
-# nothing matches:
+# The reference adds a charge for compiling the pattern, which grows with the
+# pattern and not with any string's length over 256. Its counts for re_search
+# with the subject 'abc', where nothing matches:
 #
 #   'x' 3    'xy' 4    'xyz' 5    'x+' 4    'x|y' 5    'x{3}' 6
 #   '(x)' 5    '(x)(y)' 8    '[a-z]' 7
