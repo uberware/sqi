@@ -62,7 +62,7 @@ func TestFree_KeepsPortsReservedUntilCleanup(t *testing.T) {
 }
 
 // TestPortAndAddr_DistinctLoopbackPorts pins the single-port forms: each call
-// reserves a port of its own in [RangeLow, RangeHigh), and Addr spells it as
+// reserves a port of its own in [RangeLow, RangeHigh), and Addr returns it as
 // a 127.0.0.1 address.
 func TestPortAndAddr_DistinctLoopbackPorts(t *testing.T) {
 	seen := map[int]bool{}

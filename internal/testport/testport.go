@@ -63,7 +63,7 @@ func Addr(t testing.TB) string {
 	return hostPort(Port(t))
 }
 
-// hostPort is port's loopback address, the one bindable checks.
+// hostPort returns port's loopback address, the address bindable checks.
 func hostPort(port int) string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 }

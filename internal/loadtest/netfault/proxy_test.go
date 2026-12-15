@@ -344,7 +344,7 @@ func TestProxy_BandwidthCap(t *testing.T) {
 }
 
 func TestProxy_TargetDownThenUp(t *testing.T) {
-	// The target is brought back on the same address, so it stays reserved
+	// The target comes back on the same address, so its port stays reserved
 	// while the target is down.
 	e := listenEcho(t, testport.Addr(t))
 	addr := e.addr()
