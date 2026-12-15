@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/uberware/sqi/internal/openjd/expr"
@@ -86,20 +87,32 @@ func BindJobParameters(params []JobParameter, provided map[string]string) (map[s
 			continue
 		}
 
-		// A range expression value is its list of values, written in its
-		// canonical form wherever it is written as a string (Template Schemas
-		// §3.4.1.1.1), so it is bound canonical once, here.
-		if p.Type == JobParamTypeRangeExpr {
-			value = expr.CanonicalRangeExpr(value)
-		}
-
-		resolved[p.Name] = value
+		resolved[p.Name] = renderBoundValue(p.Type, value)
 	}
 
 	if len(errs) > 0 {
 		return nil, errs
 	}
 	return resolved, nil
+}
+
+// renderBoundValue gives a validated value as it renders into a format string,
+// so it is bound in that form once. A range expression is its canonical form
+// (Template Schemas §3.4.1.1.1); a numeric string loses notation redundant to
+// its value (§7.5), so an INT is the integer it denotes and a FLOAT keeps its
+// decimal places and exponent.
+func renderBoundValue(typ JobParamType, value string) string {
+	switch typ {
+	case JobParamTypeRangeExpr:
+		return expr.CanonicalRangeExpr(value)
+	case JobParamTypeInt:
+		if n, err := expr.ParseIntString(value); err == nil {
+			return strconv.FormatInt(n, 10)
+		}
+	case JobParamTypeFloat:
+		return expr.RenderFloatString(value)
+	}
+	return value
 }
 
 // validateParamValue checks value against p.Type and all configured constraints.

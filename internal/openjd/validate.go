@@ -906,8 +906,9 @@ const (
 	// either. The number is a sqi product decision: a render/compositing
 	// job's steps are pipeline phases (render, denoise, composite passes,
 	// review, deliver, cleanup), not one step per unit of work, because the
-	// parameter space provides per-item parallelism. 100 is generous; raise it
-	// if legitimate jobs need more.
+	// parameter space provides per-item parallelism. 1,000 leaves room for
+	// generated pipelines, such as the specification's 151-step conformance
+	// template; raise it if legitimate jobs need more.
 	//
 	// It does not bound phase 1's cost: [ValidateWithOptions] runs
 	// checkTemplateExpressions (the EXPR expression walk) before
@@ -929,10 +930,10 @@ const (
 	// EnforceLimits: false exists to keep working.
 	//
 	// It does not bound a job's total task count: maxSteps x maxTasksPerStep =
-	// 10^8 task rows, and with EnforceLimits: false the step count is
+	// 10^9 task rows, and with EnforceLimits: false the step count is
 	// unbounded. [maxTasksPerJob] (expand.go) is the always-on bound on total
 	// tasks per job, summed across steps during expansion.
-	maxSteps = 100
+	maxSteps = 1000
 
 	// maxJobParameterDefinitions caps parameterDefinitions. The spec range is
 	// 1–50, but the field is optional so only the upper bound is enforced here.
@@ -1884,6 +1885,30 @@ func validateNumericValueInBounds(p JobParameter, v, ptr string) ValidationError
 	return errs
 }
 
+// validateFiniteFloatValues refuses a FLOAT parameter's default or allowed
+// value that is infinite or NaN, under EXPR only. Template Schemas §2.4 makes a
+// FLOAT parameter's value an Expression Language float there, and Expression
+// Language §1.3.4 never produces an infinite or NaN float. The base schema
+// states no such bound.
+func validateFiniteFloatValues(p JobParameter, ptr string, exprDeclared bool) ValidationErrors {
+	if !exprDeclared || p.Type != JobParamTypeFloat {
+		return nil
+	}
+	var errs ValidationErrors
+	check := func(v, at string) {
+		if f, err := expr.ParseFloatString(v); err == nil && (math.IsInf(f, 0) || math.IsNaN(f)) {
+			errs = append(errs, ValidationError{Pointer: at, Message: fmt.Sprintf("must be finite under EXPR (got %s)", v)})
+		}
+	}
+	if p.Default != nil {
+		check(*p.Default, ptr+"/default")
+	}
+	for i, v := range p.AllowedValues {
+		check(v, fmt.Sprintf("%s/allowedValues/%d", ptr, i))
+	}
+	return errs
+}
+
 // parseNumericBound reads a *string bound as a float, reporting false when it
 // is absent, unresolved, or unparseable — the bound itself is validated
 // elsewhere, so this only decides whether a comparison is possible.
@@ -2331,6 +2356,7 @@ func validateJobParams(params []JobParameter, exprDeclared bool) ValidationError
 
 		errs = append(errs, validateUserInterface(p, ptr)...)
 		errs = append(errs, validateParamValueConstraints(p, ptr)...)
+		errs = append(errs, validateFiniteFloatValues(p, ptr, exprDeclared)...)
 		errs = append(errs, validateLengthConstraintSanity(p, ptr)...)
 		errs = append(errs, requireNonEmptyIfSet(p.AllowedValuesSet, len(p.AllowedValues),
 			ptr+"/allowedValues", "value")...)
@@ -2662,9 +2688,23 @@ func validateActionTiming(a Action, ptr string) ValidationErrors {
 	if c == nil {
 		return errs
 	}
+	// Each of §5.3's two cancelation forms is identified by its mode, so a
+	// cancelation without one matches neither, and the TERMINATE form
+	// (§5.3.1) has no other key.
 	switch c.Mode {
-	case CancelModeTerminate, CancelModeNotifyThenTerminate, "":
-		// "" means the key was absent; the spec default is TERMINATE.
+	case CancelModeNotifyThenTerminate:
+	case CancelModeTerminate:
+		if c.NotifyPeriodSet {
+			errs = append(errs, ValidationError{
+				Pointer: ptr + "/cancelation/notifyPeriodInSeconds",
+				Message: "not allowed with mode TERMINATE; use NOTIFY_THEN_TERMINATE",
+			})
+		}
+	case "":
+		errs = append(errs, ValidationError{
+			Pointer: ptr + "/cancelation/mode",
+			Message: "required; must be TERMINATE or NOTIFY_THEN_TERMINATE",
+		})
 	default:
 		errs = append(errs, ValidationError{
 			Pointer: ptr + "/cancelation/mode",

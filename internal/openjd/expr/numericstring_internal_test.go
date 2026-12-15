@@ -75,3 +75,34 @@ func TestValueFromText_TrimsNumericWhiteSpace(t *testing.T) {
 		t.Errorf("listFromJSON = %s, want [1.00, 2.50]", got)
 	}
 }
+
+// TestRenderFloatString pins Template Schemas §7.5's rendering of a
+// <floatstring>: notation redundant to the value (leading zeros, a leading +)
+// is removed, and notation the value was written in (decimal places, an
+// exponent) is kept.
+func TestRenderFloatString(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"2.50", "2.50"},
+		{"03.500", "3.500"},
+		{"0.50", "0.50"},
+		{"1.5", "1.5"},
+		{"2.50E+2", "2.50E+2"},
+		{"1.0e-3", "1.0e-3"},
+		{"+4.25", "4.25"},
+		{"-02.50", "-2.50"},
+		{"1.5e-03", "1.5e-03"},
+		{"00", "0"},
+		{"007", "7"},
+		{".5", ".5"},
+		{"+.5", ".5"},
+		{"000.5", "0.5"},
+		{" 2.50 ", "2.50"},
+		{"5.0", "5.0"},
+		{"1E+2", "1E+2"},
+		{"-0", "-0"},
+	} {
+		if got := RenderFloatString(tc.in); got != tc.want {
+			t.Errorf("RenderFloatString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

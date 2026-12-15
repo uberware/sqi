@@ -96,14 +96,14 @@ func TestValidate_Limits_Gated(t *testing.T) {
 			wantPtr: "/parameterDefinitions",
 		},
 
-		// ── steps count: upper bound 100 (sqi's own cap; the spec defines none) ──
+		// ── steps count: upper bound 1,000 (sqi's own cap; the spec defines none) ──
 		{
-			name:   "steps 100 ok",
-			mutate: func(t *openjd.JobTemplate) { t.Steps = makeSteps(100) },
+			name:   "steps 1000 ok",
+			mutate: func(t *openjd.JobTemplate) { t.Steps = makeSteps(1000) },
 		},
 		{
-			name:    "steps 101 error",
-			mutate:  func(t *openjd.JobTemplate) { t.Steps = makeSteps(101) },
+			name:    "steps 1001 error",
+			mutate:  func(t *openjd.JobTemplate) { t.Steps = makeSteps(1001) },
 			wantPtr: "/steps",
 		},
 

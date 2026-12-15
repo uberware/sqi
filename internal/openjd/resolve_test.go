@@ -755,20 +755,14 @@ func TestResolveParameterSpaceParams_RangeListEntryExpressions(t *testing.T) {
 	}
 }
 
-// TestResolveParameterSpaceParams_RangeListEntryFloatIsRenormalizedByExpand
-// pins what a worker receives for a computed FLOAT entry. The FLOAT case
-// above asserts resolve.go's output ("5.0" for "{{ Param.Scale * 2 }}",
-// Scale=2.5). expand.go's validateFloatList re-canonicalizes every FLOAT
-// RangeList entry with strconv.FormatFloat(f, 'g', -1, 64), which drops the
-// ".0" evalRangeExprField and resolveFormatStringExpr add. This test runs the
-// same entry through ResolveParameterSpaceParams and ExpandParameterSpace and
-// pins the value that reaches a task row: "5".
-//
-// So the string form of a computed float does not matter for a FLOAT range
-// value, whether it comes from a whole-field list expression or a per-entry
-// expression: expand.go normalizes it before it reaches a task's Parameters
-// map, as it does for a literal (non-EXPR) FLOAT RangeList entry.
-func TestResolveParameterSpaceParams_RangeListEntryFloatIsRenormalizedByExpand(t *testing.T) {
+// TestResolveParameterSpaceParams_RangeListEntryFloatKeepsItsForm pins what a
+// worker receives for a computed FLOAT entry. The FLOAT case above asserts
+// resolve.go's output ("5.0" for "{{ Param.Scale * 2 }}", Scale=2.5).
+// expand.go's validateFloatList renders every FLOAT RangeList entry by
+// Template Schemas §7.5, which keeps decimal places, so the ".0" that
+// evalRangeExprField and resolveFormatStringExpr add reaches the task row:
+// "5.0", as it would for a literal "5.0" entry.
+func TestResolveParameterSpaceParams_RangeListEntryFloatKeepsItsForm(t *testing.T) {
 	tmpl := &openjd.JobTemplate{
 		Extensions:           []string{"EXPR"},
 		ParameterDefinitions: []openjd.JobParameter{{Name: "Scale", Type: openjd.JobParamTypeFloat}},
@@ -799,8 +793,8 @@ func TestResolveParameterSpaceParams_RangeListEntryFloatIsRenormalizedByExpand(t
 	if len(rows) != 1 {
 		t.Fatalf("expanded rows = %v, want exactly 1", rows)
 	}
-	if got := rows[0]["P"]; got != "5" {
-		t.Errorf("what the worker actually receives = %q, want %q (validateFloatList's %%g re-canonicalization)", got, "5")
+	if got := rows[0]["P"]; got != "5.0" {
+		t.Errorf("what the worker actually receives = %q, want %q", got, "5.0")
 	}
 }
 

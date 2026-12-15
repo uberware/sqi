@@ -1721,10 +1721,10 @@ discovery:
 When `true`, submitted job templates are checked against the OpenJD quantitative
 limits (maximum name lengths, parameter-definition counts, per-parameter value
 counts, and host-requirement counts), plus one sqi-defined limit the OpenJD
-specification does not set: a maximum of 100 steps per job template. A
-template exceeding 100 steps is rejected with an error at `/steps`. Set to
+specification does not set: a maximum of 1,000 steps per job template. A
+template exceeding 1,000 steps is rejected with an error at `/steps`. Set to
 `false` only for existing templates that break these limits, including ones
-with more than 100 steps, and cannot be updated. The resource-exhaustion
+with more than 1,000 steps, and cannot be updated. The resource-exhaustion
 guards (the per-range value cap, the 1,000,000-task cap per step and the
 1,000,000-task cap per job) apply whatever this is set to.
 

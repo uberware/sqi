@@ -83,8 +83,6 @@ base/jobs/7.3--rawparam-no-mapping-posix.test.yaml  # swap_in_place rewrites a R
 
 # D50: an EXPR float value copied unchanged keeps its source spelling (§1.3.4): sqi prints its own float form (1.3 for 1.30, 1500.0 for 1.5e3), and a list member converted to float prints without .0.
 EXPR/jobs/expr1.1.6--numeric-literals.test.yaml  # EXPR float value loses its source spelling
-EXPR/jobs/expr1.3.12--float-range-expression-keeps-spelling.test.yaml  # EXPR float value loses its source spelling
-EXPR/jobs/expr1.3.2--float-range-list-element-list-flattened.test.yaml  # EXPR float value loses its source spelling
 EXPR/jobs/expr1.3.2--scalar-string-coercion.test.yaml  # EXPR float value loses its source spelling
 EXPR/jobs/expr1.3.4--float-passthrough.test.yaml  # EXPR float value loses its source spelling
 EXPR/jobs/expr2.1.1--int64-float-large.test.yaml  # EXPR float value loses its source spelling
