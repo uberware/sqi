@@ -1265,11 +1265,10 @@ func TestPathPlus_BeatsTheCoercedStringRow(t *testing.T) {
 // normalized on construction (Value.Path re-parses), so the join normalizes too:
 // "P / ”", "P / '.'" and "P / 'c/'" all collapse. CPython agrees
 // (PurePosixPath('/a/b') / '.' is PurePosixPath('/a/b')). The reference
-// implementation does not — it renders "/a/b/",
-// "/a/b/." and "/a/b/c/" respectively, while simultaneously reporting the
-// same joined value's .parts and .name as if it had normalized. That is a
-// reference defect (its own two views of one value disagree), and RFC 0006
-// says this family matches pathlib, so these follow pathlib.
+// implementation renders "P / 'c/'" as "/a/b/c/" while reporting the same
+// joined value's .parts and .name as if it had normalized. That is a reference
+// defect (its own two views of one value disagree), and RFC 0006 says this
+// family matches pathlib, so these follow pathlib.
 func TestPathOperators_POSIXEdges(t *testing.T) {
 	tests := []struct{ src, want, wantType string }{
 		{`path('/a/b') / ''`, "/a/b", "path"},

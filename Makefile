@@ -243,7 +243,7 @@ test-conformance-jobs: ## Run the OpenJD job fixtures through a real server and 
 # permitted in minor bumps), so an unpinned upgrade could turn the differential
 # test red with no sqi change, and because a divergence report needs to name
 # the build of the reference that produced it.
-OPENJD_MODEL_VERSION ?= 0.14.0
+OPENJD_MODEL_VERSION ?= 0.15.0
 ORACLE_VENV := .venv-oracle
 
 # The interpreter inside that venv. `python3 -m venv` puts it in bin/ on POSIX

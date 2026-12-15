@@ -1106,14 +1106,7 @@
 //     flavor-blind as_posix, its older pathlib stem/suffix split, its
 //     with_number hash-swallow, its inconsistent trailing-slash consumption
 //     on a relative_to base, and its treatment of a bare "scheme://" as a
-//     wildcard authority). The baselined value entries include several
-//     round() cases. One is the return type: sqi returns int for round(x,
-//     ndigits) when ndigits <= 0, per RFC 0006's signature table, while the
-//     reference returns a float (round(1234.5, -1) is "1230 : int" here and
-//     "1230.0 : float" there). The specification outranks the reference (it
-//     is Beta, 0.x, with breaking changes permitted in minor releases), so
-//     this is adjudicated as the reference's bug and recorded in
-//     test/oracle/baseline.txt. Also baselined are two of the regex and
+//     wildcard authority). Also baselined are two of the regex and
 //     repr_* rulings argued above, the [^\W...] set-subtraction gap and
 //     repr_sh's textual difference from the reference; \d/\w/\s's Unicode
 //     semantics are not, since the oracle checks agreement on them, and

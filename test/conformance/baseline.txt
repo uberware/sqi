@@ -64,3 +64,19 @@ EXPR/job_templates/7.3.1--job-step-name-in-step-let.yaml
 # like Task.Param (bindTaskParamSymbols, internal/openjd/exprcheck.go), so it
 # accepts the expression.
 EXPR/job_templates/7.3--task-rawparam-path-property.invalid.yaml
+
+# openjd-specifications#245 ("Errors that Every Run Reports") changed
+# §1.3.7: a union member that cannot be iterated contributes nothing to the loop
+# variable's type, and the element and filter expressions are still checked for
+# names that resolve nowhere. sqi's comprehension checker (internal/openjd/expr,
+# comp.go) refuses any union with a non-iterable member and skips the body
+# check when it cannot iterate. Rejected on `/steps/0/script/actions/onRun/
+# args/1: col 39: a unresolved[int | list[nulltype]] cannot be iterated`, and
+# the same for args/2 to args/4.
+EXPR/job_templates/expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml
+
+# openjd-specifications#245, the same change: an INT task parameter cannot be iterated. The
+# comprehension sits in a branch a run may skip, so sqi suppresses its
+# "cannot be iterated" error, never checks the element expression, and accepts
+# the unknown function `strr`.
+EXPR/job_templates/expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml
