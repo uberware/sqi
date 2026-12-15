@@ -400,6 +400,23 @@ range_expr | string	range_expr("1-10:2")
 range_expr | string	range_expr("1,,3")
 range_expr | string	range_expr("1,3,")
 range_expr | string	range_expr("1-5:")
+
+# Descending ranges. sqi and the reference both refuse a range whose step
+# points away from its end, in any element of a list, though Template Schemas
+# §3.4.1.1.1's table gives "1 - -1" as [1]; openjd-specifications#248 asks
+# which is right. A descending range with a negative step is the same set as
+# its ascending form, in increasing order.
+range_expr | string	range_expr("5-1")
+range_expr | string	range_expr("1 - -1")
+range_expr | string	range_expr("1-10:-1")
+range_expr | string	range_expr("10-6,5-1")
+range_expr | string	range_expr("1-5,10-6")
+range_expr | string	range_expr("10-1:-1")
+range_expr | string	range_expr("10-1:-3")
+range_expr | string	range_expr("5-5:-1")
+range_expr | string	range_expr("-1--5:-2")
+list[int] | string | range_expr	list(range_expr("10-1:-3"))
+int | string | range_expr	len(range_expr("10-1:-1"))
 range_expr | list[int]	range_expr([1, 2, 3])
 range_expr | list[int]	range_expr([1, 3, 5])
 range_expr | list[int]	range_expr([5, 1, 2])
@@ -429,11 +446,9 @@ int | string | range_expr	range_expr("3-9")[-1]
 # Expression-Language.md line 843), and section 2.1.2's __add__(range_expr,
 # string) row says the same thing explicitly: "range_expr converted to
 # canonical string form" (line 1189). Unlike the bare range_expr VALUE cases
-# above (whose target admits range_expr, so no coercion occurs and the text
-# is genuinely unspecified — see baseline.txt), these three force the
-# coercion by excluding range_expr from the target or by using the string
-# operator, so the spec's "canonical form" wording is in force. sqi does not
-# canonicalize here; see baseline.txt for the known-gap entry.
+# above (whose target admits range_expr, so no coercion occurs), these three
+# force the coercion by excluding range_expr from the target or by using the
+# string operator, so the spec's "canonical form" wording is in force.
 string | range_expr	string(range_expr("1-10:2"))
 string | range_expr	range_expr("1-10:2") + "!"
 string | range_expr	"!" + range_expr("1-10:2")
@@ -478,9 +493,8 @@ int	round(9223372036854775806, -1)
 # roundToDigits's negative-ndigits branch used to compute its scale via
 # math.Pow(10, 400), which overflows to +Inf; f/Inf gives 0 and 0*Inf gives
 # NaN, whose narrowing to int64 was 0 on arm64 but math.MinInt64 on amd64 for
-# this exact expression. sqi's own contract (RFC 0006: round(x, ndigits <= 0)
-# -> int) diverges from the reference here the same way round(1234.5, -1)
-# above already does — see baseline.txt.
+# this exact expression. The answer is 0 typed int (RFC 0006: round(x,
+# ndigits <= 0) -> int), as for round(1234.5, -1) above.
 int | float	round(3.5, -400)
 
 # roundToDigits's POSITIVE-ndigits branch had the mirror-image defect, found

@@ -18,11 +18,6 @@ var mathFuncs = map[string][]Shape{
 	// both; roundDigitsRet can narrow it when ndigits is known and x is not, and
 	// the runtime picks when both are known.
 	//
-	// This diverges from the reference implementation, which
-	// returns 1230.0 typed float for round(1234.5, -1). RFC 0006's signature
-	// table says "returns int when ndigits <= 0", and the specification
-	// outranks the reference; see test/oracle/baseline.txt.
-	//
 	// Cost: Cost{} on all three -- round takes no string, path or list
 	// argument, so neither rule 2 nor rule 3 names any charge here. Not
 	// reproduced: the reference's own count for the (float, int) and (int, int)

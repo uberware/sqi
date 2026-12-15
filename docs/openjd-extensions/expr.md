@@ -47,9 +47,9 @@ jobs are dispatched to workers and executed, and `test/integration` and
 asserting on a value the worker resolves at phase 3.
 
 Conformance against the vendored fixtures, on the same template path that
-scores every other suite: `EXPR/job_templates` 232/236 with 4 baselined,
+scores every other suite: `EXPR/job_templates` 234/240 with 6 baselined,
 alongside `base/job_templates` 459/459 and `TASK_CHUNKING/job_templates`
-12/12. One of the four is an EXPR gap and three are not; see
+12/12. Three of the six are EXPR gaps and three are not; see
 [Known gaps](#known-gaps) and [OpenJD conformance](../openjd-conformance.md).
 
 The extension is implemented and tested as follows:
@@ -803,6 +803,15 @@ elsewhere still matches), and an obfuscated declaration escapes it.
 - **`Task.RawParam.<name>` of a `PATH` task parameter is typed as a path.**
   The spec makes it a string, so `sqi` accepts path properties on it, such as
   `Task.RawParam.Out.name`, that the spec rejects.
+- **A comprehension over a union with a member that cannot be iterated is
+  refused.** §1.3.7 (openjd-specifications#245) says such a member adds
+  nothing to the loop variable's type, so `[x for x in (Task.Param.Frame if
+  Param.UseFrame else [])]` over an `INT` task parameter is valid; `sqi`
+  rejects it at submission. A comprehension over a value it cannot iterate at
+  all is rejected too, except in a branch a run may skip (`[strr(x) for x in
+  Task.Param.Frame] if Param.UseFrame else []`): there the iteration error is
+  suppressed and `sqi` never checks the comprehension's body, so an unknown
+  function in it is not reported at submission.
 - **The worker cannot report an over-cap `let:` block.** It has no
   `validateLetElementCounts` equivalent; it truncates at 50 bindings without
   reporting it, relying on phase 2 having rejected the template.
@@ -858,7 +867,7 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   server never learns the task finished, so it is reclaimed and retried. That
   message carries the outcome, and writing a misread outcome to a task is
   worse than a re-run. `LogChunkMsg` and `DeregisterMsg` are not checked.
-- **Three of the four baselined `EXPR/job_templates` fixtures are not EXPR
+- **Three of the six baselined `EXPR/job_templates` fixtures are not EXPR
   shortfalls.** `3.6--let-bindings.yaml`,
   `3.6--let-host-context-symbols.yaml` and
   `7.3.1--job-step-name-in-step-let.yaml` are valid templates that sqi
