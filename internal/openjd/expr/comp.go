@@ -36,11 +36,10 @@ func (s *scopedSymbols) Lookup(name string) (Value, bool) {
 // of characters here would invent semantics.
 //
 // A union is iterable only when every member is, and its element type is the
-// unification of the members' own. This is the same rule coerce.go states for a
-// union value ("usable only where every member would be") and the same one
-// unionResultType already applies to a subscript's and a slice's union
-// receiver — a union is some one of its members at runtime, so an operation
-// legal on only some of them is not legal at all.
+// unification of the members' own. That is stricter than the member-wise rule
+// a subscript, a slice and a call apply to a union (unionResultType,
+// memberwise.go): section 1.3.7 as revised by spec #245 lets a member that
+// cannot be iterated contribute nothing, which D60 is to implement.
 //
 // It is stated here rather than delegated to listElem, which answers a
 // different question. listElem skips a union's non-list members, so it calls

@@ -127,7 +127,8 @@ func sliceResultType(recv Type, step *int64) (Type, error) {
 		}
 		return UnionOf(TRangeExpr, ListOf(TInt)), nil
 	case CodeUnion:
-		// Every member sliced, then combined — see unionResultType (list.go).
+		// Sliced one member at a time, then combined — see unionResultType
+		// (list.go).
 		// The union this very function returns one case above is the first
 		// thing that lands here: "Param.Range[:][0:1]" slices a
 		// "range_expr | list[int]".

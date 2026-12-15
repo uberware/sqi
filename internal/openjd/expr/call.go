@@ -161,6 +161,12 @@ func callFunction(ec evalCtx, name string, args []Value, methodStyle bool) (Valu
 	for i, a := range args {
 		types[i] = a.Type
 	}
+	if v, tried, err := applyMemberwise(ec, shapes, args, methodStyle); tried {
+		if errors.Is(err, errNoFormMatches) {
+			return Value{}, fmt.Errorf("no signature of %q accepts (%s)", name, joinTypes(types))
+		}
+		return v, err
+	}
 	s, b, ok := matchShapesExactFirst(shapes, types, methodStyle)
 	if !ok {
 		return Value{}, fmt.Errorf("no signature of %q accepts (%s)", name, joinTypes(types))

@@ -88,6 +88,12 @@ type Shape struct {
 	// Cost declares this signature's section 1.3.10 charges beyond the single
 	// per-call operation. See Cost.
 	Cost Cost
+	// Admit, when set, is asked about a match after every parameter has
+	// scored, with the variable bindings it produced, and refuses the match
+	// when it returns false. It states a relation between two variables that
+	// the parameters alone cannot: list membership's item and elements must
+	// unify (membershipAdmits).
+	Admit func(b bindings) bool
 }
 
 // Cost declares a Shape's section 1.3.10 rule-2 and rule-3 charges.
@@ -361,7 +367,7 @@ func matchShapesExactFirst(shapes []Shape, args []Type, exactFirst bool) (Shape,
 		// copy, so nothing the loop reuses can reach the caller.
 		var b bindings
 		cost, ok := shapeCostExactFirst(s, args, &b, exactFirst)
-		if !ok {
+		if !ok || s.Admit != nil && !s.Admit(b) {
 			continue
 		}
 		// Strictly less, so an exact tie keeps the earliest shape.
@@ -432,9 +438,12 @@ func argCost(param, arg Type, b *bindings, pr promotion) (int, bool) {
 		return unionArgCost(param, arg, b, pr)
 	}
 	// A union argument is the dual case: it is some one of its members,
-	// decided at runtime, so it is admissible only where every member would
-	// be: the caller must be prepared to pay for whichever member shows up, so
-	// the cost is the worst of them rather than the best.
+	// decided at runtime, so here it is admissible only where every member
+	// would be: the caller must be prepared to pay for whichever member shows
+	// up, so the cost is the worst of them rather than the best. A call with
+	// a union argument is normally typed one form at a time instead
+	// (memberwise.go), which never reaches this; it applies to a call past
+	// maxFormCombinations.
 	if arg.Code == CodeUnion {
 		return unionArgValueCost(param, arg, b, pr)
 	}
@@ -533,9 +542,8 @@ func typeVarCost(code Code, arg Type, b *bindings, pr promotion) (int, bool) {
 //
 // The reference implementation agrees on the result ("[1] < [1.0]" is false
 // there, "[1.0] < [1]" false, "[1] <= [1.0]" true), which is corroboration and
-// not the reason; it disagrees with sqi in the other direction on the adjacent
-// membership question ("2.0 in [1, 2, 3]" errors there and is true here, see
-// test/oracle/baseline.txt), and the spec is what decides both.
+// not the reason. List membership applies the same unification to its item
+// and elements (membershipAdmits, memberwise.go).
 func orderingUnified(pr promotion, bound, arg Type) (Type, bool) {
 	if pr != promoteOrdering {
 		return Type{}, false

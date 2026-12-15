@@ -124,7 +124,15 @@ The extension is implemented and tested as follows:
 - **The scope model and phase-2 checker**: `internal/openjd/scope.go` and
   `internal/openjd/exprcheck.go` type-check every format string and `let:`
   block against the template's declared parameters at submission time, so a
-  template that would fail at runtime is rejected up front.
+  template that would fail at runtime is rejected up front. A value whose
+  type is a union, such as a conditional on a parameter, is typed one member
+  at a time (§1.2.1): an operator, a function or method call, a property, a
+  subscript or a slice is refused only when no member fits it, and its type
+  is the union of the members' results. So `(Param.N if Param.C else 'ab')[0]`
+  with an `INT` `N` is accepted, because every run with `C` false evaluates
+  it. List membership (`x in list`) requires the item and the elements to
+  share a type (§2.1.3), int and float or path and string counting as one, so
+  `2.0 in [1, 2, 3]` is accepted and `"1" in [1, 2]` is refused.
 - **Phase-3 (worker-side) evaluation**, described below: expressions are
   evaluated against a real task's concrete values, on the worker that
   executes it.

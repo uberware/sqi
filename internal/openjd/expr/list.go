@@ -324,61 +324,44 @@ func errNotSubscriptable(t Type) error {
 }
 
 // unionResultType answers a subscript's or a slice's result type for a union
-// receiver, by mapping every member through fn and combining the answers.
+// receiver, one member at a time: the result is the union of the members'
+// results, a member that cannot be subscripted (or sliced) contributes
+// nothing, and the receiver is refused only when no member can be, with the
+// first member's error.
 //
-// A union receiver is some one of its members at runtime, so the operation is
-// legal exactly when it is legal on every member, and its static result is the
-// type that holds all of the per-member results. This is the same rule the
-// operator table already applies to a union argument (shape.go's
-// unionArgValueCost, which is why "Param.Range[:] + [1]" type-checks); a
-// subscript and a slice do not go through that table, so they need it here.
+// This is section 1.2.1's rule for an argument whose type is a union, which
+// subscript and slice need here because they are not dispatched through the
+// shape tables (see dispatchForms, memberwise.go): "(names if flag else
+// counts)[0] has type string | int". A union receiver is some one of its
+// members at run time, so refusing it whenever one member cannot be
+// subscripted would refuse "(Param.N if Param.Flag else 'ab')[0]" with an INT
+// N, which every run with Flag false evaluates.
 //
-// Without this, three expressions that cannot fail at runtime would be falsely
-// rejected at type-check time. The first is self-inflicted: sliceResultType
-// types a range_expr slice as "range_expr | list[int]", and
-// subscripting that union — "Param.Range[:][0]", an int under every outcome —
-// would be reported as not subscriptable. The other two come from condResult
-// (eval.go), which types a conditional with an unknown condition as the union
-// of both branches per section 1.3.1.
+// The members' results are combined by UnionOf, not unified: a
+// "list[int] | list[float]" receiver gives "float | int", because the run that
+// takes the list[int] gets an int.
 func unionResultType(t Type, fn func(Type) (Type, error)) (Type, error) {
-	// UnionOf normalizes a union to at least two members, so this is
-	// unreachable through the constructors; it is here because the loop below
-	// would otherwise index an empty slice.
-	if len(t.Params) == 0 {
-		return Type{}, fmt.Errorf("a %s names no member type", t)
-	}
-	acc, err := fn(t.Params[0])
-	if err != nil {
-		return Type{}, err
-	}
-	for _, member := range t.Params[1:] {
+	var results []Type
+	var firstErr error
+	for _, member := range t.Params {
 		r, err := fn(member)
 		if err != nil {
-			return Type{}, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
-		acc = unifyResultPair(acc, r)
+		results = append(results, r)
 	}
-	return acc, nil
-}
-
-// unifyResultPair combines two per-member results into one.
-//
-// Section 1.2.6's own unification (unifyElemPair) is used where it applies, so
-// an int member and a float member give float rather than "float | int" — the
-// same rule that already decides a list literal's element type. It is skipped
-// when either side is itself a union, because unifyElemPair reaches through a
-// union with listElem and would collapse "list[int]" and
-// "range_expr | list[int]" to plain list[int], silently dropping the
-// range_expr possibility. In that case, and whenever the two are simply
-// unrelated, the union of both is the correct answer, and the operator table
-// consumes a union argument correctly.
-func unifyResultPair(a, b Type) Type {
-	if a.Code != CodeUnion && b.Code != CodeUnion {
-		if u, ok := unifyElemPair(a, b); ok {
-			return u
+	if len(results) == 0 {
+		if firstErr == nil {
+			// UnionOf normalizes a union to at least two members, so a union
+			// with none is unreachable through the constructors.
+			return Type{}, fmt.Errorf("a %s names no member type", t)
 		}
+		return Type{}, firstErr
 	}
-	return UnionOf(a, b)
+	return UnionOf(results...), nil
 }
 
 // chargeIndexReceiver charges the section 1.3.10 cost of the work indexValue is
