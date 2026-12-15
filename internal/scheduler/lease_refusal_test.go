@@ -139,6 +139,53 @@ func TestLeaseRefusal_NotRegisteredWhenRegisteredInstanceOffline(t *testing.T) {
 	}
 }
 
+// TestLeaseRefusal_NotRegisteredWhenUnhealthyPredecessorOffline pins that a
+// registered process that died reporting a health reason does not hold its
+// successor forever: the reason is the dead process's, and only a
+// registration (or that process's own heartbeat) clears it, so a successor
+// whose registration was lost is told to register again once the row is
+// offline, as it is for a healthy predecessor.
+func TestLeaseRefusal_NotRegisteredWhenUnhealthyPredecessorOffline(t *testing.T) {
+	for name, st := range raceBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := newRefusalScheduler(t, st)
+			w, _, _ := anotherInstanceFixture(t, s, st)
+			now := time.Now().UTC()
+			if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "inst-a", now, &now, nil, "required path /mnt/x is missing"); err != nil {
+				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
+			}
+			if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", now); err != nil {
+				t.Fatalf("OfflineWorker: %v", err)
+			}
+			rep, took := leaseAsInstanceB(t, s, w)
+			assertRefusal(t, s, rep, took, &protocol.LeaseRefusal{
+				Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: protocol.ProtocolVersion,
+			})
+		})
+	}
+}
+
+// TestLeaseRefusal_DisabledOfflineRowStaysHeld pins the other side: an
+// operator-disabled row is held with no reason whichever process asks, as
+// before. A registration would not lift the disable, so registering again
+// would change nothing.
+func TestLeaseRefusal_DisabledOfflineRowStaysHeld(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newRefusalScheduler(t, st)
+	s.leaseHoldTimeout = 100 * time.Millisecond
+	w, _, _ := anotherInstanceFixture(t, s, st)
+	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
+		t.Fatalf("SetWorkerDisabled: %v", err)
+	}
+	if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", time.Now().UTC()); err != nil {
+		t.Fatalf("OfflineWorker: %v", err)
+	}
+	rep, _ := leaseAsInstanceB(t, s, w)
+	if len(rep.Assignments) != 0 || rep.Refusal != nil {
+		t.Fatalf("reply = %d assignments, refusal %+v; want none of either", len(rep.Assignments), rep.Refusal)
+	}
+}
+
 // TestLeaseRefusal_WorkerIDInUse pins that a process refused for at least
 // heartbeat_timeout, while the registered instance heartbeated after its
 // first refusal, is told another live process holds the worker ID. Short of

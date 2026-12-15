@@ -64,9 +64,10 @@ const defaultLeaseHoldTimeout = 30 * time.Second
 // process's registration before the row shows which case it is in (a restart
 // whose registration is still landing looks like that) is told nothing yet.
 // Only a process whose registered predecessor has gone offline is told to
-// register again, so two live processes sharing a worker ID never take it
-// from each other in turn, each registration handing the other's running
-// tasks back to ready.
+// register again, so two live processes sharing a worker ID do not take it
+// from each other in turn (each registration handing the other's running
+// tasks back to ready) while both stay connected; they can when the
+// registered one loses the broker for longer than heartbeat_timeout.
 //
 // workerID is the identity carried by the request's subject; queueID is the
 // queue the worker asked about.
@@ -143,6 +144,15 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 	// may not take new work is refused without the instance-mismatch check or
 	// its Debug log. A worker whose credential was revoked is held the same
 	// way ([Scheduler.NoteWorkerRevoked]).
+	if s.offlinePredecessorBlocks(worker, workerID) {
+		// A process refused for another process's registration on a row the
+		// sweep has taken offline is told to register again even if that row
+		// may not take new work: its health reason (or sleep) is the dead
+		// process's, and only a registration clears it.
+		if r := s.leaseFromUnregisteredInstance(ctx, worker, req.InstanceID); r != nil {
+			return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now()))
+		}
+	}
 	if !worker.MayTakeNewWork() || s.workerRevoked(workerID) {
 		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, req.InstanceID, enabled))
 	}
@@ -480,6 +490,19 @@ func (s *Scheduler) leaseFromUnregisteredInstance(ctx context.Context, w store.W
 	return s.noteInstanceRefusal(ctx, w, instanceID)
 }
 
+// offlinePredecessorBlocks reports whether w is an offline row that may not
+// take new work only for a reason a registration clears: a health reason the
+// registered process reported, or a capacity sleep (a registration wakes it).
+// A request from another process on such a row goes through the instance
+// check before the hold for a worker that may not take new work, so a
+// successor whose registration was lost is not held there forever. An
+// operator's disable, a revoked credential and a retiring row are not lifted
+// by registering, so they are held as before.
+func (s *Scheduler) offlinePredecessorBlocks(w store.Worker, workerID string) bool {
+	return w.Status == store.WorkerStatusOffline && !w.MayTakeNewWork() &&
+		!w.Disabled && w.PowerState != store.PowerRetiring && !s.workerRevoked(workerID)
+}
+
 // instanceRefusalReason is the reason a process refused for another
 // process's registration ([Scheduler.leaseFromUnregisteredInstance]) is
 // given, judged by the stored row w at now. Heartbeats from other processes
@@ -494,11 +517,16 @@ func (s *Scheduler) leaseFromUnregisteredInstance(ctx context.Context, w store.W
 //   - The registered process heartbeated after the requester's first refusal,
 //     and the requester has been refused for at least heartbeat_timeout: two
 //     live processes share the worker ID, and the requester is told
-//     [protocol.LeaseRefusalWorkerIDInUse]. A dead process cannot heartbeat
-//     after its successor's first refusal, so a restart never sees this
-//     however slowly the sweep acts. The run's length keeps a skew between
-//     the broker's stamp and this server's clock from producing one right
-//     after a restart.
+//     [protocol.LeaseRefusalWorkerIDInUse]. A heartbeat's LastHeartbeatAt is
+//     the broker's stamp of when it was sent, so a dead process's heartbeats
+//     are never later than its successor's first refusal however late they
+//     are applied, and a slow sweep cannot produce this. The run's length
+//     keeps a skew between the broker's stamp and this server's clock from
+//     producing one right after a restart. Two rarer writes can, until the
+//     sweep takes the dead row offline: the dead process's registration
+//     applied late (a registration stamps LastHeartbeatAt with the server's
+//     receipt time), and a successor built before heartbeats carried an
+//     instance ID, whose own heartbeats are then recorded on the dead row.
 //   - Otherwise nil: a restart whose registration is still landing.
 //
 // The start of the run is in memory, so a new leader starts it again: it can
