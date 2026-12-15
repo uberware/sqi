@@ -361,7 +361,7 @@ func (w *Worker) launch(ctx context.Context) (*incarnation, error) {
 	if interval <= 0 {
 		interval = defaultHeartbeat
 	}
-	hb := heartbeat.New(nc, id, g.CPU, interval, d, inc, w.logger).WithClock(wire)
+	hb := heartbeat.New(nc, id, g.CPU, interval, d, inc, w.logger).WithClock(wire).WithInstanceID(inc.instanceID)
 	loop := lease.New(lease.NATSTransport{NC: nc}, d, lease.Config{
 		QueueIDs: lease.QueueIDs(g.Queues), WorkerID: id, InstanceID: inc.instanceID, Registration: inc,
 	}, w.logger)

@@ -1735,9 +1735,14 @@ func (s *Scheduler) handleWorkerDeregister(ctx context.Context, msg jetstream.Ms
 // same stamp orders heartbeats, so an out-of-order redelivery is ignored. At
 // is still what the reconciler checks for a delayed or skewed worker.
 //
-// The handler reads WorkerID, At and UptimeSeconds (which dates the worker's
-// process, [processStart]) and passes AttemptsReported and ActiveAttemptIDs to
-// the reconciler (see attemptreconcile.go), but decodes the whole
+// The handler reads WorkerID, InstanceID, At and UptimeSeconds (which dates
+// the worker's process, [processStart]) and passes AttemptsReported and
+// ActiveAttemptIDs to the reconciler (see attemptreconcile.go). A heartbeat
+// from another process than the one whose registration is stored
+// ([store.HeartbeatOutcome.OtherInstance]) is acked and goes no further: it
+// is not this row's liveness, and its attempt list, empty while the process
+// is refused work, would have the reconciler reclaim the registered
+// process's tasks. The handler decodes the whole
 // [protocol.HeartbeatMsg], including the fields it ignores (active task IDs and
 // counts, last-assignment time). Decoding into a narrower local
 // struct would drop every field outside it whatever the version says, which
@@ -1782,7 +1787,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 	// The worker writes its own health reason: bound it before it is stored.
 	unhealthy := store.TruncateReason(m.Unhealthy)
 	prior := s.priorHealthReason(ctx, m.WorkerID, unhealthy)
-	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, "", seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
+	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, m.InstanceID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
 	healthChanged := s.settleHealthReason(m.WorkerID, unhealthy, prior, out, err)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {
@@ -1805,6 +1810,17 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.Any("error", err),
 		)
 		s.nakMsg(ctx, msg, ingestRef{worker: subjectWorkerID})
+		return
+	}
+	if out.OtherInstance {
+		// Debug: a restarted worker sends a few before its registration lands,
+		// and the lease refusal is what tells a process that stays refused.
+		s.logger.DebugContext(
+			ctx, "scheduler: heartbeat from a worker process whose registration is not the stored one — not recorded",
+			slog.String("worker_id", m.WorkerID),
+			slog.String("request_instance_id", m.InstanceID),
+		)
+		s.ackMsg(ctx, msg)
 		return
 	}
 	s.maybeAskReregister(ctx, m.WorkerID, out)
