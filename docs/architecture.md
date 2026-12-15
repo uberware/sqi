@@ -1833,15 +1833,31 @@ The server treats reports, registrations and cancels as follows.
     process's first refusal, and this process has been refused for at least
     `heartbeat_timeout`: `worker_id_in_use`. Two live processes share the
     worker ID; the refused one logs an Error asking for a `worker.data_dir` of
-    its own. A dead registered process cannot heartbeat after a successor's
-    first refusal, so a restart never sees this code.
+    its own. A heartbeat's `last_heartbeat_at` is the broker's stamp of when it
+    was sent, so a dead process's heartbeats are never later than its
+    successor's first refusal, however late they are applied. Two rarer
+    writes can still produce a transient false `worker_id_in_use` after a
+    restart, cleared once the sweep takes the dead row offline: a registration
+    of the dead process applied late (a registration stamps
+    `last_heartbeat_at` with the server's receipt time), and a successor
+    built before heartbeats carried `instance_id`, whose own heartbeats are
+    then recorded on the dead row.
   - otherwise no reason: a restart whose registration is still landing.
 
   Only the start of each process's run of refusals is in memory (pruned by the
   sweep once a process stops asking), so a new leader can delay
   `worker_id_in_use` by up to `heartbeat_timeout` but never send it wrongly.
-  Only an offline row is ever told to register again, so two live processes
-  cannot take the ID from each other in turn.
+  Only a process whose registered predecessor's row is offline is told to
+  register again, so two live processes do not trade the ID while both stay
+  connected. They still can when the registered one loses the broker for
+  longer than `heartbeat_timeout` (its row goes offline, the other registers,
+  and the first registers again when it reconnects, each registration handing
+  the other's running tasks back to ready), so the remedy for
+  `worker_id_in_use` is to stop one of them, not to rely on the server. An
+  offline row that may not take new work only for a reason a registration
+  clears (a health reason the dead process reported, or a capacity sleep) is
+  told `not_registered` too; a disabled, revoked or retiring one is held as
+  before.
 - `started_at` (migration pair `00049`) is when the worker's current process
   started, which the web UI's Uptime counts from. `registered_at` is written
   once, by the worker's first registration, and kept by every later one, so it
@@ -2142,13 +2158,14 @@ The store does not close the following.
   ask again as soon as the empty reply arrives, so a worker whose registration
   never lands (the message was discarded, or two live processes share a worker
   ID) asks about once a second per queue for as long as that lasts, and gets no
-  work. This refusal carries no reason, so the process is not told to register
-  again: the server cannot tell a dead earlier process from a second live one
-  sharing the worker ID, and two live processes told to register would take
-  the ID from each other every 30 s, each registration handing the other's
-  running tasks back to ready. Once such a process has been refused 30 times
-  in a row the server logs a Warn naming the worker and both instance IDs, at
-  most once every 5 minutes per process. A request from a worker ID the store
+  work. While the stored row is online and nothing shows the registered
+  process alive, the refusal carries no reason: it may be a restart whose
+  registration is still landing. Once the sweep has taken the row offline the
+  process is told `not_registered` and registers again, and once the
+  registered process has heartbeated through `heartbeat_timeout` of refusals
+  it is told `worker_id_in_use` (see the instance-ID notes above). Once such a
+  process has been refused 30 times in a row the server logs a Warn naming
+  the worker and both instance IDs, at most once every 5 minutes per process. A request from a worker ID the store
   does not hold (its registration has not landed yet, or never will), or one
   the store fails to read, is held for the same `leaseRefusalDelay` but counts
   toward no Warn. Without that delay every worker waiting to register would
