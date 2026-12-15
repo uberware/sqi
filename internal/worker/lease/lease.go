@@ -95,7 +95,7 @@ type Loop struct {
 	// reregisterEvery is the least time between two registrations the loop
 	// starts, counted from the later of the last successful one and the last
 	// attempt. mismatchLogEvery is the least time between two protocol
-	// mismatch errors.
+	// mismatch errors, and between two worker-ID-in-use errors.
 	reregisterEvery  time.Duration
 	mismatchLogEvery time.Duration
 
@@ -108,6 +108,9 @@ type Loop struct {
 	lastReregister time.Time
 	// lastMismatchLog is when the loop last logged a protocol mismatch.
 	lastMismatchLog time.Time
+	// lastIDInUseLog is when the loop last logged that another process holds
+	// this worker ID.
+	lastIDInUseLog time.Time
 	// unknownCodes holds the refusal codes already logged as unknown.
 	unknownCodes map[string]bool
 }

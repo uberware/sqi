@@ -16,8 +16,8 @@ const (
 	// enough that a worker whose registration was dropped is back within
 	// about half a minute.
 	defaultReregisterEvery = 30 * time.Second
-	// defaultMismatchLogEvery keeps a protocol mismatch in the worker's log
-	// without repeating it once a second per queue.
+	// defaultMismatchLogEvery keeps a protocol mismatch, or a worker ID in
+	// use, in the worker's log without repeating it once a second per queue.
 	defaultMismatchLogEvery = 5 * time.Minute
 )
 
@@ -29,6 +29,8 @@ func (l *Loop) onRefusal(ctx context.Context, r *protocol.LeaseRefusal) {
 		l.reregister(ctx)
 	case protocol.LeaseRefusalProtocolMismatch:
 		l.logMismatch(ctx, r)
+	case protocol.LeaseRefusalWorkerIDInUse:
+		l.logIDInUse(ctx)
 	default:
 		l.logUnknownRefusal(ctx, r)
 	}
@@ -94,6 +96,29 @@ func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
 		slog.String("worker_protocol_version", protocol.ProtocolVersion),
 		slog.String("server_protocol_version", r.ServerProtocolVersion),
 		slog.String("remediation", "run the same sqi version on the server and its workers (upgrade servers first, then workers)"),
+	)
+}
+
+// logIDInUse logs, as an Error at most once per mismatchLogEvery for the
+// whole worker, that another live process holds this worker ID's
+// registration. It does not register again: that would take the ID from the
+// live process, and the two would trade it back and forth. If the other
+// process stops, the server tells this one it is not registered.
+func (l *Loop) logIDInUse(ctx context.Context) {
+	l.refusalMu.Lock()
+	due := l.lastIDInUseLog.IsZero() || time.Since(l.lastIDInUseLog) >= l.mismatchLogEvery
+	if due {
+		l.lastIDInUseLog = time.Now()
+	}
+	l.refusalMu.Unlock()
+	if !due {
+		return
+	}
+	l.logger.ErrorContext(
+		ctx, "lease: another worker process is registered with this worker ID and gets this worker's work",
+		slog.String("worker_id", l.cfg.WorkerID),
+		slog.String("remediation", "give each machine its own worker.data_dir (it holds the worker ID); "+
+			"a copied data directory or cloned machine image shares it"),
 	)
 }
 
