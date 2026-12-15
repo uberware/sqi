@@ -331,6 +331,16 @@ func startRealWorkerCore(t *testing.T, ts *testServer, farmID, queueID string, e
 // still stops and reaps it, and owns cmd.Wait, so callers must not call Wait.
 func startRealWorkerNoWait(t *testing.T, ts *testServer, farmID, queueID string, extraArgs, extraEnv []string, allowWindows bool) *exec.Cmd {
 	t.Helper()
+	return startRealWorkerTo(t, ts, farmID, queueID, extraArgs, extraEnv, allowWindows, nil)
+}
+
+// startRealWorkerTo is [startRealWorkerNoWait] that also copies the worker's
+// output to out, when out is not nil, for a test that reads the worker's own
+// log. The output still reaches the test's stderr.
+func startRealWorkerTo(
+	t *testing.T, ts *testServer, farmID, queueID string, extraArgs, extraEnv []string, allowWindows bool, out io.Writer,
+) *exec.Cmd {
+	t.Helper()
 
 	if runtime.GOOS == "windows" && !allowWindows {
 		t.Skip("real-worker integration test requires a POSIX shell; skipping on Windows")
@@ -367,8 +377,12 @@ func startRealWorkerNoWait(t *testing.T, ts *testServer, farmID, queueID string,
 
 	// Route subprocess stdout/stderr to test stderr so output appears in
 	// `go test -v` and in CI logs when the test fails.
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	var sink io.Writer = os.Stderr
+	if out != nil {
+		sink = io.MultiWriter(os.Stderr, out)
+	}
+	cmd.Stdout = sink
+	cmd.Stderr = sink
 
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("startRealWorker: start subprocess: %v", err)
