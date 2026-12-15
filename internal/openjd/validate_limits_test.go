@@ -98,6 +98,12 @@ func TestValidate_Limits_Gated(t *testing.T) {
 
 		// ── steps count: upper bound 1,000 (sqi's own cap; the spec defines none) ──
 		{
+			// The specification's conformance fixture
+			// 1.1--yaml-anchor-aliased-by-150-steps has 151 steps.
+			name:   "steps 151 ok",
+			mutate: func(t *openjd.JobTemplate) { t.Steps = makeSteps(151) },
+		},
+		{
 			name:   "steps 1000 ok",
 			mutate: func(t *openjd.JobTemplate) { t.Steps = makeSteps(1000) },
 		},

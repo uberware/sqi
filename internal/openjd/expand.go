@@ -419,7 +419,7 @@ func validateIntList(items []string) ([]string, error) {
 }
 
 // validateFloatList checks that every element parses as a float and returns
-// each as it renders (Template Schemas §7.5): without leading zeros or a
+// each as it renders (expr.RenderFloatString): without leading zeros or a
 // leading +, with its decimal places and exponent as written.
 func validateFloatList(items []string) ([]string, error) {
 	if len(items) == 0 {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/uberware/sqi/internal/openjd/expr"
@@ -99,16 +98,14 @@ func BindJobParameters(params []JobParameter, provided map[string]string) (map[s
 // renderBoundValue gives a validated value as it renders into a format string,
 // so it is bound in that form once. A range expression is its canonical form
 // (Template Schemas §3.4.1.1.1); a numeric string loses notation redundant to
-// its value (§7.5), so an INT is the integer it denotes and a FLOAT keeps its
-// decimal places and exponent.
+// its value (§7.5 as revised by openjd-specifications#180), so an INT is the
+// integer it denotes and a FLOAT keeps its decimal places and exponent.
 func renderBoundValue(typ JobParamType, value string) string {
 	switch typ {
 	case JobParamTypeRangeExpr:
 		return expr.CanonicalRangeExpr(value)
 	case JobParamTypeInt:
-		if n, err := expr.ParseIntString(value); err == nil {
-			return strconv.FormatInt(n, 10)
-		}
+		return expr.RenderIntString(value)
 	case JobParamTypeFloat:
 		return expr.RenderFloatString(value)
 	}

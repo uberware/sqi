@@ -1895,16 +1895,18 @@ func validateFiniteFloatValues(p JobParameter, ptr string, exprDeclared bool) Va
 		return nil
 	}
 	var errs ValidationErrors
-	check := func(v, at string) {
-		if f, err := expr.ParseFloatString(v); err == nil && (math.IsInf(f, 0) || math.IsNaN(f)) {
-			errs = append(errs, ValidationError{Pointer: at, Message: fmt.Sprintf("must be finite under EXPR (got %s)", v)})
-		}
+	nonFinite := func(v string) bool {
+		f, err := expr.ParseFloatString(v)
+		return err == nil && (math.IsInf(f, 0) || math.IsNaN(f))
 	}
-	if p.Default != nil {
-		check(*p.Default, ptr+"/default")
+	message := func(v string) string { return fmt.Sprintf("must be finite under EXPR (got %s)", v) }
+	if p.Default != nil && nonFinite(*p.Default) {
+		errs = append(errs, ValidationError{Pointer: ptr + "/default", Message: message(*p.Default)})
 	}
 	for i, v := range p.AllowedValues {
-		check(v, fmt.Sprintf("%s/allowedValues/%d", ptr, i))
+		if nonFinite(v) {
+			errs = append(errs, ValidationError{Pointer: fmt.Sprintf("%s/allowedValues/%d", ptr, i), Message: message(v)})
+		}
 	}
 	return errs
 }

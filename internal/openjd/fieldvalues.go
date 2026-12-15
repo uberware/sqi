@@ -22,51 +22,61 @@ const (
 	// ruleStringMap is a mapping whose values are strings, such as an
 	// environment's variables.
 	ruleStringMap
-	// ruleTypedValue is a parameter's default: a string when the parameter's
-	// type is STRING or PATH, and otherwise whatever the type takes.
-	ruleTypedValue
-	// ruleTypedList is a parameter's allowedValues or range list: a list of
-	// strings when the parameter's type is STRING or PATH. A range given as
-	// one string (a range expression) is the type's own concern.
-	ruleTypedList
+
+	// ruleTyped, added to a rule, applies it only when the parameter
+	// definition holding the key declares the type STRING or PATH: a
+	// parameter's default, allowedValues or range is otherwise whatever its
+	// type takes. A range given as one string (a range expression) is the
+	// type's own concern.
+	ruleTyped valueRule = 1 << 7
 )
 
-// stringRules marks keys of a schema object with a valueRule.
+// stringRules marks keys of a schema object with a valueRule. Every key must
+// already be one of the object's keys.
 func stringRules(s *keySchema, rule valueRule, keys ...string) {
 	if s.values == nil {
 		s.values = make(map[string]valueRule, len(keys))
 	}
 	for _, k := range keys {
+		if _, ok := s.keys[k]; !ok {
+			panic("openjd: value rule for " + k + ", which the " + s.object + " schema does not define")
+		}
 		s.values[k] = rule
 	}
 }
 
-// checkValue records a finding in out for each part of v, the value of key k
-// in the mapping m at ptr, that breaks rule.
-func checkValue(out *unknownKeyTop, rule valueRule, m map[string]any, v any, ptr string) {
-	switch rule {
-	case ruleString:
-		checkString(out, v, ptr)
-	case ruleDescription:
-		if v == "" {
-			out.addAt(ptr, "must not be empty")
+// checkValue records a finding in out for each part of v, the value of the key
+// at parent/token in the mapping m, that breaks rule. A pointer is built only
+// for a finding.
+func checkValue(out *unknownKeyTop, rule valueRule, m map[string]any, v any, parent, token string) {
+	if rule&ruleTyped != 0 {
+		if !typedAsString(m) {
 			return
 		}
-		checkString(out, v, ptr)
+		rule &^= ruleTyped
+	}
+	switch rule {
+	case ruleString:
+		checkString(out, v, parent, token)
+	case ruleDescription:
+		if v == "" {
+			out.add(parent, token, unknownKey{Message: "must not be empty"})
+			return
+		}
+		checkString(out, v, parent, token)
 	case ruleStringList:
-		checkStringList(out, v, ptr)
+		items, _ := toAnySlice(v)
+		for i, item := range items {
+			if kind := scalarKind(item); kind != "" {
+				out.add(parent+"/"+token, strconv.Itoa(i), unknownKey{Message: notStringMessage(kind)})
+			}
+		}
 	case ruleStringMap:
 		vars, _ := toMapOK(v)
 		for name, val := range vars {
-			checkString(out, val, ptr+"/"+escapePointerToken(name))
-		}
-	case ruleTypedValue:
-		if typedAsString(m) {
-			checkString(out, v, ptr)
-		}
-	case ruleTypedList:
-		if typedAsString(m) {
-			checkStringList(out, v, ptr)
+			if kind := scalarKind(val); kind != "" {
+				out.add(parent+"/"+token, escapePointerToken(name), unknownKey{Message: notStringMessage(kind)})
+			}
 		}
 	}
 }
@@ -74,19 +84,13 @@ func checkValue(out *unknownKeyTop, rule valueRule, m map[string]any, v any, ptr
 // checkString records a finding when v is a number or boolean. Any other
 // non-string (a mapping, a list) is the decoder's to report, and an absent or
 // null value is the field's own required check.
-func checkString(out *unknownKeyTop, v any, ptr string) {
+func checkString(out *unknownKeyTop, v any, parent, token string) {
 	if kind := scalarKind(v); kind != "" {
-		out.addAt(ptr, "must be a string, not "+kind)
+		out.add(parent, token, unknownKey{Message: notStringMessage(kind)})
 	}
 }
 
-// checkStringList is checkString for each element of a list value.
-func checkStringList(out *unknownKeyTop, v any, ptr string) {
-	items, _ := toAnySlice(v)
-	for i, item := range items {
-		checkString(out, item, ptr+"/"+strconv.Itoa(i))
-	}
-}
+func notStringMessage(kind string) string { return "must be a string, not " + kind }
 
 // scalarKind names a number or boolean value as the message gives it, and
 // gives "" for anything else.
@@ -107,8 +111,6 @@ func typedAsString(m map[string]any) bool {
 	if !ok {
 		return false
 	}
-	if t, ok := parseJobParamType(raw); ok {
-		return t == JobParamTypeString || t == JobParamTypePath
-	}
-	return false
+	t, ok := parseJobParamType(raw)
+	return ok && (t == JobParamTypeString || t == JobParamTypePath)
 }

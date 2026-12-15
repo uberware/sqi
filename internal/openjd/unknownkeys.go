@@ -139,8 +139,8 @@ func buildKeySchemas() *keySchema {
 	stringRules(root, ruleStringList, "extensions")
 	stringRules(jobParam, ruleString, "name", "type", "objectType", "dataFlow")
 	stringRules(jobParam, ruleDescription, "description")
-	stringRules(jobParam, ruleTypedValue, "default")
-	stringRules(jobParam, ruleTypedList, "allowedValues")
+	stringRules(jobParam, ruleString|ruleTyped, "default")
+	stringRules(jobParam, ruleStringList|ruleTyped, "allowedValues")
 	stringRules(userInterface, ruleString, "control", "label", "groupLabel")
 	stringRules(fileFilter, ruleString, "label")
 	stringRules(fileFilter, ruleStringList, "patterns")
@@ -155,7 +155,7 @@ func buildKeySchemas() *keySchema {
 	stringRules(stepScript, ruleStringList, "let")
 	stringRules(chunks, ruleString, "rangeConstraint")
 	stringRules(taskParam, ruleString, "name", "type")
-	stringRules(taskParam, ruleTypedList, "range")
+	stringRules(taskParam, ruleStringList|ruleTyped, "range")
 	stringRules(paramSpace, ruleString, "combination")
 	stringRules(amount, ruleString, "name")
 	stringRules(attribute, ruleString, "name")
@@ -238,7 +238,7 @@ func findUnknownKeys(raw map[string]any) []unknownKey {
 			switch {
 			case known:
 				if rule, ok := f.schema.values[k]; ok {
-					checkValue(&out, rule, m, v, f.ptr+"/"+escapePointerToken(k))
+					checkValue(&out, rule, m, v, f.ptr, escapePointerToken(k))
 				}
 				if child != nil {
 					stack = pushKeyChild(stack, child, v, f.ptr+"/"+escapePointerToken(k))
@@ -265,22 +265,6 @@ func (top *unknownKeyTop) add(parent, token string, k unknownKey) {
 		return // checked before building the pointer, which most keys never need
 	}
 	k.Pointer = parent + "/" + token
-	top.insert(k)
-}
-
-// addAt records a value finding with message msg at ptr, unless sixteen
-// earlier findings are held.
-func (top *unknownKeyTop) addAt(ptr, msg string) {
-	if s := *top; len(s) == maxUnknownKeys && ptr >= s[len(s)-1].Pointer {
-		return
-	}
-	top.insert(unknownKey{Pointer: ptr, Message: msg})
-}
-
-// insert places k in pointer order, dropping the last finding past
-// maxUnknownKeys.
-func (top *unknownKeyTop) insert(k unknownKey) {
-	s := *top
 	i := sort.Search(len(s), func(i int) bool { return k.Pointer < s[i].Pointer })
 	if len(s) < maxUnknownKeys {
 		s = append(s, unknownKey{})

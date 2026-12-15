@@ -33,12 +33,25 @@ func ParseIntString(s string) (int64, error) { return strconv.ParseInt(TrimNumer
 // any white space around it ignored.
 func ParseFloatString(s string) (float64, error) { return strconv.ParseFloat(TrimNumericSpace(s), 64) }
 
-// RenderFloatString gives a <floatstring> as Template Schemas §7.5 renders it
-// into text: notation redundant to the value is removed and notation the value
-// was written in is kept. White space around it, a leading + and leading zeros
-// of the integer part are removed, except the one zero before a decimal point
-// or exponent ("0.50" stays, "02.50" is "2.50"); decimal places and the
-// exponent are kept as written ("2.50E+2" stays). s must parse as a float.
+// RenderIntString gives an <intstring> as it renders into text: the decimal
+// form of the integer it denotes, so "007" and "+7" are "7" (Template Schemas
+// §7.5 as revised by openjd-specifications#180). s must parse as an integer;
+// one that does not is returned unchanged.
+func RenderIntString(s string) string {
+	n, err := ParseIntString(s)
+	if err != nil {
+		return s
+	}
+	return strconv.FormatInt(n, 10)
+}
+
+// RenderFloatString gives a <floatstring> as it renders into text (Template
+// Schemas §7.5 as revised by openjd-specifications#180): notation redundant to
+// the value is removed and notation the value was written in is kept. White
+// space around it, a leading + and leading zeros of the integer part are
+// removed, except the one zero before a decimal point or exponent ("0.50"
+// stays, "02.50" is "2.50"); decimal places and the exponent are kept as
+// written ("2.50E+2" stays). s must parse as a float.
 func RenderFloatString(s string) string {
 	s = TrimNumericSpace(s)
 	sign := ""
