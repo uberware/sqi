@@ -94,6 +94,7 @@ func LoseNextGuardRefreshReply(g *Guard) <-chan struct{} {
 
 type lostReplyKV struct {
 	jetstream.KeyValue
+
 	armed   atomic.Bool
 	written chan struct{}
 }
