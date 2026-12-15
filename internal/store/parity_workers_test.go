@@ -22,14 +22,14 @@ func TestParity_UpdateWorkerHeartbeat(t *testing.T) {
 			farm := seedGraph(t, st, graphOpts{}).Farm
 			w := seedWorker(t, st, farm.ID, store.WorkerStatusOnline, t0)
 
-			if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, t1, nil, nil, ""); err != nil {
+			if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, "", t1, nil, nil, ""); err != nil {
 				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 			}
 			got, err := st.GetWorker(ctx, w.ID)
 			if err != nil || got.LastHeartbeatAt == nil || !got.LastHeartbeatAt.Equal(t1) {
 				t.Fatalf("GetWorker = (%+v, %v), want last heartbeat %v", got, err, t1)
 			}
-			if _, err := st.UpdateWorkerHeartbeat(ctx, "ghost", t1, nil, nil, ""); !errors.Is(err, store.ErrNotFound) {
+			if _, err := st.UpdateWorkerHeartbeat(ctx, "ghost", "", t1, nil, nil, ""); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("unknown worker: err = %v, want ErrNotFound", err)
 			}
 		})
@@ -47,7 +47,7 @@ func TestParity_UpdateWorkerHeartbeat_ReportsStatus(t *testing.T) {
 			farm := seedGraph(t, st, graphOpts{}).Farm
 			w := seedWorker(t, st, farm.ID, store.WorkerStatusOnline, b1.Add(-time.Hour))
 
-			out, err := st.UpdateWorkerHeartbeat(ctx, w.ID, b1, &b1, nil, "")
+			out, err := st.UpdateWorkerHeartbeat(ctx, w.ID, "", b1, &b1, nil, "")
 			want := store.HeartbeatOutcome{Recorded: true, Status: store.WorkerStatusOnline, PowerState: store.PowerAwake}
 			if err != nil || out != want {
 				t.Fatalf("online worker: (%+v, %v), want (%+v, nil)", out, err, want)
@@ -56,13 +56,13 @@ func TestParity_UpdateWorkerHeartbeat_ReportsStatus(t *testing.T) {
 			if _, ok, err := st.OfflineStaleWorker(ctx, w.ID, b2, b2); err != nil || !ok {
 				t.Fatalf("OfflineStaleWorker = (%v, %v), want (true, nil)", ok, err)
 			}
-			out, err = st.UpdateWorkerHeartbeat(ctx, w.ID, b2, &b2, nil, "")
+			out, err = st.UpdateWorkerHeartbeat(ctx, w.ID, "", b2, &b2, nil, "")
 			want = store.HeartbeatOutcome{Recorded: true, Status: store.WorkerStatusOffline, PowerState: store.PowerAwake}
 			if err != nil || out != want {
 				t.Fatalf("offline worker: (%+v, %v), want (%+v, nil)", out, err, want)
 			}
 
-			out, err = st.UpdateWorkerHeartbeat(ctx, w.ID, b1, &b1, nil, "")
+			out, err = st.UpdateWorkerHeartbeat(ctx, w.ID, "", b1, &b1, nil, "")
 			if err != nil || out.Recorded {
 				t.Fatalf("late heartbeat: (%+v, %v), want Recorded false and no error", out, err)
 			}
@@ -249,7 +249,7 @@ func TestParity_RegisterWorker_NoBrokerStampBehavesAsBefore(t *testing.T) {
 // stamp (nil is a message with no usable metadata).
 func beatStamped(t *testing.T, st store.Store, id string, at time.Time, stamp *time.Time) {
 	t.Helper()
-	if _, err := st.UpdateWorkerHeartbeat(t.Context(), id, at, stamp, nil, ""); err != nil {
+	if _, err := st.UpdateWorkerHeartbeat(t.Context(), id, "", at, stamp, nil, ""); err != nil {
 		t.Fatalf("UpdateWorkerHeartbeat(at %v, stamped %v): %v", at, stamp, err)
 	}
 }
@@ -387,7 +387,7 @@ func TestParity_UpdateWorkerHeartbeat_NeverHeartbeatedWorker(t *testing.T) {
 			t1, _ := subSecond()
 			farm := seedGraph(t, st, graphOpts{}).Farm
 			registerAt(t, st, farm.ID, "w-fresh", store.WorkerStatusOnline, nil)
-			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "w-fresh", t1, nil, nil, ""); err != nil {
+			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "w-fresh", "", t1, nil, nil, ""); err != nil {
 				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 			}
 			if got := mustWorker(t, st, "w-fresh"); got.LastHeartbeatAt == nil || !got.LastHeartbeatAt.Equal(t1) {
@@ -397,11 +397,91 @@ func TestParity_UpdateWorkerHeartbeat_NeverHeartbeatedWorker(t *testing.T) {
 	}
 }
 
+// TestParity_UpdateWorkerHeartbeat_OnlyFromRegisteredInstance pins that a
+// heartbeat is recorded only from the process whose registration is stored:
+// one from another instance changes nothing and says so, so a second process
+// sharing the worker ID cannot keep a dead process's row alive or overwrite a
+// live one's health. An empty ID on either side matches, as it does for a
+// lease request.
+func TestParity_UpdateWorkerHeartbeat_OnlyFromRegisteredInstance(t *testing.T) {
+	recorded := store.HeartbeatOutcome{Recorded: true, Status: store.WorkerStatusOnline, PowerState: store.PowerAwake}
+	cases := []struct {
+		name, stored, beat string
+		want               store.HeartbeatOutcome
+	}{
+		{"same instance", "a", "a", recorded},
+		{"another instance", "a", "b", store.HeartbeatOutcome{OtherInstance: true}},
+		{"empty heartbeat instance", "a", "", recorded},
+		{"empty stored instance", "", "b", recorded},
+	}
+	for name, st := range newStores(t) {
+		for _, tc := range cases {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				// A worker of its own: the store is shared, and a
+				// registration with no instance ID keeps the stored one.
+				ctx, id := t.Context(), uuid.NewString()
+				t0, t1 := subSecond()
+				farm := seedGraph(t, st, graphOpts{}).Farm
+				if _, _, err := st.RegisterWorker(ctx, store.Worker{
+					ID: id, FarmID: farm.ID, Hostname: "node", Status: store.WorkerStatusOnline,
+					LastHeartbeatAt: &t0, InstanceID: tc.stored,
+				}); err != nil {
+					t.Fatalf("RegisterWorker: %v", err)
+				}
+
+				out, err := st.UpdateWorkerHeartbeat(ctx, id, tc.beat, t1, &t1, nil, "sick")
+				if err != nil || out != tc.want {
+					t.Fatalf("UpdateWorkerHeartbeat = (%+v, %v), want (%+v, nil)", out, err, tc.want)
+				}
+				got, err := st.GetWorker(ctx, id)
+				if err != nil {
+					t.Fatalf("GetWorker: %v", err)
+				}
+				wantBeat, wantReason := t1, "sick"
+				if tc.want.OtherInstance {
+					wantBeat, wantReason = t0, ""
+				}
+				if got.LastHeartbeatAt == nil || !got.LastHeartbeatAt.Equal(wantBeat) || got.HealthReason != wantReason {
+					t.Fatalf("worker after heartbeat: last heartbeat %v, health %q; want %v, %q",
+						got.LastHeartbeatAt, got.HealthReason, wantBeat, wantReason)
+				}
+			})
+		}
+		t.Run(name+"/same instance, earlier stamp", func(t *testing.T) {
+			ctx, id := t.Context(), uuid.NewString()
+			t0, t1 := subSecond()
+			farm := seedGraph(t, st, graphOpts{}).Farm
+			if _, _, err := st.RegisterWorker(ctx, store.Worker{
+				ID: id, FarmID: farm.ID, Hostname: "node", Status: store.WorkerStatusOnline,
+				LastHeartbeatAt: &t0, InstanceID: "a",
+			}); err != nil {
+				t.Fatalf("RegisterWorker: %v", err)
+			}
+			if out, err := st.UpdateWorkerHeartbeat(ctx, id, "a", t1, &t1, nil, ""); err != nil || !out.Recorded {
+				t.Fatalf("first heartbeat = (%+v, %v), want recorded", out, err)
+			}
+			out, err := st.UpdateWorkerHeartbeat(ctx, id, "a", t0, &t0, nil, "")
+			if err != nil || out != (store.HeartbeatOutcome{}) {
+				t.Fatalf("late heartbeat = (%+v, %v), want (zero outcome, nil): late, not another instance", out, err)
+			}
+			if got, err := st.GetWorker(ctx, id); err != nil || !got.LastHeartbeatAt.Equal(t1) {
+				t.Fatalf("GetWorker = (%v, %v), want last heartbeat %v", got.LastHeartbeatAt, err, t1)
+			}
+		})
+		t.Run(name+"/unknown worker", func(t *testing.T) {
+			t1, _ := subSecond()
+			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "ghost", "b", t1, nil, nil, ""); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("unknown worker: err = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
 func TestParity_UpdateWorkerHeartbeat_UnknownWorkerNotFound(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			t1, _ := subSecond()
-			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "ghost", t1, nil, nil, ""); !errors.Is(err, store.ErrNotFound) {
+			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "ghost", "", t1, nil, nil, ""); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("unknown worker: err = %v, want ErrNotFound", err)
 			}
 		})
@@ -741,7 +821,7 @@ func TestParity_UpdateWorkerHeartbeat_RecordsHealthReason(t *testing.T) {
 			w := seedWorker(t, st, farm.ID, store.WorkerStatusOnline, t0)
 			beat := func(reason string) {
 				t.Helper()
-				out, err := st.UpdateWorkerHeartbeat(ctx, w.ID, t1, nil, nil, reason)
+				out, err := st.UpdateWorkerHeartbeat(ctx, w.ID, "", t1, nil, nil, reason)
 				if err != nil || !out.Recorded {
 					t.Fatalf("UpdateWorkerHeartbeat(%q) = (%+v, %v)", reason, out, err)
 				}
@@ -785,7 +865,7 @@ func TestParity_RegisterWorker_ClearsHealthReason(t *testing.T) {
 			t0, t1 := subSecond()
 			farm := seedGraph(t, st, graphOpts{}).Farm
 			w := seedWorker(t, st, farm.ID, store.WorkerStatusOnline, t0)
-			if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, t1, nil, nil, "faults"); err != nil {
+			if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, "", t1, nil, nil, "faults"); err != nil {
 				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 			}
 			got, _, err := st.RegisterWorker(ctx, w)
@@ -812,13 +892,13 @@ func TestParity_LeaseTask_RefusesAnUnhealthyWorker(t *testing.T) {
 			g := seedStepA(t, st, graphOpts{}, store.TaskStatusReady)
 			registerWith(t, st, "w-h", g.Farm.ID, nil, "")
 			now := time.Now().UTC()
-			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "w-h", now, nil, nil, "faults"); err != nil {
+			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "w-h", "", now, nil, nil, "faults"); err != nil {
 				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 			}
 			req := leaseReq(g.Tasks["a"][0])
 			req.WorkerID = "w-h"
 			mustLease(t, st, req, store.LeaseLost)
-			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "w-h", now, nil, nil, ""); err != nil {
+			if _, err := st.UpdateWorkerHeartbeat(t.Context(), "w-h", "", now, nil, nil, ""); err != nil {
 				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 			}
 			mustLease(t, st, req, store.LeaseLeased)

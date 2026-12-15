@@ -1782,7 +1782,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 	// The worker writes its own health reason: bound it before it is stored.
 	unhealthy := store.TruncateReason(m.Unhealthy)
 	prior := s.priorHealthReason(ctx, m.WorkerID, unhealthy)
-	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
+	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, "", seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
 	healthChanged := s.settleHealthReason(m.WorkerID, unhealthy, prior, out, err)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {

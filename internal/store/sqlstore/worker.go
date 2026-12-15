@@ -155,6 +155,10 @@ WHERE  avoid_worker_id = ? AND avoid_worker_id <> '' AND job_id IN (`
 	// is earlier than registration_broker_at; a NULL estimate keeps it. The stamp is bound three times (heartbeat_broker_at,
 	// the registration guard, the WHERE) and the estimate twice. The health
 	// reason is bound once, after them and before the id.
+	//
+	// A heartbeat from another process than the registered one (both instance
+	// IDs non-empty and different) matches no row either. The heartbeat's
+	// instance ID is bound twice, last.
 	sqlUpdateWorkerHeartbeat = `
 UPDATE workers SET last_heartbeat_at = ?, updated_at = ?,
 	heartbeat_broker_at = COALESCE(?, heartbeat_broker_at),
@@ -164,9 +168,12 @@ UPDATE workers SET last_heartbeat_at = ?, updated_at = ?,
 		ELSE started_at END,
 	health_reason = ?
 WHERE id = ? AND (heartbeat_broker_at IS NULL OR heartbeat_broker_at <= COALESCE(?, heartbeat_broker_at))
+	AND (instance_id = '' OR ? = '' OR instance_id = ?)
 RETURNING status, power_state`
 
-	sqlWorkerExists = `SELECT 1 FROM workers WHERE id = ?`
+	// sqlWorkerInstanceID reads a worker's stored instance ID, to tell an
+	// unknown worker, a late heartbeat and one from another instance apart.
+	sqlWorkerInstanceID = `SELECT instance_id FROM workers WHERE id = ?`
 
 	// sqlListStaleWorkers lists the heartbeat sweep's candidates: online
 	// workers, disabled or not, whose heartbeat is older than the cutoff.
@@ -642,7 +649,7 @@ func clearWorkerExclusionsTx(ctx context.Context, tx *dbTx, workerID string) err
 
 // UpdateWorkerHeartbeat implements [store.WorkerStore].
 func (s *Store) UpdateWorkerHeartbeat(
-	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
+	ctx context.Context, id, instanceID string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 ) (store.HeartbeatOutcome, error) {
 	now, beat, stamp := TimeText(time.Now().UTC()), TimeText(at), nullTimeToText(brokerAt)
 	// An unstamped heartbeat cannot be ordered against the registration, so
@@ -659,7 +666,7 @@ func (s *Store) UpdateWorkerHeartbeat(
 		out, unknown = store.HeartbeatOutcome{}, false
 		var status, power string
 		err := w.Stmt(ctx, s.stmtUpdateWorkerHeartbeat).
-			QueryRowContext(ctx, beat, now, stamp, stamp, start, start, healthReason, id, stamp).
+			QueryRowContext(ctx, beat, now, stamp, stamp, start, start, healthReason, id, stamp, instanceID, instanceID).
 			Scan(&status, &power)
 		if err == nil {
 			out = store.HeartbeatOutcome{
@@ -670,18 +677,21 @@ func (s *Store) UpdateWorkerHeartbeat(
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		// Nothing matched: an unknown worker, or a heartbeat the broker stamped
-		// before the recorded one, which is ignored. Not-found is carried out
-		// rather than returned, so a leadership context's fence check still
-		// runs and a deposed leader gets ErrFenced for it.
-		var one int
-		switch err := w.QueryRowContext(ctx, sqlWorkerExists, id).Scan(&one); {
+		// Nothing matched: an unknown worker, a heartbeat from another
+		// instance, or one the broker stamped before the recorded one, which
+		// is ignored. Not-found is carried out rather than returned, so a
+		// leadership context's fence check still runs and a deposed leader
+		// gets ErrFenced for it.
+		var stored string
+		switch err := w.QueryRowContext(ctx, sqlWorkerInstanceID, id).Scan(&stored); {
 		case errors.Is(err, sql.ErrNoRows):
 			unknown = true
 			return nil
-		default:
+		case err != nil:
 			return err
 		}
+		out.OtherInstance = store.OtherInstance(stored, instanceID)
+		return nil
 	})
 	if err != nil {
 		return store.HeartbeatOutcome{}, mapErr(err)

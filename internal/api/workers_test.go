@@ -1194,7 +1194,7 @@ func TestWorkerResponse_HealthAndAutoDisable(t *testing.T) {
 	r := newWorkerRouter(st)
 	ctx := t.Context()
 	w := seedWorker(t, st, store.WorkerStatusOnline)
-	if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, time.Now(), nil, nil, "scratch disk full"); err != nil {
+	if _, err := st.UpdateWorkerHeartbeat(ctx, w.ID, "", time.Now(), nil, nil, "scratch disk full"); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	at := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)

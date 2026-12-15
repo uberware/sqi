@@ -266,12 +266,26 @@ func StaleRegistration(stored, incoming Worker) bool {
 // HeartbeatOutcome is what [WorkerStore.UpdateWorkerHeartbeat] did. Status and
 // PowerState are set only when Recorded is true.
 type HeartbeatOutcome struct {
-	// Recorded is false when the heartbeat was a late one the store ignored.
+	// Recorded is false when the heartbeat was a late one the store ignored,
+	// or came from another instance (OtherInstance).
 	Recorded bool
+	// OtherInstance is true when nothing was written because the worker's
+	// stored registration belongs to another process than the one that sent
+	// the heartbeat.
+	OtherInstance bool
 	// Status is the worker's liveness after the write.
 	Status WorkerStatus
 	// PowerState is the worker's power state after the write.
 	PowerState PowerState
+}
+
+// OtherInstance reports whether a message carrying instance ID sent comes
+// from another process than the one whose registration stored the instance
+// ID stored: both are known and they differ. An empty ID on either side (a
+// worker that sends none, or a row no ID-sending process has registered yet)
+// proves nothing.
+func OtherInstance(stored, sent string) bool {
+	return stored != "" && sent != "" && stored != sent
 }
 
 // EffectiveStatus is the status the API and the worker gauge report:
@@ -480,6 +494,14 @@ type WorkerStore interface {
 	// the worker's status and power state as the write left them, so the
 	// caller can tell a live worker the sweep marked offline without a second
 	// read. An ignored heartbeat returns Recorded false and no error.
+	//
+	// instanceID is the instance ID of the process that sent the heartbeat.
+	// A heartbeat is recorded only from the process whose registration is
+	// stored: when both instanceID and the stored InstanceID are non-empty
+	// and differ, nothing is written and the outcome has OtherInstance set,
+	// so a process whose registration never landed neither keeps an earlier
+	// process's row alive nor overwrites a live one's health. An empty ID on
+	// either side matches.
 	// This is a hot path; implementations should use a single UPDATE
 	// statement, reading only to tell an unknown worker from an ignored
 	// heartbeat. Returns [ErrNotFound] if the worker does not exist.
@@ -500,7 +522,7 @@ type WorkerStore interface {
 	// the stored reason: the scheduler tracks it (internal/scheduler's
 	// healthCache).
 	UpdateWorkerHeartbeat(
-		ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
+		ctx context.Context, id, instanceID string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 	) (HeartbeatOutcome, error)
 
 	// ListStaleWorkers returns workers whose last heartbeat is older than

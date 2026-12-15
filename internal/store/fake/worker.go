@@ -328,7 +328,7 @@ func (s *Store) deleteEphemeralWorkerLocked(id string, now time.Time, also func(
 // unconditionally and keeps the recorded stamp. startedAt moves StartedAt as
 // the SQL stores move it ([heartbeatStartedAt]).
 func (s *Store) UpdateWorkerHeartbeat(
-	ctx context.Context, id string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
+	ctx context.Context, id, instanceID string, at time.Time, brokerAt, startedAt *time.Time, healthReason string,
 ) (store.HeartbeatOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -339,6 +339,9 @@ func (s *Store) UpdateWorkerHeartbeat(
 	worker, ok := s.workers[id]
 	if !ok {
 		return store.HeartbeatOutcome{}, store.ErrNotFound
+	}
+	if store.OtherInstance(worker.InstanceID, instanceID) {
+		return store.HeartbeatOutcome{OtherInstance: true}, nil
 	}
 
 	if brokerAt != nil {
