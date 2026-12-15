@@ -362,7 +362,8 @@ handleLeaseRequest(workerID, queueID)
   │
   ├─ Refuse (empty batch, held ~1 s so the worker's loop cannot spin) if the worker is
   │     disabled, or the request comes from a worker process whose registration has not
-  │     landed (its instance_id differs from the stored one, both non-empty)
+  │     landed (its instance_id differs from the stored one, both non-empty); the latter
+  │     carries not_registered or worker_id_in_use when the row shows which it is
   ├─ store.CommittedCores(workerID, worker.CPUCount) → committed (Σ required_cores of assigned+running
   │     tasks; through index tasks_worker_open it reads only the worker's open tasks)
   ├─ free = worker.CPUCount − committed
@@ -1817,6 +1818,30 @@ The server treats reports, registrations and cancels as follows.
   reclaimed by that registration while the process runs it). The refusal is
   held for `leaseRefusalDelay` (1 s), about as long as a registration takes to
   land.
+- Heartbeats carry the same optional `instance_id`, and one from another
+  process than the registered one (both non-empty and different) is acked and
+  otherwise ignored: `UpdateWorkerHeartbeat` writes nothing and reports
+  `OtherInstance`, so it neither refreshes the row's liveness nor overwrites
+  its health reason, and the attempt reconciler never sees its attempt list.
+  The row's `last_heartbeat_at` is therefore the registered process's own,
+  which is what lets the lease refusal say why another process is refused:
+  - the row is offline (the heartbeat sweep found the registered process
+    silent): `not_registered`, and the worker registers again. This is how a
+    restarted worker whose own registration was lost recovers, within about
+    `heartbeat_timeout` plus the worker's 30 s re-register interval.
+  - the row is online, the registered process has heartbeated since this
+    process's first refusal, and this process has been refused for at least
+    `heartbeat_timeout`: `worker_id_in_use`. Two live processes share the
+    worker ID; the refused one logs an Error asking for a `worker.data_dir` of
+    its own. A dead registered process cannot heartbeat after a successor's
+    first refusal, so a restart never sees this code.
+  - otherwise no reason: a restart whose registration is still landing.
+
+  Only the start of each process's run of refusals is in memory (pruned by the
+  sweep once a process stops asking), so a new leader can delay
+  `worker_id_in_use` by up to `heartbeat_timeout` but never send it wrongly.
+  Only an offline row is ever told to register again, so two live processes
+  cannot take the ID from each other in turn.
 - `started_at` (migration pair `00049`) is when the worker's current process
   started, which the web UI's Uptime counts from. `registered_at` is written
   once, by the worker's first registration, and kept by every later one, so it

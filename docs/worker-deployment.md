@@ -1254,19 +1254,20 @@ worker's own log shows one of these:
 |---|---|
 | `lease: the server does not hold this worker's registration; registering again` (Warn) | The server has no record of this worker: its registration was lost (for example during a long database outage), or the worker was deleted while it kept running. The worker registers again on its own, at most once every 30 s, and gets work once that registration lands. Nothing to do unless it repeats. |
 | `lease: the server speaks another wire protocol version and leases this worker no work` (Error, repeated every 5 minutes) | The worker and the server are different builds. The line names both versions (`worker_protocol_version`, `server_protocol_version`). Run the same sqi version on both: upgrade whichever is older, servers first, then workers. |
+| `lease: another worker process is registered with this worker ID and gets this worker's work` (Error, repeated every 5 minutes) | Two running workers share one worker ID, usually because a `worker.data_dir` was copied or a machine image was cloned with it. The other process holds the registration and gets the work; this one gets none. Give each machine its own `worker.data_dir` (it holds the worker ID in `worker.id`), or delete `worker.id` on one of them so it creates a new ID, and restart it. If the other process stops, this one is told to register again and takes over. |
 | `lease: the server refused work for a reason this worker does not know` (Warn, once) | The server is newer than the worker and refused for a reason this build cannot read. Upgrade the worker. |
 
-Two cases still get no line in the worker's log:
+A worker newer than its server gets no line: a server older than these
+messages never sends a reason. Compare `sqi-worker version` with the server's
+`GET /api/v1/version` (`protocol_version`).
 
-- **A worker newer than its server.** A server older than these messages never
-  sends a reason. Compare `sqi-worker version` with the server's
-  `GET /api/v1/version` (`protocol_version`).
-- **A restarted worker whose new registration never landed while its earlier
-  one is still stored.** The server cannot tell that from a second worker
-  sharing the same worker ID (a copied data directory), so it does not ask
-  either to register again. It logs a Warn naming the worker and both instance
-  IDs after 30 refusals in a row. Restart the worker; if two machines share
-  the ID, give each its own `worker.data_dir`.
+A restarted worker whose new registration never landed, while its earlier
+process's registration is still stored, gets no work for a while and then
+recovers by itself. The server records heartbeats only from the process whose
+registration it holds, so the earlier process's row goes stale and the
+heartbeat sweep takes it offline after `scheduler.heartbeat_timeout`. The
+worker is then told it is not registered and registers again (the first line
+in the table).
 
 ---
 
