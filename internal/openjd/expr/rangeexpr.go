@@ -332,10 +332,10 @@ func reserveRangeExprExpansion(ec evalCtx, v Value) error {
 	if rerr == nil {
 		return nil // case 1
 	}
-	if errors.Is(rerr, ErrDeadlineExceeded) {
-		// meter.reserve reports the wall-clock backstop as well as the
-		// operation bound, and case 1 reads a reserve failure as a verdict
-		// about size -- which a deadline error is not. The fall-through would
+	if errors.Is(rerr, ErrDeadlineExceeded) || errors.Is(rerr, ErrCanceled) {
+		// meter.reserve reports the wall-clock backstop and the evaluation's
+		// context as well as the operation bound, and case 1 reads a reserve
+		// failure as a verdict about size -- which neither stop is. The fall-through would
 		// also surface it, because reserve checks the deadline even for a zero
 		// count and case 2 would return the same error; this is here so that
 		// the refusal does not depend on that, since a lower bound of zero

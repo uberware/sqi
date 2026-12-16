@@ -258,6 +258,11 @@ type taskRun struct {
 	// cancelRequested is true when Cancel() was called before cancelFunc was
 	// set. Protected by Executor.mu; checked by applyCancelFunc.
 	cancelRequested bool
+
+	// actionStart is when the onRun action's timeout starts: before its
+	// expressions are resolved, so the timeout bounds that resolution and the
+	// process together. Set and read only by the run's own goroutine.
+	actionStart time.Time
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────

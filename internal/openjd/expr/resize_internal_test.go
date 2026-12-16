@@ -325,3 +325,67 @@ func TestRECache_ChargesEachKeptProgram(t *testing.T) {
 		t.Errorf("the cache charged %d bytes, want %d", ec.re.bytes, want)
 	}
 }
+
+// capturingBranches returns an alternation of n capturing branches that all
+// match "a", so an NFA search runs n threads at once, each holding the 2n+2
+// capture ints of the whole pattern.
+func capturingBranches(n int) string {
+	return "(?:" + strings.Repeat("(a)|", n-1) + "(a))"
+}
+
+// TestCompilePattern_RefusesUnboundedThreadMemory pins maxRegexThreadInts: a
+// pattern whose NFA threads could hold more capture ints than it allows is an
+// evaluation error before it matches anything, although its program is well
+// inside maxRegexInstructions.
+func TestCompilePattern_RefusesUnboundedThreadMemory(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		refuse  bool
+	}{
+		{"1000 capturing branches", capturingBranches(1000), false},
+		{"100 groups and a 10000-rune literal", strings.Repeat("()", 100) + strings.Repeat("a", 10_000), false},
+		{"3000 capturing branches", capturingBranches(3000), true},
+		{"8000 groups and a 2000-rune literal", strings.Repeat("()", 8000) + strings.Repeat("a", 2000), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := compilePattern(tt.pattern)
+			if !tt.refuse {
+				if err != nil {
+					t.Fatalf("compilePattern refused a pattern inside the limit: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("compilePattern accepted a pattern whose threads are past the limit")
+			}
+			if !errors.Is(err, errTooLarge) {
+				t.Errorf("error %v does not wrap errTooLarge", err)
+			}
+			if !strings.Contains(err.Error(), "regular expression") {
+				t.Errorf("error %q does not say it is about a regular expression", err)
+			}
+		})
+	}
+}
+
+// TestEval_ThreadMemoryRefusedBeforeMatching pins the U25 shape end to end: a
+// submitted pattern of thousands of capturing branches, within the memory
+// limit and the instruction cap, used to allocate hundreds of megabytes of NFA
+// threads at the first input position, before the step allowance or the
+// deadline could stop it.
+func TestEval_ThreadMemoryRefusedBeforeMatching(t *testing.T) {
+	syms := MapSymbols{
+		"Param.S": String(strings.Repeat("a", 1000)),
+		"Param.P": String(capturingBranches(3000)),
+	}
+	var err error
+	got := allocDelta(func() { _, err = evalSrc(t, "re_search(Param.S, Param.P)", syms) })
+	if !errors.Is(err, errTooLarge) {
+		t.Fatalf("re_search error = %v, want one wrapping errTooLarge", err)
+	}
+	if got > 16<<20 {
+		t.Errorf("refusing the pattern allocated %d bytes, want under 16 MiB", got)
+	}
+}

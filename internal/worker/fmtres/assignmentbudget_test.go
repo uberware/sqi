@@ -193,22 +193,22 @@ func TestAssignmentBudget_AcrossTables_RetainedBytes(t *testing.T) {
 
 	// Table 1: the task's own table.
 	msg1 := simpleTaskLetMsg("a0", bytesPerTable)
-	syms1, err := fmtres.TaskSymbols(msg1, "/work", "", false, nil)
+	syms1, err := fmtres.TaskSymbols(t.Context(), msg1, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols (table 1): %v", err)
 	}
-	if err := fmtres.ApplyTaskLet(msg1, syms1, nil, budget); err != nil {
+	if err := fmtres.ApplyTaskLet(t.Context(), msg1, syms1, nil, budget); err != nil {
 		t.Fatalf("table 1 (~%d bytes), well under both the per-table and assignment-wide budgets on "+
 			"its own, must be accepted: %v", bytesPerTable, err)
 	}
 
 	// Table 2: one environment's table.
 	env2 := &protocol.AssignEnvironment{Name: "Env1", Let: []string{fmt.Sprintf(`b0 = "x" * %d`, bytesPerTable)}}
-	syms2, err := fmtres.EnvSymbols(&protocol.AssignMsg{}, env2, "/work", "", false, nil)
+	syms2, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, env2, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols (table 2): %v", err)
 	}
-	if err := fmtres.ApplyEnvLet(env2, syms2, nil, budget); err != nil {
+	if err := fmtres.ApplyEnvLet(t.Context(), env2, syms2, nil, budget); err != nil {
 		t.Fatalf("table 2 (~%d bytes; ~%d cumulative), still under the %d-byte assignment-wide budget, "+
 			"must be accepted: %v", bytesPerTable, 2*(bytesPerTable+64), 20_000_000, err)
 	}
@@ -217,11 +217,11 @@ func TestAssignmentBudget_AcrossTables_RetainedBytes(t *testing.T) {
 	// cumulative total over the limit though it is as compliant as tables 1
 	// and 2.
 	env3 := &protocol.AssignEnvironment{Name: "Env2", Let: []string{fmt.Sprintf(`c0 = "x" * %d`, bytesPerTable)}}
-	syms3, err := fmtres.EnvSymbols(&protocol.AssignMsg{}, env3, "/work", "", false, nil)
+	syms3, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, env3, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols (table 3): %v", err)
 	}
-	err = fmtres.ApplyEnvLet(env3, syms3, nil, budget)
+	err = fmtres.ApplyEnvLet(t.Context(), env3, syms3, nil, budget)
 	if err == nil {
 		t.Fatalf("table 3, individually compliant (~%d bytes, under the per-table limit's own "+
 			"10,000,000-byte per-table ceiling) but pushing the assignment's cumulative total to ~%d "+
@@ -257,7 +257,7 @@ func TestAssignmentBudget_AcrossActions_Positions(t *testing.T) {
 		for i := range perCall {
 			vars[fmt.Sprintf("V%d_%d", c, i)] = "plain literal value with no reference"
 		}
-		_, err := fmtres.ResolveVarsExpr(vars, nil, nil, budget)
+		_, err := fmtres.ResolveVarsExpr(t.Context(), vars, nil, nil, budget)
 		if err != nil {
 			lastErr = err
 			break
@@ -285,7 +285,7 @@ func TestResolveActionExpr_ChargesOnePlusArgsPositions(t *testing.T) {
 	action := &protocol.Action{Command: "echo", Args: []string{"a", "b", "c"}}
 	budget := fmtres.NewAssignmentBudget(fmtres.ExprLimits{})
 
-	if _, err := fmtres.ResolveActionExpr(action, nil, nil, budget); err != nil {
+	if _, err := fmtres.ResolveActionExpr(t.Context(), action, nil, nil, budget); err != nil {
 		t.Fatalf("ResolveActionExpr: %v", err)
 	}
 
@@ -297,7 +297,7 @@ func TestResolveActionExpr_ChargesOnePlusArgsPositions(t *testing.T) {
 	if err := budget.ChargePositions(remaining, "filler"); err != nil {
 		t.Fatalf("topping up to one-under-cap must succeed: %v", err)
 	}
-	if _, err := fmtres.ResolveActionExpr(&protocol.Action{Command: "x"}, nil, nil, budget); err == nil {
+	if _, err := fmtres.ResolveActionExpr(t.Context(), &protocol.Action{Command: "x"}, nil, nil, budget); err == nil {
 		t.Fatalf("a budget sitting at exactly (cap - %d) must be tripped by one more command position "+
 			"if the first call's own charge was really %d, not some other number",
 			wantFirstCallCharge, wantFirstCallCharge)
@@ -311,7 +311,7 @@ func TestResolveActionExpr_ChargesOnePlusArgsPositions(t *testing.T) {
 func TestResolveEmbeddedFilesExpr_ChargesOnePerFile(t *testing.T) {
 	files := []protocol.EmbeddedFile{{Name: "a", Data: "1"}, {Name: "b", Data: "2"}}
 	budget := fmtres.NewAssignmentBudget(fmtres.ExprLimits{})
-	if _, err := fmtres.ResolveEmbeddedFilesExpr(files, nil, nil, budget); err != nil {
+	if _, err := fmtres.ResolveEmbeddedFilesExpr(t.Context(), files, nil, nil, budget); err != nil {
 		t.Fatalf("ResolveEmbeddedFilesExpr: %v", err)
 	}
 	remaining := wantAssignmentMaxPositions - 2
@@ -321,7 +321,7 @@ func TestResolveEmbeddedFilesExpr_ChargesOnePerFile(t *testing.T) {
 	if err := budget.ChargePositions(remaining, "filler"); err != nil {
 		t.Fatalf("topping up to one-under-cap must succeed: %v", err)
 	}
-	if _, err := fmtres.ResolveEmbeddedFilesExpr([]protocol.EmbeddedFile{{Name: "c", Data: "3"}}, nil, nil, budget); err == nil {
+	if _, err := fmtres.ResolveEmbeddedFilesExpr(t.Context(), []protocol.EmbeddedFile{{Name: "c", Data: "3"}}, nil, nil, budget); err == nil {
 		t.Fatal("one more embedded file must trip a budget sitting at exactly (cap - 2)")
 	}
 }
@@ -329,14 +329,14 @@ func TestResolveEmbeddedFilesExpr_ChargesOnePerFile(t *testing.T) {
 func TestResolveVarsExpr_ChargesOnePerVar(t *testing.T) {
 	vars := map[string]string{"K": "v"}
 	budget := fmtres.NewAssignmentBudget(fmtres.ExprLimits{})
-	if _, err := fmtres.ResolveVarsExpr(vars, nil, nil, budget); err != nil {
+	if _, err := fmtres.ResolveVarsExpr(t.Context(), vars, nil, nil, budget); err != nil {
 		t.Fatalf("ResolveVarsExpr: %v", err)
 	}
 	remaining := wantAssignmentMaxPositions - 1
 	if err := budget.ChargePositions(remaining, "filler"); err != nil {
 		t.Fatalf("topping up to one-under-cap must succeed: %v", err)
 	}
-	if _, err := fmtres.ResolveVarsExpr(map[string]string{"K2": "v"}, nil, nil, budget); err == nil {
+	if _, err := fmtres.ResolveVarsExpr(t.Context(), map[string]string{"K2": "v"}, nil, nil, budget); err == nil {
 		t.Fatal("one more variable must trip a budget sitting at exactly (cap - 1)")
 	}
 }
@@ -353,13 +353,13 @@ func TestResolveVarsExpr_ChargesOnePerVar(t *testing.T) {
 // caller passes nil.
 func TestAssignmentBudget_NilIsAFreshDefaultLimitedLedger(t *testing.T) {
 	action := &protocol.Action{Command: "echo", Args: []string{"hello"}}
-	if _, err := fmtres.ResolveActionExpr(action, nil, nil, nil); err != nil {
+	if _, err := fmtres.ResolveActionExpr(t.Context(), action, nil, nil, nil); err != nil {
 		t.Fatalf("ResolveActionExpr with a nil budget must resolve an ordinary small action: %v", err)
 	}
-	if _, err := fmtres.ResolveVarsExpr(map[string]string{"K": "v"}, nil, nil, nil); err != nil {
+	if _, err := fmtres.ResolveVarsExpr(t.Context(), map[string]string{"K": "v"}, nil, nil, nil); err != nil {
 		t.Fatalf("ResolveVarsExpr with a nil budget: %v", err)
 	}
-	if _, err := fmtres.ResolveEmbeddedFilesExpr([]protocol.EmbeddedFile{{Name: "a", Data: "1"}}, nil, nil, nil); err != nil {
+	if _, err := fmtres.ResolveEmbeddedFilesExpr(t.Context(), []protocol.EmbeddedFile{{Name: "a", Data: "1"}}, nil, nil, nil); err != nil {
 		t.Fatalf("ResolveEmbeddedFilesExpr with a nil budget: %v", err)
 	}
 
@@ -371,7 +371,7 @@ func TestAssignmentBudget_NilIsAFreshDefaultLimitedLedger(t *testing.T) {
 		vars["V"+strconv.FormatInt(i, 10)] = "v"
 	}
 	for call := 1; call <= 2; call++ {
-		if _, err := fmtres.ResolveVarsExpr(vars, nil, nil, nil); err != nil {
+		if _, err := fmtres.ResolveVarsExpr(t.Context(), vars, nil, nil, nil); err != nil {
 			t.Fatalf("nil-budget call %d spending the full default allowance (%d positions) must "+
 				"succeed; a shared ledger would fail the second: %v", call, wantAssignmentMaxPositions, err)
 		}

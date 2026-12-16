@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 	"github.com/uberware/sqi/internal/worker/fmtres"
@@ -401,5 +402,80 @@ func TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown symbol "envlet"`) {
 		t.Errorf("error = %v; want it to report unknown symbol \"envlet\"", err)
+	}
+}
+
+// slowExpr takes about 0.5 s to resolve (many seconds under the race
+// detector), so four of them outlast a 1 s action timeout.
+const slowExpr = "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
+
+// slowArgsAction is an action whose arguments take about 2 s to resolve and
+// whose process, once started, exits at once.
+func slowArgsAction() *protocol.Action {
+	return &protocol.Action{
+		Command:        "sh",
+		Args:           []string{"-c", "true", slowExpr, slowExpr, slowExpr, slowExpr},
+		TimeoutSeconds: 1,
+	}
+}
+
+// TestManagerCreate_EnterEnvironment_EXPR_TimeoutCoversResolution: an onEnter
+// action's timeout starts before its expressions are resolved, so a
+// resolution that outlasts it fails the environment as timed out.
+func TestManagerCreate_EnterEnvironment_EXPR_TimeoutCoversResolution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+	msg := &protocol.AssignMsg{
+		JobID:        "j",
+		EXPR:         true,
+		Environments: []protocol.AssignEnvironment{{Name: "env-a", OnEnter: slowArgsAction()}},
+	}
+
+	start := time.Now()
+	s, err := mgr.Create(t.Context(), msg)
+	took := time.Since(start)
+	if err == nil {
+		t.Fatalf("Create: succeeded (session %s); want the onEnter timeout to stop its resolution", s.ID)
+	}
+	if !strings.Contains(err.Error(), "on_enter: timed out after 1s") {
+		t.Errorf("error = %v; want it to say on_enter timed out after 1s", err)
+	}
+	if took > 1800*time.Millisecond {
+		t.Errorf("Create took %s; want it stopped soon after the 1s timeout", took)
+	}
+}
+
+// TestSession_ExitEnvironments_EXPR_TimeoutCoversResolution is the teardown
+// half: teardown ignores a cancel, so an onExit action's own timeout is the
+// only thing that bounds its resolution.
+func TestSession_ExitEnvironments_EXPR_TimeoutCoversResolution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+	msg := &protocol.AssignMsg{
+		JobID: "j",
+		EXPR:  true,
+		Environments: []protocol.AssignEnvironment{{
+			Name:    "env-a",
+			OnEnter: &protocol.Action{Command: "sh", Args: []string{"-c", "true"}},
+			OnExit:  slowArgsAction(),
+		}},
+	}
+	s, err := mgr.Create(t.Context(), msg)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	start := time.Now()
+	err = s.ExitEnvironments(t.Context(), nopLogger())
+	took := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 1s") {
+		t.Errorf("ExitEnvironments error = %v; want the onExit timeout to stop its resolution", err)
+	}
+	if took > 1800*time.Millisecond {
+		t.Errorf("ExitEnvironments took %s; want it stopped soon after the 1s timeout", took)
 	}
 }

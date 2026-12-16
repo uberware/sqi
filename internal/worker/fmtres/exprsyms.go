@@ -52,6 +52,7 @@ package fmtres
 // text means SourceFormat matching happens on the form the rule declares.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,9 +117,9 @@ const pathFlavor = expr.PathNative
 // against the defaults. See [budgetOrDefault], which also documents why a
 // production caller must not pass nil.
 func TaskSymbols(
-	msg *protocol.AssignMsg, workDir, pathMapFile string, hasPathMap bool, budget *AssignmentBudget,
+	ctx context.Context, msg *protocol.AssignMsg, workDir, pathMapFile string, hasPathMap bool, budget *AssignmentBudget,
 ) (expr.MapSymbols, error) {
-	opts := ExprEvalOptions(budgetOrDefault(budget).Limits(), msg.PathMap)
+	opts := ExprEvalOptions(ctx, budgetOrDefault(budget).Limits(), msg.PathMap)
 	syms := expr.MapSymbols{}
 	if err := bindJobParamSymbols(msg, syms, opts); err != nil {
 		return nil, err
@@ -196,10 +197,10 @@ func TaskSymbols(
 // See [TaskSymbols] for budget, which carries the limits here for the same
 // reason (a job PATH parameter is bound here too).
 func EnvSymbols(
-	msg *protocol.AssignMsg, env *protocol.AssignEnvironment, workDir, pathMapFile string, hasPathMap bool,
+	ctx context.Context, msg *protocol.AssignMsg, env *protocol.AssignEnvironment, workDir, pathMapFile string, hasPathMap bool,
 	budget *AssignmentBudget,
 ) (expr.MapSymbols, error) {
-	opts := ExprEvalOptions(budgetOrDefault(budget).Limits(), msg.PathMap)
+	opts := ExprEvalOptions(ctx, budgetOrDefault(budget).Limits(), msg.PathMap)
 	syms := expr.MapSymbols{}
 	if err := bindJobParamSymbols(msg, syms, opts); err != nil {
 		return nil, err
@@ -819,10 +820,10 @@ func stepTemplateLetScope(full expr.MapSymbols) expr.MapSymbols {
 // environment table of this assignment shares; see session.Session's
 // accessor for how the budget reaches every phase-3 call site.
 func ApplyTaskLet(
-	msg *protocol.AssignMsg, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
+	ctx context.Context, msg *protocol.AssignMsg, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
 ) error {
 	b := budgetOrDefault(budget)
-	opts := ExprEvalOptions(b.Limits(), pathMap)
+	opts := ExprEvalOptions(ctx, b.Limits(), pathMap)
 	tmplErr := applyStepTemplateLet(msg.StepTemplateLet, syms, opts, b)
 	scriptErr := evalLetBindings("step script let", msg.StepScriptLet, syms, nil, opts, b)
 	return errors.Join(tmplErr, scriptErr)
@@ -879,11 +880,11 @@ func applyStepTemplateLet(
 // Callers pass the result of EnvSymbols as syms. See [ApplyTaskLet] for
 // pathMap and budget.
 func ApplyEnvLet(
-	env *protocol.AssignEnvironment, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
+	ctx context.Context, env *protocol.AssignEnvironment, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
 ) error {
 	if env == nil {
 		return nil
 	}
 	b := budgetOrDefault(budget)
-	return evalLetBindings("environment let", env.Let, syms, nil, ExprEvalOptions(b.Limits(), pathMap), b)
+	return evalLetBindings("environment let", env.Let, syms, nil, ExprEvalOptions(ctx, b.Limits(), pathMap), b)
 }

@@ -292,6 +292,13 @@ list[int] :: [x for x in [1, 2, 3] if x > 99]
 # the reference's own iteration cost exactly. The residual +1 below is the
 # same unexplained flat over-count as the ordering/equality/not family
 # above, layered on top of an otherwise-agreeing charge.
+#
+# A list item adds the list equality each comparison does (rule 2's
+# "list/range equality comparisons"): sqi charges the item's element count
+# per element compared, stopping at the first equal one, as its "==" charges
+# its left operand. The reference charges the elements it actually compared,
+# so the two differ where a comparison stops early; "[1] in [[]]" agrees only
+# because sqi's +1 for the item and the reference's flat +1 coincide.
 
 # "in"/"not in" reference over-count on top of an agreeing container-length charge (see section header).
 bool :: 2 in [1, 2, 3]
@@ -348,20 +355,29 @@ bool :: path('/a') in ['/a']
 bool :: '/a' in [path('/a')]
 
 # "in"/"not in" reference over-count on top of an agreeing container-length charge (see section header).
-bool :: [1] in [[]]
-
-# "in"/"not in" reference over-count on top of an agreeing container-length charge (see section header).
 bool :: 1 in []
 
 # "in"/"not in" reference over-count on top of an agreeing container-length charge (see section header).
 bool :: None in []
 
-# A list item against a list of lists: sqi is wrong here, by one operation.
-# Membership compares the item with each element by list equality, which
-# section 1.3.10 rule 2 charges by element count, as applyBinary's "==" does.
-# The reference charges it (+1 for the one element of [1] it compares, on top
-# of its flat +1); sqi's membership row charges only the container's length.
+# A list item against a list of lists. Both now charge the list equality for
+# the one element of [1] compared (sqi charges each comparison the item's
+# element count, as its "==" does); what is left is the reference's flat +1
+# (see section header).
 bool :: [1] in [[1.0]]
+
+# Comparisons of a different length: sqi charges the item's element count for
+# each, as its "==" does for "[1, 2] == [1]"; the reference charges none (see
+# section header). Safe direction.
+bool :: [1, 2, 3] in [[4], [5], [6], [7]]
+
+# Comparisons of a different length: sqi charges the item's element count for
+# each, as its "==" does for "[1, 2] == [1]"; the reference charges none (see
+# section header). Safe direction.
+bool :: [1, 2, 3] not in [[1, 2], [1, 2, 3, 4]]
+
+# "in"/"not in" reference over-count on top of an agreeing container-length and equality charge (see section header).
+bool :: [1, 2, 3] in [[1, 2, 3], [5]]
 
 # ── sqi is right: unary negation of a non-literal or float operand ──────────
 #

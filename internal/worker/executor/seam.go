@@ -6,6 +6,8 @@ package executor
 // See internal/scheduler/seam.go for the reasoning; this is its other half.
 
 import (
+	"context"
+
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
 )
@@ -20,8 +22,9 @@ import (
 // wrapper did on its own would be a difference between what the goldens show and
 // what a worker runs.
 func ResolveAssignment(
+	ctx context.Context,
 	msg *protocol.AssignMsg,
 	sess *session.Session,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
-	return resolveAssignment(msg, sess)
+	return resolveAssignment(ctx, msg, sess)
 }

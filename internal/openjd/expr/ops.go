@@ -316,7 +316,9 @@ var binaryShapes = map[Op][]Shape{
 	// Params[0] note below) rather than the searched-for item: rule 2/3 charge
 	// scales with what is iterated or scanned, which is the container, not
 	// the (constant-size) needle. The reference charges the same way; see
-	// TestOperationCount_InOperator.
+	// TestOperationCount_InOperator. A list or range_expr needle is not
+	// constant-size: containsElem charges the equality each comparison does
+	// on top (TestOperationCount_MembershipChargesListEquality).
 	//
 	// The operand order: the AST puts the searched-for value on the left
 	// ("item in list"), matching containsString's own (needle, haystack)
@@ -338,7 +340,7 @@ var binaryShapes = map[Op][]Shape{
 	// "'1' in range_expr('1-10')".
 	OpIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(containsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, Fn: shapeBinary(containsElem)},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, FnCtx: shapeBinaryCtx(containsElem)},
 		// This row and its OpNotIn twin charge although the reference's
 		// count does not scale with the range's size (see
 		// TestOperationCount_InOperator). The specification outranks the
@@ -357,7 +359,7 @@ var binaryShapes = map[Op][]Shape{
 	},
 	OpNotIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(notContainsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, Fn: shapeBinary(negate(containsElem))},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, FnCtx: shapeBinaryCtx(notContainsElem)},
 		{Params: []Type{TInt, TRangeExpr}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Fn: shapeBinary(negate(containsRangeInt))},
 	},
 
@@ -1467,13 +1469,39 @@ func repeatString(ec evalCtx, l, r Value) (Value, error) {
 // containsElem implements section 2.1.3's membership test. It uses the
 // language's own cross-type equality (section 1.2.5) rather than Value.Equal, so
 // that "2.0 in [1, 2, 3]" is true.
-func containsElem(item, list Value) (Value, error) {
+//
+// Each comparison is an equality, and is charged as applyEquality charges one
+// apart from rule 1's flat charge, which the membership call has already paid:
+// the item's element count (rule 2's "list/range equality comparisons"), and
+// the reservation for a range_expr element's expansion, both before the
+// comparison runs. Without them "x in [L, L, ...]" compared len(x) elements
+// per element for one operation each, and a range_expr item or element was
+// expanded with nothing charged at all. Only the comparisons made are charged:
+// the walk stops at the first equal element.
+func containsElem(ec evalCtx, item, list Value) (Value, error) {
 	for _, elem := range list.AsList() {
+		if n, err := elementCountBounded(ec, item); err != nil {
+			return Value{}, err
+		} else if err := ec.m.chargeElements(n); err != nil {
+			return Value{}, err
+		}
+		if err := reserveEqualityExpansion(ec, item, elem); err != nil {
+			return Value{}, err
+		}
 		if valuesEqual(item, elem) {
 			return Bool(true), nil
 		}
 	}
 	return Bool(false), nil
+}
+
+// notContainsElem is containsElem negated, for "not in".
+func notContainsElem(ec evalCtx, item, list Value) (Value, error) {
+	v, err := containsElem(ec, item, list)
+	if err != nil {
+		return Value{}, err
+	}
+	return Bool(!v.AsBool()), nil
 }
 
 // containsRangeInt implements section 2.1.3's range membership test.

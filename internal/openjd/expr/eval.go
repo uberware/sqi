@@ -3,6 +3,7 @@
 package expr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -244,6 +245,36 @@ var ErrDeadlineExceeded = errors.New("expr: evaluation deadline exceeded")
 // allowance.
 func WithDeadline(t time.Time) Option {
 	return func(ec *evalCtx) { ec.m.deadline = t }
+}
+
+// ErrCanceled reports that an evaluation stopped because the context passed
+// with WithContext was done. The error also wraps the context's cause
+// (context.Canceled, or context.DeadlineExceeded for a context that timed
+// out), which is distinct from ErrDeadlineExceeded: that one is the
+// evaluation's own wall-clock backstop.
+var ErrCanceled = errors.New("expr: evaluation canceled")
+
+// WithContext stops the evaluation once ctx is done, with an error wrapping
+// ErrCanceled and the context's cause.
+//
+// The context is checked where the deadline is (see WithDeadline): on the
+// first charge, every deadlineCheckInterval charges or operations after that,
+// at every reservation, and from inside a regular-expression match. So a
+// cancel lands within a bounded amount of work wherever it arrives, including
+// in a match that charges nothing while it runs. A nil context, or one that
+// can never be done, costs nothing.
+//
+// It is how a worker stops phase-3 evaluation when the task is canceled or
+// times out: each expression is bounded, but an assignment can hold tens of
+// thousands of them.
+func WithContext(ctx context.Context) Option {
+	return func(ec *evalCtx) {
+		if ctx == nil {
+			return
+		}
+		ec.m.ctx = ctx
+		ec.m.done = ctx.Done()
+	}
 }
 
 // WithClock replaces the clock the deadline check reads. It exists for tests,

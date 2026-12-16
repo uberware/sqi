@@ -59,7 +59,7 @@ func TestTaskSymbols_ListPathIsMapped(t *testing.T) {
 		}},
 	}
 
-	syms, err := fmtres.TaskSymbols(msg, "/work", "/work/path_mapping.json", true, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "/work/path_mapping.json", true, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestTaskSymbols_ListPathRawIsUnmapped(t *testing.T) {
 		}},
 	}
 
-	syms, err := fmtres.TaskSymbols(msg, "/work", "/work/path_mapping.json", true, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "/work/path_mapping.json", true, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestTaskSymbols_ListPathNoRules(t *testing.T) {
 		JobParameters:     map[string]string{"Textures": `["/projects/a.exr"]`},
 		JobParameterTypes: map[string]string{"Textures": "LIST[PATH]"},
 	}
-	syms, err := fmtres.TaskSymbols(msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}

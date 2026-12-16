@@ -185,9 +185,9 @@ func (e *Executor) runTask(
 	// reference fails the task cleanly with a descriptive message naming the
 	// offending variable. resolvedFiles are the step embedded files with their
 	// data resolved against the task scope (which includes Task.File.*).
-	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(msg, sess)
-	if err != nil {
-		e.failResolution(ctx, msg, sess, &failed, err)
+	run.actionStart = time.Now()
+	resolvedRun, resolvedEnvVars, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, &failed)
+	if !ok {
 		return
 	}
 
@@ -500,11 +500,11 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 // An EXPR assignment takes resolveAssignmentExpr, which builds the worker-side
 // (phase-3) symbol table with fmtres.TaskSymbols and resolves through the
 // EXPR-aware evaluator (fmtres.ResolveActionExpr / ResolveEmbeddedFilesExpr).
-func resolveAssignment(msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+func resolveAssignment(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	if !msg.EXPR {
 		return resolveAssignmentBaseSpec(msg, sess)
 	}
-	return resolveAssignmentExpr(msg, sess)
+	return resolveAssignmentExpr(ctx, msg, sess)
 }
 
 // resolveAssignmentBaseSpec is resolveAssignment's base-spec implementation:
@@ -549,7 +549,7 @@ func resolveAssignmentBaseSpec(msg *protocol.AssignMsg, sess *session.Session) (
 // second call over the same table makes every binding fail the shadow
 // check), and resolves OnRun and the step embedded files against that one
 // table via ResolveActionExpr/ResolveEmbeddedFilesExpr.
-func resolveAssignmentExpr(msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+func resolveAssignmentExpr(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	workDir := sess.WorkDir
 	pathMapFile := sess.PathMappingRulesFile()
 	hasPathMap := sess.HasPathMappingRules()
@@ -571,21 +571,21 @@ func resolveAssignmentExpr(msg *protocol.AssignMsg, sess *session.Session) (*pro
 	// by the same operator-configured limits as every evaluation below. The
 	// budget must therefore be obtained before the table is built, or that
 	// evaluation falls back to the compiled-in defaults.
-	syms, err := fmtres.TaskSymbols(msg, workDir, pathMapFile, hasPathMap, budget)
+	syms, err := fmtres.TaskSymbols(ctx, msg, workDir, pathMapFile, hasPathMap, budget)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("build expression symbols: %w", err)
 	}
 
 	// One call over this table (see fmtres.ApplyTaskLet). Every resolution
 	// below (OnRun, then the embedded files) reuses this syms.
-	if err := fmtres.ApplyTaskLet(msg, syms, msg.PathMap, budget); err != nil {
+	if err := fmtres.ApplyTaskLet(ctx, msg, syms, msg.PathMap, budget); err != nil {
 		return nil, nil, nil, fmt.Errorf("let bindings: %w", err)
 	}
-	resolvedRun, err := fmtres.ResolveActionExpr(msg.OnRun, syms, msg.PathMap, budget)
+	resolvedRun, err := fmtres.ResolveActionExpr(ctx, msg.OnRun, syms, msg.PathMap, budget)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("resolve command: %w", err)
 	}
-	resolvedFiles, err := fmtres.ResolveEmbeddedFilesExpr(msg.EmbeddedFiles, syms, msg.PathMap, budget)
+	resolvedFiles, err := fmtres.ResolveEmbeddedFilesExpr(ctx, msg.EmbeddedFiles, syms, msg.PathMap, budget)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("resolve embedded file data: %w", err)
 	}
@@ -727,6 +727,56 @@ func (e *Executor) observeOutcome(status, reason string, cause error) {
 		return
 	}
 	e.cfg.FaultObserver.ObserveOutcome(fault.IsWorker(cause), reason)
+}
+
+// errResolveTimedOut is the cause of a resolution stopped by the onRun
+// action's timeout, which starts before resolution (taskRun.actionStart).
+var errResolveTimedOut = errors.New("the action's timeout passed while its expressions were resolved")
+
+// resolveTask resolves the task's format strings (resolveAssignment) under
+// taskCtx, and under the onRun action's timeout when it has one. When that
+// fails it ends the task and reports false: as stopped (stoppedBeforeStart)
+// when taskCtx is done, since a cancel or the shutdown drain stops an EXPR
+// resolution part-way (expr.WithContext); as timed out when the timeout
+// stopped it; and otherwise as a resolution failure.
+func (e *Executor) resolveTask(
+	ctx, taskCtx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, failed *bool,
+) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, bool) {
+	resolveCtx := taskCtx
+	if secs := msg.OnRun.TimeoutSeconds; secs > 0 {
+		var cancel context.CancelFunc
+		resolveCtx, cancel = context.WithDeadlineCause(taskCtx, run.actionStart.Add(time.Duration(secs)*time.Second), errResolveTimedOut)
+		defer cancel()
+	}
+	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess)
+	if err == nil {
+		return resolvedRun, resolvedEnvVars, resolvedFiles, true
+	}
+	switch {
+	case e.stoppedBeforeStart(ctx, msg, sess.ID, taskCtx, failed):
+	case errors.Is(err, errResolveTimedOut):
+		e.failResolutionTimeout(ctx, msg, sess, failed)
+	default:
+		e.failResolution(ctx, msg, sess, failed, err)
+	}
+	return nil, nil, nil, false
+}
+
+// failResolutionTimeout publishes the terminal "failed" status, with the
+// reason a timed-out process gets, for a task whose onRun timeout passed while
+// its expressions were resolved. Like a timed-out process it is the task's
+// failure, not the worker's, so it carries no fault.
+func (e *Executor) failResolutionTimeout(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, failed *bool) {
+	*failed = true
+	e.logger.WarnContext(
+		ctx, "executor: task timed out resolving its expressions",
+		slog.String("task_id", msg.TaskID),
+		slog.String("attempt_id", msg.AttemptID),
+		slog.String("session_id", sess.ID),
+		slog.Int("timeout_seconds", msg.OnRun.TimeoutSeconds),
+	)
+	reason := protocol.TimeoutReason(time.Duration(msg.OnRun.TimeoutSeconds) * time.Second)
+	e.publishEnded(msg, sess.ID, "failed", preExecExitCode(), reason, nil)
 }
 
 // failResolution publishes the terminal "failed" status for a task that could
@@ -917,9 +967,23 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// on timeout, cancellation or stall (TERMINATE = immediate SIGKILL, the spec
 	// default; NOTIFY_THEN_TERMINATE = SIGTERM then SIGKILL after the notify
 	// period).
-	timeout := time.Duration(action.TimeoutSeconds) * time.Second
+	timeout := remainingTimeout(action.TimeoutSeconds, run.actionStart)
 	end := taskEnd{done: treeDone, exited: out.Exited(), alive: tree.Alive}
 	return e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
+}
+
+// remainingTimeout is what is left of an action's timeout of secs seconds
+// (zero: none) that started at start (zero: now), at least a nanosecond so a
+// timeout that has already passed still stops the process at once.
+func remainingTimeout(secs int, start time.Time) time.Duration {
+	if secs <= 0 {
+		return 0
+	}
+	timeout := time.Duration(secs) * time.Second
+	if !start.IsZero() {
+		timeout -= time.Since(start)
+	}
+	return max(timeout, time.Nanosecond)
 }
 
 // taskEnd tells whether a task's process tree has finished. done closes when
