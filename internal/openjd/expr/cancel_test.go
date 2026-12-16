@@ -58,7 +58,10 @@ func TestWithContext_NotCanceled(t *testing.T) {
 // after 20 ms.
 func TestWithContext_StopsARunningEvaluation(t *testing.T) {
 	for name, src := range map[string]string{
-		"comprehension":  "len([x for x in range(2000000) if x < 0])",
+		// Two million iterations over small ranges: a range is built in one
+		// step that a cancel cannot interrupt, so one range of two million
+		// elements would measure that construction, not the cancel.
+		"comprehension":  "len([x for x in range(2000) if len([y for y in range(1000) if y < 0]) > 0])",
 		"regex matching": "re_search('a' * 100000, '[a-z]{1000}X')",
 		// Each comparison expands a nested range_expr of 200,000 values and
 		// charges about two operations, so the meter's sampling alone would
