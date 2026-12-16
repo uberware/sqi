@@ -177,23 +177,28 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			l.onRefusal(ctx, rep.Refusal)
 			continue
 		}
-		if len(rep.Assignments) > 0 && l.cfg.Registration != nil {
-			// Only the registered process is leased work.
-			l.cfg.Registration.SetYielding(false)
-		}
-		batch := l.decodeBatch(ctx, rep.Assignments)
-		// Hold the whole batch first: dispatch is sequential, and an attempt
-		// waiting behind another's session setup must already be reported.
-		if h, ok := l.dispatch.(holder); ok {
-			for _, m := range batch {
-				h.Hold(m.AttemptID)
-			}
-		}
+		l.dispatchBatch(ctx, rep.Assignments)
+	}
+}
+
+// dispatchBatch decodes and dispatches one reply's assignments.
+func (l *Loop) dispatchBatch(ctx context.Context, raws []json.RawMessage) {
+	if len(raws) > 0 {
+		// Only the registered process is leased work.
+		l.setYielding(false)
+	}
+	batch := l.decodeBatch(ctx, raws)
+	// Hold the whole batch first: dispatch is sequential, and an attempt
+	// waiting behind another's session setup must already be reported.
+	if h, ok := l.dispatch.(holder); ok {
 		for _, m := range batch {
-			// A hand-back was logged by the dispatcher already.
-			if err := l.dispatch.Dispatch(ctx, m); err != nil && !errors.Is(err, ErrHandedBack) {
-				l.logger.WarnContext(ctx, "lease: dispatch failed", slog.String("task_id", m.TaskID), slog.Any("error", err))
-			}
+			h.Hold(m.AttemptID)
+		}
+	}
+	for _, m := range batch {
+		// A hand-back was logged by the dispatcher already.
+		if err := l.dispatch.Dispatch(ctx, m); err != nil && !errors.Is(err, ErrHandedBack) {
+			l.logger.WarnContext(ctx, "lease: dispatch failed", slog.String("task_id", m.TaskID), slog.Any("error", err))
 		}
 	}
 }
