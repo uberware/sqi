@@ -85,26 +85,30 @@ func TestValidate_CancelationMode(t *testing.T) {
 	})
 }
 
-// TestValidate_NonFiniteFloatDefault pins Expression Language §1.3.4 under
-// EXPR: a float is never infinite or NaN, so a FLOAT parameter whose default is
-// one is invalid. The base schema states no such bound.
+// TestValidate_NonFiniteFloatDefault pins that a FLOAT parameter's default,
+// like its allowedValues and bounds, must be finite: a FLOAT value must be
+// finite at submission, so such a default could never bind. Expression
+// Language §1.3.4 states the bound under EXPR; sqi applies it to every
+// template.
 func TestValidate_NonFiniteFloatDefault(t *testing.T) {
 	param := func(ext, def string) string {
 		return oneStep(ext+"parameterDefinitions:\n- {name: F, type: FLOAT, default: "+def+"}\n", "")
 	}
 	const expr = "extensions: [EXPR]\n"
 	runFieldValueCases(t, []fieldValueCase{
-		{"inf under EXPR", param(expr, ".inf"), "/parameterDefinitions/0/default: must be finite"},
-		{"-inf under EXPR", param(expr, "-.inf"), "/parameterDefinitions/0/default: must be finite"},
-		{"nan under EXPR", param(expr, ".nan"), "/parameterDefinitions/0/default: must be finite"},
+		{"inf under EXPR", param(expr, ".inf"), "/parameterDefinitions/0/default: default \"+Inf\" must be a finite number"},
+		{"-inf under EXPR", param(expr, "-.inf"), "/parameterDefinitions/0/default: default \"-Inf\" must be a finite number"},
+		{"nan under EXPR", param(expr, ".nan"), "/parameterDefinitions/0/default: default \"NaN\" must be a finite number"},
+		{"inf without EXPR", param("", ".inf"), "/parameterDefinitions/0/default: default \"+Inf\" must be a finite number"},
 		{"finite under EXPR", param(expr, "1.5"), ""},
-		{"inf without EXPR", param("", ".inf"), ""},
+		{"finite without EXPR", param("", "1.5"), ""},
 	})
 }
 
 // fullTemplate exercises every string field with a placeholder token, X, that
 // a case replaces with a number or a boolean.
 const fullTemplate = `specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
 name: {{job_name}}
 description: {{job_description}}
 parameterDefinitions:
@@ -113,12 +117,16 @@ parameterDefinitions:
   description: {{param_description}}
   default: {{string_default}}
   allowedValues: [{{string_allowed}}, x]
-  userInterface: {control: DROPDOWN_LIST, label: {{ui_label}}, groupLabel: {{ui_group}}}
+  userInterface: {control: {{ui_control}}, label: {{ui_label}}, groupLabel: {{ui_group}}}
 - name: P
   type: PATH
   default: {{path_default}}
-  objectType: FILE
-  dataFlow: IN
+  objectType: {{object_type}}
+  dataFlow: {{data_flow}}
+  userInterface:
+    control: CHOOSE_INPUT_FILE
+    fileFilters: [{label: {{filter_label}}, patterns: [{{filter_pattern}}]}]
+- {name: R, type: RANGE_EXPR, default: {{range_expr_default}}}
 - {name: I, type: INT, default: 3, allowedValues: [3, 4]}
 - {name: F, type: FLOAT, default: 1.5, minValue: 0}
 jobEnvironments:
@@ -133,6 +141,7 @@ steps:
     - {name: T, type: STRING, range: [{{string_range}}, b]}
     - {name: TP, type: PATH, range: [{{path_range}}]}
     - {name: TI, type: INT, range: [1, 2]}
+    combination: {{combination}}
   hostRequirements:
     amounts: [{name: {{amount_name}}, min: 1}]
     attributes: [{name: {{attribute_name}}, anyOf: [{{attribute_any_of}}]}]
@@ -140,13 +149,13 @@ steps:
   - {name: SE, variables: {W: {{step_env_variable}}}}
   script:
     embeddedFiles:
-    - {name: {{file_name}}, type: TEXT, filename: {{file_filename}}, data: {{file_data}}}
+    - {name: {{file_name}}, type: {{file_type}}, filename: {{file_filename}}, data: {{file_data}}, endOfLine: {{file_end_of_line}}}
     actions:
       onRun:
         command: {{command}}
         args: [{{arg}}]
         timeout: 60
-        cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: 5}
+        cancelation: {mode: {{cancel_mode}}, notifyPeriodInSeconds: 5}
 - name: S2
   dependencies: [{dependsOn: {{depends_on}}}]
   script: {actions: {onRun: {command: c}}}
@@ -160,9 +169,15 @@ var fullTemplateFields = []struct{ key, valid, ptr string }{
 	{"param_description", "d", "/parameterDefinitions/0/description"},
 	{"string_default", "x", "/parameterDefinitions/0/default"},
 	{"string_allowed", "y", "/parameterDefinitions/0/allowedValues/0"},
+	{"ui_control", "DROPDOWN_LIST", "/parameterDefinitions/0/userInterface/control"},
 	{"ui_label", "L", "/parameterDefinitions/0/userInterface/label"},
 	{"ui_group", "G", "/parameterDefinitions/0/userInterface/groupLabel"},
 	{"path_default", "/a", "/parameterDefinitions/1/default"},
+	{"object_type", "FILE", "/parameterDefinitions/1/objectType"},
+	{"data_flow", "IN", "/parameterDefinitions/1/dataFlow"},
+	{"filter_label", "Images", "/parameterDefinitions/1/userInterface/fileFilters/0/label"},
+	{"filter_pattern", "'*.exr'", "/parameterDefinitions/1/userInterface/fileFilters/0/patterns/0"},
+	{"range_expr_default", "1-5", "/parameterDefinitions/2/default"},
 	{"env_name", "E", "/jobEnvironments/0/name"},
 	{"env_description", "d", "/jobEnvironments/0/description"},
 	{"env_variable", "v", "/jobEnvironments/0/variables/V"},
@@ -175,10 +190,14 @@ var fullTemplateFields = []struct{ key, valid, ptr string }{
 	{"attribute_any_of", "linux", "/steps/0/hostRequirements/attributes/0/anyOf/0"},
 	{"step_env_variable", "w", "/steps/0/stepEnvironments/0/variables/W"},
 	{"file_name", "F", "/steps/0/script/embeddedFiles/0/name"},
+	{"file_type", "TEXT", "/steps/0/script/embeddedFiles/0/type"},
 	{"file_filename", "f.txt", "/steps/0/script/embeddedFiles/0/filename"},
+	{"file_end_of_line", "LF", "/steps/0/script/embeddedFiles/0/endOfLine"},
 	{"file_data", "d", "/steps/0/script/embeddedFiles/0/data"},
 	{"command", "c", "/steps/0/script/actions/onRun/command"},
 	{"arg", "a", "/steps/0/script/actions/onRun/args/0"},
+	{"cancel_mode", "NOTIFY_THEN_TERMINATE", "/steps/0/script/actions/onRun/cancelation/mode"},
+	{"combination", "T * TP * TI", "/steps/0/parameterSpace/combination"},
 	{"depends_on", "St", "/steps/1/dependencies/0/dependsOn"},
 }
 

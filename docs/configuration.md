@@ -2042,8 +2042,8 @@ validation pass: one charge per format string checked and one per `let:`
 binding evaluated. Exceeding it rejects the template with a template-wide
 budget error.
 
-The default allows about 70 positions for a generous step across the 100-step
-cap (about 7,040), with headroom. A template of about 21 positions per step (a
+The default allows about 70 positions for a generous step across a 100-step
+template (about 7,040), with headroom. A template of about 21 positions per step (a
 command, 15 args, 3 environment variables, 2 embedded files, no `let:`) uses
 about 2,100.
 

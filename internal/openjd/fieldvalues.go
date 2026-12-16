@@ -24,7 +24,8 @@ const (
 	ruleStringMap
 
 	// ruleTyped, added to a rule, applies it only when the parameter
-	// definition holding the key declares the type STRING or PATH: a
+	// definition holding the key declares a string-valued type (STRING, PATH,
+	// RANGE_EXPR): a
 	// parameter's default, allowedValues or range is otherwise whatever its
 	// type takes. A range given as one string (a range expression) is the
 	// type's own concern.
@@ -104,13 +105,13 @@ func scalarKind(v any) string {
 	return ""
 }
 
-// typedAsString reports whether the parameter definition m declares the type
-// STRING or PATH, whose values are strings.
+// typedAsString reports whether the parameter definition m declares a type
+// whose values are strings: STRING, PATH or RANGE_EXPR (§2.10).
 func typedAsString(m map[string]any) bool {
 	raw, ok := m["type"].(string)
 	if !ok {
 		return false
 	}
 	t, ok := parseJobParamType(raw)
-	return ok && (t == JobParamTypeString || t == JobParamTypePath)
+	return ok && (t == JobParamTypeString || t == JobParamTypePath || t == JobParamTypeRangeExpr)
 }

@@ -1885,32 +1885,6 @@ func validateNumericValueInBounds(p JobParameter, v, ptr string) ValidationError
 	return errs
 }
 
-// validateFiniteFloatValues refuses a FLOAT parameter's default or allowed
-// value that is infinite or NaN, under EXPR only. Template Schemas §2.4 makes a
-// FLOAT parameter's value an Expression Language float there, and Expression
-// Language §1.3.4 never produces an infinite or NaN float. The base schema
-// states no such bound.
-func validateFiniteFloatValues(p JobParameter, ptr string, exprDeclared bool) ValidationErrors {
-	if !exprDeclared || p.Type != JobParamTypeFloat {
-		return nil
-	}
-	var errs ValidationErrors
-	nonFinite := func(v string) bool {
-		f, err := expr.ParseFloatString(v)
-		return err == nil && (math.IsInf(f, 0) || math.IsNaN(f))
-	}
-	message := func(v string) string { return fmt.Sprintf("must be finite under EXPR (got %s)", v) }
-	if p.Default != nil && nonFinite(*p.Default) {
-		errs = append(errs, ValidationError{Pointer: ptr + "/default", Message: message(*p.Default)})
-	}
-	for i, v := range p.AllowedValues {
-		if nonFinite(v) {
-			errs = append(errs, ValidationError{Pointer: fmt.Sprintf("%s/allowedValues/%d", ptr, i), Message: message(v)})
-		}
-	}
-	return errs
-}
-
 // parseNumericBound reads a *string bound as a float, reporting false when it
 // is absent, unresolved, or unparseable — the bound itself is validated
 // elsewhere, so this only decides whether a comparison is possible.
@@ -2358,7 +2332,6 @@ func validateJobParams(params []JobParameter, exprDeclared bool) ValidationError
 
 		errs = append(errs, validateUserInterface(p, ptr)...)
 		errs = append(errs, validateParamValueConstraints(p, ptr)...)
-		errs = append(errs, validateFiniteFloatValues(p, ptr, exprDeclared)...)
 		errs = append(errs, validateLengthConstraintSanity(p, ptr)...)
 		errs = append(errs, requireNonEmptyIfSet(p.AllowedValuesSet, len(p.AllowedValues),
 			ptr+"/allowedValues", "value")...)
@@ -2449,7 +2422,8 @@ func parseFloatBound(rawVal, boundPtr, field string) (v float64, ok bool, errs V
 
 // validateFloatParamConstraints checks that a FLOAT parameter's constraint
 // fields contain syntactically valid, finite float64 literals and that min <=
-// max when both are present.  NaN and ±Inf are rejected as constraint values.
+// max when both are present.  NaN and ±Inf are rejected as constraint values
+// and as the default.
 func validateFloatParamConstraints(p JobParameter, ptr string) ValidationErrors {
 	var errs ValidationErrors
 	var minVal, maxVal float64
@@ -2483,6 +2457,18 @@ func validateFloatParamConstraints(p JobParameter, ptr string) ValidationErrors 
 		avField := fmt.Sprintf("allowedValues[%d]", j)
 		_, _, ve := parseFloatBound(av, avPtr, avField)
 		errs = append(errs, ve...)
+	}
+
+	// A default that is not a number is validateNumericValueInBounds' to
+	// report; one that is infinite or NaN can never bind, since a FLOAT value
+	// must be finite at submission (validateFloatParamValue).
+	if p.Default != nil {
+		if v, err := expr.ParseFloatString(*p.Default); err == nil && (math.IsNaN(v) || math.IsInf(v, 0)) {
+			errs = append(errs, ValidationError{
+				Pointer: ptr + "/default",
+				Message: fmt.Sprintf("default %q must be a finite number", *p.Default),
+			})
+		}
 	}
 
 	return errs

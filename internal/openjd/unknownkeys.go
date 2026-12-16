@@ -190,11 +190,11 @@ var extensionBlockKeySchemas = map[string]*keyChild{
 	}}),
 }
 
-// maxUnknownKeys is the most unknown keys one template reports from each of
-// two budgets: this walk's (misplaced step blocks included, the first by
-// pointer), and the top level's plus the steps' own keys (ValidateWithBudget).
-// One is enough to reject the template; the cap keeps a template stuffed with
-// them from returning an error per copy.
+// maxUnknownKeys is the most findings one template reports from each of two
+// budgets: this walk's (unknown keys, misplaced step blocks and value
+// findings, the first by pointer), and the top level's plus the steps' own
+// keys (ValidateWithBudget). One is enough to reject the template; the cap
+// keeps a template stuffed with them from returning an error per copy.
 const maxUnknownKeys = 16
 
 // keyFrame is one mapping the walk has yet to visit: its value, the JSON
@@ -206,8 +206,8 @@ type keyFrame struct {
 }
 
 // findUnknownKeys returns every key, below the template's top level and a
-// step's own keys, that its object's schema does not define, sorted by
-// pointer. The walk descends only into keys the table knows, so its depth is
+// step's own keys, that its object's schema does not define, and every known
+// key whose value breaks its valueRule, sorted by pointer. The walk descends only into keys the table knows, so its depth is
 // bounded by the schema, and it keeps an explicit stack rather than recursing.
 //
 // The supported top-level extension blocks (extensionBlockKeySchemas) are
