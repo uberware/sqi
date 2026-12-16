@@ -57,9 +57,9 @@
 // For the same reason a machine's threads are sized to exactly the regexp
 // using it (Regexp.ready, split out of get): upstream grows every pooled
 // thread to a larger capture size and gives new threads the largest size any
-// regexp had, so one regexp paid for another's branches times its own groups.
-// A size change drops the pool instead, and Regexp.NFAThreadInts, also added,
-// bounds what one search's threads hold.
+// regexp had, so one regexp would pay for another's branches times its own
+// groups. A size change drops the pool instead. Regexp.NFAThreadInts, an
+// addition, bounds what one search's threads hold.
 //
 // Speed against the standard library (go1.26.7, Apple M2 Max,
 // FindAllStringIndex with one Work per benchmark, 10 interleaved runs,

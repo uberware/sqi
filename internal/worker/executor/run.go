@@ -735,11 +735,11 @@ var errResolveTimedOut = errors.New("the action's timeout passed while its expre
 // resolveTask resolves the task's format strings (resolveAssignment) under
 // taskCtx, and under the onRun action's timeout when it has one, which starts
 // here: it records the deadline in run.actionDeadline, so the process gets
-// only what is left (processTimeout). When that
-// fails it ends the task and reports false: as stopped (stoppedBeforeStart)
-// when taskCtx is done, since a cancel or the shutdown drain stops an EXPR
-// resolution part-way (expr.WithContext); as timed out when the timeout
-// stopped it; and otherwise as a resolution failure.
+// only what is left (processTimeout). When resolution fails it ends the task
+// and reports false: as stopped (stoppedBeforeStart) when taskCtx is done,
+// since a cancel or the shutdown drain stops an EXPR resolution part-way
+// (expr.WithContext); as timed out when the timeout stopped it; and otherwise
+// as a resolution failure.
 func (e *Executor) resolveTask(
 	ctx, taskCtx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, failed *bool,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, bool) {
@@ -973,10 +973,10 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	return e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
 }
 
-// processTimeout is how long the process may run: what is left before
-// deadline, at least a nanosecond so a deadline already passed still stops it
-// at once, or with no deadline (a run that never set one) the action's whole
-// timeout of secs seconds, zero meaning none.
+// processTimeout is how long the process may run. With a deadline it is what
+// is left before it, at least a nanosecond so a deadline already passed still
+// stops the process at once. With none (a run that never set one) it is the
+// action's whole timeout of secs seconds, zero meaning no timeout.
 func processTimeout(secs int, deadline time.Time) time.Duration {
 	if deadline.IsZero() {
 		return time.Duration(secs) * time.Second

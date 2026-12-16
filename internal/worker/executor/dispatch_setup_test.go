@@ -441,8 +441,8 @@ func (c *countingObserver) count() int {
 // TestDispatch_CancelDuringExpressionResolutionReportsCanceled: a cancel that
 // lands while the task's EXPR format strings are being evaluated stops the
 // evaluation at once, and the task is reported canceled. Uncanceled, the
-// command's regex runs for about 0.8 s (several seconds under the race
-// detector) and then exceeds its matching allowance.
+// command's regex runs well past the 300ms the test allows and then exceeds
+// its matching allowance.
 func TestDispatch_CancelDuringExpressionResolutionReportsCanceled(t *testing.T) {
 	hook := &cancelOnRegister{
 		captureOutput: &captureOutput{}, after: 50 * time.Millisecond, canceled: make(chan time.Time, 1),
@@ -478,7 +478,7 @@ func TestDispatch_CancelDuringExpressionResolutionReportsCanceled(t *testing.T) 
 // down while a task's expressions resolve stops the resolution once the drain
 // grace runs out and hands the task back, as it would a running process,
 // rather than failing it or resolving on into shutdown. Unstopped, the sixteen
-// arguments take about 8 s to resolve.
+// arguments take seconds to resolve.
 func TestDispatch_ShutdownDuringExpressionResolutionHandsBack(t *testing.T) {
 	exec, nc, _ := newTestExecutor(t, nil)
 	msg := setupAssign()
@@ -508,10 +508,9 @@ func TestDispatch_ShutdownDuringExpressionResolutionHandsBack(t *testing.T) {
 // TestDispatch_ActionTimeoutCoversExpressionResolution: the onRun action's
 // timeout starts when its expressions start to resolve, not when its process
 // starts, so a resolution that outlasts it ends the task as timed out. The
-// sixteen arguments take about 0.5 s each to resolve (many seconds each under
-// the race detector) against a 1 s timeout, a margin a faster host cannot
-// close; uncovered, the resolution would finish and the process, which exits
-// at once, would succeed.
+// sixteen arguments together take several times the 1 s timeout to resolve;
+// if the timeout did not cover resolution, the resolution would finish and the
+// process, which exits at once, would succeed.
 func TestDispatch_ActionTimeoutCoversExpressionResolution(t *testing.T) {
 	exec, nc, _ := newTestExecutor(t, nil)
 	msg := setupAssign()

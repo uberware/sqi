@@ -416,9 +416,9 @@ func TestOperationCount_MembershipChargesListEquality(t *testing.T) {
 
 // TestEval_MembershipReservesRangeEquality pins that membership refuses a
 // range_expr comparison the operation budget cannot pay for before expanding
-// it, as "==" does (reserveEqualityExpansion). Uncharged, one comparison with a
-// five-million-value range allocated about 660 MB for two operations, and a
-// list of such ranges repeated it per element.
+// it, as "==" does (reserveEqualityExpansion). Unreserved, one comparison with
+// a five-million-value range would allocate hundreds of megabytes for two
+// operations, and a list of such ranges would repeat it per element.
 func TestEval_MembershipReservesRangeEquality(t *testing.T) {
 	for _, src := range []string{
 		"range_expr('1-5') == range_expr('1-5000000')",
@@ -454,7 +454,7 @@ func TestEval_MembershipReservesRangeEquality(t *testing.T) {
 // comparison that expands nothing, or expands what fits, is still answered
 // under the same 10,000-operation limit. An int never equals a range_expr and
 // two range_exprs with identical text are equal, both without expanding, so
-// neither reserves its five or nine million values.
+// neither reserves its nine million values.
 func TestEval_NestedRangeEqualityStillAnswers(t *testing.T) {
 	for src, want := range map[string]bool{
 		"[1] == [range_expr('1-9000000')]":                                               false,

@@ -335,10 +335,10 @@ func reserveRangeExprExpansion(ec evalCtx, v Value) error {
 	if !errors.Is(rerr, errOperationLimit) {
 		// meter.reserve reports the wall-clock backstop and the evaluation's
 		// context as well as the operation bound, and case 1 reads a reserve
-		// failure as a verdict about size -- which only the operation bound is.
-		// The fall-through would
-		// also surface it, because reserve checks the deadline even for a zero
-		// count and case 2 would return the same error; this is here so that
+		// failure as a verdict about size, which only the operation bound is.
+		// The fall-through would also surface it, because reserve checks the
+		// deadline and the context even for a zero count and case 2 would
+		// return the same error; this is here so that
 		// the refusal does not depend on that, since a lower bound of zero
 		// otherwise lands in case 3 -- expanding, which is the one thing every
 		// branch here exists to avoid.
@@ -412,9 +412,9 @@ func reserveEqualityExpansion(ec evalCtx, l, r Value) error {
 // reserveComparedRanges reserves the expansions listOrRangeEqual (ops.go)
 // performs to compare l with r when neither has been charged or reserved: a
 // range_expr compared with a list, or with a range_expr of different text,
-// reserves each range_expr side. Every other pair expands nothing -- an int
-// compared with a range_expr is simply unequal -- so it reserves nothing, and
-// "[1] == [range_expr('1-9000000')]" stays as cheap as it is.
+// reserves each range_expr side. Every other pair expands nothing (an int
+// compared with a range_expr is unequal), so it reserves nothing, and
+// "[1] == [range_expr('1-9000000')]" stays cheap.
 //
 // It is reserveEqualityExpansion's counterpart for the comparisons that are
 // not a top-level ==, != or in: the elements listsEqual compares, and unique's

@@ -296,7 +296,7 @@ list[int] :: [x for x in [1, 2, 3] if x > 99]
 # A list item adds the list equality each comparison does (rule 2's
 # "list/range equality comparisons"): sqi charges the item's element count
 # per element compared, stopping at the first equal one, as its "==" charges
-# its left operand. The reference charges the elements it actually compared,
+# its left operand. The reference charges the elements it compared,
 # so the two differ where a comparison stops early; "[1] in [[]]" agrees only
 # because sqi's +1 for the item and the reference's flat +1 coincide.
 
@@ -360,7 +360,7 @@ bool :: 1 in []
 # "in"/"not in" reference over-count on top of an agreeing container-length charge (see section header).
 bool :: None in []
 
-# A list item against a list of lists. Both now charge the list equality for
+# A list item against a list of lists. Both charge the list equality for
 # the one element of [1] compared (sqi charges each comparison the item's
 # element count, as its "==" does); what is left is the reference's flat +1
 # (see section header).

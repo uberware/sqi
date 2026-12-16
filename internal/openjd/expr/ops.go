@@ -1232,8 +1232,8 @@ func numericOrStringEqual(l, r Value) bool {
 // oversized) becomes false rather than propagating, since section 1.2.5 makes
 // equality total and gives it no error channel. The only way to reach an
 // expansion failure is a range_expr past the size bound, which cannot be
-// materialized to compare against a list — or another differently-spelled
-// range_expr — anyway. The error this does return is the meter's, refusing a
+// materialized to compare against a list, or another differently-spelled
+// range_expr, anyway. The error this does return is the meter's, refusing a
 // nested expansion before it happens (listsEqual).
 //
 // Anything else reaching here is a cross-type pair 1.2.5 makes unequal.
@@ -1284,9 +1284,9 @@ func expandForEquality(v Value) ([]Value, bool) {
 // Each pair goes through equalReserved, because an element can be a
 // range_expr that the comparison expands and that nothing above this sees:
 // the caller charged and reserved only the two lists it was handed.
-// Unreserved, "[range_expr('1-5')] in [[range_expr('1-5000000')]] * k"
-// expanded five million values per element for two operations each, and no
-// meter call between them let a deadline or a cancel stop it.
+// Unreserved, "[range_expr('1-5')] in [[range_expr('1-5000000')]] * k" would
+// expand five million values per element for two operations each, with no
+// meter call between them for a deadline or a cancel to stop it.
 func listsEqual(ec evalCtx, a, b []Value) (bool, error) {
 	if len(a) != len(b) {
 		return false, nil
@@ -1529,10 +1529,10 @@ func repeatString(ec evalCtx, l, r Value) (Value, error) {
 // apart from rule 1's flat charge, which the membership call has already paid:
 // the item's element count (rule 2's "list/range equality comparisons"), and
 // the reservation for a range_expr element's expansion, both before the
-// comparison runs. Without them "x in [L, L, ...]" compared len(x) elements
-// per element for one operation each, and a range_expr item or element was
-// expanded with nothing charged at all. Only the comparisons made are charged:
-// the walk stops at the first equal element.
+// comparison runs. Without them "x in [L, L, ...]" would compare len(x)
+// elements per element for one operation each, and a range_expr item or
+// element would expand uncharged. Only the comparisons made are charged: the
+// walk stops at the first equal element.
 func containsElem(ec evalCtx, item, list Value) (Value, error) {
 	for _, elem := range list.AsList() {
 		if err := chargeEquality(ec, item, elem); err != nil {

@@ -370,11 +370,11 @@ func TestCompilePattern_RefusesUnboundedThreadMemory(t *testing.T) {
 	}
 }
 
-// TestEval_ThreadMemoryRefusedBeforeMatching pins the U25 shape end to end: a
-// submitted pattern of thousands of capturing branches, within the memory
-// limit and the instruction cap, used to allocate hundreds of megabytes of NFA
-// threads at the first input position, before the step allowance or the
-// deadline could stop it.
+// TestEval_ThreadMemoryRefusedBeforeMatching pins end to end that a submitted
+// pattern of thousands of capturing branches, within the memory limit and the
+// instruction cap, is refused before it matches. Unrefused, it would allocate
+// hundreds of megabytes of NFA threads at the first input position, before the
+// step allowance or the deadline could stop it.
 func TestEval_ThreadMemoryRefusedBeforeMatching(t *testing.T) {
 	syms := MapSymbols{
 		"Param.S": String(strings.Repeat("a", 1000)),

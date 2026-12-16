@@ -288,9 +288,9 @@ func (m *meter) chargeBytes(s string) error { return m.charge(ceilDiv256(len(s))
 // rangeExprCountBounds (rangeexpr.go) for that value.
 //
 // It also checks the wall-clock deadline and the context, unconditionally (no
-// sampling, no counter) through deadlinePassed. That is affordable because of what this
-// function is for: it is called only where a large materialization is about
-// to begin, with the count already in hand, so it runs orders of magnitude
+// sampling, no counter) through deadlinePassed. That is affordable because of
+// what this function is for: it is called only where a large materialization
+// is about to begin, with the count already in hand, so it runs orders of magnitude
 // less often than charge does (twice for '[x * 2 for x in range(100000)]',
 // against 100,003 charges, and not at all for "1 + 1"). Checking here converts
 // "the largest construction in the sampling window runs to completion and is
@@ -300,8 +300,8 @@ func (m *meter) chargeBytes(s string) error { return m.charge(ceilDiv256(len(s))
 // A caller that reads this error as a verdict about size must separate the
 // two: reserveRangeExprExpansion (rangeexpr.go) treats a reserve failure as
 // "the count does not fit" and falls through to a cheaper probe, which for a
-// deadline error would be both wrong and, when the fallback reserves zero,
-// silently non-refusing. It treats only errOperationLimit as that verdict for
+// deadline or cancel error would be both wrong and, when the fallback reserves
+// zero, silently non-refusing. It treats only errOperationLimit as that verdict for
 // exactly that reason. It is the only such caller; every other one propagates.
 func (m *meter) reserve(n int64) error {
 	if n > 0 && m.ops+n > m.opLimit {

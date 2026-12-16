@@ -737,11 +737,11 @@
 //     index 1 being the container, matching the string and list rows
 //     beside it.
 //     "in"/"not in" with a list or range_expr item in a list (ops.go's
-//     containsElem) — each comparison is an equality, charged as "=="
+//     containsElem): each comparison is an equality, charged as "=="
 //     charges one before it runs: the item's element count, and the
-//     reservation for a range_expr element's expansion. Uncharged,
-//     "range_expr('1-5') in [R]" expanded a five-million-value R for two
-//     operations.
+//     reservation for a range_expr element's expansion. Without the
+//     reservation, "range_expr('1-5') in [R]" would expand a
+//     five-million-value R for two operations.
 //     min() and max() over a range_expr (funcsmath.go) — both bodies are
 //     byte-identical rangeInts calls, and both charge
 //     Cost{ArgElements: {0}}, as sum()'s range_expr row one table over
@@ -978,8 +978,8 @@
 //     one search's NFA threads may hold, checked on the compiled program
 //     before anything matches. maxRegexInstructions cannot see it, because
 //     it is a product of branches that run at once and capture groups: a
-//     12 KB alternation of 3,000 capturing branches allocated 146 MB at its
-//     first input position.
+//     12 KB alternation of 3,000 capturing branches holds 3,000 threads of
+//     6,002 ints each, about 18 million, at its first input position.
 //     None of the seven is the spec's configurable memory and operation
 //     limits (sections 1.3.9 and 1.3.10), which are a separate mechanism,
 //     covered in the bounded evaluation bullet above. The seven bounds here
@@ -987,11 +987,12 @@
 //     and the evaluator from overflowing the stack, stop one
 //     expression's source from being large enough that reading it costs
 //     hundreds of megabytes, and stop one pattern from compiling to a
-//     program that size or matching with threads that size, a narrower job than the configurable limits,
-//     which stop a pathological expression from doing unbounded total work
-//     across many operations. The one remaining walk over a parsed tree,
-//     ast.go's walk, which Expression.Names uses, needs no bound: it is
-//     iterative, with an explicit stack, so its Go stack depth is constant
+//     program that size or matching with threads that size, a narrower job
+//     than the configurable limits, which stop a pathological expression
+//     from doing unbounded total work across many operations. The one
+//     remaining walk over a parsed tree, ast.go's walk, which
+//     Expression.Names uses, needs no bound: it is iterative, with an
+//     explicit stack, so its Go stack depth is constant
 //     however deep the tree is. Names returns []string with no error
 //     channel, and a tree that parsed cannot fail to be walked.
 //

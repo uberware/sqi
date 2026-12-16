@@ -54,16 +54,16 @@ func TestWithContext_NotCanceled(t *testing.T) {
 // TestWithContext_StopsARunningEvaluation pins that a cancel arriving mid-way
 // stops the evaluation, both where the operation meter samples the clock and
 // inside a regular-expression match, which charges nothing while it runs.
-// Uncanceled, each takes 0.4-1.4 s (several times that under the race
-// detector); the cancel comes after 20 ms.
+// Uncanceled, each runs for hundreds of milliseconds or more; the cancel comes
+// after 20 ms.
 func TestWithContext_StopsARunningEvaluation(t *testing.T) {
 	for name, src := range map[string]string{
 		"comprehension":  "len([x for x in range(2000000) if x < 0])",
 		"regex matching": "re_search('a' * 100000, '[a-z]{1000}X')",
 		// Each comparison expands a nested range_expr of 200,000 values and
 		// charges about two operations, so the meter's sampling alone would
-		// not look at the context for hundreds of comparisons -- seconds.
-		// Small enough that the one comparison in flight when the cancel
+		// not look at the context for hundreds of comparisons, which take
+		// seconds. Small enough that the one comparison in flight when the cancel
 		// lands stays short under the race detector on a loaded host.
 		"nested range equality": "[range_expr('1-5')] in [[range_expr('1-200000')]] * 20000",
 	} {

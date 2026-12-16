@@ -406,12 +406,11 @@ func TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet(t *testing.T) {
 	}
 }
 
-// slowExpr takes about 0.5 s to resolve (many seconds under the race
-// detector), so sixteen of them outlast a 1 s action timeout even on a host
-// several times faster than one where that was measured.
+// slowExpr is slow to resolve: sixteen of them take several times a 1 s
+// action timeout, with margin for a fast host.
 const slowExpr = "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
 
-// slowArgsAction is an action whose arguments take about 8 s to resolve and
+// slowArgsAction is an action whose arguments take seconds to resolve and
 // whose process, once started, exits at once. A test stops it at its 1 s
 // timeout, so the count costs no test time.
 func slowArgsAction() *protocol.Action {
@@ -485,8 +484,8 @@ func TestSession_ExitEnvironments_EXPR_TimeoutCoversResolution(t *testing.T) {
 
 // TestSession_ExitEnvironments_EXPR_ResolvesUnderACanceledContext pins the
 // other half of onExit's bound: teardown ignores a cancel, so an onExit whose
-// expressions are resolved after the session's context is canceled still
-// resolves them and runs. Only its own timeout stops it
+// expressions are resolved after the context passed to ExitEnvironments is
+// canceled still resolves them and runs. Only its own timeout stops it
 // (TestSession_ExitEnvironments_EXPR_TimeoutCoversResolution).
 func TestSession_ExitEnvironments_EXPR_ResolvesUnderACanceledContext(t *testing.T) {
 	if runtime.GOOS == "windows" {
