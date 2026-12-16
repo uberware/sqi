@@ -359,7 +359,7 @@ var binaryShapes = map[Op][]Shape{
 	},
 	OpNotIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(notContainsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, FnCtx: shapeBinaryCtx(notContainsElem)},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, FnCtx: shapeBinaryCtx(negateCtx(containsElem))},
 		{Params: []Type{TInt, TRangeExpr}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Fn: shapeBinary(negate(containsRangeInt))},
 	},
 
@@ -546,16 +546,7 @@ func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
 	// when the left operand is a list or range_expr. It is charged against
 	// the left operand only (TestOperationCount_ListEquality): 1 (call) + 2
 	// (elements) = 3 for a two-element comparison.
-	if n, err := elementCountBounded(ec, l); err != nil {
-		return Value{}, err
-	} else if err := ec.m.chargeElements(n); err != nil {
-		return Value{}, err
-	}
-	// The right operand is reserved, never charged (reserveEqualityExpansion,
-	// rangeexpr.go): the reservation refuses the expansion listOrRangeEqual
-	// performs on whichever side is a range_expr, which nothing else bounds
-	// for a right-hand one.
-	if err := reserveEqualityExpansion(ec, l, r); err != nil {
+	if err := chargeEquality(ec, l, r); err != nil {
 		return Value{}, err
 	}
 	if op == OpEq {
@@ -735,6 +726,23 @@ func elementCountBounded(ec evalCtx, v Value) (int, error) {
 		}
 	}
 	return elementCount(v)
+}
+
+// chargeEquality charges one equality comparison of l with r past rule 1's
+// flat charge: rule 2's element count of the left operand, then the
+// reservation for the expansion listOrRangeEqual performs on whichever side is
+// a range_expr. The right operand is reserved, never charged
+// (reserveEqualityExpansion, rangeexpr.go), because nothing else bounds a
+// right-hand range_expr's expansion.
+func chargeEquality(ec evalCtx, l, r Value) error {
+	n, err := elementCountBounded(ec, l)
+	if err != nil {
+		return err
+	}
+	if err := ec.m.chargeElements(n); err != nil {
+		return err
+	}
+	return reserveEqualityExpansion(ec, l, r)
 }
 
 // elementCount is a value's rule-2 element count.
@@ -1480,12 +1488,7 @@ func repeatString(ec evalCtx, l, r Value) (Value, error) {
 // the walk stops at the first equal element.
 func containsElem(ec evalCtx, item, list Value) (Value, error) {
 	for _, elem := range list.AsList() {
-		if n, err := elementCountBounded(ec, item); err != nil {
-			return Value{}, err
-		} else if err := ec.m.chargeElements(n); err != nil {
-			return Value{}, err
-		}
-		if err := reserveEqualityExpansion(ec, item, elem); err != nil {
+		if err := chargeEquality(ec, item, elem); err != nil {
 			return Value{}, err
 		}
 		if valuesEqual(item, elem) {
@@ -1493,15 +1496,6 @@ func containsElem(ec evalCtx, item, list Value) (Value, error) {
 		}
 	}
 	return Bool(false), nil
-}
-
-// notContainsElem is containsElem negated, for "not in".
-func notContainsElem(ec evalCtx, item, list Value) (Value, error) {
-	v, err := containsElem(ec, item, list)
-	if err != nil {
-		return Value{}, err
-	}
-	return Bool(!v.AsBool()), nil
 }
 
 // containsRangeInt implements section 2.1.3's range membership test.
@@ -1518,6 +1512,18 @@ func containsRangeInt(item, rng Value) (Value, error) {
 func negate(f func(l, r Value) (Value, error)) func(l, r Value) (Value, error) {
 	return func(l, r Value) (Value, error) {
 		v, err := f(l, r)
+		if err != nil {
+			return Value{}, err
+		}
+		return Bool(!v.AsBool()), nil
+	}
+}
+
+// negateCtx is negate for an implementation that takes the evaluation
+// context.
+func negateCtx(f func(ec evalCtx, l, r Value) (Value, error)) func(ec evalCtx, l, r Value) (Value, error) {
+	return func(ec evalCtx, l, r Value) (Value, error) {
+		v, err := f(ec, l, r)
 		if err != nil {
 			return Value{}, err
 		}

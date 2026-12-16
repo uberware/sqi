@@ -269,11 +269,10 @@ var ErrCanceled = errors.New("expr: evaluation canceled")
 // thousands of them.
 func WithContext(ctx context.Context) Option {
 	return func(ec *evalCtx) {
-		if ctx == nil {
+		if ctx == nil || ctx.Done() == nil {
 			return
 		}
 		ec.m.ctx = ctx
-		ec.m.done = ctx.Done()
 	}
 }
 

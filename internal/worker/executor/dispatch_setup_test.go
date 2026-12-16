@@ -228,15 +228,27 @@ func TestDispatch_RefusesAssignmentOnceWorkerIsStopping(t *testing.T) {
 
 // cancelOnRegister is an output handler whose TaskLifecycleHook cancels the
 // attempt as it is registered, which is after its session exists and before
-// anything of the task is staged or started.
+// anything of the task is staged or started; or, with after set, that long
+// later, sending the time of the cancel on canceled when that is set.
 type cancelOnRegister struct {
 	*captureOutput
 
-	exec *executor.Executor
+	exec     *executor.Executor
+	after    time.Duration
+	canceled chan time.Time
 }
 
 func (c *cancelOnRegister) RegisterTask(attemptID, taskID, _, _ string, _ context.CancelFunc) {
-	c.exec.Cancel(taskID, attemptID)
+	if c.after == 0 {
+		c.exec.Cancel(taskID, attemptID)
+		return
+	}
+	time.AfterFunc(c.after, func() {
+		c.exec.Cancel(taskID, attemptID)
+		if c.canceled != nil {
+			c.canceled <- time.Now()
+		}
+	})
 }
 
 func (*cancelOnRegister) Deregister(string) {}
@@ -426,35 +438,13 @@ func (c *countingObserver) count() int {
 	return c.n
 }
 
-// cancelAfterRegister is an output handler whose TaskLifecycleHook cancels the
-// attempt a while after it is registered, once runTask has passed its
-// stopped-before-start check and is resolving the task's expressions.
-type cancelAfterRegister struct {
-	*captureOutput
-
-	exec     *executor.Executor
-	after    time.Duration
-	canceled chan time.Time
-}
-
-func (c *cancelAfterRegister) RegisterTask(attemptID, taskID, _, _ string, _ context.CancelFunc) {
-	time.AfterFunc(c.after, func() {
-		c.exec.Cancel(taskID, attemptID)
-		c.canceled <- time.Now()
-	})
-}
-
-func (*cancelAfterRegister) Deregister(string) {}
-
-func (*cancelAfterRegister) TakeFailReason(string) (string, bool) { return "", false }
-
 // TestDispatch_CancelDuringExpressionResolutionReportsCanceled: a cancel that
 // lands while the task's EXPR format strings are being evaluated stops the
 // evaluation at once, and the task is reported canceled. Uncanceled, the
 // command's regex runs for about 0.8 s (several seconds under the race
 // detector) and then exceeds its matching allowance.
 func TestDispatch_CancelDuringExpressionResolutionReportsCanceled(t *testing.T) {
-	hook := &cancelAfterRegister{
+	hook := &cancelOnRegister{
 		captureOutput: &captureOutput{}, after: 50 * time.Millisecond, canceled: make(chan time.Time, 1),
 	}
 	exec, nc, _ := newTestExecutorHandler(t, hook, fmtres.ExprLimits{})
