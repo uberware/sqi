@@ -444,7 +444,7 @@ func (s *Store) RegisterWorker(ctx context.Context, worker store.Worker) (store.
 		if out.worker.PowerState == store.PowerAwake {
 			out.reg.WokeFrom, out.reg.WokeFromAt = store.RegistrationWake(prior.PowerState, prior.PowerStateAt)
 		}
-		if prior.InstanceID != "" && worker.InstanceID != "" && prior.InstanceID != worker.InstanceID {
+		if store.OtherInstance(prior.InstanceID, worker.InstanceID) {
 			if out.reg.Reclaimed, err = reclaimWorkerTasksTx(ctx, tx, worker.ID, store.FailureReasonWorkerRestarted, now); err != nil {
 				return result{}, txRollback, err
 			}

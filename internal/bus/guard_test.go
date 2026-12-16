@@ -264,128 +264,94 @@ func TestGuard_RefreshKeepsKeyPastTTL(t *testing.T) {
 	}
 }
 
+// freezeGuard stops g's refresh until the returned function is called. With
+// lostReply, g's last refresh before that is written but its reply is lost,
+// as a refresh accepted just before the broker lost quorum is.
+func freezeGuard(t *testing.T, g *bus.Guard, lostReply bool) (resume func()) {
+	t.Helper()
+	if lostReply {
+		select {
+		case <-bus.LoseNextGuardRefreshReply(g):
+		case <-time.After(10 * time.Second):
+			t.Fatal("no refresh was written")
+		}
+	}
+	return bus.PauseGuardRefresh(g)
+}
+
+// lostReplyCases runs a test once as it is and once with the guard's own
+// refresh written but unanswered before it is frozen: that write, once
+// expired, cannot be told from another server's, and it must neither cost
+// the guard the account nor hide another server's take.
+var lostReplyCases = []struct {
+	name      string
+	lostReply bool
+}{{"answered", false}, {"lost reply", true}}
+
 func TestGuard_ExpiredKeyNobodyTookIsRetaken(t *testing.T) {
 	t.Parallel()
-	c := bustest.StartCluster(t, 3, bustest.Options{})
-	js := dataJS(t, c)
-	logger, logs := bufLogger()
+	for _, tc := range lostReplyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := bustest.StartCluster(t, 3, bustest.Options{})
+			js := dataJS(t, c)
+			logger, logs := bufLogger()
 
-	a, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-a", 1), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { release(t, a) })
-	resume := bus.PauseGuardRefresh(a)
-	time.Sleep(bus.GuardTTL() + time.Second)
-	resume()
+			a, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-a", 1), logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { release(t, a) })
+			resume := freezeGuard(t, a, tc.lostReply)
+			time.Sleep(bus.GuardTTL() + time.Second)
+			resume()
 
-	eventually(t, 10*time.Second, "A retakes the expired key", a.Healthy)
-	if !strings.Contains(logs.String(), "retaken") {
-		t.Errorf("no log line saying the guard was retaken:\n%s", logs)
-	}
-	if _, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-b", 2), logger); !errors.Is(err, bus.ErrGuardHeld) {
-		t.Errorf("AcquireGuard after A retook = %v, want ErrGuardHeld", err)
-	}
-}
-
-// A refresh whose reply is lost can still be written, and once the key has
-// expired nothing tells that write from another server's. It is the guard's
-// own, so the expired key is retaken, not reported as taken.
-func TestGuard_OwnRefreshWithLostReplyThenExpiredIsRetaken(t *testing.T) {
-	t.Parallel()
-	c := bustest.StartCluster(t, 3, bustest.Options{})
-	js := dataJS(t, c)
-	logger, logs := bufLogger()
-
-	a, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-a", 1), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { release(t, a) })
-	written := bus.LoseNextGuardRefreshReply(a)
-	select {
-	case <-written:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no refresh was written")
-	}
-	resume := bus.PauseGuardRefresh(a)
-	time.Sleep(bus.GuardTTL() + time.Second)
-	resume()
-
-	eventually(t, 10*time.Second, "A retakes the expired key", a.Healthy)
-	if !strings.Contains(logs.String(), "retaken") {
-		t.Errorf("no log line saying the guard was retaken:\n%s", logs)
-	}
-	if _, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-b", 2), logger); !errors.Is(err, bus.ErrGuardHeld) {
-		t.Errorf("AcquireGuard after A retook = %v, want ErrGuardHeld", err)
-	}
-}
-
-// A refresh with a lost reply excuses one message past the guard's
-// revision, not another server's take and release.
-func TestGuard_OwnRefreshWithLostReplyDoesNotHideATakeover(t *testing.T) {
-	t.Parallel()
-	c := bustest.StartCluster(t, 3, bustest.Options{})
-	js := dataJS(t, c)
-	logger, logs := bufLogger()
-
-	a, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-a", 1), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { release(t, a) })
-	written := bus.LoseNextGuardRefreshReply(a)
-	select {
-	case <-written:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no refresh was written")
-	}
-	resume := bus.PauseGuardRefresh(a)
-	b := takeOverExpired(t, js, guardHolder("render-b", 2))
-	release(t, b)
-	resume()
-
-	eventually(t, 10*time.Second, "A learns it lost the account", func() error {
-		if err := a.Healthy(); !errors.Is(err, bus.ErrGuardHeld) {
-			return fmt.Errorf("A Healthy = %w, want it to wrap ErrGuardHeld", err)
-		}
-		return nil
-	})
-	if strings.Contains(logs.String(), "retaken") {
-		t.Errorf("A retook an account another server had held:\n%s", logs)
+			eventually(t, 10*time.Second, "A retakes the expired key", a.Healthy)
+			if !strings.Contains(logs.String(), "retaken") {
+				t.Errorf("no log line saying the guard was retaken:\n%s", logs)
+			}
+			if _, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-b", 2), logger); !errors.Is(err, bus.ErrGuardHeld) {
+				t.Errorf("AcquireGuard after A retook = %v, want ErrGuardHeld", err)
+			}
+		})
 	}
 }
 
 func TestGuard_AccountHeldThenReleasedMeanwhileIsLost(t *testing.T) {
 	t.Parallel()
-	c := bustest.StartCluster(t, 3, bustest.Options{})
-	js := dataJS(t, c)
-	logger, logs := bufLogger()
+	for _, tc := range lostReplyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := bustest.StartCluster(t, 3, bustest.Options{})
+			js := dataJS(t, c)
+			logger, logs := bufLogger()
 
-	a, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-a", 1), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { release(t, a) })
-	resume := bus.PauseGuardRefresh(a)
+			a, err := bus.AcquireGuard(t.Context(), js, 3, guardHolder("render-a", 1), logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { release(t, a) })
+			resume := freezeGuard(t, a, tc.lostReply)
 
-	// B holds the account while A is frozen, then leaves cleanly: the key is
-	// gone when A wakes, but two servers did run on the account.
-	b := takeOverExpired(t, js, guardHolder("render-b", 2))
-	release(t, b)
-	resume()
+			// B holds the account while A is frozen, then leaves cleanly: the
+			// key is gone when A wakes, but two servers did run on the account.
+			b := takeOverExpired(t, js, guardHolder("render-b", 2))
+			release(t, b)
+			resume()
 
-	eventually(t, 10*time.Second, "A learns it lost the account", func() error {
-		if err := a.Healthy(); !errors.Is(err, bus.ErrGuardHeld) {
-			return fmt.Errorf("A Healthy = %w, want it to wrap ErrGuardHeld", err)
-		}
-		return nil
-	})
-	if got := logs.String(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "no longer holds the broker account") {
-		t.Errorf("A's log has no ERROR saying it lost the account:\n%s", got)
-	}
-	if strings.Contains(logs.String(), "retaken") {
-		t.Errorf("A retook an account another server had held:\n%s", logs)
+			eventually(t, 10*time.Second, "A learns it lost the account", func() error {
+				if err := a.Healthy(); !errors.Is(err, bus.ErrGuardHeld) {
+					return fmt.Errorf("A Healthy = %w, want it to wrap ErrGuardHeld", err)
+				}
+				return nil
+			})
+			if got := logs.String(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "no longer holds the broker account") {
+				t.Errorf("A's log has no ERROR saying it lost the account:\n%s", got)
+			}
+			if strings.Contains(logs.String(), "retaken") {
+				t.Errorf("A retook an account another server had held:\n%s", logs)
+			}
+		})
 	}
 }
 

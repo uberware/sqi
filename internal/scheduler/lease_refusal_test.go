@@ -4,7 +4,6 @@ package scheduler
 
 import (
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -78,19 +77,17 @@ func TestLeaseRefusal_NotRegistered(t *testing.T) {
 }
 
 // anotherInstanceFixture seeds a worker registered as instance "inst-a" and
-// returns it with the time its registration heartbeat precedes, which a test
-// uses as the start of its clock, and a function that sets the clock.
-func anotherInstanceFixture(t *testing.T, s *Scheduler, st store.Store) (store.Worker, time.Time, func(time.Time)) {
+// returns it with the scheduler's clock, which starts after the registration
+// heartbeat.
+func anotherInstanceFixture(t *testing.T, s *Scheduler, st store.Store) (store.Worker, *fakeClock) {
 	t.Helper()
 	one := 1
 	w, _ := seedLeaseFixture(t, st, []*int{&one})
 	mustRegisterInstance(t, st, w, "inst-a")
 	s.cfg.WorkerTimeout = 30 * time.Second
-	start := time.Now().UTC().Add(time.Second)
-	var mu sync.Mutex
-	clock := start
-	s.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
-	return w, start, func(at time.Time) { mu.Lock(); defer mu.Unlock(); clock = at }
+	clk := &fakeClock{t: time.Now().UTC().Add(time.Second)}
+	s.now = clk.now
+	return w, clk
 }
 
 // leaseAsInstanceB is a lease request from "inst-b", a process whose
@@ -111,7 +108,7 @@ func TestLeaseRefusal_NoneWhileRegisteredInstanceMayBeLanding(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			s := newRefusalScheduler(t, st)
-			w, _, _ := anotherInstanceFixture(t, s, st)
+			w, _ := anotherInstanceFixture(t, s, st)
 			rep, took := leaseAsInstanceB(t, s, w)
 			assertRefusal(t, s, rep, took, nil)
 		})
@@ -122,46 +119,32 @@ func TestLeaseRefusal_NoneWhileRegisteredInstanceMayBeLanding(t *testing.T) {
 // the heartbeat sweep has taken the stored instance's row offline, a process
 // refused for it is told to register again. Heartbeats from other instances
 // do not refresh the row, so offline means the registered process stopped
-// heartbeating: a restart whose own registration was lost recovers.
+// heartbeating: a restart whose own registration was lost recovers. That
+// holds when the registered process died reporting a health reason too: the
+// reason is the dead process's, and only a registration (or that process's
+// own heartbeat) clears it, so it must not hold the successor forever.
 func TestLeaseRefusal_NotRegisteredWhenRegisteredInstanceOffline(t *testing.T) {
-	for name, st := range raceBackends(t) {
-		t.Run(name, func(t *testing.T) {
-			s := newRefusalScheduler(t, st)
-			w, _, _ := anotherInstanceFixture(t, s, st)
-			if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", time.Now().UTC()); err != nil {
-				t.Fatalf("OfflineWorker: %v", err)
-			}
-			rep, took := leaseAsInstanceB(t, s, w)
-			assertRefusal(t, s, rep, took, &protocol.LeaseRefusal{
-				Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: protocol.ProtocolVersion,
+	for _, tc := range []struct{ name, healthReason string }{
+		{"healthy", ""},
+		{"unhealthy", "required path /mnt/x is missing"},
+	} {
+		for name, st := range raceBackends(t) {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				s := newRefusalScheduler(t, st)
+				w, _ := anotherInstanceFixture(t, s, st)
+				now := time.Now().UTC()
+				if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "inst-a", now, &now, nil, tc.healthReason); err != nil {
+					t.Fatalf("UpdateWorkerHeartbeat: %v", err)
+				}
+				if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", now); err != nil {
+					t.Fatalf("OfflineWorker: %v", err)
+				}
+				rep, took := leaseAsInstanceB(t, s, w)
+				assertRefusal(t, s, rep, took, &protocol.LeaseRefusal{
+					Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: protocol.ProtocolVersion,
+				})
 			})
-		})
-	}
-}
-
-// TestLeaseRefusal_NotRegisteredWhenUnhealthyPredecessorOffline pins that a
-// registered process that died reporting a health reason does not hold its
-// successor forever: the reason is the dead process's, and only a
-// registration (or that process's own heartbeat) clears it, so a successor
-// whose registration was lost is told to register again once the row is
-// offline, as it is for a healthy predecessor.
-func TestLeaseRefusal_NotRegisteredWhenUnhealthyPredecessorOffline(t *testing.T) {
-	for name, st := range raceBackends(t) {
-		t.Run(name, func(t *testing.T) {
-			s := newRefusalScheduler(t, st)
-			w, _, _ := anotherInstanceFixture(t, s, st)
-			now := time.Now().UTC()
-			if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "inst-a", now, &now, nil, "required path /mnt/x is missing"); err != nil {
-				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
-			}
-			if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", now); err != nil {
-				t.Fatalf("OfflineWorker: %v", err)
-			}
-			rep, took := leaseAsInstanceB(t, s, w)
-			assertRefusal(t, s, rep, took, &protocol.LeaseRefusal{
-				Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: protocol.ProtocolVersion,
-			})
-		})
+		}
 	}
 }
 
@@ -173,7 +156,7 @@ func TestLeaseRefusal_DisabledOfflineRowStaysHeld(t *testing.T) {
 	st := newCheckedFake(t)
 	s := newRefusalScheduler(t, st)
 	s.leaseHoldTimeout = 100 * time.Millisecond
-	w, _, _ := anotherInstanceFixture(t, s, st)
+	w, _ := anotherInstanceFixture(t, s, st)
 	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
 		t.Fatalf("SetWorkerDisabled: %v", err)
 	}
@@ -194,20 +177,20 @@ func TestLeaseRefusal_WorkerIDInUse(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			s := newRefusalScheduler(t, st)
-			w, start, setClock := anotherInstanceFixture(t, s, st)
+			w, clk := anotherInstanceFixture(t, s, st)
 
 			rep, took := leaseAsInstanceB(t, s, w)
 			assertRefusal(t, s, rep, took, nil)
-			beat := start.Add(time.Second)
+			beat := clk.now().Add(time.Second)
 			if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "inst-a", beat, &beat, nil, ""); err != nil {
 				t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 			}
 
-			setClock(start.Add(29 * time.Second))
+			clk.advance(29 * time.Second)
 			rep, took = leaseAsInstanceB(t, s, w)
 			assertRefusal(t, s, rep, took, nil)
 
-			setClock(start.Add(30 * time.Second))
+			clk.advance(time.Second)
 			rep, took = leaseAsInstanceB(t, s, w)
 			assertRefusal(t, s, rep, took, &protocol.LeaseRefusal{
 				Code: protocol.LeaseRefusalWorkerIDInUse, ServerProtocolVersion: protocol.ProtocolVersion,
@@ -225,11 +208,11 @@ func TestLeaseRefusal_NoneWhileDeadRowStillOnline(t *testing.T) {
 	for name, st := range raceBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			s := newRefusalScheduler(t, st)
-			w, start, setClock := anotherInstanceFixture(t, s, st)
+			w, clk := anotherInstanceFixture(t, s, st)
 
 			rep, took := leaseAsInstanceB(t, s, w)
 			assertRefusal(t, s, rep, took, nil)
-			setClock(start.Add(5 * time.Minute))
+			clk.advance(5 * time.Minute)
 			rep, took = leaseAsInstanceB(t, s, w)
 			assertRefusal(t, s, rep, took, nil)
 		})

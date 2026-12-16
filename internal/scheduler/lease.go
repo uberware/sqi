@@ -186,20 +186,18 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 func (s *Scheduler) gateLeaseRequest(
 	ctx context.Context, worker store.Worker, workerID, instanceID string, enabled waitTicket,
 ) ([]byte, bool) {
-	if s.offlinePredecessorBlocks(worker, workerID) {
-		// A process refused for another process's registration on a row the
-		// sweep has taken offline is told to register again even if that row
-		// may not take new work: its health reason (or sleep) is the dead
-		// process's, and only a registration clears it.
-		if r := s.leaseFromUnregisteredInstance(ctx, worker, instanceID); r != nil {
-			return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now())), true
+	held := !worker.MayTakeNewWork() || s.workerRevoked(workerID)
+	// A process refused for another process's registration on a row the sweep
+	// has taken offline is told to register again even if that row may not
+	// take new work: its health reason (or sleep) is the dead process's, and
+	// only a registration clears it.
+	if !held || s.offlinePredecessorBlocks(worker, workerID) {
+		if refused, reason := s.leaseFromUnregisteredInstance(ctx, worker, instanceID); refused {
+			return s.refuseLeaseAfterDelay(ctx, reason), true
 		}
 	}
-	if !worker.MayTakeNewWork() || s.workerRevoked(workerID) {
+	if held {
 		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, instanceID, enabled)), true
-	}
-	if r := s.leaseFromUnregisteredInstance(ctx, worker, instanceID); r != nil {
-		return s.refuseLeaseAfterDelay(ctx, s.instanceRefusalReason(worker, r, s.now())), true
 	}
 	s.instanceRefusals.Delete(instanceRefusalKey{workerID, instanceID})
 	return nil, false
@@ -448,8 +446,10 @@ func (s *Scheduler) leaseAfterPark(
 		return nil, leaseVerdict{}, store.Worker{}, false // fenced while parked: lease nothing
 	}
 	w, err := s.store.GetWorker(ctx, workerID)
-	if err != nil || !w.MayTakeNewWork() || w.Status == store.WorkerStatusOffline ||
-		s.workerRevoked(workerID) || s.leaseFromUnregisteredInstance(ctx, w, instanceID) != nil {
+	if err != nil || !w.MayTakeNewWork() || w.Status == store.WorkerStatusOffline || s.workerRevoked(workerID) {
+		return nil, leaseVerdict{}, w, false
+	}
+	if refused, _ := s.leaseFromUnregisteredInstance(ctx, w, instanceID); refused {
 		return nil, leaseVerdict{}, w, false
 	}
 	batch, v, err := s.selectLeaseBatchVerdict(ctx, w)
@@ -488,9 +488,11 @@ func (s *Scheduler) logLeaseSelectionFailure(ctx context.Context, workerID strin
 // passed the front check, so another registration landed meanwhile. An empty
 // ID on either side (a worker that sends none, or a row no ID-sending process
 // has registered yet) proves nothing, and the request is served.
-func (s *Scheduler) leaseFromUnregisteredInstance(ctx context.Context, w store.Worker, instanceID string) *instanceRefusal {
+func (s *Scheduler) leaseFromUnregisteredInstance(
+	ctx context.Context, w store.Worker, instanceID string,
+) (refused bool, reason *protocol.LeaseRefusal) {
 	if !store.OtherInstance(w.InstanceID, instanceID) {
-		return nil
+		return false, nil
 	}
 	// Debug: a restarted worker asks once per queue until its registration
 	// lands, and an unauthenticated broker lets anything publish here.
@@ -500,7 +502,7 @@ func (s *Scheduler) leaseFromUnregisteredInstance(ctx context.Context, w store.W
 		slog.String("registered_instance_id", w.InstanceID),
 		slog.String("request_instance_id", instanceID),
 	)
-	return s.noteInstanceRefusal(ctx, w, instanceID)
+	return true, s.noteInstanceRefusal(ctx, w, instanceID)
 }
 
 // offlinePredecessorBlocks reports whether w is an offline row that may not
@@ -544,13 +546,10 @@ func (s *Scheduler) offlinePredecessorBlocks(w store.Worker, workerID string) bo
 //
 // The start of the run is in memory, so a new leader starts it again: it can
 // delay the in-use reason by up to heartbeat_timeout, never send it wrongly.
-func (s *Scheduler) instanceRefusalReason(w store.Worker, r *instanceRefusal, now time.Time) *protocol.LeaseRefusal {
+func (s *Scheduler) instanceRefusalReason(w store.Worker, first, now time.Time) *protocol.LeaseRefusal {
 	if w.Status == store.WorkerStatusOffline {
 		return leaseRefusal(protocol.LeaseRefusalNotRegistered)
 	}
-	r.mu.Lock()
-	first := r.firstAt
-	r.mu.Unlock()
 	if w.LastHeartbeatAt != nil && w.LastHeartbeatAt.After(first) && now.Sub(first) >= s.cfg.WorkerTimeout {
 		return leaseRefusal(protocol.LeaseRefusalWorkerIDInUse)
 	}
@@ -571,7 +570,8 @@ type instanceRefusal struct {
 }
 
 // noteInstanceRefusal counts one more refusal of a lease request from the
-// worker process instanceID, returning its run, and once that process has
+// worker process instanceID, returning the refusal's reason
+// ([Scheduler.instanceRefusalReason]), and once that process has
 // been refused instanceRefusalWarnAfter times in a row, logs a Warn, at most
 // once per instanceRefusalWarnEvery while it goes on. A restarted process is
 // refused only until its registration lands, which the Debug line in
@@ -584,8 +584,12 @@ type instanceRefusal struct {
 // an unauthenticated broker cannot flood the log. A run ends when the process
 // is served (the handler deletes it) or stops asking
 // ([Scheduler.pruneInstanceRefusals]).
-func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, instanceID string) *instanceRefusal {
-	v, _ := s.instanceRefusals.LoadOrStore(instanceRefusalKey{w.ID, instanceID}, &instanceRefusal{})
+func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, instanceID string) *protocol.LeaseRefusal {
+	key := instanceRefusalKey{w.ID, instanceID}
+	v, ok := s.instanceRefusals.Load(key)
+	if !ok {
+		v, _ = s.instanceRefusals.LoadOrStore(key, &instanceRefusal{})
+	}
 	r := v.(*instanceRefusal) //nolint:errcheck,forcetypeassert // value type is always *instanceRefusal
 	now := s.now()
 	r.mu.Lock()
@@ -594,18 +598,20 @@ func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, ins
 		r.firstAt = now
 	}
 	r.lastAt = now
+	first := r.firstAt
 	refused := r.count
 	warn := refused >= s.instanceRefusalWarnAfter && now.Sub(r.lastWarn) >= s.instanceRefusalWarnEvery
 	if warn {
 		r.lastWarn = now
 	}
 	r.mu.Unlock()
+	reason := s.instanceRefusalReason(w, first, now)
 	if !warn {
-		return r
+		return reason
 	}
 	msg := "scheduler: a worker process keeps asking for work before its registration has landed — no work until it " +
 		"does, or until the registered process's row goes offline and this one is told to register again"
-	if reason := s.instanceRefusalReason(w, r, now); reason != nil && reason.Code == protocol.LeaseRefusalWorkerIDInUse {
+	if reason != nil && reason.Code == protocol.LeaseRefusalWorkerIDInUse {
 		msg = "scheduler: another live worker process holds this worker ID's registration — the requesting process " +
 			"gets no work; give each machine its own worker.data_dir"
 	}
@@ -616,7 +622,7 @@ func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, ins
 		slog.String("request_instance_id", instanceID),
 		slog.Int("refused_in_a_row", refused),
 	)
-	return r
+	return reason
 }
 
 // pruneInstanceRefusals drops the run of every worker process that has not

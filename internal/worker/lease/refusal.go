@@ -82,13 +82,7 @@ func (l *Loop) releaseReregister() {
 // logMismatch logs a protocol mismatch as an Error, at most once per
 // mismatchLogEvery for the whole worker.
 func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
-	l.refusalMu.Lock()
-	due := l.lastMismatchLog.IsZero() || time.Since(l.lastMismatchLog) >= l.mismatchLogEvery
-	if due {
-		l.lastMismatchLog = time.Now()
-	}
-	l.refusalMu.Unlock()
-	if !due {
+	if !l.logDue(&l.lastMismatchLog) {
 		return
 	}
 	l.logger.ErrorContext(
@@ -105,13 +99,7 @@ func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
 // live process, and the two would trade it back and forth. If the other
 // process stops, the server tells this one it is not registered.
 func (l *Loop) logIDInUse(ctx context.Context) {
-	l.refusalMu.Lock()
-	due := l.lastIDInUseLog.IsZero() || time.Since(l.lastIDInUseLog) >= l.mismatchLogEvery
-	if due {
-		l.lastIDInUseLog = time.Now()
-	}
-	l.refusalMu.Unlock()
-	if !due {
+	if !l.logDue(&l.lastIDInUseLog) {
 		return
 	}
 	l.logger.ErrorContext(
@@ -120,6 +108,18 @@ func (l *Loop) logIDInUse(ctx context.Context) {
 		slog.String("remediation", "give each machine its own worker.data_dir (it holds the worker ID); "+
 			"a copied data directory or cloned machine image shares it"),
 	)
+}
+
+// logDue reports whether a log rate-limited to once per mismatchLogEvery, last
+// written at *last, is due, and if so stamps *last.
+func (l *Loop) logDue(last *time.Time) bool {
+	l.refusalMu.Lock()
+	defer l.refusalMu.Unlock()
+	if !last.IsZero() && time.Since(*last) < l.mismatchLogEvery {
+		return false
+	}
+	*last = time.Now()
+	return true
 }
 
 // logUnknownRefusal logs, once per code, a refusal code this worker does not

@@ -198,7 +198,7 @@ func (s *Scheduler) warnOnClonedWorkerID(ctx context.Context, m protocol.Registe
 	if prior == nil || !prior.Ephemeral || prior.Status != store.WorkerStatusOnline || prior.LastHeartbeatAt == nil {
 		return
 	}
-	if prior.InstanceID == "" || m.InstanceID == "" || prior.InstanceID == m.InstanceID {
+	if !store.OtherInstance(prior.InstanceID, m.InstanceID) {
 		return
 	}
 	if now.Sub(*prior.LastHeartbeatAt) >= s.cfg.WorkerTimeout {

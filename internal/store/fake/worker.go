@@ -71,7 +71,7 @@ func (s *Store) RegisterWorker(ctx context.Context, worker store.Worker) (store.
 		}
 		if worker.InstanceID == "" {
 			worker.InstanceID = existing.InstanceID
-		} else if existing.InstanceID != "" && existing.InstanceID != worker.InstanceID {
+		} else if store.OtherInstance(existing.InstanceID, worker.InstanceID) {
 			reg.Reclaimed = s.reclaimWorkerTasksLocked(worker.ID, store.FailureReasonWorkerRestarted, time.Now().UTC())
 		}
 	}

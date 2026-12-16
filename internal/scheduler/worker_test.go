@@ -1246,8 +1246,8 @@ func TestInstanceRefusalRunRestartsAfterServed(t *testing.T) {
 	w, _ := seedLeaseFixture(t, st, nil)
 	mustRegisterInstance(t, st, w, "p1")
 	start := time.Now().UTC().Add(time.Second)
-	clock := start
-	s.now = func() time.Time { return clock }
+	clock := &testClock{t: start}
+	s.now = clock.now
 
 	refusal := func() *protocol.LeaseRefusal {
 		t.Helper()
@@ -1262,14 +1262,14 @@ func TestInstanceRefusalRunRestartsAfterServed(t *testing.T) {
 		t.Fatalf("first refusal = %+v, want none", *r)
 	}
 	mustRegisterInstance(t, st, w, "p2")
-	clock = start.Add(time.Second)
+	clock.t = start.Add(time.Second)
 	leaseAs(t, s, w.ID, "p2") // served: ends p2's run
 	mustRegisterInstance(t, st, w, "p1")
 	beat := start.Add(40 * time.Second)
 	if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "p1", beat, &beat, nil, ""); err != nil {
 		t.Fatalf("UpdateWorkerHeartbeat: %v", err)
 	}
-	clock = start.Add(41 * time.Second)
+	clock.t = start.Add(41 * time.Second)
 	if r := refusal(); r != nil {
 		t.Fatalf("refusal after being served = %+v, want none: a new run started now", *r)
 	}

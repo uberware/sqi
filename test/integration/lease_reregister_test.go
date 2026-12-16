@@ -6,6 +6,7 @@ package integration
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,27 +92,6 @@ func startServerWithShortWorkerTimeout(t *testing.T) *testServer {
 	})
 }
 
-// waitForWorkerInstance waits up to within for workerID's row to be online
-// with instance ID want, and returns it.
-func waitForWorkerInstance(t *testing.T, st store.Store, workerID, want string, within time.Duration) store.Worker {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		w, err := st.GetWorker(t.Context(), workerID)
-		if err != nil {
-			t.Fatalf("GetWorker: %v", err)
-		}
-		if w.Status == store.WorkerStatusOnline && w.InstanceID == want {
-			return w
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("worker %s not online as instance %q within %v: status %s, instance %q",
-				workerID, want, within, w.Status, w.InstanceID)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-}
-
 // TestWorkerRegistersAgainWhenAnotherInstanceIsStored pins recovery from a
 // restart whose registration was lost while the previous process's row
 // survives. The test stands a "ghost" process's registration in for that row
@@ -138,7 +118,11 @@ func TestWorkerRegistersAgainWhenAnotherInstanceIsStored(t *testing.T) {
 		t.Fatalf("RegisterWorker(ghost): %v", err)
 	}
 
-	waitForWorkerInstance(t, st, workerID, live, 120*time.Second)
+	waitUntil(t, 120*time.Second, "the live worker registers again", func() (bool, string) {
+		w, err := st.GetWorker(t.Context(), workerID)
+		return err == nil && w.Status == store.WorkerStatusOnline && w.InstanceID == live,
+			fmt.Sprintf("status %s, instance %q, err %v", w.Status, w.InstanceID, err)
+	})
 
 	jobID := submitJob(t, ts, farmID, queueID)
 	if status := pollJobStatus(t, ts, jobID, []string{"completed", "failed", "canceled"}, 60*time.Second); status != "completed" {
@@ -175,27 +159,18 @@ func TestSecondProcessWithTheSameWorkerIDIsToldItsIDIsInUse(t *testing.T) {
 	startRealWorkerTo(t, ts, farmID, queueID, nil, []string{"SQI_WORKER_DATA_DIR=" + dirB}, false, nil)
 
 	// B registers last, so its registration is the stored one.
-	deadline := time.Now().Add(30 * time.Second)
 	var second store.Worker
-	for {
+	waitUntil(t, 30*time.Second, "the second process registers", func() (bool, string) {
 		second, err = st.GetWorker(t.Context(), workerID)
-		if err == nil && second.InstanceID != "" && second.InstanceID != first.InstanceID {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the second process did not register within 30s (instance %q, %v)", second.InstanceID, err)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return err == nil && store.OtherInstance(first.InstanceID, second.InstanceID),
+			fmt.Sprintf("instance %q, err %v", second.InstanceID, err)
+	})
 
 	const inUse = "another worker process is registered with this worker ID"
-	deadline = time.Now().Add(90 * time.Second)
-	for !strings.Contains(outA.String(), inUse) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the first process did not log %q within 90s; its output:\n%s", inUse, outA.String())
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+	waitUntil(t, 90*time.Second, "the first process logs that its ID is in use", func() (bool, string) {
+		out := outA.String()
+		return strings.Contains(out, inUse), "its output:\n" + out
+	})
 
 	jobID := submitJob(t, ts, farmID, queueID)
 	if status := pollJobStatus(t, ts, jobID, []string{"completed", "failed", "canceled"}, 60*time.Second); status != "completed" {
