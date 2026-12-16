@@ -1739,10 +1739,11 @@ func (s *Scheduler) handleWorkerDeregister(ctx context.Context, msg jetstream.Ms
 // the worker's process, [processStart]) and passes AttemptsReported and
 // ActiveAttemptIDs to the reconciler (see attemptreconcile.go). A heartbeat
 // from another process than the one whose registration is stored
-// ([store.HeartbeatOutcome.OtherInstance]) is acked and goes no further: it
-// is not this row's liveness, and its attempt list, empty while the process
-// is refused work, would have the reconciler reclaim the registered
-// process's tasks. The handler decodes the whole
+// ([store.HeartbeatOutcome.OtherInstance]) is acked and recorded only for the
+// cancel resend ([Scheduler.noteOtherInstanceHeartbeat]): it is not this
+// row's liveness, and its attempt list, empty while the process is refused
+// work, would have the reconciler reclaim the registered process's tasks.
+// The handler decodes the whole
 // [protocol.HeartbeatMsg], including the fields it ignores (active task IDs and
 // counts, last-assignment time). Decoding into a narrower local
 // struct would drop every field outside it whatever the version says, which

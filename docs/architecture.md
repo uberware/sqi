@@ -1843,8 +1843,8 @@ The server treats reports, registrations and cancels as follows.
     restart, cleared once the sweep takes the dead row offline: a registration
     of the dead process applied late (a registration stamps
     `last_heartbeat_at` with the server's receipt time), and a successor
-    built before heartbeats carried `instance_id`, whose own heartbeats are
-    then recorded on the dead row.
+    that sends no `instance_id`, whose heartbeats then match the dead row
+    and are recorded on it.
   - otherwise no reason: a restart whose registration is still landing.
 
   Only the start of each process's run of refusals is in memory (pruned by the
@@ -1861,11 +1861,9 @@ The server treats reports, registrations and cancels as follows.
   longer than `heartbeat_timeout`, a reconnect can still move the
   registration, handing the other's running tasks back to ready; the cancel
   resend above then stops those runs on the process that lost it. The remedy
-  for `worker_id_in_use` is to stop one of them, not to rely on the server. An
-  offline row that may not take new work only for a reason a registration
+  for `worker_id_in_use` is to stop one of the two processes. An offline row that may not take new work only for a reason a registration
   clears (a health reason the dead process reported, or a capacity sleep) is
-  told `not_registered` too; a disabled, revoked or retiring one is held as
-  before.
+  told `not_registered` too; a disabled, revoked or retiring one stays held.
 - `started_at` (migration pair `00049`) is when the worker's current process
   started, which the web UI's Uptime counts from. `registered_at` is written
   once, by the worker's first registration, and kept by every later one, so it
@@ -2175,7 +2173,8 @@ The store does not close the following.
   process has been refused 30 times in a row the server logs a Warn naming
   the worker and both instance IDs, at most once every 5 minutes per process.
   A request from a worker ID the store does not hold (its registration has
-  not landed yet, or never will), or one the store fails to read, is held for the same `leaseRefusalDelay` but counts
+  not landed yet, or never will), or one the store fails to read, is held
+  for the same `leaseRefusalDelay` but counts
   toward no Warn. Without that delay every worker waiting to register would
   ask again immediately, each ask a store read, and on PostgreSQL those reads
   take the connections the registrations need, so a large fleet starting
@@ -2324,7 +2323,7 @@ The guard is the key `active` in the JetStream KV bucket `SQI_SERVER`, with a
   degraded until this server restarts. A key that merely expired, with no
   other holder in between, is retaken with a WARN. So is one whose only
   later write may be this server's own refresh whose reply was lost: a
-  refresh accepted just before the broker lost quorum is written when it
+  refresh accepted shortly before the broker lost quorum is written when it
   recovers, stamped with the time it was accepted, and can expire unseen.
   Another server that took the key and released it meanwhile is still seen.
 - A clean shutdown deletes the key.

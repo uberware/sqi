@@ -470,7 +470,7 @@ func TestHandleWorkerHeartbeat_RecordsReportedAttempts(t *testing.T) {
 
 // TestHeartbeatFromAnotherInstance_LeavesRowAndReconcilerAlone pins that a
 // heartbeat from a process whose registration is not the stored one is acked
-// and otherwise ignored. Recording it would keep a dead process's row alive
+// and changes neither the row nor the reconciler's reclaim. Recording it would keep a dead process's row alive
 // forever, so the sweep would never take it offline; its health reason would
 // overwrite the live process's; and its attempt list, empty because it is
 // leased nothing, would have the reconciler hand the live process's running

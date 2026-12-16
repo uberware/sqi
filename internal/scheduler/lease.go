@@ -64,10 +64,9 @@ const defaultLeaseHoldTimeout = 30 * time.Second
 // process's registration before the row shows which case it is in (a restart
 // whose registration is still landing looks like that) is told nothing yet.
 // Only a process whose registered predecessor has gone offline is told to
-// register again, so two live processes sharing a worker ID do not take it
-// from each other in turn (each registration handing the other's running
-// tasks back to ready) while both stay connected; they can when the
-// registered one loses the broker for longer than heartbeat_timeout.
+// register again, so the lease path never moves a worker ID between two live
+// processes (each registration hands the other's running tasks back to
+// ready).
 //
 // workerID is the identity carried by the request's subject; queueID is the
 // queue the worker asked about.
@@ -180,9 +179,10 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 // it keeps asking until its machine suspends, and LeaseTask, the
 // authoritative check, would refuse it anyway. Neither refusal is answered
 // at once: see holdDisabledLease and refuseLeaseAfterDelay. A worker that
-// may not take new work is refused without the instance-mismatch check or
-// its Debug log. A worker whose credential was revoked is held the same
-// way ([Scheduler.NoteWorkerRevoked]).
+// may not take new work is refused without the instance-mismatch check,
+// unless [Scheduler.offlinePredecessorBlocks] reports its row. A worker
+// whose credential was revoked is held the same way
+// ([Scheduler.NoteWorkerRevoked]).
 func (s *Scheduler) gateLeaseRequest(
 	ctx context.Context, worker store.Worker, workerID, instanceID string, enabled waitTicket,
 ) ([]byte, bool) {
@@ -512,7 +512,7 @@ func (s *Scheduler) leaseFromUnregisteredInstance(
 // check before the hold for a worker that may not take new work, so a
 // successor whose registration was lost is not held there forever. An
 // operator's disable, a revoked credential and a retiring row are not lifted
-// by registering, so they are held as before.
+// by registering, so they stay held.
 func (s *Scheduler) offlinePredecessorBlocks(w store.Worker, workerID string) bool {
 	return w.Status == store.WorkerStatusOffline && !w.MayTakeNewWork() &&
 		!w.Disabled && w.PowerState != store.PowerRetiring && !s.workerRevoked(workerID)
@@ -540,8 +540,8 @@ func (s *Scheduler) offlinePredecessorBlocks(w store.Worker, workerID string) bo
 //     producing one right after a restart. Two rarer writes can, until the
 //     sweep takes the dead row offline: the dead process's registration
 //     applied late (a registration stamps LastHeartbeatAt with the server's
-//     receipt time), and a successor built before heartbeats carried an
-//     instance ID, whose own heartbeats are then recorded on the dead row.
+//     receipt time), and a successor that sends no instance ID, whose
+//     heartbeats then match the dead row and are recorded on it.
 //   - Otherwise nil: a restart whose registration is still landing.
 //
 // The start of the run is in memory, so a new leader starts it again: it can

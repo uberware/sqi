@@ -514,8 +514,8 @@ type HeartbeatMsg struct {
 	// [RegisterMsg] and [LeaseRequest]. The server records a heartbeat only
 	// from the process whose registration it holds, so a process whose
 	// registration never landed neither keeps an earlier process's row
-	// alive nor speaks for a live one. Empty from a worker that predates it,
-	// which the server records as before.
+	// alive nor speaks for a live one. An empty InstanceID matches any
+	// stored registration.
 	InstanceID string `json:"instance_id,omitempty"`
 
 	// At is the worker's local timestamp when the heartbeat was composed. The

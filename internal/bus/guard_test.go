@@ -266,7 +266,7 @@ func TestGuard_RefreshKeepsKeyPastTTL(t *testing.T) {
 
 // freezeGuard stops g's refresh until the returned function is called. With
 // lostReply, g's last refresh before that is written but its reply is lost,
-// as a refresh accepted just before the broker lost quorum is.
+// as a refresh accepted shortly before the broker lost quorum is.
 func freezeGuard(t *testing.T, g *bus.Guard, lostReply bool) (resume func()) {
 	t.Helper()
 	if lostReply {

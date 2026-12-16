@@ -834,7 +834,7 @@ func (g *Guard) setLost(err error) {
 // if it has since left, so the guard is lost.
 //
 // The exception is this server's own writes whose replies were lost: a
-// refresh accepted just before the broker lost quorum is written when it
+// refresh accepted shortly before the broker lost quorum is written when it
 // recovers, stamped with the time it was accepted, and can expire before this
 // server reads it. Each such write adds at most one message (and all the
 // unanswered refreshes together at most one), so a bucket at most that many

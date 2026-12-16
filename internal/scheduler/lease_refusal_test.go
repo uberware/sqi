@@ -159,9 +159,9 @@ func TestLeaseRefusal_NotRegisteredWhenRegisteredInstanceOffline(t *testing.T) {
 
 // TestLeaseRefusal_OfflineRowARegistrationCannotLiftStaysHeld pins the other
 // side: an offline row an operator disabled, a capacity group is retiring, or
-// whose credential was revoked is held with no reason whichever process asks,
-// as before. A registration would lift none of them, so registering again
-// would change nothing.
+// whose credential was revoked is held with no reason whichever process asks.
+// A registration would lift none of them, so registering again would change
+// nothing.
 func TestLeaseRefusal_OfflineRowARegistrationCannotLiftStaysHeld(t *testing.T) {
 	for name, hold := range map[string]func(t *testing.T, s *Scheduler, st store.Store, w store.Worker){
 		"disabled": func(t *testing.T, _ *Scheduler, st store.Store, w store.Worker) {

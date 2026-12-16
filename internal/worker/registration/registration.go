@@ -430,8 +430,8 @@ func (r *Registrar) SetupReconnectHook(_ context.Context) {
 // loop sets it when the server says another live process holds this worker
 // ID's registration: registering again, as every reconnect does, would take
 // the ID back and hand that process's running tasks back to the queue, and
-// the two would trade it on every reconnect. It clears it when the server
-// says it holds no registration for this worker, or leases it work.
+// the two would trade it on every reconnect. The loop clears it when the
+// server says it holds no registration for this worker, or leases it work.
 func (r *Registrar) SetYielding(yield bool) { r.yielding.Store(yield) }
 
 // LastRegisteredAt returns the time of the most recent successful Register
