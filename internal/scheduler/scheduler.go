@@ -1813,13 +1813,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		return
 	}
 	if out.OtherInstance {
-		// Debug: a restarted worker sends a few before its registration lands,
-		// and the lease refusal is what tells a process that stays refused.
-		s.logger.DebugContext(
-			ctx, "scheduler: heartbeat from a worker process whose registration is not the stored one — not recorded",
-			slog.String("worker_id", m.WorkerID),
-			slog.String("request_instance_id", m.InstanceID),
-		)
+		s.noteOtherInstanceHeartbeat(ctx, m, at, received)
 		s.ackMsg(ctx, msg)
 		return
 	}
@@ -1849,6 +1843,24 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.String("worker_id", m.WorkerID), slog.Time("worker_at", at))
 	}
 	s.ackMsg(ctx, msg)
+}
+
+// noteOtherInstanceHeartbeat handles a heartbeat from a process whose
+// registration is not the stored one. Nothing about the row is recorded; its
+// attempt list goes to the cancel resend alone ([reconciler.recordOther]), so
+// a process that lost the registration to another sharing its worker ID has
+// the runs that registration handed back stopped.
+func (s *Scheduler) noteOtherInstanceHeartbeat(ctx context.Context, m protocol.HeartbeatMsg, at, received time.Time) {
+	// Debug: a restarted worker sends a few before its registration lands,
+	// and the lease refusal is what tells a process that stays refused.
+	s.logger.DebugContext(
+		ctx, "scheduler: heartbeat from a worker process whose registration is not the stored one — not recorded",
+		slog.String("worker_id", m.WorkerID),
+		slog.String("request_instance_id", m.InstanceID),
+	)
+	if s.reconciler != nil && m.AttemptsReported && len(m.ActiveAttemptIDs) <= maxReportedAttempts {
+		s.reconciler.recordOther(m.WorkerID, m.InstanceID, at, received, m.ActiveAttemptIDs)
+	}
 }
 
 // priorHealth is a worker's stored health reason before a heartbeat's write,

@@ -506,6 +506,47 @@ func TestHeartbeatFromAnotherInstance_LeavesRowAndReconcilerAlone(t *testing.T) 
 	}
 }
 
+// TestHeartbeatFromAnotherInstance_ClosedAttemptsItHoldsAreCanceled pins that
+// a process whose registration is not the stored one still has the attempts
+// it reports, once closed, canceled by the sweep. Two processes sharing a
+// worker ID can trade the registration on a reconnect, and the winner's
+// registration hands the loser's running tasks back: the loser's runs must be
+// stopped, or they render on while the tasks run again elsewhere. Its list
+// never feeds the reclaim, which would take the registered process's tasks.
+func TestHeartbeatFromAnotherInstance_ClosedAttemptsItHoldsAreCanceled(t *testing.T) {
+	st, attempt := seedReconcileAttempt(t)
+	b := &stubBus{}
+	s := newMetricsScheduler(st, b, "f1")
+	armReconciler(s, attempt.CreatedAt)
+	now := time.Now().UTC()
+	if _, _, err := st.RegisterWorker(t.Context(), store.Worker{
+		ID: reconcileWorker, FarmID: "f1", Hostname: reconcileWorker,
+		Status: store.WorkerStatusOnline, CPUCount: 4, LastHeartbeatAt: &now, InstanceID: "a",
+	}); err != nil {
+		t.Fatalf("RegisterWorker: %v", err)
+	}
+	// Closed a second before the heartbeat below is received: a report
+	// received no later than the close says nothing of the run since.
+	closedAt := now.Add(-time.Second)
+	if ok, err := st.ReclaimTaskAttempt(t.Context(), attempt.ID, attempt.TaskID, store.FailureReasonWorkerRestarted, closedAt); err != nil || !ok {
+		t.Fatalf("ReclaimTaskAttempt = %v, %v", ok, err)
+	}
+	b.cancels, b.cancelTo = nil, nil
+
+	msg := heartbeatMsg(t, protocol.HeartbeatMsg{
+		InstanceID: "b", At: time.Now().UTC(), AttemptsReported: true, ActiveAttemptIDs: []string{attempt.ID},
+	})
+	s.handleWorkerMessage(msg)
+	s.reconcileAttempts(t.Context(), time.Now().UTC())
+
+	if len(b.cancels) != 1 || b.cancels[0].AttemptID != attempt.ID || b.cancelTo[0] != reconcileWorker {
+		t.Fatalf("cancels = %+v to %v, want one naming attempt %s to %s", b.cancels, b.cancelTo, attempt.ID, reconcileWorker)
+	}
+	if rep, ok := latestReport(s.reconciler, reconcileWorker); ok {
+		t.Fatalf("reconciler recorded %v as the registered process's report, want none", rep.attempts)
+	}
+}
+
 // TestHeartbeatFromRegisteredInstance_IsRecorded is the positive control for
 // TestHeartbeatFromAnotherInstance_LeavesRowAndReconcilerAlone: the same
 // heartbeat from the registered instance is recorded everywhere.
