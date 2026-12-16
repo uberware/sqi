@@ -906,8 +906,9 @@ const (
 	// either. The number is a sqi product decision: a render/compositing
 	// job's steps are pipeline phases (render, denoise, composite passes,
 	// review, deliver, cleanup), not one step per unit of work, because the
-	// parameter space provides per-item parallelism. 100 is generous; raise it
-	// if legitimate jobs need more.
+	// parameter space provides per-item parallelism. 1,000 leaves room for
+	// generated pipelines, such as the specification's 151-step conformance
+	// template; raise it if legitimate jobs need more.
 	//
 	// It does not bound phase 1's cost: [ValidateWithOptions] runs
 	// checkTemplateExpressions (the EXPR expression walk) before
@@ -929,10 +930,10 @@ const (
 	// EnforceLimits: false exists to keep working.
 	//
 	// It does not bound a job's total task count: maxSteps x maxTasksPerStep =
-	// 10^8 task rows, and with EnforceLimits: false the step count is
+	// 10^9 task rows, and with EnforceLimits: false the step count is
 	// unbounded. [maxTasksPerJob] (expand.go) is the always-on bound on total
 	// tasks per job, summed across steps during expansion.
-	maxSteps = 100
+	maxSteps = 1000
 
 	// maxJobParameterDefinitions caps parameterDefinitions. The spec range is
 	// 1–50, but the field is optional so only the upper bound is enforced here.
@@ -2421,7 +2422,8 @@ func parseFloatBound(rawVal, boundPtr, field string) (v float64, ok bool, errs V
 
 // validateFloatParamConstraints checks that a FLOAT parameter's constraint
 // fields contain syntactically valid, finite float64 literals and that min <=
-// max when both are present.  NaN and ±Inf are rejected as constraint values.
+// max when both are present.  NaN and ±Inf are rejected as constraint values
+// and as the default.
 func validateFloatParamConstraints(p JobParameter, ptr string) ValidationErrors {
 	var errs ValidationErrors
 	var minVal, maxVal float64
@@ -2455,6 +2457,18 @@ func validateFloatParamConstraints(p JobParameter, ptr string) ValidationErrors 
 		avField := fmt.Sprintf("allowedValues[%d]", j)
 		_, _, ve := parseFloatBound(av, avPtr, avField)
 		errs = append(errs, ve...)
+	}
+
+	// A default that is not a number is validateNumericValueInBounds' to
+	// report; one that is infinite or NaN can never bind, since a FLOAT value
+	// must be finite at submission (validateFloatParamValue).
+	if p.Default != nil {
+		if v, err := expr.ParseFloatString(*p.Default); err == nil && (math.IsNaN(v) || math.IsInf(v, 0)) {
+			errs = append(errs, ValidationError{
+				Pointer: ptr + "/default",
+				Message: fmt.Sprintf("default %q must be a finite number", *p.Default),
+			})
+		}
 	}
 
 	return errs
@@ -2662,9 +2676,23 @@ func validateActionTiming(a Action, ptr string) ValidationErrors {
 	if c == nil {
 		return errs
 	}
+	// Each of §5.3's two cancelation forms is identified by its mode, so a
+	// cancelation without one matches neither, and the TERMINATE form
+	// (§5.3.1) has no other key.
 	switch c.Mode {
-	case CancelModeTerminate, CancelModeNotifyThenTerminate, "":
-		// "" means the key was absent; the spec default is TERMINATE.
+	case CancelModeNotifyThenTerminate:
+	case CancelModeTerminate:
+		if c.NotifyPeriodSet {
+			errs = append(errs, ValidationError{
+				Pointer: ptr + "/cancelation/notifyPeriodInSeconds",
+				Message: "not allowed with mode TERMINATE; use NOTIFY_THEN_TERMINATE",
+			})
+		}
+	case "":
+		errs = append(errs, ValidationError{
+			Pointer: ptr + "/cancelation/mode",
+			Message: "required; must be TERMINATE or NOTIFY_THEN_TERMINATE",
+		})
 	default:
 		errs = append(errs, ValidationError{
 			Pointer: ptr + "/cancelation/mode",

@@ -17,9 +17,10 @@ import (
 )
 
 // TestConformance_ValidFixturesHaveNoUnknownKeys checks that no valid fixture
-// trips the unknown-key check: every key a valid template uses is one the
-// schema defines, so a failure here means the allowed-key table in
-// internal/openjd/unknownkeys.go is missing a key. It reads the jobs/ fixtures'
+// trips the key walk: every key a valid template uses is one the schema
+// defines and every value meets its value rule, so a failure here means the
+// table in internal/openjd/unknownkeys.go is missing a key or rules a field
+// too strictly. It reads the jobs/ fixtures'
 // templates too, which TestConformance_Templates never scores. Only fixtures of
 // the extensions sqi supports are swept (conformance.Classify): another
 // extension's keys are rightly unknown.
@@ -38,7 +39,9 @@ func TestConformance_ValidFixturesHaveNoUnknownKeys(t *testing.T) {
 			continue // scored by TestConformance_Templates, or rightly unknown
 		}
 		for _, e := range openjd.Validate(tmpl) {
-			if strings.HasPrefix(e.Message, "unknown field; the ") {
+			if strings.HasPrefix(e.Message, "unknown field; the ") ||
+				strings.HasPrefix(e.Message, "must be a string, not ") ||
+				e.Message == "must not be empty" {
 				t.Errorf("%s: %s: %s", path, e.Pointer, e.Message)
 			}
 		}

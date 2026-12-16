@@ -551,8 +551,10 @@ const (
 	// truncation, so the charge matches the work done rather than the count
 	// the template declared).
 	//
-	// 10,000 allows an average of 100 positions per step at maxSteps (100).
-	// Nothing in this package caps Action.Args, EmbeddedFiles or
+	// 10,000 allows an average of 100 positions per step over 100 steps. An
+	// EXPR template with more steps (maxSteps is 1,000) has proportionally
+	// fewer per step, so this budget, not maxSteps, is what limits a large
+	// EXPR template. Nothing in this package caps Action.Args, EmbeddedFiles or
 	// Environment.Variables, so no other constant bounds a step's position
 	// count. maxSteps applies only when opts.EnforceLimits is set, while this
 	// budget always applies; with enforce_limits: false the step count is

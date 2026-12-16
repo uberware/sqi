@@ -667,7 +667,7 @@ depends on what phase 1 spent):
   `50 × expr.memory_limit`, 1 GB at that key's default; that product, not the
   key itself, is the number to size a host's RAM against.
 
-**`maxSteps` = 100** (`internal/openjd/validate.go`) caps the number of
+**`maxSteps` = 1,000** (`internal/openjd/validate.go`) caps the number of
 `<StepTemplate>` entries any job template may declare, including base-spec
 templates with no `extensions:`. It is not from the spec: OpenJD's
 "Constraints" list for `<JobTemplate>` gives `parameterDefinitions` an
@@ -676,15 +676,15 @@ states none for `steps` (`wiki/2023-09-Template-Schemas.md:71`, item 8). It is
 gated by `openjd.enforce_limits` (`docs/configuration.md`) like the package's
 other structural-count caps, unlike the always-on resource-exhaustion guards
 (`maxRangeValues`, `maxTasksPerStep`), and it is a compiled constant.
-`openjd.expr_template_positions`' default is sized against a per-step position
-count times `maxSteps`; `defaultTemplatePositions`' doc comment
-(`internal/openjd/exprcheck.go`) has the arithmetic.
+`openjd.expr_template_positions`' default is sized for a 100-step template, so
+it, not `maxSteps`, limits a large `EXPR` template; `defaultTemplatePositions`'
+doc comment (`internal/openjd/exprcheck.go`) has the arithmetic.
 
 **Task count is a different dimension from expression cost.** These budgets
 bound what expressions may cost to evaluate, not how many tasks a parameter
 space may expand to. A template whose steps each declare a large `range`
-(e.g. `"1-1000000"`) validates cheaply and then multiplies: `maxSteps` (100) ×
-`maxTasksPerStep` (1,000,000) is 10⁸ task rows, and with
+(e.g. `"1-1000000"`) validates cheaply and then multiplies: `maxSteps` (1,000) ×
+`maxTasksPerStep` (1,000,000) is 10⁹ task rows, and with
 `openjd.enforce_limits: false` the step count is unbounded.
 
 `maxTasksPerJob` (`internal/openjd/expand.go`) bounds that product: it caps

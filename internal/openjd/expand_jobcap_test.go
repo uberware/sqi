@@ -72,8 +72,8 @@ func seedJobCapPrereqs(t *testing.T, st *fake.Store) (farmID, queueID string) {
 }
 
 // TestExpand_JobWideTaskCap pins the bound that maxTasksPerStep does not
-// provide: maxSteps (100) multiplies straight through the per-step cap, so a
-// template can reach 10^8 task rows from a single POST with every existing
+// provide: maxSteps (1,000) multiplies straight through the per-step cap, so a
+// template can reach 10^9 task rows from a single POST with every existing
 // limit respected.
 //
 // It drives the whole submission pipeline rather than the guard in isolation,

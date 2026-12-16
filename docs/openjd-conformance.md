@@ -361,7 +361,7 @@ results:
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 234 / 240 pass, 6 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 195 / 242 pass, 47 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 197 / 242 pass, 45 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
@@ -462,7 +462,8 @@ cause. The main gaps:
 - The worker's unstaged-S3 check fails a task whose command line only prints
   an `s3://` URI.
 - `swap_in_place` path delivery rewrites `RawParam` values.
-- Float values do not keep their source spelling.
+- An `EXPR` float value computed or converted by an expression does not keep
+  its source spelling; a float range element does.
 - Negative range steps are refused.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
