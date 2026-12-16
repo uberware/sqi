@@ -22,11 +22,27 @@ type fakeRegistration struct {
 	last  time.Time
 	err   error
 	block chan struct{}
+	// yielding is the last value SetYielding set; yieldingAtRegister is its
+	// value when Register was last called.
+	yielding, yieldingAtRegister bool
+}
+
+func (r *fakeRegistration) SetYielding(yield bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.yielding = yield
+}
+
+func (r *fakeRegistration) isYielding() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.yielding
 }
 
 func (r *fakeRegistration) Register(context.Context) error {
 	r.mu.Lock()
 	r.calls++
+	r.yieldingAtRegister = r.yielding
 	block := r.block
 	r.mu.Unlock()
 	if block != nil {
@@ -198,6 +214,60 @@ func TestLoop_ProtocolMismatchLogsErrorRateLimited(t *testing.T) {
 	})
 }
 
+// TestLoop_WorkerIDInUseLogsErrorRateLimited pins that "worker ID in use" is
+// logged as an Error naming the worker and the remedy, at most once per
+// interval, without registering again (that would take the ID from the live
+// process holding it), and on a timer of its own: a protocol mismatch in the
+// same interval is still logged.
+func TestLoop_WorkerIDInUseLogsErrorRateLimited(t *testing.T) {
+	reply := refusalReply(t, protocol.LeaseRefusalWorkerIDInUse, protocol.ProtocolVersion)
+
+	t.Run("once within the interval", func(t *testing.T) {
+		reg := &fakeRegistration{}
+		l, tr, logs := newRefusalLoop(reply, reg, "q1", "q2")
+		l.mismatchLogEvery = time.Hour
+		stop := startLoop(l)
+		waitForCalls(t, tr, 50)
+		stop()
+
+		if n := logs.count("level=ERROR"); n != 1 {
+			t.Fatalf("logged %d errors, want 1:\n%s", n, logs.b.String())
+		}
+		if logs.count("another worker process is registered with this worker ID") != 1 ||
+			logs.count("worker_id=w1") != 1 || logs.count("worker.data_dir") != 1 {
+			t.Fatalf("the error does not name the worker and the remedy:\n%s", logs.b.String())
+		}
+		if n := reg.registerCalls(); n != 0 {
+			t.Fatalf("Register called %d times, want 0", n)
+		}
+	})
+
+	t.Run("again after the interval", func(t *testing.T) {
+		l, _, logs := newRefusalLoop(reply, &fakeRegistration{}, "q1")
+		l.mismatchLogEvery = 20 * time.Millisecond
+		stop := startLoop(l)
+		time.Sleep(200 * time.Millisecond)
+		stop()
+
+		if n := logs.count("level=ERROR"); n < 2 {
+			t.Fatalf("logged %d errors over 200ms at a 20ms interval, want more than one", n)
+		}
+	})
+
+	t.Run("independent of a protocol mismatch", func(t *testing.T) {
+		l, _, logs := newRefusalLoop(nil, &fakeRegistration{}, "q1")
+		l.mismatchLogEvery = time.Hour
+		inUse := &protocol.LeaseRefusal{Code: protocol.LeaseRefusalWorkerIDInUse}
+		l.onRefusal(t.Context(), inUse)
+		l.onRefusal(t.Context(), &protocol.LeaseRefusal{Code: protocol.LeaseRefusalProtocolMismatch, ServerProtocolVersion: "99"})
+		l.onRefusal(t.Context(), inUse)
+
+		if n := logs.count("level=ERROR"); n != 2 {
+			t.Fatalf("logged %d errors, want 2 (one of each):\n%s", n, logs.b.String())
+		}
+	})
+}
+
 // TestLoop_UnknownRefusalCodeLoggedOnce pins that a code this worker does not
 // know (from a newer server) is logged once and otherwise ignored.
 func TestLoop_UnknownRefusalCodeLoggedOnce(t *testing.T) {
@@ -293,4 +363,49 @@ func TestLoop_NilRegistrationIgnoresNotRegistered(t *testing.T) {
 	stop := startLoop(l)
 	waitForCalls(t, tr, 20)
 	stop()
+}
+
+// TestLoop_WorkerIDInUseYieldsTheRegistration pins that a worker told another
+// live process holds its worker ID stops registering (so a reconnect does not
+// take the ID back), and that "not registered" ends the yield before it
+// registers again.
+func TestLoop_WorkerIDInUseYieldsTheRegistration(t *testing.T) {
+	reg := &fakeRegistration{}
+	l, tr, _ := newRefusalLoop(refusalReply(t, protocol.LeaseRefusalWorkerIDInUse, protocol.ProtocolVersion), reg, "q1")
+	stop := startLoop(l)
+	waitForCalls(t, tr, 3)
+	stop()
+	if !reg.isYielding() {
+		t.Fatal("the registration is not yielding after worker_id_in_use")
+	}
+
+	l, tr, _ = newRefusalLoop(refusalReply(t, protocol.LeaseRefusalNotRegistered, protocol.ProtocolVersion), reg, "q1")
+	l.reregisterEvery = time.Hour
+	stop = startLoop(l)
+	waitForCalls(t, tr, 3)
+	stop()
+	if reg.isYielding() {
+		t.Fatal("the registration still yields after not_registered")
+	}
+	if reg.registerCalls() != 1 || reg.yieldingAtRegister {
+		t.Fatalf("Register called %d times, yielding %v at the call; want once, not yielding",
+			reg.registerCalls(), reg.yieldingAtRegister)
+	}
+}
+
+// TestLoop_LeasedWorkEndsTheYield pins that a worker leased work stops
+// yielding: the server serves only the registered process.
+func TestLoop_LeasedWorkEndsTheYield(t *testing.T) {
+	reg := &fakeRegistration{yielding: true}
+	b, err := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{json.RawMessage(`{}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, tr, _ := newRefusalLoop(b, reg, "q1")
+	stop := startLoop(l)
+	waitForCalls(t, tr, 3)
+	stop()
+	if reg.isYielding() {
+		t.Fatal("the registration still yields after the worker was leased work")
+	}
 }

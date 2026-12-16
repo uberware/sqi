@@ -128,6 +128,7 @@ type Registrar interface {
 type Publisher struct {
 	nc                 natsConn
 	workerID           string
+	instanceID         string
 	maxConcurrentTasks int
 	interval           time.Duration
 	// watchdogInterval is how often runWatchdog polls IsConnected.
@@ -171,6 +172,14 @@ func New(
 		logger:             logger,
 		startTime:          time.Now(),
 	}
+}
+
+// WithInstanceID makes every heartbeat carry id, this process's instance ID
+// (the one its registrations carry), so the server records the heartbeat
+// only while this process's registration is the stored one. Call before Run.
+func (p *Publisher) WithInstanceID(id string) *Publisher {
+	p.instanceID = id
+	return p
 }
 
 // WithClock makes the publisher stamp each heartbeat's Timestamp with now
@@ -229,6 +238,7 @@ func (p *Publisher) publish(ctx context.Context) {
 		Version:            protocol.ProtocolVersion,
 		Type:               protocol.TypeHeartbeat,
 		WorkerID:           p.workerID,
+		InstanceID:         p.instanceID,
 		At:                 now,
 		ActiveTaskCount:    p.state.ActiveTaskCount(),
 		MaxConcurrentTasks: p.maxConcurrentTasks,

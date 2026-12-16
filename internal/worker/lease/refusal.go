@@ -16,8 +16,8 @@ const (
 	// enough that a worker whose registration was dropped is back within
 	// about half a minute.
 	defaultReregisterEvery = 30 * time.Second
-	// defaultMismatchLogEvery keeps a protocol mismatch in the worker's log
-	// without repeating it once a second per queue.
+	// defaultMismatchLogEvery keeps a protocol mismatch, or a worker ID in
+	// use, in the worker's log without repeating it once a second per queue.
 	defaultMismatchLogEvery = 5 * time.Minute
 )
 
@@ -26,11 +26,23 @@ const (
 func (l *Loop) onRefusal(ctx context.Context, r *protocol.LeaseRefusal) {
 	switch r.Code {
 	case protocol.LeaseRefusalNotRegistered:
+		l.setYielding(false)
 		l.reregister(ctx)
 	case protocol.LeaseRefusalProtocolMismatch:
 		l.logMismatch(ctx, r)
+	case protocol.LeaseRefusalWorkerIDInUse:
+		l.setYielding(true)
+		l.logIDInUse(ctx)
 	default:
 		l.logUnknownRefusal(ctx, r)
+	}
+}
+
+// setYielding tells the registration whether another live process holds this
+// worker ID, when a registration is wired.
+func (l *Loop) setYielding(yield bool) {
+	if l.cfg.Registration != nil {
+		l.cfg.Registration.SetYielding(yield)
 	}
 }
 
@@ -80,13 +92,7 @@ func (l *Loop) releaseReregister() {
 // logMismatch logs a protocol mismatch as an Error, at most once per
 // mismatchLogEvery for the whole worker.
 func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
-	l.refusalMu.Lock()
-	due := l.lastMismatchLog.IsZero() || time.Since(l.lastMismatchLog) >= l.mismatchLogEvery
-	if due {
-		l.lastMismatchLog = time.Now()
-	}
-	l.refusalMu.Unlock()
-	if !due {
+	if !l.logDue(&l.lastMismatchLog) {
 		return
 	}
 	l.logger.ErrorContext(
@@ -95,6 +101,36 @@ func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
 		slog.String("server_protocol_version", r.ServerProtocolVersion),
 		slog.String("remediation", "run the same sqi version on the server and its workers (upgrade servers first, then workers)"),
 	)
+}
+
+// logIDInUse logs, as an Error at most once per mismatchLogEvery for the
+// whole worker, that another live process holds this worker ID's
+// registration. The worker does not register again, even on a reconnect
+// ([Registration.SetYielding]): that would take the ID from the live process,
+// and the two would trade it back and forth. If the other process stops, the
+// server tells this one it is not registered.
+func (l *Loop) logIDInUse(ctx context.Context) {
+	if !l.logDue(&l.lastIDInUseLog) {
+		return
+	}
+	l.logger.ErrorContext(
+		ctx, "lease: another worker process is registered with this worker ID and gets this worker's work",
+		slog.String("worker_id", l.cfg.WorkerID),
+		slog.String("remediation", "give each machine its own worker.data_dir (it holds the worker ID); "+
+			"a copied data directory or cloned machine image shares it"),
+	)
+}
+
+// logDue reports whether a log rate-limited to once per mismatchLogEvery, last
+// written at *last, is due, and if so stamps *last.
+func (l *Loop) logDue(last *time.Time) bool {
+	l.refusalMu.Lock()
+	defer l.refusalMu.Unlock()
+	if !last.IsZero() && time.Since(*last) < l.mismatchLogEvery {
+		return false
+	}
+	*last = time.Now()
+	return true
 }
 
 // logUnknownRefusal logs, once per code, a refusal code this worker does not

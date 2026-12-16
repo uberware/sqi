@@ -361,7 +361,7 @@ func (w *Worker) launch(ctx context.Context) (*incarnation, error) {
 	if interval <= 0 {
 		interval = defaultHeartbeat
 	}
-	hb := heartbeat.New(nc, id, g.CPU, interval, d, inc, w.logger).WithClock(wire)
+	hb := heartbeat.New(nc, id, g.CPU, interval, d, inc, w.logger).WithClock(wire).WithInstanceID(inc.instanceID)
 	loop := lease.New(lease.NATSTransport{NC: nc}, d, lease.Config{
 		QueueIDs: lease.QueueIDs(g.Queues), WorkerID: id, InstanceID: inc.instanceID, Registration: inc,
 	}, w.logger)
@@ -481,6 +481,9 @@ func (inc *incarnation) Register(ctx context.Context) error {
 
 // LastRegisteredAt implements heartbeat.Registrar.
 func (inc *incarnation) LastRegisteredAt() time.Time { return inc.reg.LastRegisteredAt() }
+
+// SetYielding implements lease.Registration.
+func (inc *incarnation) SetYielding(yield bool) { inc.reg.SetYielding(yield) }
 
 // onReconnect re-registers with the same instance ID after NATS reconnects.
 // It stands in for Registrar.SetupReconnectHook so the test fault applies to

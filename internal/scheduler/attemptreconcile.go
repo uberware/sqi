@@ -35,7 +35,16 @@ type reconciler struct {
 	reports  map[string][]workerReport
 	lastSeen map[string]time.Time // attempt ID → receive time of the last report naming it
 	warned   map[string]bool      // workers warned about a delayed or skewed heartbeat, until their next in-window one
+	// others holds the latest report of each process heartbeating for a worker
+	// whose stored registration is another process's
+	// ([store.HeartbeatOutcome.OtherInstance]). Only the cancel resend reads
+	// it ([reconciler.held]): such a list says nothing of the registered
+	// process's attempts, so due never does.
+	others map[otherProcess]workerReport
 }
+
+// otherProcess names a process by its worker ID and instance ID.
+type otherProcess struct{ workerID, instanceID string }
 
 // maxReportedAttempts bounds the attempt list one heartbeat may carry. Leasing
 // is gated on cores, so a worker holds at most its CPU count of attempts plus
@@ -73,7 +82,28 @@ func newReconciler(grace, skew time.Duration) *reconciler {
 	return &reconciler{
 		grace: grace, skew: skew,
 		reports: map[string][]workerReport{}, lastSeen: map[string]time.Time{}, warned: map[string]bool{},
+		others: map[otherProcess]workerReport{},
 	}
+}
+
+// recordOther notes the attempts a process whose registration is not the
+// stored one reports, keeping its latest report by its own clock, and
+// ignoring one more than skew from its receipt as record does.
+func (r *reconciler) recordOther(workerID, instanceID string, workerAt, receivedAt time.Time, attemptIDs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d := receivedAt.Sub(workerAt); d > r.skew || d < -r.skew {
+		return
+	}
+	key := otherProcess{workerID, instanceID}
+	if prev, ok := r.others[key]; ok && workerAt.Before(prev.workerAt) {
+		return
+	}
+	set := make(map[string]struct{}, len(attemptIDs))
+	for _, id := range attemptIDs {
+		set[id] = struct{}{}
+	}
+	r.others[key] = workerReport{workerAt: workerAt, receivedAt: receivedAt, attempts: set}
 }
 
 // record notes one heartbeat's attempts. It ignores a report whose worker
@@ -216,7 +246,9 @@ type heldAttempt struct {
 // when that report is fresh at now: the same freshness bound due applies. The
 // latest report alone says what the worker holds now, which is what a cancel
 // resend needs; an older report naming an attempt says nothing of the run
-// since.
+// since. It includes the latest report of each process whose registration is
+// not the stored one: a cancel names the attempt, so only the process running
+// it acts on it.
 func (r *reconciler) held(now time.Time) map[string]heldAttempt {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -228,6 +260,16 @@ func (r *reconciler) held(now time.Time) map[string]heldAttempt {
 		}
 		for id := range rep.attempts {
 			out[id] = heldAttempt{workerID: w, receivedAt: rep.receivedAt}
+		}
+	}
+	for p, rep := range r.others {
+		if !r.freshLocked(rep, now) {
+			continue
+		}
+		for id := range rep.attempts {
+			if h, ok := out[id]; !ok || rep.receivedAt.After(h.receivedAt) {
+				out[id] = heldAttempt{workerID: p.workerID, receivedAt: rep.receivedAt}
+			}
 		}
 	}
 	return out
@@ -253,6 +295,11 @@ func (r *reconciler) pruneLocked(now time.Time) {
 			continue
 		}
 		r.reports[w] = r.trimLocked(reps, now, len(reps))
+	}
+	for p, rep := range r.others {
+		if now.Sub(rep.receivedAt) > 2*r.grace {
+			delete(r.others, p)
+		}
 	}
 }
 

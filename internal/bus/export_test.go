@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,6 +78,34 @@ func GuardTTL() time.Duration { return guardTTL }
 func PauseGuardRefresh(g *Guard) (resume func()) {
 	g.pause.Lock()
 	return g.pause.Unlock
+}
+
+// LoseNextGuardRefreshReply makes g's next refresh that the broker accepts
+// report a timeout instead, as a refresh whose reply a broker outage lost
+// would. The returned channel is closed once that refresh has been written.
+func LoseNextGuardRefreshReply(g *Guard) <-chan struct{} {
+	g.pause.Lock()
+	defer g.pause.Unlock()
+	k := &lostReplyKV{KeyValue: g.kv, written: make(chan struct{})}
+	k.armed.Store(true)
+	g.kv = k
+	return k.written
+}
+
+type lostReplyKV struct {
+	jetstream.KeyValue
+
+	armed   atomic.Bool
+	written chan struct{}
+}
+
+func (k *lostReplyKV) Update(ctx context.Context, key string, value []byte, rev uint64) (uint64, error) {
+	n, err := k.KeyValue.Update(ctx, key, value, rev)
+	if err == nil && k.armed.CompareAndSwap(true, false) {
+		close(k.written)
+		return 0, context.DeadlineExceeded
+	}
+	return n, err
 }
 
 // StopGuardRefresh ends g's refresh without releasing the key, as a killed

@@ -91,7 +91,7 @@ func (s *Scheduler) deferRestartRegistration(ctx context.Context, msg jetstream.
 		return false
 	}
 	stored, err := s.store.GetWorker(ctx, m.WorkerID)
-	if err != nil || stored.InstanceID == "" || stored.InstanceID == m.InstanceID ||
+	if err != nil || !store.OtherInstance(stored.InstanceID, m.InstanceID) ||
 		store.StaleRegistration(stored, store.Worker{RegistrationBrokerAt: stamp}) {
 		return false
 	}

@@ -50,18 +50,23 @@ const defaultLeaseHoldTimeout = 30 * time.Second
 //
 //   - [protocol.LeaseRefusalProtocolMismatch]: the request carries a protocol
 //     version other than this server's. The worker logs both.
-//   - [protocol.LeaseRefusalNotRegistered]: the store does not hold the worker.
-//     The worker registers again: nothing else sends a dropped registration
-//     a second time.
+//   - [protocol.LeaseRefusalNotRegistered]: the store does not hold the
+//     worker, or holds another process's registration whose row the heartbeat
+//     sweep has taken offline. The worker registers again: nothing else sends
+//     a dropped registration a second time.
+//   - [protocol.LeaseRefusalWorkerIDInUse]: another live process holds the
+//     worker ID's registration ([Scheduler.instanceRefusalReason]). The
+//     worker logs an Error and does not register again.
 //
 // The others carry no reason. A fenced scheduler is not the one that
 // serves the worker, and a store read error says nothing about the worker, so
-// re-registering would only add load. A process whose registration the store
-// has not applied (another instance's is stored) may be a dead process's
-// successor, but may as well be a second live process sharing the worker ID,
-// which the server cannot tell apart; told to register again, two such
-// processes would take the ID from each other every 30 s, each
-// registration handing the other's running tasks back to ready.
+// re-registering would only add load. A process refused for another
+// process's registration before the row shows which case it is in (a restart
+// whose registration is still landing looks like that) is told nothing yet.
+// Only a process whose registered predecessor has gone offline is told to
+// register again, so the lease path never moves a worker ID between two live
+// processes (each registration hands the other's running tasks back to
+// ready).
 //
 // workerID is the identity carried by the request's subject; queueID is the
 // queue the worker asked about.
@@ -128,23 +133,9 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		}
 		return s.refuseLeaseAfterDelay(ctx, nil)
 	}
-	// A disabled worker drains: it finishes the tasks it holds and is leased
-	// nothing new (docs/api.md). A disable that lands between this check and
-	// the lease can still let one batch through, which is the documented drain.
-	// A capacity-group member that is retiring or asleep is held the same way:
-	// it keeps asking until its machine suspends, and LeaseTask, the
-	// authoritative check, would refuse it anyway. Neither refusal is answered
-	// at once: see holdDisabledLease and refuseLeaseAfterDelay. A worker that
-	// may not take new work is refused without the instance-mismatch check or
-	// its Debug log. A worker whose credential was revoked is held the same
-	// way ([Scheduler.NoteWorkerRevoked]).
-	if !worker.MayTakeNewWork() || s.workerRevoked(workerID) {
-		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, req.InstanceID, enabled))
+	if reply, held := s.gateLeaseRequest(ctx, worker, workerID, req.InstanceID, enabled); held {
+		return reply
 	}
-	if s.leaseFromUnregisteredInstance(ctx, worker, req.InstanceID) {
-		return s.refuseLeaseAfterDelay(ctx, nil) // no reason: see the function comment
-	}
-	s.instanceRefusals.Delete(instanceRefusalKey{workerID, req.InstanceID})
 
 	reqID := s.waiters.newRequestID()
 	deadline := time.Now().Add(s.leaseHoldTimeout)
@@ -175,6 +166,41 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		slog.Duration("hold", s.leaseHoldTimeout))
 	p := parkSpec{reqID: reqID, key: queueID, workerID: workerID, farmID: s.leaseFarm(worker), busy: v.busy}
 	return marshalLeaseReply(s.parkLeaseRequest(ctx, p, woken, deadline, req.InstanceID))
+}
+
+// gateLeaseRequest answers a lease request the worker's row says may not be
+// served now, and reports whether it did; it returns false for a request to
+// serve.
+//
+// A disabled worker drains: it finishes the tasks it holds and is leased
+// nothing new (docs/api.md). A disable that lands between this check and
+// the lease can still let one batch through, which is the documented drain.
+// A capacity-group member that is retiring or asleep is held the same way:
+// it keeps asking until its machine suspends, and LeaseTask, the
+// authoritative check, would refuse it anyway. Neither refusal is answered
+// at once: see holdDisabledLease and refuseLeaseAfterDelay. A worker that
+// may not take new work is refused without the instance-mismatch check,
+// unless [Scheduler.offlinePredecessorBlocks] reports its row. A worker
+// whose credential was revoked is held the same way
+// ([Scheduler.NoteWorkerRevoked]).
+func (s *Scheduler) gateLeaseRequest(
+	ctx context.Context, worker store.Worker, workerID, instanceID string, enabled waitTicket,
+) ([]byte, bool) {
+	held := !worker.MayTakeNewWork() || s.workerRevoked(workerID)
+	// A process refused for another process's registration on a row the sweep
+	// has taken offline is told to register again even if that row may not
+	// take new work: its health reason (or sleep) is the dead process's, and
+	// only a registration clears it.
+	if !held || s.offlinePredecessorBlocks(worker, workerID) {
+		if refused, reason := s.leaseFromUnregisteredInstance(ctx, worker, instanceID); refused {
+			return s.refuseLeaseAfterDelay(ctx, reason), true
+		}
+	}
+	if held {
+		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, instanceID, enabled)), true
+	}
+	s.instanceRefusals.Delete(instanceRefusalKey{workerID, instanceID})
+	return nil, false
 }
 
 // Lease walk triggers, the trigger label of [metrics.Metrics.SchedulerLeaseWalks].
@@ -420,8 +446,10 @@ func (s *Scheduler) leaseAfterPark(
 		return nil, leaseVerdict{}, store.Worker{}, false // fenced while parked: lease nothing
 	}
 	w, err := s.store.GetWorker(ctx, workerID)
-	if err != nil || !w.MayTakeNewWork() || w.Status == store.WorkerStatusOffline ||
-		s.workerRevoked(workerID) || s.leaseFromUnregisteredInstance(ctx, w, instanceID) {
+	if err != nil || !w.MayTakeNewWork() || w.Status == store.WorkerStatusOffline || s.workerRevoked(workerID) {
+		return nil, leaseVerdict{}, w, false
+	}
+	if refused, _ := s.leaseFromUnregisteredInstance(ctx, w, instanceID); refused {
 		return nil, leaseVerdict{}, w, false
 	}
 	batch, v, err := s.selectLeaseBatchVerdict(ctx, w)
@@ -443,22 +471,28 @@ func (s *Scheduler) logLeaseSelectionFailure(ctx context.Context, workerID strin
 }
 
 // leaseFromUnregisteredInstance reports whether a lease request comes from a
-// worker process other than the one whose registration the store last applied:
-// both instance IDs are known and they differ. Such a request gets an empty
-// batch, without parking and without touching a task. The common case is a
-// restarted worker that asks for work before the server has consumed its new
-// registration (the register message goes through JetStream asynchronously,
-// the lease is core-NATS request/reply); a task leased to it then would match
-// the registration's restart reclaim, which goes by worker ID, and be handed
-// back to ready while this process runs it. Its next request, after the
-// registration lands, is served. The refusal at the front of the handler is
-// held for leaseRefusalDelay (see [Scheduler.refuseLeaseAfterDelay]); the one
-// after a park is not, since the park already waited. An empty ID on either
-// side (a worker that sends none, or a row no ID-sending process has
-// registered yet) proves nothing, and the request is served.
-func (s *Scheduler) leaseFromUnregisteredInstance(ctx context.Context, w store.Worker, instanceID string) bool {
-	if w.InstanceID == "" || instanceID == "" || w.InstanceID == instanceID {
-		return false
+// worker process other than the one whose registration the store last applied
+// ([store.OtherInstance]): it returns that process's run of refusals, counted
+// with this one, or nil when the request may be served. Such a request gets
+// an empty batch, without parking and without touching a task. The common
+// case is a restarted worker that asks for work before the server has
+// consumed its new registration (the register message goes through JetStream
+// asynchronously, the lease is core-NATS request/reply); a task leased to it
+// then would match the registration's restart reclaim, which goes by worker
+// ID, and be handed back to ready while this process runs it. Its next
+// request, after the registration lands, is served. The refusal at the front
+// of the handler is held for leaseRefusalDelay (see
+// [Scheduler.refuseLeaseAfterDelay]) and says why when the row shows it
+// ([Scheduler.instanceRefusalReason]); the one after a park is not held,
+// since the park already waited, and gives no reason: a request that parked
+// passed the front check, so another registration landed meanwhile. An empty
+// ID on either side (a worker that sends none, or a row no ID-sending process
+// has registered yet) proves nothing, and the request is served.
+func (s *Scheduler) leaseFromUnregisteredInstance(
+	ctx context.Context, w store.Worker, instanceID string,
+) (refused bool, reason *protocol.LeaseRefusal) {
+	if !store.OtherInstance(w.InstanceID, instanceID) {
+		return false, nil
 	}
 	// Debug: a restarted worker asks once per queue until its registration
 	// lands, and an unauthenticated broker lets anything publish here.
@@ -468,8 +502,58 @@ func (s *Scheduler) leaseFromUnregisteredInstance(ctx context.Context, w store.W
 		slog.String("registered_instance_id", w.InstanceID),
 		slog.String("request_instance_id", instanceID),
 	)
-	s.noteInstanceRefusal(ctx, w, instanceID)
-	return true
+	return true, s.noteInstanceRefusal(ctx, w, instanceID)
+}
+
+// offlinePredecessorBlocks reports whether w is an offline row that may not
+// take new work only for a reason a registration clears: a health reason the
+// registered process reported, or a capacity sleep (a registration wakes it).
+// A request from another process on such a row goes through the instance
+// check before the hold for a worker that may not take new work, so a
+// successor whose registration was lost is not held there forever. An
+// operator's disable, a revoked credential and a retiring row are not lifted
+// by registering, so they stay held.
+func (s *Scheduler) offlinePredecessorBlocks(w store.Worker, workerID string) bool {
+	return w.Status == store.WorkerStatusOffline && !w.MayTakeNewWork() &&
+		!w.Disabled && w.PowerState != store.PowerRetiring && !s.workerRevoked(workerID)
+}
+
+// instanceRefusalReason is the reason a process refused for another
+// process's registration ([Scheduler.leaseFromUnregisteredInstance]) is
+// given, judged by the stored row w at now. Heartbeats from other processes
+// do not refresh the row ([store.HeartbeatOutcome.OtherInstance]), so its
+// liveness is the registered process's own:
+//
+//   - The row is offline: the heartbeat sweep found the registered process
+//     silent for heartbeat_timeout, with all its safeguards (ingest lag, bus
+//     outages, a promoted leader's grace). The requester is most likely its
+//     successor whose own registration was lost, and is told
+//     [protocol.LeaseRefusalNotRegistered].
+//   - The registered process heartbeated after the requester's first refusal,
+//     and the requester has been refused for at least heartbeat_timeout: two
+//     live processes share the worker ID, and the requester is told
+//     [protocol.LeaseRefusalWorkerIDInUse]. A heartbeat's LastHeartbeatAt is
+//     the broker's stamp of when it was sent, so a dead process's heartbeats
+//     are never later than its successor's first refusal however late they
+//     are applied, and a slow sweep cannot produce this. The run's length
+//     keeps a skew between the broker's stamp and this server's clock from
+//     producing one right after a restart. Two rarer writes can, until the
+//     sweep takes the dead row offline: the dead process's registration
+//     applied late (a registration stamps LastHeartbeatAt with the server's
+//     receipt time), and a successor that sends no instance ID, whose
+//     heartbeats then match the dead row and are recorded on it.
+//   - Otherwise nil: a restart whose registration is still landing.
+//
+// The start of the run is in memory, so a new leader starts it again: it can
+// delay the in-use reason by up to heartbeat_timeout, never send it wrongly.
+func (s *Scheduler) instanceRefusalReason(w store.Worker, first, now time.Time) *protocol.LeaseRefusal {
+	if w.Status == store.WorkerStatusOffline {
+		return leaseRefusal(protocol.LeaseRefusalNotRegistered)
+	}
+	if w.LastHeartbeatAt != nil && w.LastHeartbeatAt.After(first) && now.Sub(first) >= s.cfg.WorkerTimeout {
+		return leaseRefusal(protocol.LeaseRefusalWorkerIDInUse)
+	}
+	return nil
 }
 
 // instanceRefusalKey names one worker process: a worker ID and the instance ID
@@ -481,42 +565,82 @@ type instanceRefusal struct {
 	mu       sync.Mutex
 	count    int
 	lastWarn time.Time
+	// firstAt is when the run started, and lastAt the latest refusal in it.
+	firstAt, lastAt time.Time
 }
 
 // noteInstanceRefusal counts one more refusal of a lease request from the
-// worker process instanceID and, once that process has been refused
-// instanceRefusalWarnAfter times in a row, logs a Warn, at most once per
-// instanceRefusalWarnEvery while it goes on. A restarted process is refused
-// only until its registration lands, which the Debug line in
+// worker process instanceID, returning the refusal's reason
+// ([Scheduler.instanceRefusalReason]), and once that process has
+// been refused instanceRefusalWarnAfter times in a row, logs a Warn, at most
+// once per instanceRefusalWarnEvery while it goes on. A restarted process is
+// refused only until its registration lands, which the Debug line in
 // [Scheduler.leaseFromUnregisteredInstance] covers. Refusals that go on mean
-// the worker gets no work until something changes: its registration was lost
-// (a store error on every redelivery, or the message aged out of the stream),
-// or a second live process registered under the same worker ID. Counting per
-// process rather than per worker keeps the second case visible while the other
-// process is served. The warning is rate-limited, and only a worker the store
-// knows reaches it, so an unauthenticated broker cannot flood the log.
-func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, instanceID string) {
-	v, _ := s.instanceRefusals.LoadOrStore(instanceRefusalKey{w.ID, instanceID}, &instanceRefusal{})
+// the process gets no work until something changes: another live process
+// holds the worker ID, or its own registration was lost and the registered
+// process's row has yet to go offline. Counting per process rather than per
+// worker keeps the first case visible while the other process is served. The
+// warning is rate-limited, and only a worker the store knows reaches it, so
+// an unauthenticated broker cannot flood the log. A run ends when the process
+// is served (the handler deletes it) or stops asking
+// ([Scheduler.pruneInstanceRefusals]).
+func (s *Scheduler) noteInstanceRefusal(ctx context.Context, w store.Worker, instanceID string) *protocol.LeaseRefusal {
+	key := instanceRefusalKey{w.ID, instanceID}
+	v, ok := s.instanceRefusals.Load(key)
+	if !ok {
+		v, _ = s.instanceRefusals.LoadOrStore(key, &instanceRefusal{})
+	}
 	r := v.(*instanceRefusal) //nolint:errcheck,forcetypeassert // value type is always *instanceRefusal
+	now := s.now()
 	r.mu.Lock()
 	r.count++
+	if r.firstAt.IsZero() {
+		r.firstAt = now
+	}
+	r.lastAt = now
+	first := r.firstAt
 	refused := r.count
-	warn := refused >= s.instanceRefusalWarnAfter && time.Since(r.lastWarn) >= s.instanceRefusalWarnEvery
+	warn := refused >= s.instanceRefusalWarnAfter && now.Sub(r.lastWarn) >= s.instanceRefusalWarnEvery
 	if warn {
-		r.lastWarn = time.Now()
+		r.lastWarn = now
 	}
 	r.mu.Unlock()
+	reason := s.instanceRefusalReason(w, first, now)
 	if !warn {
-		return
+		return reason
+	}
+	msg := "scheduler: a worker process keeps asking for work before its registration has landed — no work until it " +
+		"does, or until the registered process's row goes offline and this one is told to register again"
+	if reason != nil && reason.Code == protocol.LeaseRefusalWorkerIDInUse {
+		msg = "scheduler: another live worker process holds this worker ID's registration — the requesting process " +
+			"gets no work; give each machine its own worker.data_dir"
 	}
 	s.logger.WarnContext(
-		ctx, "scheduler: a worker process keeps asking for work before its registration has landed — no work until it does; "+
-			"its registration may have been lost (restart the worker) or another live process may share this worker ID",
+		ctx, msg,
 		slog.String("worker_id", w.ID),
 		slog.String("registered_instance_id", w.InstanceID),
 		slog.String("request_instance_id", instanceID),
 		slog.Int("refused_in_a_row", refused),
 	)
+	return reason
+}
+
+// pruneInstanceRefusals drops the run of every worker process that has not
+// been refused for heartbeat_timeout: it has stopped, or was served by
+// another server. A process that asks again later starts a new run, so a
+// stale start cannot count toward the in-use reason.
+func (s *Scheduler) pruneInstanceRefusals(context.Context) {
+	cutoff := s.now().Add(-s.cfg.WorkerTimeout)
+	s.instanceRefusals.Range(func(k, v any) bool {
+		r := v.(*instanceRefusal) //nolint:errcheck,forcetypeassert // value type is always *instanceRefusal
+		r.mu.Lock()
+		idle := r.lastAt.Before(cutoff)
+		r.mu.Unlock()
+		if idle {
+			s.instanceRefusals.Delete(k)
+		}
+		return true
+	})
 }
 
 // selectLeaseBatchVerdict runs [Scheduler.leaseBatch] while holding the
