@@ -26,13 +26,23 @@ const (
 func (l *Loop) onRefusal(ctx context.Context, r *protocol.LeaseRefusal) {
 	switch r.Code {
 	case protocol.LeaseRefusalNotRegistered:
+		l.setYielding(false)
 		l.reregister(ctx)
 	case protocol.LeaseRefusalProtocolMismatch:
 		l.logMismatch(ctx, r)
 	case protocol.LeaseRefusalWorkerIDInUse:
+		l.setYielding(true)
 		l.logIDInUse(ctx)
 	default:
 		l.logUnknownRefusal(ctx, r)
+	}
+}
+
+// setYielding tells the registration whether another live process holds this
+// worker ID, when a registration is wired.
+func (l *Loop) setYielding(yield bool) {
+	if l.cfg.Registration != nil {
+		l.cfg.Registration.SetYielding(yield)
 	}
 }
 
@@ -95,9 +105,10 @@ func (l *Loop) logMismatch(ctx context.Context, r *protocol.LeaseRefusal) {
 
 // logIDInUse logs, as an Error at most once per mismatchLogEvery for the
 // whole worker, that another live process holds this worker ID's
-// registration. It does not register again: that would take the ID from the
-// live process, and the two would trade it back and forth. If the other
-// process stops, the server tells this one it is not registered.
+// registration. The worker does not register again, even on a reconnect
+// ([Registration.SetYielding]): that would take the ID from the live process,
+// and the two would trade it back and forth. If the other process stops, the
+// server tells this one it is not registered.
 func (l *Loop) logIDInUse(ctx context.Context) {
 	if !l.logDue(&l.lastIDInUseLog) {
 		return

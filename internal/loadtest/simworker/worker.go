@@ -482,6 +482,9 @@ func (inc *incarnation) Register(ctx context.Context) error {
 // LastRegisteredAt implements heartbeat.Registrar.
 func (inc *incarnation) LastRegisteredAt() time.Time { return inc.reg.LastRegisteredAt() }
 
+// SetYielding implements lease.Registration.
+func (inc *incarnation) SetYielding(yield bool) { inc.reg.SetYielding(yield) }
+
 // onReconnect re-registers with the same instance ID after NATS reconnects.
 // It stands in for Registrar.SetupReconnectHook so the test fault applies to
 // this path too.

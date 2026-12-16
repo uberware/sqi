@@ -249,6 +249,35 @@ func TestRegister_StoresMessageInStream(t *testing.T) {
 	}
 }
 
+// TestRegister_PublishesNothingWhileYielding pins that a registrar told
+// another live process holds its worker ID publishes nothing, so a reconnect
+// does not take the ID back from that process, and registers again once it
+// stops yielding.
+func TestRegister_PublishesNothingWhileYielding(t *testing.T) {
+	url := startTestNATS(t)
+	nc := connectNATS(t, url)
+
+	reg := newRegistrar(t, nc, "worker-clone", minimalCfg(), capabilities.Capabilities{OS: "linux"})
+	reg.SetYielding(true)
+	if err := reg.Register(context.Background()); err != nil {
+		t.Fatalf("Register while yielding: %v", err)
+	}
+	if got := streamMsgCount(t, nc); got != 0 {
+		t.Fatalf("stream holds %d messages after Register while yielding; want 0", got)
+	}
+	if !reg.LastRegisteredAt().IsZero() {
+		t.Fatal("LastRegisteredAt is set after a Register that published nothing")
+	}
+
+	reg.SetYielding(false)
+	if err := reg.Register(context.Background()); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if got := streamMsgCount(t, nc); got != 1 {
+		t.Errorf("stream holds %d messages after Register; want 1", got)
+	}
+}
+
 // TestRegister_AdvertisesConfiguredExprLimits pins the worker half of the
 // cross-binary EXPR limits gate: the caps a worker enforces have to reach the
 // server, or the server's dispatch gate has nothing to compare against and

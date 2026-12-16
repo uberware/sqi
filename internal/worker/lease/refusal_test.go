@@ -22,11 +22,27 @@ type fakeRegistration struct {
 	last  time.Time
 	err   error
 	block chan struct{}
+	// yielding is the last value SetYielding set; yieldingAtRegister is its
+	// value when Register was last called.
+	yielding, yieldingAtRegister bool
+}
+
+func (r *fakeRegistration) SetYielding(yield bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.yielding = yield
+}
+
+func (r *fakeRegistration) isYielding() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.yielding
 }
 
 func (r *fakeRegistration) Register(context.Context) error {
 	r.mu.Lock()
 	r.calls++
+	r.yieldingAtRegister = r.yielding
 	block := r.block
 	r.mu.Unlock()
 	if block != nil {
@@ -347,4 +363,49 @@ func TestLoop_NilRegistrationIgnoresNotRegistered(t *testing.T) {
 	stop := startLoop(l)
 	waitForCalls(t, tr, 20)
 	stop()
+}
+
+// TestLoop_WorkerIDInUseYieldsTheRegistration pins that a worker told another
+// live process holds its worker ID stops registering (so a reconnect does not
+// take the ID back), and that "not registered" ends the yield before it
+// registers again.
+func TestLoop_WorkerIDInUseYieldsTheRegistration(t *testing.T) {
+	reg := &fakeRegistration{}
+	l, tr, _ := newRefusalLoop(refusalReply(t, protocol.LeaseRefusalWorkerIDInUse, protocol.ProtocolVersion), reg, "q1")
+	stop := startLoop(l)
+	waitForCalls(t, tr, 3)
+	stop()
+	if !reg.isYielding() {
+		t.Fatal("the registration is not yielding after worker_id_in_use")
+	}
+
+	l, tr, _ = newRefusalLoop(refusalReply(t, protocol.LeaseRefusalNotRegistered, protocol.ProtocolVersion), reg, "q1")
+	l.reregisterEvery = time.Hour
+	stop = startLoop(l)
+	waitForCalls(t, tr, 3)
+	stop()
+	if reg.isYielding() {
+		t.Fatal("the registration still yields after not_registered")
+	}
+	if reg.registerCalls() != 1 || reg.yieldingAtRegister {
+		t.Fatalf("Register called %d times, yielding %v at the call; want once, not yielding",
+			reg.registerCalls(), reg.yieldingAtRegister)
+	}
+}
+
+// TestLoop_LeasedWorkEndsTheYield pins that a worker leased work stops
+// yielding: the server serves only the registered process.
+func TestLoop_LeasedWorkEndsTheYield(t *testing.T) {
+	reg := &fakeRegistration{yielding: true}
+	b, err := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{json.RawMessage(`{}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, tr, _ := newRefusalLoop(b, reg, "q1")
+	stop := startLoop(l)
+	waitForCalls(t, tr, 3)
+	stop()
+	if reg.isYielding() {
+		t.Fatal("the registration still yields after the worker was leased work")
+	}
 }

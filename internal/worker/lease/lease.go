@@ -44,6 +44,9 @@ type Registration interface {
 	Register(ctx context.Context) error
 	// LastRegisteredAt is when Register last succeeded, zero if never.
 	LastRegisteredAt() time.Time
+	// SetYielding makes Register publish nothing while yield is true: another
+	// live process holds this worker ID ([protocol.LeaseRefusalWorkerIDInUse]).
+	SetYielding(yield bool)
 }
 
 // Gate reports why the worker should take no work, "" when it may.
@@ -173,6 +176,10 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 		if len(rep.Assignments) == 0 && rep.Refusal != nil {
 			l.onRefusal(ctx, rep.Refusal)
 			continue
+		}
+		if len(rep.Assignments) > 0 && l.cfg.Registration != nil {
+			// Only the registered process is leased work.
+			l.cfg.Registration.SetYielding(false)
 		}
 		batch := l.decodeBatch(ctx, rep.Assignments)
 		// Hold the whole batch first: dispatch is sequential, and an attempt
