@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -647,6 +648,14 @@ func valueOwnedBy(value []byte, instanceID string) bool {
 	return id != "" && id == instanceID
 }
 
+// mayHaveWritten reports whether a guard write that failed with err may still
+// have been written: its reply was lost, not refused. A write refused for its
+// revision, or one no server received (no responders, which the publish
+// retries until it gives up), was not.
+func mayHaveWritten(err error) bool {
+	return !isWrongRevision(err) && !errors.Is(err, jetstream.ErrNoStreamResponse) && !errors.Is(err, nats.ErrNoResponders)
+}
+
 func isWrongRevision(err error) bool {
 	var apiErr *jetstream.APIError
 	return errors.Is(err, jetstream.ErrKeyExists) || (errors.As(err, &apiErr) &&
@@ -694,9 +703,11 @@ func (g *Guard) refreshOnce(ctx context.Context) (lost bool) {
 	case isWrongRevision(err):
 		return g.reconcile(opCtx)
 	default:
-		g.mu.Lock()
-		g.refreshUnconfirmed = true
-		g.mu.Unlock()
+		if mayHaveWritten(err) {
+			g.mu.Lock()
+			g.refreshUnconfirmed = true
+			g.mu.Unlock()
+		}
 		g.logger.ErrorContext(
 			ctx, "bus: could not refresh the broker account guard",
 			slog.Any("error", err),
@@ -847,7 +858,7 @@ func (g *Guard) retakeExpired(ctx context.Context) bool {
 	}
 	newRev, err := g.kv.Create(ctx, guardKey, g.value)
 	if err != nil {
-		if !isWrongRevision(err) {
+		if mayHaveWritten(err) {
 			g.mu.Lock()
 			g.retakesUnconfirmed++
 			g.mu.Unlock()

@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -30,6 +32,31 @@ func TestIsWrongRevision(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := isWrongRevision(tt.err); got != tt.want {
 				t.Errorf("isWrongRevision(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMayHaveWritten pins which failed guard writes count as possibly
+// written: any whose reply was lost, but not one the bucket refused for its
+// revision or one no server ever received.
+func TestMayHaveWritten(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"timed out", context.DeadlineExceeded, true},
+		{"request timed out", nats.ErrTimeout, true},
+		{"connection closed while waiting", nats.ErrConnectionClosed, true},
+		{"refused for its revision", &jetstream.APIError{Code: 400, ErrorCode: jsErrWrongLastSequence}, false},
+		{"no stream answered", jetstream.ErrNoStreamResponse, false},
+		{"no responders", fmt.Errorf("publish: %w", nats.ErrNoResponders), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mayHaveWritten(tt.err); got != tt.want {
+				t.Errorf("mayHaveWritten(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}
