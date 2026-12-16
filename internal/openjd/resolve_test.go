@@ -758,8 +758,8 @@ func TestResolveParameterSpaceParams_RangeListEntryExpressions(t *testing.T) {
 // TestResolveParameterSpaceParams_RangeListEntryFloatKeepsItsForm pins what a
 // worker receives for a computed FLOAT entry. The FLOAT case above asserts
 // resolve.go's output ("5.0" for "{{ Param.Scale * 2 }}", Scale=2.5).
-// expand.go's validateFloatList renders every FLOAT RangeList entry by
-// Template Schemas §7.5, which keeps decimal places, so the ".0" that
+// expand.go's validateFloatList renders every FLOAT RangeList entry with
+// expr.RenderFloatString, which keeps decimal places, so the ".0" that
 // evalRangeExprField and resolveFormatStringExpr add reaches the task row:
 // "5.0", as it would for a literal "5.0" entry.
 func TestResolveParameterSpaceParams_RangeListEntryFloatKeepsItsForm(t *testing.T) {
@@ -794,7 +794,7 @@ func TestResolveParameterSpaceParams_RangeListEntryFloatKeepsItsForm(t *testing.
 		t.Fatalf("expanded rows = %v, want exactly 1", rows)
 	}
 	if got := rows[0]["P"]; got != "5.0" {
-		t.Errorf("what the worker actually receives = %q, want %q", got, "5.0")
+		t.Errorf("what the worker receives = %q, want %q", got, "5.0")
 	}
 }
 

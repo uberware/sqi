@@ -76,8 +76,8 @@ func TestValueFromText_TrimsNumericWhiteSpace(t *testing.T) {
 	}
 }
 
-// TestRenderFloatString pins Template Schemas §7.5's rendering of a
-// <floatstring>: notation redundant to the value (leading zeros, a leading +)
+// TestRenderFloatString pins the rendering of a <floatstring> by Template
+// Schemas §7.5 as revised by openjd-specifications#180: notation redundant to the value (leading zeros, a leading +)
 // is removed, and notation the value was written in (decimal places, an
 // exponent) is kept.
 func TestRenderFloatString(t *testing.T) {

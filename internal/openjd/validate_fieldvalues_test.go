@@ -105,8 +105,8 @@ func TestValidate_NonFiniteFloatDefault(t *testing.T) {
 	})
 }
 
-// fullTemplate exercises every string field with a placeholder token, X, that
-// a case replaces with a number or a boolean.
+// fullTemplate has a {{key}} placeholder for each string field under test,
+// which fillTemplate replaces with a valid string, a number or a boolean.
 const fullTemplate = `specificationVersion: jobtemplate-2023-09
 extensions: [EXPR]
 name: {{job_name}}
@@ -236,8 +236,9 @@ func TestValidate_StringFieldsRefuseScalars(t *testing.T) {
 	runFieldValueCases(t, cases)
 }
 
-// TestBindJobParameters_NumericStringsRender pins Template Schemas §7.5: a
-// numeric string binds as it renders, without notation redundant to its value.
+// TestBindJobParameters_NumericStringsRender pins Template Schemas §7.5 as
+// revised by openjd-specifications#180: a numeric string binds as it renders,
+// without notation redundant to its value.
 // An INT renders as the integer it denotes; a FLOAT keeps its decimal places and
 // exponent but not its leading zeros or a leading +.
 func TestBindJobParameters_NumericStringsRender(t *testing.T) {

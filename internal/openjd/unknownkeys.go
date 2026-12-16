@@ -207,8 +207,9 @@ type keyFrame struct {
 
 // findUnknownKeys returns every key, below the template's top level and a
 // step's own keys, that its object's schema does not define, and every known
-// key whose value breaks its valueRule, sorted by pointer. The walk descends only into keys the table knows, so its depth is
-// bounded by the schema, and it keeps an explicit stack rather than recursing.
+// key whose value breaks its valueRule, sorted by pointer. The walk descends
+// only into keys the table knows, so its depth is bounded by the schema, and
+// it keeps an explicit stack rather than recursing.
 //
 // The supported top-level extension blocks (extensionBlockKeySchemas) are
 // walked too.

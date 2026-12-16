@@ -25,10 +25,9 @@ const (
 
 	// ruleTyped, added to a rule, applies it only when the parameter
 	// definition holding the key declares a string-valued type (STRING, PATH,
-	// RANGE_EXPR): a
-	// parameter's default, allowedValues or range is otherwise whatever its
-	// type takes. A range given as one string (a range expression) is the
-	// type's own concern.
+	// RANGE_EXPR): a parameter's default, allowedValues or range is otherwise
+	// whatever its type takes. A range given as one string (a range
+	// expression) is the type's own concern.
 	ruleTyped valueRule = 1 << 7
 )
 
