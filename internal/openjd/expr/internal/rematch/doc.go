@@ -48,12 +48,18 @@
 //     thread given a copy, each match recorded). A pattern with at most 14
 //     groups pays nothing.
 //
-// Two upstream behaviors differ, neither visible in results. tryBacktrack
+// Three upstream behaviors differ, none visible in results. tryBacktrack
 // takes and returns its step count and check distance so they stay in
 // registers across start positions. machine.init does not reslice every
 // pooled thread's capture slice; alloc does it for the thread it takes. The
 // machine pool is shared by every regexp of a size class, so reslicing in init
 // would make a search walk all the threads another regexp left in the pool.
+// For the same reason a machine's threads are sized to exactly the regexp
+// using it (Regexp.ready, split out of get): upstream grows every pooled
+// thread to a larger capture size and gives new threads the largest size any
+// regexp had, so one regexp would pay for another's branches times its own
+// groups. A size change drops the pool instead. Regexp.NFAThreadInts, an
+// addition, bounds what one search's threads hold.
 //
 // Speed against the standard library (go1.26.7, Apple M2 Max,
 // FindAllStringIndex with one Work per benchmark, 10 interleaved runs,

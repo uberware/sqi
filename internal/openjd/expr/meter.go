@@ -3,6 +3,7 @@
 package expr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -64,6 +65,10 @@ type meter struct {
 	// free in operations and expensive in seconds. Nothing else in this
 	// package measures time.
 	deadline time.Time
+	// ctx is the context WithContext passed, checked wherever the deadline
+	// is. It is nil when there is none or it can never be done
+	// (context.Background), so that case costs what no context costs.
+	ctx context.Context
 	// now is the clock, injectable for tests. Nil means time.Now.
 	now func() time.Time
 	// sinceCheck counts charges since the last clock read.
@@ -133,8 +138,8 @@ const deadlineCheckInterval = 1024
 // to the non-deterministic one is what keeps an invalid template from being
 // reported as a transient server condition on a busy host.
 //
-// The zero-deadline short-circuit is inline here rather than left to
-// checkDeadline, so the no-deadline path costs one comparison:
+// The no-deadline, no-context short-circuit is inline here rather than left to
+// checkDeadline, so that path costs two comparisons:
 // checkDeadline holds an fmt.Errorf and an indirect call and does not inline,
 // so tail-calling it would make every charge in the package pay for a frame it
 // has no use for.
@@ -144,7 +149,7 @@ func (m *meter) charge(n int64) error {
 		return fmt.Errorf("%w: %d operations exceeds the limit of %d",
 			errOperationLimit, m.ops, m.opLimit)
 	}
-	if m.deadline.IsZero() {
+	if m.deadline.IsZero() && m.ctx == nil {
 		return nil
 	}
 	return m.checkDeadline()
@@ -187,12 +192,12 @@ func (m *meter) charge(n int64) error {
 // biggest single construction never starts rather than being caught after it
 // finishes.
 //
-// Precondition: a deadline is set. charge is the only caller and short-circuits
-// on m.deadline.IsZero() itself (see its doc comment on why that test is
+// Precondition: a deadline or a context is set. charge is the only caller and
+// short-circuits when neither is (see its doc comment on why that test is
 // inlined there rather than delegated here), and reserve and regexCheck bypass
-// this function entirely, reading the clock unsampled through checkClock. This
-// function has no IsZero test of its own; a new caller adds the guard rather
-// than assuming it.
+// this function entirely, reading the clock unsampled through deadlinePassed.
+// Without the guard the sampling counters would advance for nothing; a new
+// caller adds it rather than assuming it.
 func (m *meter) checkDeadline() error {
 	m.sinceCheck++
 	if m.sinceCheck != 1 && m.sinceCheck < deadlineCheckInterval &&
@@ -210,13 +215,24 @@ func (m *meter) checkDeadline() error {
 	return m.deadlinePassed()
 }
 
-// deadlinePassed reads the clock -- through m.now when a test injected one --
-// and reports ErrDeadlineExceeded if the deadline is behind it.
+// deadlinePassed reports ErrCanceled if the evaluation's context is done, and
+// otherwise reads the clock -- through m.now when a test injected one -- and
+// reports ErrDeadlineExceeded if the deadline is behind it.
 //
 // The message names the bound that was breached and by how much. It must not
 // restate ErrDeadlineExceeded's own text: the two are concatenated by %w, and
 // this is surfaced verbatim in an HTTP response body.
 func (m *meter) deadlinePassed() error {
+	if m.ctx != nil {
+		select {
+		case <-m.ctx.Done():
+			return fmt.Errorf("%w: %w", ErrCanceled, context.Cause(m.ctx))
+		default:
+		}
+	}
+	if m.deadline.IsZero() {
+		return nil
+	}
 	now := time.Now
 	if m.now != nil {
 		now = m.now
@@ -271,11 +287,10 @@ func (m *meter) chargeBytes(s string) error { return m.charge(ceilDiv256(len(s))
 // unaffordable, and on the success path expand twice. Use
 // rangeExprCountBounds (rangeexpr.go) for that value.
 //
-// It also checks the wall-clock deadline, unconditionally: no sampling, no
-// counter, only the zero-deadline short-circuit that costs an evaluation with
-// no deadline one comparison. That is affordable because of what this
-// function is for: it is called only where a large materialization is about
-// to begin, with the count already in hand, so it runs orders of magnitude
+// It also checks the wall-clock deadline and the context, unconditionally (no
+// sampling, no counter) through deadlinePassed. That is affordable because of
+// what this function is for: it is called only where a large materialization
+// is about to begin, with the count already in hand, so it runs orders of magnitude
 // less often than charge does (twice for '[x * 2 for x in range(100000)]',
 // against 100,003 charges, and not at all for "1 + 1"). Checking here converts
 // "the largest construction in the sampling window runs to completion and is
@@ -285,23 +300,13 @@ func (m *meter) chargeBytes(s string) error { return m.charge(ceilDiv256(len(s))
 // A caller that reads this error as a verdict about size must separate the
 // two: reserveRangeExprExpansion (rangeexpr.go) treats a reserve failure as
 // "the count does not fit" and falls through to a cheaper probe, which for a
-// deadline error would be both wrong and, when the fallback reserves zero,
-// silently non-refusing. It checks errors.Is(err, ErrDeadlineExceeded) for
+// deadline or cancel error would be both wrong and, when the fallback reserves
+// zero, silently non-refusing. It treats only errOperationLimit as that verdict for
 // exactly that reason. It is the only such caller; every other one propagates.
 func (m *meter) reserve(n int64) error {
 	if n > 0 && m.ops+n > m.opLimit {
 		return fmt.Errorf("%w: %d operations exceeds the limit of %d",
 			errOperationLimit, m.ops+n, m.opLimit)
-	}
-	return m.checkClock()
-}
-
-// checkClock reports ErrDeadlineExceeded if a deadline is set and has passed,
-// reading the clock on every call: for callers that run too rarely to need
-// checkDeadline's sampling. With no deadline it costs one comparison.
-func (m *meter) checkClock() error {
-	if m.deadline.IsZero() {
-		return nil
 	}
 	return m.deadlinePassed()
 }
@@ -473,13 +478,13 @@ func (m *meter) regexWork(fn string, subjectLen int) *rematch.Work {
 }
 
 // regexCheck is the check the engines call about every rematch.CheckInterval
-// steps: it refuses work past the allowance and, when a deadline is set,
-// checks the clock from inside the match.
+// steps: it refuses work past the allowance and, when a deadline or context is
+// set, checks them from inside the match.
 func (m *meter) regexCheck(steps int64) error {
 	if allowance := regexAllowance(m.reScanned); steps > allowance {
 		return fmt.Errorf("%w: %s: regular-expression matching work in one expression "+
 			"exceeds the limit (%d steps against an allowance of %d for %d subject bytes)",
 			errTooLarge, m.reFn, steps, allowance, m.reScanned)
 	}
-	return m.checkClock()
+	return m.deadlinePassed()
 }

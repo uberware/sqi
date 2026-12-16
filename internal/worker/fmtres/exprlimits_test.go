@@ -21,6 +21,7 @@ package fmtres_test
 // bounds agree.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -249,7 +250,7 @@ func TestExprLimits_OperationLimitIsObserved(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fmtres.NewAssignmentBudget(tc.limits)
-			_, err := fmtres.ResolveActionExpr(action, expr.MapSymbols{}, nil, b)
+			_, err := fmtres.ResolveActionExpr(t.Context(), action, expr.MapSymbols{}, nil, b)
 			if tc.wantReject {
 				if err == nil {
 					t.Fatalf("limits %+v must reject %s", tc.limits, src)
@@ -299,7 +300,7 @@ func TestExprLimits_MemoryLimitIsObserved(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fmtres.NewAssignmentBudget(tc.limits)
-			_, err := fmtres.ResolveActionExpr(action, expr.MapSymbols{}, nil, b)
+			_, err := fmtres.ResolveActionExpr(t.Context(), action, expr.MapSymbols{}, nil, b)
 			if tc.wantReject {
 				if err == nil {
 					t.Fatalf("limits %+v must reject a ~3 MB string", tc.limits)
@@ -348,11 +349,11 @@ func TestExprLimits_LetRetainedBytesIsObserved(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fmtres.NewAssignmentBudget(tc.limits)
-			syms, err := fmtres.TaskSymbols(msg, t.TempDir(), "", false, b)
+			syms, err := fmtres.TaskSymbols(t.Context(), msg, t.TempDir(), "", false, b)
 			if err != nil {
 				t.Fatalf("TaskSymbols: %v", err)
 			}
-			err = fmtres.ApplyTaskLet(msg, syms, nil, b)
+			err = fmtres.ApplyTaskLet(t.Context(), msg, syms, nil, b)
 			if tc.wantReject {
 				if err == nil {
 					t.Fatalf("limits %+v must reject a ~2 MB let binding", tc.limits)
@@ -390,11 +391,11 @@ func TestExprLimits_ReachSymbolBuilding(t *testing.T) {
 
 	// The default accepts it. A 16-byte memory limit cannot hold the mapped
 	// path, so symbol building must fail.
-	if _, err := fmtres.TaskSymbols(msg, t.TempDir(), "", false,
+	if _, err := fmtres.TaskSymbols(t.Context(), msg, t.TempDir(), "", false,
 		fmtres.NewAssignmentBudget(fmtres.ExprLimits{})); err != nil {
 		t.Fatalf("the defaults must build the symbol table: %v", err)
 	}
-	_, err := fmtres.TaskSymbols(msg, t.TempDir(), "", false,
+	_, err := fmtres.TaskSymbols(t.Context(), msg, t.TempDir(), "", false,
 		fmtres.NewAssignmentBudget(fmtres.ExprLimits{MemoryLimit: 16}))
 	if err == nil {
 		t.Fatal("a 16-byte memory limit must reach mapPathParamValue and reject the mapping")
@@ -521,17 +522,17 @@ func presetParamValue(declared string) string {
 func resolvePresetErrors(msg *protocol.AssignMsg, workDir string, lim fmtres.ExprLimits) []string {
 	var errs []string
 	b := fmtres.NewAssignmentBudget(lim)
-	syms, err := fmtres.TaskSymbols(msg, workDir, "", false, b)
+	syms, err := fmtres.TaskSymbols(context.Background(), msg, workDir, "", false, b)
 	if err != nil {
 		return []string{"symbols: " + err.Error()}
 	}
-	if err := fmtres.ApplyTaskLet(msg, syms, nil, b); err != nil {
+	if err := fmtres.ApplyTaskLet(context.Background(), msg, syms, nil, b); err != nil {
 		errs = append(errs, "let: "+err.Error())
 	}
-	if _, err := fmtres.ResolveActionExpr(msg.OnRun, syms, nil, b); err != nil {
+	if _, err := fmtres.ResolveActionExpr(context.Background(), msg.OnRun, syms, nil, b); err != nil {
 		errs = append(errs, "action: "+err.Error())
 	}
-	if _, err := fmtres.ResolveEmbeddedFilesExpr(msg.EmbeddedFiles, syms, nil, b); err != nil {
+	if _, err := fmtres.ResolveEmbeddedFilesExpr(context.Background(), msg.EmbeddedFiles, syms, nil, b); err != nil {
 		errs = append(errs, "files: "+err.Error())
 	}
 	return errs

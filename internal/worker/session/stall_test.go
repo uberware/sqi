@@ -161,7 +161,7 @@ func TestResolveAction_KeepsStallTimeout(t *testing.T) {
 			defer mgr.Cleanup(context.Background(), s, false)
 			enter := noopAction()
 			enter.StallTimeoutSeconds = want
-			resolved, _, _, err := s.resolveEnvEntry(protocol.AssignEnvironment{Name: "env", OnEnter: enter})
+			resolved, _, _, err := s.resolveEnvEntry(t.Context(), protocol.AssignEnvironment{Name: "env", OnEnter: enter})
 			if err != nil {
 				t.Fatalf("resolveEnvEntry: %v", err)
 			}

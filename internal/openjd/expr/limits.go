@@ -165,6 +165,26 @@ const maxSourceBytes = 10_000
 // Like the bounds above it always applies and is not configurable.
 const maxRegexInstructions = 50_000
 
+// maxRegexThreadInts bounds the capture ints one regular expression's NFA
+// threads may hold during a search, as rematch.Regexp.NFAThreadInts reckons
+// them from the compiled program: two run queues, a thread per instruction that
+// consumes input or matches, each holding a slot for every capture group's two
+// ends.
+//
+// maxRegexInstructions does not see this, because the cost is a product: an
+// alternation of 3,000 capturing branches that all match is a 12 KB pattern of
+// about 12,000 instructions, but at its first input position it runs 3,000
+// threads of 6,002 ints each, about 18 million ints (137 MiB), before the step
+// allowance or the deadline is consulted. The pattern can be a parameter's
+// value, so one request can ask for it, and concurrent requests multiply it.
+// This limit holds a search to 128 MiB of threads.
+//
+// Real patterns are far below it: 100 groups over a 10,000-rune literal is
+// about 4 million ints, and the largest shape
+// TestCompilePattern_AcceptsWhatTheReferenceAccepts pins (32 x a{1000}) is
+// 128,004. Like the bounds above it always applies and is not configurable.
+const maxRegexThreadInts = 1 << 24
+
 // The regular-expression matching allowance. Matching is bounded in steps, the
 // engines' unit of work (internal/rematch counts at least one per instruction
 // executed per input position), because neither the operation budget nor the
@@ -208,6 +228,16 @@ func checkRegexSize(pattern string, size int64) error {
 	if size > maxRegexInstructions {
 		return fmt.Errorf("%w: regular expression %s compiles to a program of about %d instructions and class ranges, past the limit of %d",
 			errTooLarge, truncatedQuote(pattern), size, maxRegexInstructions)
+	}
+	return nil
+}
+
+// checkRegexThreads reports whether a compiled pattern's NFA threads are within
+// maxRegexThreadInts.
+func checkRegexThreads(pattern string, ints int64) error {
+	if ints > maxRegexThreadInts {
+		return fmt.Errorf("%w: regular expression %s needs about %d capture slots across its matching threads, past the limit of %d",
+			errTooLarge, truncatedQuote(pattern), ints, maxRegexThreadInts)
 	}
 	return nil
 }

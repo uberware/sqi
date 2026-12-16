@@ -228,15 +228,27 @@ func TestDispatch_RefusesAssignmentOnceWorkerIsStopping(t *testing.T) {
 
 // cancelOnRegister is an output handler whose TaskLifecycleHook cancels the
 // attempt as it is registered, which is after its session exists and before
-// anything of the task is staged or started.
+// anything of the task is staged or started; or, with after set, that long
+// later, sending the time of the cancel on canceled when that is set.
 type cancelOnRegister struct {
 	*captureOutput
 
-	exec *executor.Executor
+	exec     *executor.Executor
+	after    time.Duration
+	canceled chan time.Time
 }
 
 func (c *cancelOnRegister) RegisterTask(attemptID, taskID, _, _ string, _ context.CancelFunc) {
-	c.exec.Cancel(taskID, attemptID)
+	if c.after == 0 {
+		c.exec.Cancel(taskID, attemptID)
+		return
+	}
+	time.AfterFunc(c.after, func() {
+		c.exec.Cancel(taskID, attemptID)
+		if c.canceled != nil {
+			c.canceled <- time.Now()
+		}
+	})
 }
 
 func (*cancelOnRegister) Deregister(string) {}
@@ -424,4 +436,108 @@ func (c *countingObserver) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.n
+}
+
+// TestDispatch_CancelDuringExpressionResolutionReportsCanceled: a cancel that
+// lands while the task's EXPR format strings are being evaluated stops the
+// evaluation at once, and the task is reported canceled. Uncanceled, the
+// command's regex runs well past the 300ms the test allows and then exceeds
+// its matching allowance.
+func TestDispatch_CancelDuringExpressionResolutionReportsCanceled(t *testing.T) {
+	hook := &cancelOnRegister{
+		captureOutput: &captureOutput{}, after: 50 * time.Millisecond, canceled: make(chan time.Time, 1),
+	}
+	exec, nc, _ := newTestExecutorHandler(t, hook, fmtres.ExprLimits{})
+	hook.exec = exec
+	msg := setupAssign()
+	msg.EXPR = true
+	msg.OnRun = &protocol.Action{Command: "{{ re_search('a' * 200000, '[a-z]{1000}X') or 'x' }}"}
+
+	result := dispatchAsync(t, exec, msg)
+	if err := awaitDispatch(t, result, 10*time.Second); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	var canceledAt time.Time
+	select {
+	case canceledAt = <-hook.canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the attempt was never canceled")
+	}
+	if ids := waitForNoAttempts(exec, 30*time.Second); len(ids) != 0 {
+		t.Fatalf("held after the task ended = %v, want none", ids)
+	}
+	if took := time.Since(canceledAt); took > 300*time.Millisecond {
+		t.Errorf("the task ended %s after the cancel; want the evaluation stopped within 300ms", took)
+	}
+	if got := nc.statuses(); !slices.Equal(got, []string{"canceled"}) {
+		t.Fatalf("statuses = %v, want [canceled]", got)
+	}
+}
+
+// TestDispatch_ShutdownDuringExpressionResolutionHandsBack: a worker shutting
+// down while a task's expressions resolve stops the resolution once the drain
+// grace runs out and hands the task back, as it would a running process,
+// rather than failing it or resolving on into shutdown. Unstopped, the sixteen
+// arguments take seconds to resolve.
+func TestDispatch_ShutdownDuringExpressionResolutionHandsBack(t *testing.T) {
+	exec, nc, _ := newTestExecutor(t, nil)
+	msg := setupAssign()
+	msg.EXPR = true
+	slow := "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
+	msg.OnRun = &protocol.Action{
+		Command: testBinary(),
+		Args:    append([]string{"-test.run=^$"}, slices.Repeat([]string{slow}, 16)...),
+	}
+
+	result := dispatchAsync(t, exec, msg)
+	if err := awaitDispatch(t, result, 10*time.Second); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond) // into the resolution
+	start := time.Now()
+	drainWithin(t, exec, 200*time.Millisecond)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("shutdown took %s; want the resolution stopped soon after the 200ms grace", took)
+	}
+	if ids := waitForNoAttempts(exec, 30*time.Second); len(ids) != 0 {
+		t.Fatalf("held after the task ended = %v, want none", ids)
+	}
+	wantWorkerShutdown(t, nc)
+}
+
+// TestDispatch_ActionTimeoutCoversExpressionResolution: the onRun action's
+// timeout starts when its expressions start to resolve, not when its process
+// starts, so a resolution that outlasts it ends the task as timed out. The
+// sixteen arguments together take several times the 1 s timeout to resolve;
+// if the timeout did not cover resolution, the resolution would finish and the
+// process, which exits at once, would succeed.
+func TestDispatch_ActionTimeoutCoversExpressionResolution(t *testing.T) {
+	exec, nc, _ := newTestExecutor(t, nil)
+	msg := setupAssign()
+	msg.EXPR = true
+	slow := "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
+	msg.OnRun = &protocol.Action{
+		Command:        testBinary(),
+		Args:           append([]string{"-test.run=^$"}, slices.Repeat([]string{slow}, 16)...),
+		TimeoutSeconds: 1,
+	}
+
+	start := time.Now()
+	result := dispatchAsync(t, exec, msg)
+	if err := awaitDispatch(t, result, 10*time.Second); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if ids := waitForNoAttempts(exec, 120*time.Second); len(ids) != 0 {
+		t.Fatalf("held after the task ended = %v, want none", ids)
+	}
+	took := time.Since(start)
+	if got := nc.statuses(); !slices.Equal(got, []string{"failed"}) {
+		t.Fatalf("statuses = %v, want [failed]", got)
+	}
+	if got, want := nc.lastStatus().Message, protocol.TimeoutReason(time.Second); got != want {
+		t.Errorf("failure reason = %q, want %q", got, want)
+	}
+	if took > 1800*time.Millisecond {
+		t.Errorf("the task ended %s after dispatch; want it stopped soon after its 1s timeout", took)
+	}
 }

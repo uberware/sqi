@@ -81,6 +81,7 @@ package fmtres
 // with none.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -135,7 +136,10 @@ var TargetArgItem = expr.UnionOf(expr.OptionalOf(expr.TString), expr.ListOf(expr
 // values, and any path literal an expression writes, must agree on one
 // flavor; see exprsyms.go's doc comment for why that is PathNative here and
 // POSIX upstream), and the session's apply_path_mapping rules translated from
-// the assignment's wire format via ConvertPathMapRules.
+// the assignment's wire format via ConvertPathMapRules, and ctx, which stops
+// the evaluation once it is done (expr.WithContext): each expression is
+// bounded, but an assignment may hold tens of thousands, so without it a
+// canceled task would finish evaluating them all before it stopped.
 //
 // This is the one place these settings are assembled, so a caller cannot use
 // the resolvers in this file without expr.WithPathFormat(expr.PathNative).
@@ -146,18 +150,19 @@ var TargetArgItem = expr.UnionOf(expr.OptionalOf(expr.TString), expr.ListOf(expr
 // produces, proving expr.WithPathFormat is wired; on a POSIX-only CI host the
 // option being set and the option being absent are otherwise
 // indistinguishable.
-func ExprEvalOptions(lim ExprLimits, pathMap []protocol.PathMapRule) []expr.Option {
-	return exprEvalOptionsFor(lim, pathMap, pathFlavor)
+func ExprEvalOptions(ctx context.Context, lim ExprLimits, pathMap []protocol.PathMapRule) []expr.Option {
+	return exprEvalOptionsFor(ctx, lim, pathMap, pathFlavor)
 }
 
 // exprEvalOptionsFor is ExprEvalOptions' flavor-parameterized implementation;
 // see that function's doc comment for why the split exists.
-func exprEvalOptionsFor(lim ExprLimits, pathMap []protocol.PathMapRule, flavor expr.PathFormat) []expr.Option {
+func exprEvalOptionsFor(ctx context.Context, lim ExprLimits, pathMap []protocol.PathMapRule, flavor expr.PathFormat) []expr.Option {
 	opts := lim.orDefaults().evalOptions()
 	return append(
 		opts,
 		expr.WithPathFormat(flavor),
 		expr.WithPathMapping(ConvertPathMapRules(pathMap)),
+		expr.WithContext(ctx),
 	)
 }
 
@@ -437,13 +442,13 @@ func resolveArgLoneRef(body string, syms expr.MapSymbols, opts []expr.Option) ([
 // [budgetOrDefault], which also documents why a production caller must not
 // pass nil.
 func ResolveActionExpr(
-	action *protocol.Action, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
+	ctx context.Context, action *protocol.Action, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
 ) (*protocol.Action, error) {
 	if action == nil {
 		return nil, nil
 	}
 	b := budgetOrDefault(budget)
-	opts := ExprEvalOptions(b.Limits(), pathMap)
+	opts := ExprEvalOptions(ctx, b.Limits(), pathMap)
 
 	if err := b.ChargePositions(1, "command"); err != nil {
 		return nil, err
@@ -486,13 +491,13 @@ func ResolveActionExpr(
 // data is malformed, evaluates to an error, or names a symbol syms does not
 // provide. The input slice and its elements are never mutated.
 func ResolveEmbeddedFilesExpr(
-	files []protocol.EmbeddedFile, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
+	ctx context.Context, files []protocol.EmbeddedFile, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
 ) ([]protocol.EmbeddedFile, error) {
 	if files == nil {
 		return nil, nil
 	}
 	b := budgetOrDefault(budget)
-	opts := ExprEvalOptions(b.Limits(), pathMap)
+	opts := ExprEvalOptions(ctx, b.Limits(), pathMap)
 	out := make([]protocol.EmbeddedFile, len(files))
 	for i, f := range files {
 		if err := b.ChargePositions(1, fmt.Sprintf("embedded file %q", f.Name)); err != nil {
@@ -523,13 +528,13 @@ func ResolveEmbeddedFilesExpr(
 // nearly exhausted budget can vary run to run, but the assignment fails with
 // a budget-exceeded error either way; only the key named in it changes.
 func ResolveVarsExpr(
-	vars map[string]string, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
+	ctx context.Context, vars map[string]string, syms expr.MapSymbols, pathMap []protocol.PathMapRule, budget *AssignmentBudget,
 ) (map[string]string, error) {
 	if vars == nil {
 		return nil, nil
 	}
 	b := budgetOrDefault(budget)
-	opts := ExprEvalOptions(b.Limits(), pathMap)
+	opts := ExprEvalOptions(ctx, b.Limits(), pathMap)
 	out := make(map[string]string, len(vars))
 	for k, v := range vars {
 		if err := b.ChargePositions(1, fmt.Sprintf("variable %q", k)); err != nil {

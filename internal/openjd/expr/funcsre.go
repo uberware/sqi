@@ -147,7 +147,9 @@ const reSplitUnlimited int64 = math.MaxInt64
 // It also returns the program-size estimate, which the cache charges for
 // keeping the result. The size is checked twice before anything is compiled:
 // roughly on the translated text before Go parses it (translatedPreParseSize),
-// then on the parsed tree (regexProgramSize). See maxRegexInstructions.
+// then on the parsed tree (regexProgramSize). See maxRegexInstructions. The
+// compiled program is then checked against maxRegexThreadInts, before anything
+// matches.
 func compilePattern(pattern string) (*rematch.Regexp, int64, error) {
 	translated, err := translatePattern(pattern)
 	if err != nil {
@@ -167,6 +169,9 @@ func compilePattern(pattern string) (*rematch.Regexp, int64, error) {
 	re, err := rematch.Compile(translated)
 	if err != nil {
 		return nil, 0, regexParseError(pattern, err)
+	}
+	if err := checkRegexThreads(pattern, re.NFAThreadInts()); err != nil {
+		return nil, 0, err
 	}
 	return re, size, nil
 }

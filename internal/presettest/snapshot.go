@@ -287,7 +287,7 @@ func captureTask(
 	}
 	defer mgr.Cleanup(ctx, sess, false)
 
-	action, _, files, err := executor.ResolveAssignment(&msg, sess)
+	action, _, files, err := executor.ResolveAssignment(ctx, &msg, sess)
 	if err != nil {
 		return TaskSnapshot{}, nil, fmt.Errorf("presettest: resolve task %q: %w", task.Name, err)
 	}

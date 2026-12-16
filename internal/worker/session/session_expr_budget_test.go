@@ -5,7 +5,7 @@ package session
 // The worker's assignment-wide budget
 // (internal/worker/fmtres.AssignmentBudget), wired end to end through
 // Manager.Create -> enterEnvironments -> enterOne -> resolveEnvEntry ->
-// fmtres.ApplyEnvLet(..., s.exprBudget). The fmtres-package tests
+// fmtres.ApplyEnvLet(ctx, ..., s.exprBudget). The fmtres-package tests
 // (assignmentbudget_test.go) prove the budget type itself sums correctly
 // across several tables built directly; this file proves the wiring: a
 // Manager.Create call entering several environments in one session shares

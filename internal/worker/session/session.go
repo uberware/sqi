@@ -368,51 +368,97 @@ func (s *Session) ExitEnvironments(ctx context.Context, logger *slog.Logger) err
 	s.mu.Unlock()
 
 	var firstErr error
-	for _, v := range slices.Backward(envs) {
-		env := v
+	for _, env := range slices.Backward(envs) {
 		if env.OnExit == nil {
 			continue
 		}
-		// Resolve {{...}} format strings in the onExit action and the environment
-		// variable values against the environment-action scope. Teardown of the
-		// remaining environments continues if one fails to resolve.
-		resolvedExit, resolvedVars, err := s.resolveEnvAction(env, env.OnExit, env.Variables)
-		if err != nil {
-			logger.WarnContext(
-				ctx, "session: environment exit action could not be resolved — continuing teardown",
-				slog.String("session_id", s.ID),
-				slog.String("env", env.Name),
-				slog.Any("error", err),
-			)
-			if firstErr == nil {
-				firstErr = fmt.Errorf("environment %q exit: resolve: %w", env.Name, err)
-			}
-			continue
-		}
-		logger.InfoContext(
-			ctx, "session: exiting environment",
-			slog.String("session_id", s.ID),
-			slog.String("env", env.Name),
-		)
-		if err := runAction(ctx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
-			logger.WarnContext(
-				ctx, "session: environment exit action failed — continuing teardown",
-				slog.String("session_id", s.ID),
-				slog.String("env", env.Name),
-				slog.Any("error", err),
-			)
-			if firstErr == nil {
-				firstErr = fmt.Errorf("environment %q exit: %w", env.Name, err)
-			}
-		} else {
-			logger.InfoContext(
-				ctx, "session: environment exited",
-				slog.String("session_id", s.ID),
-				slog.String("env", env.Name),
-			)
+		if err := s.exitOne(ctx, env, logger); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+// exitOne resolves and runs env's onExit action, logging the outcome, and
+// returns the error teardown records for it. The action's timeout covers both
+// (actionTimeoutCtx); it is the only bound on the resolution, since ctx
+// ignores a cancel.
+func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, logger *slog.Logger) error {
+	actx, cancel := actionTimeoutCtx(ctx, env.OnExit)
+	defer cancel()
+	// Resolve {{...}} format strings in the onExit action and the environment
+	// variable values against the environment-action scope. Teardown of the
+	// remaining environments continues if one fails to resolve.
+	resolvedExit, resolvedVars, err := s.resolveEnvAction(actx, env, env.OnExit, env.Variables)
+	if err != nil {
+		logger.WarnContext(
+			ctx, "session: environment exit action could not be resolved — continuing teardown",
+			slog.String("session_id", s.ID),
+			slog.String("env", env.Name),
+			slog.Any("error", err),
+		)
+		if errors.Is(err, errActionTimedOut) {
+			return fmt.Errorf("environment %q exit: %w", env.Name, resolutionTimedOut(env.OnExit))
+		}
+		return fmt.Errorf("environment %q exit: resolve: %w", env.Name, err)
+	}
+	logger.InfoContext(
+		ctx, "session: exiting environment",
+		slog.String("session_id", s.ID),
+		slog.String("env", env.Name),
+	)
+	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		logger.WarnContext(
+			ctx, "session: environment exit action failed — continuing teardown",
+			slog.String("session_id", s.ID),
+			slog.String("env", env.Name),
+			slog.Any("error", err),
+		)
+		return fmt.Errorf("environment %q exit: %w", env.Name, err)
+	}
+	logger.InfoContext(
+		ctx, "session: environment exited",
+		slog.String("session_id", s.ID),
+		slog.String("env", env.Name),
+	)
+	return nil
+}
+
+// errActionTimedOut is the cause of an environment action's context once the
+// action's timeout has passed; see actionTimeoutCtx.
+var errActionTimedOut = errors.New("environment action timed out")
+
+// actionTimeoutCtx derives the context an environment action is resolved and
+// run under. The action's timeout starts here, before its expressions are
+// resolved, so it bounds the resolution and the process together. When it
+// passes, the context ends with cause errActionTimedOut, which ctxStopError
+// tells apart from a cancel of ctx.
+func actionTimeoutCtx(ctx context.Context, action *protocol.Action) (context.Context, context.CancelFunc) {
+	if action == nil || action.TimeoutSeconds <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeoutCause(ctx, time.Duration(action.TimeoutSeconds)*time.Second, errActionTimedOut)
+}
+
+// timedOutError is the reason for stopping action when its timeout passed
+// while its process ran.
+func timedOutError(action *protocol.Action) error {
+	return fmt.Errorf("command %q: timed out after %ds", action.Command, action.TimeoutSeconds)
+}
+
+// resolutionTimedOut is the reason for failing action when its timeout passed
+// while its expressions were resolved, before its process started.
+func resolutionTimedOut(action *protocol.Action) error {
+	return fmt.Errorf("timed out after %ds resolving its expressions", action.TimeoutSeconds)
+}
+
+// ctxStopError is the reason for stopping action when ctx has ended: its
+// timeout, when actionTimeoutCtx ended it, otherwise the cancel of ctx.
+func ctxStopError(ctx context.Context, action *protocol.Action) error {
+	if errors.Is(context.Cause(ctx), errActionTimedOut) {
+		return timedOutError(action)
+	}
+	return fmt.Errorf("command %q: %w", action.Command, ctx.Err())
 }
 
 // ── Manager ───────────────────────────────────────────────────────────────────
@@ -884,8 +930,13 @@ func (s *Session) enterEnvironments(ctx context.Context, envs []protocol.AssignE
 // without the mu lock. The lock guards activeTasks (changed during
 // concurrent task execution) and the enteredEnvs clear in ExitEnvironments.
 func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, logger *slog.Logger) error {
-	resolvedEnter, resolvedVars, resolvedFiles, err := s.resolveEnvEntry(env)
+	actx, cancel := actionTimeoutCtx(ctx, env.OnEnter)
+	defer cancel()
+	resolvedEnter, resolvedVars, resolvedFiles, err := s.resolveEnvEntry(actx, env)
 	if err != nil {
+		if errors.Is(err, errActionTimedOut) {
+			return fmt.Errorf("on_enter: %w", resolutionTimedOut(env.OnEnter))
+		}
 		return err
 	}
 
@@ -912,7 +963,7 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(ctx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -987,7 +1038,7 @@ type envFileResolver func([]protocol.EmbeddedFile) ([]protocol.EmbeddedFile, err
 // Errors are returned unwrapped, except the let: block's, which are wrapped
 // once as "let bindings: %w"; each caller adds its own context.
 func (s *Session) resolveEnvParts(
-	env protocol.AssignEnvironment,
+	ctx context.Context, env protocol.AssignEnvironment,
 	action *protocol.Action,
 	vars map[string]string,
 	budget func() *fmtres.AssignmentBudget,
@@ -1027,7 +1078,7 @@ func (s *Session) resolveEnvParts(
 	// comment. This function does not apply that block itself. Without the
 	// fold, an onExit action referencing a step-template binding is an
 	// unknown symbol.
-	syms, err := fmtres.EnvSymbols(s.msg, &env, s.WorkDir, s.pathMapFile, s.hasPathMap.Load(), budget())
+	syms, err := fmtres.EnvSymbols(ctx, s.msg, &env, s.WorkDir, s.pathMapFile, s.hasPathMap.Load(), budget())
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1037,21 +1088,21 @@ func (s *Session) resolveEnvParts(
 	// descendant. Phase 2 checks Variables against the pre-let table
 	// (checkEnvironmentExpressions, exprcheck.go), and this matches it at
 	// phase 3. See fmtres.ApplyEnvLet's doc comment.
-	resolvedVars, err := fmtres.ResolveVarsExpr(vars, syms, s.msg.PathMap, budget())
+	resolvedVars, err := fmtres.ResolveVarsExpr(ctx, vars, syms, s.msg.PathMap, budget())
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	// Exactly one call over this table (see fmtres.ApplyEnvLet's doc comment).
 	// Both resolutions below, the action and then EmbeddedFiles, reuse syms.
-	if err := fmtres.ApplyEnvLet(&env, syms, s.msg.PathMap, budget()); err != nil {
+	if err := fmtres.ApplyEnvLet(ctx, &env, syms, s.msg.PathMap, budget()); err != nil {
 		return nil, nil, nil, fmt.Errorf("let bindings: %w", err)
 	}
-	resolvedAction, err := fmtres.ResolveActionExpr(action, syms, s.msg.PathMap, budget())
+	resolvedAction, err := fmtres.ResolveActionExpr(ctx, action, syms, s.msg.PathMap, budget())
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return resolvedAction, resolvedVars, func(files []protocol.EmbeddedFile) ([]protocol.EmbeddedFile, error) {
-		return fmtres.ResolveEmbeddedFilesExpr(files, syms, s.msg.PathMap, budget())
+		return fmtres.ResolveEmbeddedFilesExpr(ctx, files, syms, s.msg.PathMap, budget())
 	}, nil
 }
 
@@ -1065,9 +1116,9 @@ func (s *Session) resolveEnvParts(
 // Returns the resolved action copy (nil when env.OnEnter is nil), the
 // resolved variable map, and the resolved embedded files, or an error
 // naming the offending reference/file.
-func (s *Session) resolveEnvEntry(env protocol.AssignEnvironment) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+func (s *Session) resolveEnvEntry(ctx context.Context, env protocol.AssignEnvironment) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	resolvedEnter, resolvedVars, resolveFiles, err := s.resolveEnvParts(
-		env, env.OnEnter, env.Variables,
+		ctx, env, env.OnEnter, env.Variables,
 		func() *fmtres.AssignmentBudget { return s.exprBudget },
 	)
 	if err != nil {
@@ -1104,6 +1155,10 @@ func (s *Session) resolveEnvEntry(env protocol.AssignEnvironment) (*protocol.Act
 // bounds still apply to the exit-time table; only the assignment-wide ledger
 // is exempt.
 //
+// ctx is [Session.ExitEnvironments]' teardown context, which carries no
+// cancellation, so the cancel that ended a task does not stop its onExit
+// evaluation; the per-Eval bounds still apply.
+//
 // It passes the method value [Session.teardownBudget], which resolveEnvParts
 // calls once per evaluation, so each evaluation gets its own fresh budget
 // with the host's configured limits. A single budget shared by the whole
@@ -1111,9 +1166,9 @@ func (s *Session) resolveEnvEntry(env protocol.AssignEnvironment) (*protocol.Act
 // cap, so a large environment that entered within the limit could fail at
 // exit and have its onExit skipped.
 func (s *Session) resolveEnvAction(
-	env protocol.AssignEnvironment, action *protocol.Action, vars map[string]string,
+	ctx context.Context, env protocol.AssignEnvironment, action *protocol.Action, vars map[string]string,
 ) (*protocol.Action, map[string]string, error) {
-	resolvedAction, resolvedVars, _, err := s.resolveEnvParts(env, action, vars, s.teardownBudget)
+	resolvedAction, resolvedVars, _, err := s.resolveEnvParts(ctx, env, action, vars, s.teardownBudget)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1363,6 +1418,9 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
+		if errors.Is(context.Cause(ctx), errActionTimedOut) {
+			return timedOutError(action)
+		}
 		return fmt.Errorf("command %q: not started: %w", action.Command, err)
 	}
 
@@ -1516,9 +1574,10 @@ func readAction(out *procout.Output, act *stall.Activity, lineHandler func(strea
 // action.TimeoutSeconds elapses, ctx ends or the stall watch fires (a stall
 // arrives on stalled) while the action's own process is still running, it stops the
 // action's whole tree by the action's cancelation method, waits for the action
-// to finish, and returns the reason for the stop as stopErr. A timer, not a
-// derived context, measures the timeout, so a timeout stays distinguishable
-// from a cancel of ctx. A cancel of ctx takes precedence over a stall.
+// to finish, and returns the reason for the stop as stopErr. A timer measures
+// the timeout from now; a ctx from actionTimeoutCtx also ends at the timeout,
+// measured from before resolution, and ctxStopError reports that as a timeout
+// rather than a cancel. A cancel of ctx takes precedence over a stall.
 //
 // The stop is decided on exited, closed when the process exits, not on done,
 // which arrives only after the output drain: an action that has exited is
@@ -1536,9 +1595,9 @@ func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tr
 	case <-exited:
 		return <-done, nil
 	case <-timeout:
-		stopErr = fmt.Errorf("command %q: timed out after %ds", action.Command, action.TimeoutSeconds)
+		stopErr = timedOutError(action)
 	case <-ctx.Done():
-		stopErr = fmt.Errorf("command %q: %w", action.Command, ctx.Err())
+		stopErr = ctxStopError(ctx, action)
 	case st := <-stalled:
 		stopErr = stallError(ctx, action)
 		stallFacts = &st
@@ -1571,8 +1630,8 @@ func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tr
 // which matches [stall.ErrStalled]. A stall is the job's fault, so it is not
 // marked as the worker's.
 func stallError(ctx context.Context, action *protocol.Action) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("command %q: %w", action.Command, err)
+	if ctx.Err() != nil {
+		return ctxStopError(ctx, action)
 	}
 	reason := protocol.StallReason(time.Duration(action.StallTimeoutSeconds) * time.Second)
 	return fmt.Errorf("command %q: %w", action.Command, stall.Error(reason))

@@ -373,3 +373,106 @@ func TestOperationCount_ScalarRowsChargeNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestOperationCount_MembershipChargesListEquality pins that "in" and "not in"
+// charge the equality they do with each element they compare, as applyBinary's
+// "==" charges it (TestOperationCount_ListEquality): the item's element count
+// per comparison, on top of the call and the container's length. Section
+// 1.3.10 rule 2 names "list/range equality comparisons". Membership stops at
+// the first equal element, and charges only the comparisons it made.
+func TestOperationCount_MembershipChargesListEquality(t *testing.T) {
+	ints := func(ns ...int64) Value {
+		vals := make([]Value, len(ns))
+		for i, n := range ns {
+			vals[i] = Int(n)
+		}
+		return List(TInt, vals)
+	}
+	lists := func(ls ...Value) Value { return List(ListOf(TInt), ls) }
+	tests := []struct {
+		name       string
+		op         Op
+		item, list Value
+		want       int64
+	}{
+		{"one element compared", OpIn, ints(1), List(ListOf(TFloat), []Value{List(TFloat, []Value{Float(1)})}), 1 + 1 + 1},
+		{"no match compares every element", OpIn, ints(1, 2, 3), lists(ints(4), ints(5), ints(6), ints(7)), 1 + 4 + 4*3},
+		{"a match at the first element stops there", OpIn, ints(1, 2, 3), lists(ints(1, 2, 3), ints(5), ints(6), ints(7)), 1 + 4 + 3},
+		{"not in charges the same", OpNotIn, ints(1, 2, 3), lists(ints(4), ints(5), ints(6), ints(7)), 1 + 4 + 4*3},
+		{"a scalar item adds nothing", OpIn, Int(9), ints(1, 2, 3, 4), 1 + 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ec := testCtx()
+			if _, err := applyBinary(ec, tt.op, tt.item, tt.list); err != nil {
+				t.Fatalf("applyBinary: %v", err)
+			}
+			if ec.m.ops != tt.want {
+				t.Errorf("ops = %d; want %d", ec.m.ops, tt.want)
+			}
+		})
+	}
+}
+
+// TestEval_MembershipReservesRangeEquality pins that membership refuses a
+// range_expr comparison the operation budget cannot pay for before expanding
+// it, as "==" does (reserveEqualityExpansion). Unreserved, one comparison with
+// a five-million-value range would allocate hundreds of megabytes for two
+// operations, and a list of such ranges would repeat it per element.
+func TestEval_MembershipReservesRangeEquality(t *testing.T) {
+	for _, src := range []string{
+		"range_expr('1-5') == range_expr('1-5000000')",
+		"range_expr('1-5') in [range_expr('1-5000000')]",
+		"range_expr('1-5') not in [range_expr('1-5000000')]",
+		"range_expr('1-5000000') in [range_expr('1-5')]",
+		// One list level down, listsEqual reaches a range_expr that no
+		// top-level charge or reservation saw.
+		"[range_expr('1-5')] in [[range_expr('1-5000000')]] * 8",
+		"[range_expr('1-5')] == [range_expr('1-5000000')]",
+		"[range_expr('1-5000000')] == [range_expr('1-4999999')]",
+		"[[range_expr('1-5000000')]] != [[range_expr('1-4999999')]]",
+		// unique compares its elements with each other, top-level range_exprs
+		// included, charging one operation per comparison.
+		"len(unique([range_expr('1-5000000'), range_expr('1-4999999')]))",
+		"len(unique([[range_expr('1-5000000')], [range_expr('1-4999999')]]))",
+	} {
+		t.Run(src, func(t *testing.T) {
+			var err error
+			got := allocDelta(func() { _, err = Eval(src, nil, TAny, WithOperationLimit(10_000)) })
+			if err == nil {
+				t.Fatal("evaluation succeeded; want the operation limit to refuse the expansion")
+			}
+			if got > 16<<20 {
+				t.Errorf("refusing allocated %d bytes, want under 16 MiB", got)
+			}
+		})
+	}
+}
+
+// TestEval_NestedRangeEqualityStillAnswers pins the other side of
+// TestEval_MembershipReservesRangeEquality's nested cases: a nested
+// comparison that expands nothing, or expands what fits, is still answered
+// under the same 10,000-operation limit. An int never equals a range_expr and
+// two range_exprs with identical text are equal, both without expanding, so
+// neither reserves its nine million values.
+func TestEval_NestedRangeEqualityStillAnswers(t *testing.T) {
+	for src, want := range map[string]bool{
+		"[1] == [range_expr('1-9000000')]":                                               false,
+		"[range_expr('1-9000000')] == [range_expr('1-9000000')]":                         true,
+		"[range_expr('1-3')] == [[1, 2, 3]]":                                             true,
+		"[[1, 2, 3]] == [range_expr('1-3')]":                                             true,
+		"[range_expr('1-3')] == [range_expr('3-1:-1')]":                                  true,
+		"[range_expr('1-3')] in [[range_expr('1-4')], [range_expr('3-1:-1')]]":           true,
+		"len(unique([range_expr('1-3'), range_expr('3-1:-1'), range_expr('1-4')])) == 2": true,
+	} {
+		t.Run(src, func(t *testing.T) {
+			got, err := Eval(src, nil, TAny, WithOperationLimit(10_000))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			if !got.Equal(Bool(want)) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}

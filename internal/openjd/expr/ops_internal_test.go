@@ -394,7 +394,11 @@ func TestValuesEqual_Section125(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := valuesEqual(tt.l, tt.r); got != tt.want {
+			got, err := valuesEqual(testCtx(), tt.l, tt.r)
+			if err != nil {
+				t.Fatalf("valuesEqual(%v, %v): %v", tt.l, tt.r, err)
+			}
+			if got != tt.want {
 				t.Errorf("valuesEqual(%v, %v) = %v; want %v", tt.l, tt.r, got, tt.want)
 			}
 			// != must always be the exact negation.
@@ -1201,7 +1205,11 @@ func TestRangeExprEquality_SelfEquality(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := valuesEqual(tt.l, tt.r); got != tt.want {
+			got, err := valuesEqual(testCtx(), tt.l, tt.r)
+			if err != nil {
+				t.Fatalf("valuesEqual(%v, %v): %v", tt.l, tt.r, err)
+			}
+			if got != tt.want {
 				t.Errorf("valuesEqual(%v, %v) = %v; want %v", tt.l, tt.r, got, tt.want)
 			}
 		})
