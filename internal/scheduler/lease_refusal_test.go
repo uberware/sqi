@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/store/storetest"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -122,11 +123,16 @@ func TestLeaseRefusal_NoneWhileRegisteredInstanceMayBeLanding(t *testing.T) {
 // heartbeating: a restart whose own registration was lost recovers. That
 // holds when the registered process died reporting a health reason too: the
 // reason is the dead process's, and only a registration (or that process's
-// own heartbeat) clears it, so it must not hold the successor forever.
+// own heartbeat) clears it, so it must not hold the successor forever. The
+// same goes for a capacity sleep, which a registration wakes.
 func TestLeaseRefusal_NotRegisteredWhenRegisteredInstanceOffline(t *testing.T) {
-	for _, tc := range []struct{ name, healthReason string }{
-		{"healthy", ""},
-		{"unhealthy", "required path /mnt/x is missing"},
+	for _, tc := range []struct {
+		name, healthReason string
+		asleep             bool
+	}{
+		{"healthy", "", false},
+		{"unhealthy", "required path /mnt/x is missing", false},
+		{"asleep", "", true},
 	} {
 		for name, st := range raceBackends(t) {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
@@ -135,6 +141,9 @@ func TestLeaseRefusal_NotRegisteredWhenRegisteredInstanceOffline(t *testing.T) {
 				now := time.Now().UTC()
 				if _, err := st.UpdateWorkerHeartbeat(t.Context(), w.ID, "inst-a", now, &now, nil, tc.healthReason); err != nil {
 					t.Fatalf("UpdateWorkerHeartbeat: %v", err)
+				}
+				if tc.asleep {
+					storetest.InjectWorkerPower(t, st, w.ID, store.PowerAsleep, "")
 				}
 				if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", now); err != nil {
 					t.Fatalf("OfflineWorker: %v", err)
@@ -148,24 +157,43 @@ func TestLeaseRefusal_NotRegisteredWhenRegisteredInstanceOffline(t *testing.T) {
 	}
 }
 
-// TestLeaseRefusal_DisabledOfflineRowStaysHeld pins the other side: an
-// operator-disabled row is held with no reason whichever process asks, as
-// before. A registration would not lift the disable, so registering again
+// TestLeaseRefusal_OfflineRowARegistrationCannotLiftStaysHeld pins the other
+// side: an offline row an operator disabled, a capacity group is retiring, or
+// whose credential was revoked is held with no reason whichever process asks,
+// as before. A registration would lift none of them, so registering again
 // would change nothing.
-func TestLeaseRefusal_DisabledOfflineRowStaysHeld(t *testing.T) {
-	st := newCheckedFake(t)
-	s := newRefusalScheduler(t, st)
-	s.leaseHoldTimeout = 100 * time.Millisecond
-	w, _ := anotherInstanceFixture(t, s, st)
-	if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
-		t.Fatalf("SetWorkerDisabled: %v", err)
-	}
-	if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", time.Now().UTC()); err != nil {
-		t.Fatalf("OfflineWorker: %v", err)
-	}
-	rep, _ := leaseAsInstanceB(t, s, w)
-	if len(rep.Assignments) != 0 || rep.Refusal != nil {
-		t.Fatalf("reply = %d assignments, refusal %+v; want none of either", len(rep.Assignments), rep.Refusal)
+func TestLeaseRefusal_OfflineRowARegistrationCannotLiftStaysHeld(t *testing.T) {
+	for name, hold := range map[string]func(t *testing.T, s *Scheduler, st store.Store, w store.Worker){
+		"disabled": func(t *testing.T, _ *Scheduler, st store.Store, w store.Worker) {
+			t.Helper()
+			if _, err := st.SetWorkerDisabled(t.Context(), w.ID, true, ""); err != nil {
+				t.Fatalf("SetWorkerDisabled: %v", err)
+			}
+		},
+		"retiring": func(t *testing.T, _ *Scheduler, st store.Store, w store.Worker) {
+			t.Helper()
+			storetest.InjectWorkerPower(t, st, w.ID, store.PowerRetiring, "")
+		},
+		"revoked": func(t *testing.T, s *Scheduler, _ store.Store, w store.Worker) {
+			t.Helper()
+			s.cfg.NATSAuthEnabled = true // a revoke records nothing without broker authentication
+			s.NoteWorkerRevoked(w.ID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newCheckedFake(t)
+			s := newRefusalScheduler(t, st)
+			s.leaseHoldTimeout = 100 * time.Millisecond
+			w, _ := anotherInstanceFixture(t, s, st)
+			hold(t, s, st, w)
+			if _, _, err := st.OfflineWorker(t.Context(), w.ID, "inst-a", time.Now().UTC()); err != nil {
+				t.Fatalf("OfflineWorker: %v", err)
+			}
+			rep, _ := leaseAsInstanceB(t, s, w)
+			if len(rep.Assignments) != 0 || rep.Refusal != nil {
+				t.Fatalf("reply = %d assignments, refusal %+v; want none of either", len(rep.Assignments), rep.Refusal)
+			}
+		})
 	}
 }
 
