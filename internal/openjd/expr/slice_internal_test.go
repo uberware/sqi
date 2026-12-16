@@ -44,6 +44,13 @@ func TestEvalSlice_Values(t *testing.T) {
 		{"Param.Name[2:]", "llo", "string"},
 		{"Param.Name[::-1]", "olleh", "string"},
 		{"[1, 2, 3][1:]", "[2, 3]", "list[int]"},
+		// Section 2.1.8 types every bound int?; None takes the default.
+		{"Param.Items[None:2]", "[10, 20]", "list[int]"},
+		{"Param.Items[1:None]", "[20, 30, 40, 50]", "list[int]"},
+		{"Param.Items[::None]", "[10, 20, 30, 40, 50]", "list[int]"},
+		{"Param.Items[None:None:-1]", "[50, 40, 30, 20, 10]", "list[int]"},
+		{"Param.Items[(1 if False else None):]", "[10, 20, 30, 40, 50]", "list[int]"},
+		{"Param.Name[None:3]", "hel", "string"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.src, func(t *testing.T) {

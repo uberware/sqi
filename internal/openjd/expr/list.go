@@ -308,10 +308,45 @@ func evalIndex(n *Index, ec evalCtx, depth int) (Value, error) {
 	return out, nil
 }
 
-// isIntish reports whether v can serve as an index: an int, or a placeholder
-// constrained to one.
+// isIntish reports whether v can serve as an index or a slice bound: an int,
+// or a placeholder constrained to an int or to a union with an int member. A
+// union is typed one member at a time (section 1.2.1), so
+// "Param.K[1 if c else 2.0]" is accepted, and a run that takes the float fails
+// when the index has a value. A union's members are never unions themselves
+// (UnionOf flattens them), so checking them checks its forms.
 func isIntish(v Value) bool {
-	return unwrapUnresolved(v.Type).Code == CodeInt
+	t := unwrapUnresolved(v.Type)
+	if t.Code == CodeUnion {
+		return slices.ContainsFunc(t.Params, isCode(CodeInt))
+	}
+	return t.Code == CodeInt
+}
+
+// isCode returns a predicate reporting whether a type's code is c.
+func isCode(c Code) func(Type) bool {
+	return func(t Type) bool { return t.Code == c }
+}
+
+// indexedElement gives the type indexing a list of element type elem produces.
+// The empty form list[nulltype] has no element, so indexing it is noreturn
+// (section 2.1.7's __getitem__(list[nulltype], int) -> noreturn), and any other
+// element type loses its nulltype member (withoutNullMember).
+func indexedElement(elem Type) Type {
+	if elem.Code == CodeNull {
+		return TNoReturn
+	}
+	return withoutNullMember(elem)
+}
+
+// withoutNullMember drops the nulltype member of a list's union element type,
+// which indexing and iterating the list do (section 1.2.1): a list value never
+// holds null, and the member only means the list may be empty.
+func withoutNullMember(elem Type) Type {
+	isNull := isCode(CodeNull)
+	if elem.Code != CodeUnion || !slices.ContainsFunc(elem.Params, isNull) {
+		return elem
+	}
+	return UnionOf(slices.DeleteFunc(slices.Clone(elem.Params), isNull)...)
 }
 
 // indexResultType gives the type a subscript of recv produces, per section
@@ -320,7 +355,7 @@ func isIntish(v Value) bool {
 func indexResultType(recv Type) (Type, error) {
 	switch t := unwrapUnresolved(recv); t.Code {
 	case CodeList:
-		return t.Params[0], nil
+		return indexedElement(t.Params[0]), nil
 	case CodeString:
 		return TString, nil
 	case CodeRangeExpr:

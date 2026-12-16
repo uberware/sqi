@@ -78,9 +78,9 @@ func evalSlice(n *Slice, ec evalCtx, depth int) (Value, error) {
 }
 
 // sliceComponent evaluates one optional slice component. It returns (nil, true,
-// nil) when the component is absent, which is not the same as zero: section
-// 1.3.8's defaults depend on the sign of the step. ok is false when the
-// component has no value yet.
+// nil) when the component is absent or None (section 2.1.8 types every bound
+// int?), which is not the same as zero: section 1.3.8's defaults depend on the
+// sign of the step. ok is false when the component has no value yet.
 func sliceComponent(n Node, ec evalCtx, depth int) (val *int64, ok bool, err error) {
 	if n == nil {
 		return nil, true, nil
@@ -88,6 +88,10 @@ func sliceComponent(n Node, ec evalCtx, depth int) (val *int64, ok bool, err err
 	v, err := evalNode(n, ec, TInt, depth)
 	if err != nil {
 		return nil, false, err
+	}
+	if v.Type.Code == CodeNull {
+		ec.m.release(v) // rule 2: consumed reading the bound as absent
+		return nil, true, nil
 	}
 	if !isIntish(v) {
 		return nil, false, errorAt(ec.src, n.Pos(),

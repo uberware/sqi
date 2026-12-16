@@ -25,6 +25,8 @@ func unionSyms() MapSymbols {
 		"Param.A":  Unresolved(TAny),
 		"Param.LA": Unresolved(ListOf(TAny)),
 		"Param.V":  Unresolved(ListOf(UnionOf(TInt, TFloat, TNull))),
+		"Param.E":  Unresolved(ListOf(TNull)),
+		"Param.LN": Unresolved(ListOf(UnionOf(ListOf(TInt), TNull))),
 	}
 }
 
@@ -81,6 +83,58 @@ func TestUnionReceiver_SubscriptAndSlice(t *testing.T) {
 		{src: "(Param.I if Param.C else Param.F)[0]", wantErr: "cannot be subscripted"},
 		{src: "(Param.I if Param.C else Param.F)[0:1]", wantErr: "cannot be sliced"},
 		{src: "(Param.I if Param.C else Param.P)[0]", wantErr: "cannot be subscripted"},
+	})
+}
+
+// TestUnionIndex_Memberwise checks that a subscript index or a slice bound
+// whose type is a union is typed one member at a time, like any other union
+// argument (section 1.2.1): it is accepted when one of its forms is an int, and
+// refused only when none is. A run that takes another form fails when it runs.
+func TestUnionIndex_Memberwise(t *testing.T) {
+	runUnionCases(t, []unionCase{
+		{src: "Param.K[(1 if Param.C else 2.0)]", wantType: "unresolved[int]"},
+		{src: "Param.K[Param.I if Param.C else Param.F]", wantType: "unresolved[int]"},
+		{src: "Param.N[Param.I if Param.C else Param.S]", wantType: "unresolved[string]"},
+		{src: "'abc'[Param.I if Param.C else Param.F]", wantType: "unresolved[string]"},
+		{src: "Param.R[Param.I if Param.C else Param.F]", wantType: "unresolved[int]"},
+		{src: "Param.K[0:(Param.I if Param.C else Param.F)]", wantType: "unresolved[list[int]]"},
+		{src: "Param.K[(Param.I if Param.C else Param.F):]", wantType: "unresolved[list[int]]"},
+		{src: "Param.K[::(Param.I if Param.C else Param.S)]", wantType: "unresolved[list[int]]"},
+		{src: "Param.K[Param.I if Param.C else None]", wantType: "unresolved[int]"},
+		{src: "Param.K[0:(Param.I if Param.C else None)]", wantType: "unresolved[list[int]]"},
+		{src: "Param.K[None:Param.I]", wantType: "unresolved[list[int]]"},
+		{src: "Param.K[None]", wantErr: "a subscript index must be an int, found nulltype"},
+		{src: "Param.K[Param.F if Param.C else Param.S]", wantErr: "a subscript index must be an int, found unresolved[float | string]"},
+		{src: "Param.K[0:(Param.F if Param.C else Param.S)]", wantErr: "a slice component must be an int, found unresolved[float | string]"},
+		// A known index has one form.
+		{src: "[1, 2][1 if False else 2.0]", wantErr: "a subscript index must be an int, found float"},
+		{src: "[1, 2][0:(1 if False else 2.0)]", wantErr: "a slice component must be an int, found float"},
+	})
+}
+
+// TestIndexNullableList checks that indexing or iterating a list[S | nulltype]
+// gives S, and that indexing the empty form list[nulltype] gives noreturn, so
+// it contributes nothing to a union (section 1.2.1, and section 2.1.7's
+// __getitem__(list[nulltype], int) -> noreturn).
+func TestIndexNullableList(t *testing.T) {
+	runUnionCases(t, []unionCase{
+		{src: "Param.V[0]", wantType: "unresolved[float | int]"},
+		{src: "Param.V[Param.I] + 1", wantType: "unresolved[float | int]"},
+		{src: "(Param.V if Param.C else Param.N)[0]", wantType: "unresolved[float | int | string]"},
+		{src: "(Param.E if Param.C else Param.K)[0]", wantType: "unresolved[int]"},
+		{src: "Param.E[0]", wantType: "unresolved[noreturn]"},
+		{src: "Param.V[0:1]", wantType: "unresolved[list[float | int | nulltype]]"},
+		{src: "Param.LN[0]", wantType: "unresolved[list[int]]"},
+		{src: "[][Param.I]", wantType: "unresolved[noreturn]"},
+		// The loop variable is float | int, and the result keeps the empty
+		// form, so concatenating a list[string] still has a list[string] form
+		// (section 1.3.7).
+		{src: "[x for x in Param.V]", wantType: "unresolved[list[float | int | nulltype]]"},
+		{src: "[x.round() for x in Param.V if x > 1]", wantType: "unresolved[list[int?]]"},
+		{src: "([x for x in Param.V] + ['a'])[0].upper()", wantType: "unresolved[string]"},
+		// Iterating the empty form does nothing, and its element type stays
+		// nulltype.
+		{src: "[x for x in Param.E]", wantType: "unresolved[list[nulltype]]"},
 	})
 }
 
