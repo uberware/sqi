@@ -542,6 +542,18 @@ string :: 'hello'[::-1]
 # Slice reference over-count relative to sqi's receiver-dependent charge (see section header).
 string :: 'hello'[1:99]
 
+# Slice reference over-count relative to sqi's receiver-dependent charge (see section header); a None bound counts as an omitted one.
+any :: [10, 20, 30, 40, 50][None:2]
+
+# Slice reference over-count relative to sqi's receiver-dependent charge (see section header); a None bound counts as an omitted one.
+any :: [10, 20, 30, 40, 50][1:None]
+
+# Slice reference over-count relative to sqi's receiver-dependent charge (see section header); a None bound counts as an omitted one.
+any :: [10, 20, 30, 40, 50][None:None:-1]
+
+# Slice reference over-count relative to sqi's receiver-dependent charge (see section header); a None bound counts as an omitted one.
+string :: 'hello'[None:3]
+
 # ── sqi is right: list/range equality scales with element count; reference is flat 2 ──
 #
 # Section 1.3.10 rule 2 names "list/range equality comparisons" explicitly,

@@ -2,7 +2,10 @@
 
 package expr
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // scopedSymbols binds one name on top of a parent table, for the duration of a
 // comprehension's body.
@@ -35,6 +38,10 @@ func (s *scopedSymbols) Lookup(name string) (Value, bool) {
 // 2.1.2 makes "in" on a string a substring test, so treating it as a sequence
 // of characters here would invent semantics.
 //
+// A list's element type loses its nulltype member (section 1.2.1), which only
+// means the list may be empty; evalListComp gives the result the empty form
+// back (hasEmptyForm). The empty list[nulltype] keeps nulltype.
+//
 // A union is iterable only when every member is, and its element type is the
 // unification of the members' own. That is stricter than the member-wise rule
 // a subscript, a slice and a call apply to a union (unionResultType,
@@ -54,7 +61,7 @@ func iterableElem(t Type) (Type, bool) {
 	switch t.Code {
 	case CodeList:
 		if len(t.Params) == 1 {
-			return t.Params[0], true
+			return withoutNullMember(t.Params[0]), true
 		}
 	case CodeRangeExpr:
 		// Section 1.2.3 converts a range_expr to list[int] losslessly.
@@ -63,6 +70,21 @@ func iterableElem(t Type) (Type, bool) {
 		return unionIterableElem(t)
 	}
 	return Type{}, false
+}
+
+// hasEmptyForm reports whether t is a list whose union element type has a
+// nulltype member, or a union with such a member: a list that iterableElem
+// gives an element type without nulltype, though it may be empty.
+func hasEmptyForm(t Type) bool {
+	t = unwrapUnresolved(t)
+	switch t.Code {
+	case CodeList:
+		return len(t.Params) == 1 && t.Params[0].Code == CodeUnion &&
+			slices.ContainsFunc(t.Params[0].Params, isCode(CodeNull))
+	case CodeUnion:
+		return slices.ContainsFunc(t.Params, hasEmptyForm)
+	}
+	return false
 }
 
 // unionIterableElem applies the every-member rule to a union receiver,
@@ -128,6 +150,12 @@ func evalListComp(n *ListComp, ec evalCtx, target Type, depth int) (Value, error
 			return Value{}, err
 		}
 		ec.m.release(iter) // rule 2: consumed determining the comprehension's own placeholder result
+		if hasEmptyForm(iter.Type) {
+			// The loop variable lost the iterable's nulltype member, but a
+			// run over the empty form still builds the empty list.
+			elem := unwrapUnresolved(out.Type).Params[0]
+			return Unresolved(ListOf(UnionOf(elem, TNull))), nil
+		}
 		return out, nil
 	}
 
