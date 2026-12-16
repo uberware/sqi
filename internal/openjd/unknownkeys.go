@@ -8,24 +8,28 @@ import (
 	"strings"
 )
 
-// unknownKey is a key of some template object that the object's schema does
-// not define: Pointer locates the key, Object names the schema for the error.
-// StepBlock marks a step-block extension key (SQI_LOG_CHECKS,
-// SQI_LOG_PROGRESS) found below a step rather than directly on it, which has
-// an error of its own.
+// unknownKey is a finding of the walk over a template's keys. Most are keys
+// of some template object that the object's schema does not define: Pointer
+// locates the key, Object names the schema for the error. StepBlock marks a
+// step-block extension key (SQI_LOG_CHECKS, SQI_LOG_PROGRESS) found below a
+// step rather than directly on it, which has an error of its own. Message, when
+// set, is a known key whose value breaks its valueRule (fieldvalues.go).
 type unknownKey struct {
 	Pointer   string
 	Object    string
 	StepBlock bool
+	Message   string
 }
 
 // keySchema is one template object's allowed keys. A nil child is a leaf key;
 // a non-nil one says what the key's value holds, so the walk can descend. An
 // empty object name marks a level whose own keys are checked elsewhere (the
 // template's top level and a step's own keys), so only its children are walked.
+// values gives the keys whose value has a valueRule.
 type keySchema struct {
 	object string
 	keys   map[string]*keyChild
+	values map[string]valueRule
 }
 
 // keyChild is the schema of a key's value, and whether the value is a list of
@@ -66,55 +70,57 @@ func many(s *keySchema) *keyChild { return &keyChild{schema: s, list: true} }
 // Environment variables are data (names chosen by the author), so the walk
 // never descends into them.
 func buildKeySchemas() *keySchema {
-	fileFilter := &keySchema{"file filter", leafKeys("label", "patterns")}
-	userInterface := &keySchema{"user interface", leafKeys("control", "label", "groupLabel", "decimals", "singleStepDelta")}
+	fileFilter := &keySchema{object: "file filter", keys: leafKeys("label", "patterns")}
+	userInterface := &keySchema{object: "user interface", keys: leafKeys("control", "label", "groupLabel", "decimals", "singleStepDelta")}
 	userInterface.keys["fileFilters"] = many(fileFilter)
 	userInterface.keys["fileFilterDefault"] = one(fileFilter)
 
 	itemValueKeys := []string{"allowedValues", "minLength", "maxLength", "minValue", "maxValue"}
 	// The decoder rejects an item: nested deeper than list[list[T]], so the
 	// inner level allows item without descending into it.
-	innerItem := &keySchema{"item constraint", leafKeys(append(itemValueKeys, "item")...)}
-	outerItem := &keySchema{"item constraint", leafKeys(itemValueKeys...)}
+	innerItem := &keySchema{object: "item constraint", keys: leafKeys(append(itemValueKeys, "item")...)}
+	outerItem := &keySchema{object: "item constraint", keys: leafKeys(itemValueKeys...)}
 	outerItem.keys["item"] = one(innerItem)
 
-	jobParam := &keySchema{"job parameter definition", leafKeys(
+	jobParam := &keySchema{object: "job parameter definition", keys: leafKeys(
 		"name", "type", "description", "default", "allowedValues", "minLength", "maxLength",
 		"minValue", "maxValue", "objectType", "dataFlow",
 	)}
 	jobParam.keys["item"] = one(outerItem)
 	jobParam.keys["userInterface"] = one(userInterface)
 
-	cancelation := &keySchema{"cancelation method", leafKeys("mode", "notifyPeriodInSeconds")}
-	action := &keySchema{"action", leafKeys("command", "args", "timeout")}
+	cancelation := &keySchema{object: "cancelation method", keys: leafKeys("mode", "notifyPeriodInSeconds")}
+	action := &keySchema{object: "action", keys: leafKeys("command", "args", "timeout")}
 	action.keys["cancelation"] = one(cancelation)
-	embeddedFile := &keySchema{"embedded file", leafKeys("name", "type", "filename", "runnable", "data", "endOfLine")}
+	embeddedFile := &keySchema{object: "embedded file", keys: leafKeys("name", "type", "filename", "runnable", "data", "endOfLine")}
 
-	envActions := &keySchema{"environment actions", map[string]*keyChild{"onEnter": one(action), "onExit": one(action)}}
-	envScript := &keySchema{"environment script", map[string]*keyChild{
+	envActions := &keySchema{object: "environment actions", keys: map[string]*keyChild{"onEnter": one(action), "onExit": one(action)}}
+	envScript := &keySchema{object: "environment script", keys: map[string]*keyChild{
 		"let": nil, "embeddedFiles": many(embeddedFile), "actions": one(envActions),
 	}}
-	environment := &keySchema{"environment", leafKeys("name", "description", "variables")}
+	environment := &keySchema{object: "environment", keys: leafKeys("name", "description", "variables")}
 	environment.keys["script"] = one(envScript)
 
-	stepActions := &keySchema{"step actions", map[string]*keyChild{"onRun": one(action)}}
-	stepScript := &keySchema{"step script", map[string]*keyChild{
+	stepActions := &keySchema{object: "step actions", keys: map[string]*keyChild{"onRun": one(action)}}
+	stepScript := &keySchema{object: "step script", keys: map[string]*keyChild{
 		"let": nil, "embeddedFiles": many(embeddedFile), "actions": one(stepActions),
 	}}
 
-	chunks := &keySchema{"chunks", leafKeys("defaultTaskCount", "targetRuntimeSeconds", "rangeConstraint")}
-	taskParam := &keySchema{"task parameter definition", leafKeys("name", "type", "range")}
+	chunks := &keySchema{object: "chunks", keys: leafKeys("defaultTaskCount", "targetRuntimeSeconds", "rangeConstraint")}
+	taskParam := &keySchema{object: "task parameter definition", keys: leafKeys("name", "type", "range")}
 	taskParam.keys["chunks"] = one(chunks)
-	paramSpace := &keySchema{"parameter space", leafKeys("combination")}
+	paramSpace := &keySchema{object: "parameter space", keys: leafKeys("combination")}
 	paramSpace.keys["taskParameterDefinitions"] = many(taskParam)
 
-	hostReqs := &keySchema{"host requirements", map[string]*keyChild{
-		"amounts":    many(&keySchema{"amount requirement", leafKeys("name", "min", "max")}),
-		"attributes": many(&keySchema{"attribute requirement", leafKeys("name", "anyOf", "allOf")}),
+	amount := &keySchema{object: "amount requirement", keys: leafKeys("name", "min", "max")}
+	attribute := &keySchema{object: "attribute requirement", keys: leafKeys("name", "anyOf", "allOf")}
+	hostReqs := &keySchema{object: "host requirements", keys: map[string]*keyChild{
+		"amounts":    many(amount),
+		"attributes": many(attribute),
 	}}
-	dependency := &keySchema{"step dependency", leafKeys("dependsOn")}
+	dependency := &keySchema{object: "step dependency", keys: leafKeys("dependsOn")}
 
-	step := &keySchema{"", leafKeys("name", "description", "let")}
+	step := &keySchema{object: "", keys: leafKeys("name", "description", "let")}
 	step.keys["script"] = one(stepScript)
 	step.keys["stepEnvironments"] = many(environment)
 	step.keys["parameterSpace"] = one(paramSpace)
@@ -123,10 +129,41 @@ func buildKeySchemas() *keySchema {
 
 	// $schema is permitted so editors can attach a schema URL; the spec
 	// ignores it (conformance fixtures 1.1--schema-field{,-ignored}.yaml).
-	root := &keySchema{"", leafKeys("specificationVersion", "name", "description", "extensions", "$schema")}
+	root := &keySchema{object: "", keys: leafKeys("specificationVersion", "name", "description", "extensions", "$schema")}
 	root.keys["parameterDefinitions"] = many(jobParam)
 	root.keys["jobEnvironments"] = many(environment)
 	root.keys["steps"] = many(step)
+
+	stringRules(root, ruleString, "specificationVersion", "name")
+	stringRules(root, ruleDescription, "description")
+	stringRules(root, ruleStringList, "extensions")
+	stringRules(jobParam, ruleString, "name", "type", "objectType", "dataFlow")
+	stringRules(jobParam, ruleDescription, "description")
+	stringRules(jobParam, ruleString|ruleTyped, "default")
+	stringRules(jobParam, ruleStringList|ruleTyped, "allowedValues")
+	stringRules(userInterface, ruleString, "control", "label", "groupLabel")
+	stringRules(fileFilter, ruleString, "label")
+	stringRules(fileFilter, ruleStringList, "patterns")
+	stringRules(cancelation, ruleString, "mode")
+	stringRules(action, ruleString, "command")
+	stringRules(action, ruleStringList, "args")
+	stringRules(embeddedFile, ruleString, "name", "type", "filename", "data", "endOfLine")
+	stringRules(environment, ruleString, "name")
+	stringRules(environment, ruleDescription, "description")
+	stringRules(environment, ruleStringMap, "variables")
+	stringRules(envScript, ruleStringList, "let")
+	stringRules(stepScript, ruleStringList, "let")
+	stringRules(chunks, ruleString, "rangeConstraint")
+	stringRules(taskParam, ruleString, "name", "type")
+	stringRules(taskParam, ruleStringList|ruleTyped, "range")
+	stringRules(paramSpace, ruleString, "combination")
+	stringRules(amount, ruleString, "name")
+	stringRules(attribute, ruleString, "name")
+	stringRules(attribute, ruleStringList, "anyOf", "allOf")
+	stringRules(dependency, ruleString, "dependsOn")
+	stringRules(step, ruleString, "name")
+	stringRules(step, ruleDescription, "description")
+	stringRules(step, ruleStringList, "let")
 	return root
 }
 
@@ -143,21 +180,21 @@ func unknownFieldMessage(object string) string {
 // walk checks, by block name. Whether the block may appear at all is checked
 // elsewhere (validatePathTranslation).
 var extensionBlockKeySchemas = map[string]*keyChild{
-	"SQI_PATH_TRANSLATION": one(&keySchema{"SQI_PATH_TRANSLATION block", map[string]*keyChild{
+	"SQI_PATH_TRANSLATION": one(&keySchema{object: "SQI_PATH_TRANSLATION block", keys: map[string]*keyChild{
 		// Each delivery is a bare name or a {name: settings} mapping.
 		"deliveries": {
-			schema:   &keySchema{"path delivery settings", leafKeys("pattern", "variable")},
+			schema:   &keySchema{object: "path delivery settings", keys: leafKeys("pattern", "variable")},
 			list:     true,
 			dataKeys: true,
 		},
 	}}),
 }
 
-// maxUnknownKeys is the most unknown keys one template reports from each of
-// two budgets: this walk's (misplaced step blocks included, the first by
-// pointer), and the top level's plus the steps' own keys (ValidateWithBudget).
-// One is enough to reject the template; the cap keeps a template stuffed with
-// them from returning an error per copy.
+// maxUnknownKeys is the most findings one template reports from each of two
+// budgets: this walk's (unknown keys, misplaced step blocks and value
+// findings, the first by pointer), and the top level's plus the steps' own
+// keys (ValidateWithBudget). One is enough to reject the template; the cap
+// keeps a template stuffed with them from returning an error per copy.
 const maxUnknownKeys = 16
 
 // keyFrame is one mapping the walk has yet to visit: its value, the JSON
@@ -169,9 +206,10 @@ type keyFrame struct {
 }
 
 // findUnknownKeys returns every key, below the template's top level and a
-// step's own keys, that its object's schema does not define, sorted by
-// pointer. The walk descends only into keys the table knows, so its depth is
-// bounded by the schema, and it keeps an explicit stack rather than recursing.
+// step's own keys, that its object's schema does not define, and every known
+// key whose value breaks its valueRule, sorted by pointer. The walk descends
+// only into keys the table knows, so its depth is bounded by the schema, and
+// it keeps an explicit stack rather than recursing.
 //
 // The supported top-level extension blocks (extensionBlockKeySchemas) are
 // walked too.
@@ -200,6 +238,9 @@ func findUnknownKeys(raw map[string]any) []unknownKey {
 			child, known := f.schema.keys[k]
 			switch {
 			case known:
+				if rule, ok := f.schema.values[k]; ok {
+					checkValue(&out, rule, m, v, f.ptr, escapePointerToken(k))
+				}
 				if child != nil {
 					stack = pushKeyChild(stack, child, v, f.ptr+"/"+escapePointerToken(k))
 				}
@@ -284,7 +325,10 @@ func validateUnknownKeys(t *JobTemplate) ValidationErrors {
 	errs := make(ValidationErrors, 0, len(t.unknownKeys))
 	for _, k := range t.unknownKeys {
 		msg := unknownFieldMessage(k.Object)
-		if k.StepBlock {
+		switch {
+		case k.Message != "":
+			msg = k.Message
+		case k.StepBlock:
 			name := k.Pointer[strings.LastIndexByte(k.Pointer, '/')+1:]
 			msg = name + " is a step-level block and is ignored here; put it directly on the step, as a sibling of script"
 		}

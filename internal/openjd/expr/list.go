@@ -143,12 +143,36 @@ func unifyElemTypes(ts []Type) (Type, bool) {
 	acc := unwrapUnresolved(ts[0])
 	for _, t := range ts[1:] {
 		var ok bool
-		acc, ok = unifyElemPair(acc, unwrapUnresolved(t))
+		acc, ok = unifyElemForms(acc, unwrapUnresolved(t))
 		if !ok {
 			return Type{}, false
 		}
 	}
 	return acc, true
+}
+
+// unifyElemForms is unifyElemPair for element types that may be unions, typed
+// one member at a time as section 1.2.1 types any union argument
+// (memberwise.go): the union of the unifications of each pair of forms that
+// succeed, and incompatible only when none does. "[x, 2]" with x an int | float
+// is a list[float | int]: a list[int] from the runs where x is an int and a
+// list[float] from the others.
+func unifyElemForms(a, b Type) (Type, bool) {
+	if !hasForms(a) && !hasForms(b) {
+		return unifyElemPair(a, b)
+	}
+	var results []Type
+	for _, af := range typeForms(a) {
+		for _, bf := range typeForms(b) {
+			if u, ok := unifyElemPair(af, bf); ok {
+				results = append(results, u)
+			}
+		}
+	}
+	if len(results) == 0 {
+		return Type{}, false
+	}
+	return UnionOf(results...), true
 }
 
 // unifyElemPair combines two element types into the one that holds both, or
@@ -324,61 +348,33 @@ func errNotSubscriptable(t Type) error {
 }
 
 // unionResultType answers a subscript's or a slice's result type for a union
-// receiver, by mapping every member through fn and combining the answers.
-//
-// A union receiver is some one of its members at runtime, so the operation is
-// legal exactly when it is legal on every member, and its static result is the
-// type that holds all of the per-member results. This is the same rule the
-// operator table already applies to a union argument (shape.go's
-// unionArgValueCost, which is why "Param.Range[:] + [1]" type-checks); a
-// subscript and a slice do not go through that table, so they need it here.
-//
-// Without this, three expressions that cannot fail at runtime would be falsely
-// rejected at type-check time. The first is self-inflicted: sliceResultType
-// types a range_expr slice as "range_expr | list[int]", and
-// subscripting that union — "Param.Range[:][0]", an int under every outcome —
-// would be reported as not subscriptable. The other two come from condResult
-// (eval.go), which types a conditional with an unknown condition as the union
-// of both branches per section 1.3.1.
+// receiver by section 1.2.1's member-wise rule (memberwise.go): the union of
+// the members' results, a member that cannot be subscripted (or sliced)
+// contributing nothing, and the first member's error when none can be. So
+// "(names if flag else counts)[0]" is a string | int, and a
+// "list[int] | list[float]" receiver gives float | int.
 func unionResultType(t Type, fn func(Type) (Type, error)) (Type, error) {
-	// UnionOf normalizes a union to at least two members, so this is
-	// unreachable through the constructors; it is here because the loop below
-	// would otherwise index an empty slice.
-	if len(t.Params) == 0 {
-		return Type{}, fmt.Errorf("a %s names no member type", t)
-	}
-	acc, err := fn(t.Params[0])
-	if err != nil {
-		return Type{}, err
-	}
-	for _, member := range t.Params[1:] {
+	var results []Type
+	var firstErr error
+	for _, member := range t.Params {
 		r, err := fn(member)
 		if err != nil {
-			return Type{}, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
-		acc = unifyResultPair(acc, r)
+		results = append(results, r)
 	}
-	return acc, nil
-}
-
-// unifyResultPair combines two per-member results into one.
-//
-// Section 1.2.6's own unification (unifyElemPair) is used where it applies, so
-// an int member and a float member give float rather than "float | int" — the
-// same rule that already decides a list literal's element type. It is skipped
-// when either side is itself a union, because unifyElemPair reaches through a
-// union with listElem and would collapse "list[int]" and
-// "range_expr | list[int]" to plain list[int], silently dropping the
-// range_expr possibility. In that case, and whenever the two are simply
-// unrelated, the union of both is the correct answer, and the operator table
-// consumes a union argument correctly.
-func unifyResultPair(a, b Type) Type {
-	if a.Code != CodeUnion && b.Code != CodeUnion {
-		if u, ok := unifyElemPair(a, b); ok {
-			return u
+	if len(results) == 0 {
+		if firstErr == nil {
+			// UnionOf normalizes a union to at least two members, so a union
+			// with none is unreachable through the constructors.
+			return Type{}, fmt.Errorf("a %s names no member type", t)
 		}
+		return Type{}, firstErr
 	}
-	return UnionOf(a, b)
+	return UnionOf(results...), nil
 }
 
 // chargeIndexReceiver charges the section 1.3.10 cost of the work indexValue is

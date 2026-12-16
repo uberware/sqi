@@ -121,8 +121,8 @@ func expandParameterSpace(ps *StepParameterSpace, jobBudget *jobTaskBudget) ([]T
 const maxTasksPerStep = 1_000_000
 
 // maxTasksPerJob caps the tasks a whole job may produce, summed across its
-// steps. Without it [maxSteps] (100) multiplies through [maxTasksPerStep], so
-// one POST /api/v1/jobs could create 100 x 1,000,000 = 10^8 task rows with
+// steps. Without it [maxSteps] (1,000) multiplies through [maxTasksPerStep], so
+// one POST /api/v1/jobs could create 1,000 x 1,000,000 = 10^9 task rows with
 // every other limit respected.
 //
 // It equals maxTasksPerStep: a job may not produce more tasks than a single
@@ -419,18 +419,18 @@ func validateIntList(items []string) ([]string, error) {
 }
 
 // validateFloatList checks that every element parses as a float and returns
-// the canonical string representation.
+// each as it renders (expr.RenderFloatString): without leading zeros or a
+// leading +, with its decimal places and exponent as written.
 func validateFloatList(items []string) ([]string, error) {
 	if len(items) == 0 {
 		return nil, errors.New("range list is empty")
 	}
 	out := make([]string, len(items))
 	for i, s := range items {
-		f, err := expr.ParseFloatString(s)
-		if err != nil {
+		if _, err := expr.ParseFloatString(s); err != nil {
 			return nil, fmt.Errorf("invalid float %q", s)
 		}
-		out[i] = strconv.FormatFloat(f, 'g', -1, 64)
+		out[i] = expr.RenderFloatString(s)
 	}
 	return out, nil
 }

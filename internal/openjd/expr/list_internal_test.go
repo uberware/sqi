@@ -271,19 +271,21 @@ func TestEvalIndexAndSlice_UnionReceiver(t *testing.T) {
 		{"Param.Range[:][0]", "unresolved[int]"},
 		{"Param.Range[:][-1]", "unresolved[int]"},
 		// Slicing that same union again keeps both possibilities rather than
-		// collapsing to list[int] — see unifyResultPair.
+		// collapsing to list[int] — see unionResultType.
 		{"Param.Range[:][0:1]", "unresolved[list[int] | range_expr]"},
 		// A conditional with an unknown condition, its branches two list types
-		// with different elements. Section 1.2.6 rule 2 unifies int and float.
-		{"([1, 2] if Param.Flag else [3.0])[0]", "unresolved[float]"},
-		{"([1, 2] if Param.Flag else [3.0])[0:1]", "unresolved[list[float]]"},
+		// with different elements. The members' results are combined as a
+		// union: the run that takes [1, 2] gets an int (section 1.2.1).
+		{"([1, 2] if Param.Flag else [3.0])[0]", "unresolved[float | int]"},
+		{"([1, 2] if Param.Flag else [3.0])[0:1]", "unresolved[list[float] | list[int]]"},
 		// Branches of the same type need no unification at all.
 		{"([1, 2] if Param.Flag else [3])[0]", "unresolved[int]"},
 		// Genuinely unrelated member results stay a union, which downstream
-		// operators consume (shape.go's unionArgValueCost).
+		// operators type one member at a time (memberwise.go).
 		{"('ab' if Param.Flag else [1])[0]", "unresolved[int | string]"},
-		// The union arm must still reject a member that really cannot be
-		// subscripted, rather than quietly dropping it.
+		// A member that cannot be subscripted contributes nothing: the run
+		// that takes the list subscripts it.
+		{"([1] if Param.Flag else 2)[0]", "unresolved[int]"},
 		{"Param.Name[0]", "unresolved[string]"},
 	}
 	for _, tc := range tests {
@@ -299,11 +301,10 @@ func TestEvalIndexAndSlice_UnionReceiver(t *testing.T) {
 	}
 }
 
-// TestEvalIndexAndSlice_UnionReceiverRejectsAnUnindexableMember checks the other
-// half of the union rule: legal on every member, not on any one of them. A
-// union holding a path is not subscriptable, because the runtime value might be
-// the path.
-func TestEvalIndexAndSlice_UnionReceiverRejectsAnUnindexableMember(t *testing.T) {
+// TestEvalIndexAndSlice_UnionReceiverWithNoIndexableMember checks the other
+// half of the union rule: a union receiver no member of which can be
+// subscripted (or sliced) is refused, since every run fails.
+func TestEvalIndexAndSlice_UnionReceiverWithNoIndexableMember(t *testing.T) {
 	syms := MapSymbols{
 		"Param.Flag": Unresolved(TBool),
 		"Param.Dir":  Value{Type: TPath, s: "/tmp"},
@@ -312,9 +313,9 @@ func TestEvalIndexAndSlice_UnionReceiverRejectsAnUnindexableMember(t *testing.T)
 		src      string
 		wantSubs string
 	}{
-		{"([1] if Param.Flag else Param.Dir)[0]", "path cannot be subscripted"},
-		{"([1] if Param.Flag else Param.Dir)[0:1]", "path cannot be sliced"},
-		{"([1] if Param.Flag else 2)[0]", "cannot be subscripted"},
+		{"(2 if Param.Flag else Param.Dir)[0]", "cannot be subscripted"},
+		{"(2 if Param.Flag else Param.Dir)[0:1]", "cannot be sliced"},
+		{"(2 if Param.Flag else 3.0)[0]", "cannot be subscripted"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.src, func(t *testing.T) {

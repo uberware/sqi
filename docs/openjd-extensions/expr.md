@@ -124,7 +124,15 @@ The extension is implemented and tested as follows:
 - **The scope model and phase-2 checker**: `internal/openjd/scope.go` and
   `internal/openjd/exprcheck.go` type-check every format string and `let:`
   block against the template's declared parameters at submission time, so a
-  template that would fail at runtime is rejected up front.
+  template that would fail at runtime is rejected up front. A value whose
+  type is a union, such as a conditional on a parameter, is typed one member
+  at a time (§1.2.1): an operator, a function or method call, a property, a
+  subscript, a slice or a list literal's element is refused only when no
+  member fits it, and its type is the union of the members' results. So
+  `(Param.N if Param.C else 'ab')[0]` with an `INT` `N` is accepted, because
+  every run with `C` false evaluates it. List membership (`x in list`) requires the item and the elements to
+  share a type (§2.1.3), int and float or path and string counting as one, so
+  `2.0 in [1, 2, 3]` is accepted and `"1" in [1, 2]` is refused.
 - **Phase-3 (worker-side) evaluation**, described below: expressions are
   evaluated against a real task's concrete values, on the worker that
   executes it.
@@ -659,7 +667,7 @@ depends on what phase 1 spent):
   `50 × expr.memory_limit`, 1 GB at that key's default; that product, not the
   key itself, is the number to size a host's RAM against.
 
-**`maxSteps` = 100** (`internal/openjd/validate.go`) caps the number of
+**`maxSteps` = 1,000** (`internal/openjd/validate.go`) caps the number of
 `<StepTemplate>` entries any job template may declare, including base-spec
 templates with no `extensions:`. It is not from the spec: OpenJD's
 "Constraints" list for `<JobTemplate>` gives `parameterDefinitions` an
@@ -668,15 +676,15 @@ states none for `steps` (`wiki/2023-09-Template-Schemas.md:71`, item 8). It is
 gated by `openjd.enforce_limits` (`docs/configuration.md`) like the package's
 other structural-count caps, unlike the always-on resource-exhaustion guards
 (`maxRangeValues`, `maxTasksPerStep`), and it is a compiled constant.
-`openjd.expr_template_positions`' default is sized against a per-step position
-count times `maxSteps`; `defaultTemplatePositions`' doc comment
-(`internal/openjd/exprcheck.go`) has the arithmetic.
+`openjd.expr_template_positions`' default is sized for a 100-step template, so
+it, not `maxSteps`, limits a large `EXPR` template; `defaultTemplatePositions`'
+doc comment (`internal/openjd/exprcheck.go`) has the arithmetic.
 
 **Task count is a different dimension from expression cost.** These budgets
 bound what expressions may cost to evaluate, not how many tasks a parameter
 space may expand to. A template whose steps each declare a large `range`
-(e.g. `"1-1000000"`) validates cheaply and then multiplies: `maxSteps` (100) ×
-`maxTasksPerStep` (1,000,000) is 10⁸ task rows, and with
+(e.g. `"1-1000000"`) validates cheaply and then multiplies: `maxSteps` (1,000) ×
+`maxTasksPerStep` (1,000,000) is 10⁹ task rows, and with
 `openjd.enforce_limits: false` the step count is unbounded.
 
 `maxTasksPerJob` (`internal/openjd/expand.go`) bounds that product: it caps
