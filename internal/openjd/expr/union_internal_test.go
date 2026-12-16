@@ -89,7 +89,7 @@ func TestUnionReceiver_SubscriptAndSlice(t *testing.T) {
 // TestUnionIndex_Memberwise checks that a subscript index or a slice bound
 // whose type is a union is typed one member at a time, like any other union
 // argument (section 1.2.1): it is accepted when one of its forms is an int, and
-// refused only when none is. A run that takes another form fails then.
+// refused only when none is. A run that takes another form fails when it runs.
 func TestUnionIndex_Memberwise(t *testing.T) {
 	runUnionCases(t, []unionCase{
 		{src: "Param.K[(1 if Param.C else 2.0)]", wantType: "unresolved[int]"},

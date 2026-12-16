@@ -39,8 +39,8 @@ func (s *scopedSymbols) Lookup(name string) (Value, bool) {
 // of characters here would invent semantics.
 //
 // A list's element type loses its nulltype member (section 1.2.1), which only
-// means the list may be empty; evalListComp gives the result the empty form
-// back (hasEmptyForm). The empty list[nulltype] keeps nulltype.
+// means the list may be empty; evalListComp adds the empty form to the result
+// (hasEmptyForm). The empty list[nulltype] keeps nulltype.
 //
 // A union is iterable only when every member is, and its element type is the
 // unification of the members' own. That is stricter than the member-wise rule
@@ -151,8 +151,8 @@ func evalListComp(n *ListComp, ec evalCtx, target Type, depth int) (Value, error
 		}
 		ec.m.release(iter) // rule 2: consumed determining the comprehension's own placeholder result
 		if hasEmptyForm(iter.Type) {
-			// The loop variable lost the iterable's nulltype member, but a
-			// run over the empty form still builds the empty list.
+			// The loop variable's type has no nulltype member, but a run
+			// over the empty form builds the empty list.
 			elem := unwrapUnresolved(out.Type).Params[0]
 			return Unresolved(ListOf(UnionOf(elem, TNull))), nil
 		}

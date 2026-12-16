@@ -311,10 +311,9 @@ func evalIndex(n *Index, ec evalCtx, depth int) (Value, error) {
 // isIntish reports whether v can serve as an index or a slice bound: an int,
 // or a placeholder constrained to an int or to a union with an int member. A
 // union is typed one member at a time (section 1.2.1), so
-// "Param.K[1 if c else 2.0]" is accepted and a run that takes the float fails
-// then, when the index has a value whose type is not int. A union's members are
-// never unions themselves (UnionOf flattens them), so checking them is checking
-// its forms.
+// "Param.K[1 if c else 2.0]" is accepted, and a run that takes the float fails
+// when the index has a value. A union's members are never unions themselves
+// (UnionOf flattens them), so checking them checks its forms.
 func isIntish(v Value) bool {
 	t := unwrapUnresolved(v.Type)
 	if t.Code == CodeUnion {
