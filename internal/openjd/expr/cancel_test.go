@@ -60,6 +60,12 @@ func TestWithContext_StopsARunningEvaluation(t *testing.T) {
 	for name, src := range map[string]string{
 		"comprehension":  "len([x for x in range(2000000) if x < 0])",
 		"regex matching": "re_search('a' * 100000, '[a-z]{1000}X')",
+		// Each comparison expands a nested range_expr of 200,000 values and
+		// charges about two operations, so the meter's sampling alone would
+		// not look at the context for hundreds of comparisons -- seconds.
+		// Small enough that the one comparison in flight when the cancel
+		// lands stays short under the race detector on a loaded host.
+		"nested range equality": "[range_expr('1-5')] in [[range_expr('1-200000')]] * 20000",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

@@ -801,6 +801,15 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 // map to apply on top of the inherited process environment; handler receives
 // every scrubbed output line.
 func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, lookup *pathmap.Lookup, resolvedRun *protocol.Action, envVars map[string]string, handler OutputHandler) processResult {
+	// The onRun timeout started before resolution, and the embedded-file
+	// writes and log-check compile since can use up the rest. A process
+	// started now would be stopped at once, but under NOTIFY_THEN_TERMINATE it
+	// would still run for the whole notify period, so it is not started.
+	if !run.actionDeadline.IsZero() && !time.Now().Before(run.actionDeadline) {
+		now := time.Now()
+		return processResult{ExitCode: -1, StartedAt: now, EndedAt: now, Cause: stopTimeout}
+	}
+
 	// Apply path-delivery transformations: swap_in_place substitutes paths in
 	// the action, command_flags appends rendered flag strings, and environment
 	// sets the configured variable. translation_file is written at session

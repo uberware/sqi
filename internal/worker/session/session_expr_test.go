@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -406,15 +407,17 @@ func TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet(t *testing.T) {
 }
 
 // slowExpr takes about 0.5 s to resolve (many seconds under the race
-// detector), so four of them outlast a 1 s action timeout.
+// detector), so sixteen of them outlast a 1 s action timeout even on a host
+// several times faster than one where that was measured.
 const slowExpr = "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
 
-// slowArgsAction is an action whose arguments take about 2 s to resolve and
-// whose process, once started, exits at once.
+// slowArgsAction is an action whose arguments take about 8 s to resolve and
+// whose process, once started, exits at once. A test stops it at its 1 s
+// timeout, so the count costs no test time.
 func slowArgsAction() *protocol.Action {
 	return &protocol.Action{
 		Command:        "sh",
-		Args:           []string{"-c", "true", slowExpr, slowExpr, slowExpr, slowExpr},
+		Args:           append([]string{"-c", "true"}, slices.Repeat([]string{slowExpr}, 16)...),
 		TimeoutSeconds: 1,
 	}
 }
@@ -477,5 +480,43 @@ func TestSession_ExitEnvironments_EXPR_TimeoutCoversResolution(t *testing.T) {
 	}
 	if took > 1800*time.Millisecond {
 		t.Errorf("ExitEnvironments took %s; want it stopped soon after the 1s timeout", took)
+	}
+}
+
+// TestSession_ExitEnvironments_EXPR_ResolvesUnderACanceledContext pins the
+// other half of onExit's bound: teardown ignores a cancel, so an onExit whose
+// expressions are resolved after the session's context is canceled still
+// resolves them and runs. Only its own timeout stops it
+// (TestSession_ExitEnvironments_EXPR_TimeoutCoversResolution).
+func TestSession_ExitEnvironments_EXPR_ResolvesUnderACanceledContext(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	marker := filepath.Join(t.TempDir(), "exited")
+	mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+	msg := &protocol.AssignMsg{
+		JobID: "j",
+		EXPR:  true,
+		Environments: []protocol.AssignEnvironment{{
+			Name:    "env-a",
+			OnEnter: &protocol.Action{Command: "sh", Args: []string{"-c", "true"}},
+			OnExit: &protocol.Action{
+				Command: "sh",
+				Args:    []string{"-c", `touch "$0"`, "{{ '" + marker + "' + '' }}"},
+			},
+		}},
+	}
+	s, err := mgr.Create(t.Context(), msg)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.ExitEnvironments(ctx, nopLogger()); err != nil {
+		t.Fatalf("ExitEnvironments: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the onExit action did not run: %v", err)
 	}
 }

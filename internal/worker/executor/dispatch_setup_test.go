@@ -474,12 +474,44 @@ func TestDispatch_CancelDuringExpressionResolutionReportsCanceled(t *testing.T) 
 	}
 }
 
+// TestDispatch_ShutdownDuringExpressionResolutionHandsBack: a worker shutting
+// down while a task's expressions resolve stops the resolution once the drain
+// grace runs out and hands the task back, as it would a running process,
+// rather than failing it or resolving on into shutdown. Unstopped, the sixteen
+// arguments take about 8 s to resolve.
+func TestDispatch_ShutdownDuringExpressionResolutionHandsBack(t *testing.T) {
+	exec, nc, _ := newTestExecutor(t, nil)
+	msg := setupAssign()
+	msg.EXPR = true
+	slow := "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
+	msg.OnRun = &protocol.Action{
+		Command: testBinary(),
+		Args:    append([]string{"-test.run=^$"}, slices.Repeat([]string{slow}, 16)...),
+	}
+
+	result := dispatchAsync(t, exec, msg)
+	if err := awaitDispatch(t, result, 10*time.Second); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond) // into the resolution
+	start := time.Now()
+	drainWithin(t, exec, 200*time.Millisecond)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("shutdown took %s; want the resolution stopped soon after the 200ms grace", took)
+	}
+	if ids := waitForNoAttempts(exec, 30*time.Second); len(ids) != 0 {
+		t.Fatalf("held after the task ended = %v, want none", ids)
+	}
+	wantWorkerShutdown(t, nc)
+}
+
 // TestDispatch_ActionTimeoutCoversExpressionResolution: the onRun action's
 // timeout starts when its expressions start to resolve, not when its process
 // starts, so a resolution that outlasts it ends the task as timed out. The
-// four arguments take about 0.5 s each to resolve (many seconds each under
-// the race detector) against a 1 s timeout; uncovered, the resolution would
-// finish and the process, which exits at once, would succeed.
+// sixteen arguments take about 0.5 s each to resolve (many seconds each under
+// the race detector) against a 1 s timeout, a margin a faster host cannot
+// close; uncovered, the resolution would finish and the process, which exits
+// at once, would succeed.
 func TestDispatch_ActionTimeoutCoversExpressionResolution(t *testing.T) {
 	exec, nc, _ := newTestExecutor(t, nil)
 	msg := setupAssign()
@@ -487,7 +519,7 @@ func TestDispatch_ActionTimeoutCoversExpressionResolution(t *testing.T) {
 	slow := "{{ re_search('a' * 400000, '[a-z]{200}X') or 'x' }}"
 	msg.OnRun = &protocol.Action{
 		Command:        testBinary(),
-		Args:           []string{"-test.run=^$", slow, slow, slow, slow},
+		Args:           append([]string{"-test.run=^$"}, slices.Repeat([]string{slow}, 16)...),
 		TimeoutSeconds: 1,
 	}
 

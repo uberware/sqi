@@ -425,6 +425,16 @@ func TestEval_MembershipReservesRangeEquality(t *testing.T) {
 		"range_expr('1-5') in [range_expr('1-5000000')]",
 		"range_expr('1-5') not in [range_expr('1-5000000')]",
 		"range_expr('1-5000000') in [range_expr('1-5')]",
+		// One list level down, listsEqual reaches a range_expr that no
+		// top-level charge or reservation saw.
+		"[range_expr('1-5')] in [[range_expr('1-5000000')]] * 8",
+		"[range_expr('1-5')] == [range_expr('1-5000000')]",
+		"[range_expr('1-5000000')] == [range_expr('1-4999999')]",
+		"[[range_expr('1-5000000')]] != [[range_expr('1-4999999')]]",
+		// unique compares its elements with each other, top-level range_exprs
+		// included, charging one operation per comparison.
+		"len(unique([range_expr('1-5000000'), range_expr('1-4999999')]))",
+		"len(unique([[range_expr('1-5000000')], [range_expr('1-4999999')]]))",
 	} {
 		t.Run(src, func(t *testing.T) {
 			var err error
@@ -434,6 +444,34 @@ func TestEval_MembershipReservesRangeEquality(t *testing.T) {
 			}
 			if got > 16<<20 {
 				t.Errorf("refusing allocated %d bytes, want under 16 MiB", got)
+			}
+		})
+	}
+}
+
+// TestEval_NestedRangeEqualityStillAnswers pins the other side of
+// TestEval_MembershipReservesRangeEquality's nested cases: a nested
+// comparison that expands nothing, or expands what fits, is still answered
+// under the same 10,000-operation limit. An int never equals a range_expr and
+// two range_exprs with identical text are equal, both without expanding, so
+// neither reserves its five or nine million values.
+func TestEval_NestedRangeEqualityStillAnswers(t *testing.T) {
+	for src, want := range map[string]bool{
+		"[1] == [range_expr('1-9000000')]":                                               false,
+		"[range_expr('1-9000000')] == [range_expr('1-9000000')]":                         true,
+		"[range_expr('1-3')] == [[1, 2, 3]]":                                             true,
+		"[[1, 2, 3]] == [range_expr('1-3')]":                                             true,
+		"[range_expr('1-3')] == [range_expr('3-1:-1')]":                                  true,
+		"[range_expr('1-3')] in [[range_expr('1-4')], [range_expr('3-1:-1')]]":           true,
+		"len(unique([range_expr('1-3'), range_expr('3-1:-1'), range_expr('1-4')])) == 2": true,
+	} {
+		t.Run(src, func(t *testing.T) {
+			got, err := Eval(src, nil, TAny, WithOperationLimit(10_000))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			if !got.Equal(Bool(want)) {
+				t.Errorf("got %v, want %v", got, want)
 			}
 		})
 	}

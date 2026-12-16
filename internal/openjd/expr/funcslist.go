@@ -409,7 +409,11 @@ func uniqueList(ec evalCtx, args []Value) (Value, error) {
 			if err := ec.m.charge(1); err != nil {
 				return Value{}, err
 			}
-			if valuesEqual(kept, v) {
+			eq, err := equalReserved(ec, kept, v)
+			if err != nil {
+				return Value{}, err
+			}
+			if eq {
 				dup = true
 				break
 			}

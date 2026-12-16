@@ -409,6 +409,36 @@ func reserveEqualityExpansion(ec evalCtx, l, r Value) error {
 	return reserveRangeExprExpansion(ec, r)
 }
 
+// reserveComparedRanges reserves the expansions listOrRangeEqual (ops.go)
+// performs to compare l with r when neither has been charged or reserved: a
+// range_expr compared with a list, or with a range_expr of different text,
+// reserves each range_expr side. Every other pair expands nothing -- an int
+// compared with a range_expr is simply unequal -- so it reserves nothing, and
+// "[1] == [range_expr('1-9000000')]" stays as cheap as it is.
+//
+// It is reserveEqualityExpansion's counterpart for the comparisons that are
+// not a top-level ==, != or in: the elements listsEqual compares, and unique's
+// pairs. Reserving the left side here does not double-count the way it would
+// at the top level, because nothing charged it.
+func reserveComparedRanges(ec evalCtx, l, r Value) error {
+	lRange, rRange := l.Type.Code == CodeRangeExpr, r.Type.Code == CodeRangeExpr
+	switch {
+	case lRange && rRange:
+		if l.s == r.s {
+			return nil
+		}
+		if err := reserveRangeExprExpansion(ec, l); err != nil {
+			return err
+		}
+		return reserveRangeExprExpansion(ec, r)
+	case lRange && r.Type.Code == CodeList:
+		return reserveRangeExprExpansion(ec, l)
+	case rRange && l.Type.Code == CodeList:
+		return reserveRangeExprExpansion(ec, r)
+	}
+	return nil
+}
+
 // rangeExprValues expands a range_expr to its integers as a boxed []Value,
 // for the one caller that needs the boxed form: list(range_expr)
 // (funcsconv.go) becomes a list[int], so boxing there is the result, not
