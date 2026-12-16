@@ -1437,6 +1437,22 @@ for the extension itself.
 These limits are always enforced. `0` does not mean unlimited: it is out of
 range, and an out-of-range value fails startup rather than being clamped.
 
+They count operations and bytes, not time. Two things bound how long the
+evaluation takes:
+
+- **The action's OpenJD `timeout`.** For an `onRun`, `onEnter` or `onExit`
+  action, the timeout starts when the worker begins resolving the action's
+  expressions, not when its process starts. One timeout therefore covers both.
+  If it passes during resolution, the action fails as timed out, and the
+  process is never started. If resolution finishes in time, the process gets
+  only the rest of the timeout. An `onRun` whose timeout runs out after
+  resolution but before its process starts also fails as timed out without
+  starting it.
+- **A cancel, or the worker shutting down.** Either stops an `onRun` or
+  `onEnter` resolution part-way. The task is then reported as canceled or
+  handed back, not failed. An `onExit` resolution ignores both, like the rest
+  of teardown, so its own timeout is the only bound on it.
+
 ### Four caveats before you change any of them
 
 **1. This worker must not be tighter than the server.** Each key is compared

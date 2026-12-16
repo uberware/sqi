@@ -47,7 +47,7 @@ func TestResolveAssignment_ExportedSeamResolvesTaskParams(t *testing.T) {
 	}
 	t.Cleanup(func() { mgr.Cleanup(t.Context(), sess, false) })
 
-	action, _, _, err := executor.ResolveAssignment(msg, sess)
+	action, _, _, err := executor.ResolveAssignment(t.Context(), msg, sess)
 	if err != nil {
 		t.Fatalf("ResolveAssignment: %v", err)
 	}

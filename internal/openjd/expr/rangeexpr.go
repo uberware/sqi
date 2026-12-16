@@ -332,12 +332,13 @@ func reserveRangeExprExpansion(ec evalCtx, v Value) error {
 	if rerr == nil {
 		return nil // case 1
 	}
-	if errors.Is(rerr, ErrDeadlineExceeded) {
-		// meter.reserve reports the wall-clock backstop as well as the
-		// operation bound, and case 1 reads a reserve failure as a verdict
-		// about size -- which a deadline error is not. The fall-through would
-		// also surface it, because reserve checks the deadline even for a zero
-		// count and case 2 would return the same error; this is here so that
+	if !errors.Is(rerr, errOperationLimit) {
+		// meter.reserve reports the wall-clock backstop and the evaluation's
+		// context as well as the operation bound, and case 1 reads a reserve
+		// failure as a verdict about size, which only the operation bound is.
+		// The fall-through would also surface it, because reserve checks the
+		// deadline and the context even for a zero count and case 2 would
+		// return the same error; this is here so that
 		// the refusal does not depend on that, since a lower bound of zero
 		// otherwise lands in case 3 -- expanding, which is the one thing every
 		// branch here exists to avoid.
@@ -406,6 +407,36 @@ func reserveEqualityExpansion(ec evalCtx, l, r Value) error {
 		return nil
 	}
 	return reserveRangeExprExpansion(ec, r)
+}
+
+// reserveComparedRanges reserves the expansions listOrRangeEqual (ops.go)
+// performs to compare l with r when neither has been charged or reserved: a
+// range_expr compared with a list, or with a range_expr of different text,
+// reserves each range_expr side. Every other pair expands nothing (an int
+// compared with a range_expr is unequal), so it reserves nothing, and
+// "[1] == [range_expr('1-9000000')]" stays cheap.
+//
+// It is reserveEqualityExpansion's counterpart for the comparisons that are
+// not a top-level ==, != or in: the elements listsEqual compares, and unique's
+// pairs. Reserving the left side here does not double-count the way it would
+// at the top level, because nothing charged it.
+func reserveComparedRanges(ec evalCtx, l, r Value) error {
+	lRange, rRange := l.Type.Code == CodeRangeExpr, r.Type.Code == CodeRangeExpr
+	switch {
+	case lRange && rRange:
+		if l.s == r.s {
+			return nil
+		}
+		if err := reserveRangeExprExpansion(ec, l); err != nil {
+			return err
+		}
+		return reserveRangeExprExpansion(ec, r)
+	case lRange && r.Type.Code == CodeList:
+		return reserveRangeExprExpansion(ec, l)
+	case rRange && l.Type.Code == CodeList:
+		return reserveRangeExprExpansion(ec, r)
+	}
+	return nil
 }
 
 // rangeExprValues expands a range_expr to its integers as a boxed []Value,

@@ -276,3 +276,46 @@ func TestCredentialFailureResultHasTimes(t *testing.T) {
 		t.Errorf("result times = %v .. %v, want both set, in order", result.StartedAt, result.EndedAt)
 	}
 }
+
+// TestExecProcess_DeadlinePassedStartsNothing pins that a task whose onRun
+// timeout ran out before its process could start (after resolution, in the
+// embedded-file writes or the log-check compile) is reported as timed out and
+// never started: started with what was left of the timeout, a
+// NOTIFY_THEN_TERMINATE action would still run for its whole notify period.
+func TestExecProcess_DeadlinePassedStartsNothing(t *testing.T) {
+	orig := applyCredential
+	var startAttempted bool
+	applyCredential = func(*exec.Cmd, *isolation.Credential) error {
+		startAttempted = true
+		return nil
+	}
+	defer func() { applyCredential = orig }()
+
+	logger := slog.New(slog.DiscardHandler)
+	mgr := session.NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil),
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
+	msg := &protocol.AssignMsg{JobID: "job-1", TaskID: "task-1", AttemptID: "attempt-1"}
+	sess, err := mgr.Create(context.Background(), msg)
+	if err != nil {
+		t.Fatalf("session Create: %v", err)
+	}
+	defer mgr.Cleanup(context.Background(), sess, false)
+	e := New(status.New(discardNATS{}, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
+
+	run := &taskRun{
+		taskID: msg.TaskID, attemptID: msg.AttemptID, sessionID: sess.ID, jobID: msg.JobID,
+		actionDeadline: time.Now().Add(-time.Second),
+	}
+	result := e.execProcess(context.Background(), msg, sess, run, nil,
+		&protocol.Action{Command: "true", TimeoutSeconds: 1}, nil, e.outputHandler)
+	if startAttempted {
+		t.Error("the process was started after its timeout had passed")
+	}
+	if result.Cause != stopTimeout {
+		t.Errorf("Cause = %v, want stopTimeout", result.Cause)
+	}
+	if result.Err != nil || result.PID != 0 || result.ExitCode != -1 {
+		t.Errorf("result = {Err: %v, PID: %d, ExitCode: %d}, want no error, no PID, exit code -1",
+			result.Err, result.PID, result.ExitCode)
+	}
+}

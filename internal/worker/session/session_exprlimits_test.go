@@ -147,7 +147,7 @@ func TestResolveEnvAction_TeardownUsesTheConfiguredLimits(t *testing.T) {
 		t.Fatalf("Create: ~12 MB of bindings is under the configured 15 MB per-table limit: %v", err)
 	}
 
-	if _, _, err := s.resolveEnvAction(env, nil, nil); err != nil {
+	if _, _, err := s.resolveEnvAction(t.Context(), env, nil, nil); err != nil {
 		t.Fatalf("teardown must re-resolve the same block under the SAME configured limits "+
 			"(and a fresh ledger): %v", err)
 	}
@@ -206,7 +206,7 @@ func TestResolveEnvAction_TeardownBudgetIsFreshPerEvaluation(t *testing.T) {
 	// it is kept portable so the file carries no POSIX-only name to copy into
 	// a test that does start one. The 1,500 args are what matters here.
 	onExit := &protocol.Action{Command: noopAction().Command, Args: args}
-	if _, _, err := s.resolveEnvAction(env, onExit, vars); err != nil {
+	if _, _, err := s.resolveEnvAction(t.Context(), env, onExit, vars); err != nil {
 		t.Fatalf("teardown must resolve 9,000 variables and a 1,500-arg onExit -- each evaluation "+
 			"gets its OWN ledger, so nothing accumulates across the four. A shared budget makes "+
 			"ExitEnvironments skip this onExit with only a log line. Got: %v", err)

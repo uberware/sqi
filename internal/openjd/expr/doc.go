@@ -643,10 +643,10 @@
 //     error, reported by Eval: WithMemoryLimit(0) and WithOperationLimit(-1)
 //     both fail with "... must be positive, got ...".
 //
-//     The floor. limits.go's six hard, non-configurable bounds
+//     The floor. limits.go's seven hard, non-configurable bounds
 //     (maxElements, maxStringBytes, maxParseDepth, maxEvalDepth,
-//     maxSourceBytes and maxRegexInstructions, described in the hard-bound
-//     bullet below) sit
+//     maxSourceBytes, maxRegexInstructions and maxRegexThreadInts, described
+//     in the hard-bound bullet below) sit
 //     underneath these two configurable ones and are not raised by them:
 //     raising WithMemoryLimit does not raise what one operation may allocate.
 //     Evaluating "'a' * 20000000" under WithMemoryLimit(1_000_000_000) still
@@ -736,6 +736,12 @@
 //     containsRangeInt calls rangeInts. Cost{ArgElements: {1}},
 //     index 1 being the container, matching the string and list rows
 //     beside it.
+//     "in"/"not in" with a list or range_expr item in a list (ops.go's
+//     containsElem): each comparison is an equality, charged as "=="
+//     charges one before it runs: the item's element count, and the
+//     reservation for a range_expr element's expansion. Without the
+//     reservation, "range_expr('1-5') in [R]" would expand a
+//     five-million-value R for two operations.
 //     min() and max() over a range_expr (funcsmath.go) — both bodies are
 //     byte-identical rangeInts calls, and both charge
 //     Cost{ArgElements: {0}}, as sum()'s range_expr row one table over
@@ -899,6 +905,16 @@
 //     single biggest construction inside the window never starts. The rest of
 //     the window is not closed here.
 //
+//     WithContext(ctx) is checked at the same points, the first charge, the
+//     sampling interval, every reservation and inside a regular-expression
+//     match, and stops the evaluation with ErrCanceled once ctx is done,
+//     wrapping the context's cause. It is how a caller with its own reason to
+//     stop (a worker whose task was canceled or timed out) interrupts an
+//     evaluation that every bound above still allows to run: one expression
+//     is bounded, but an assignment can hold tens of thousands of them. It is
+//     not the deadline: ErrCanceled is a separate error, and a context that
+//     timed out wraps context.DeadlineExceeded, not ErrDeadlineExceeded.
+//
 //   - A union target that names a value's own type exactly admits it
 //     unchanged, list types included: Eval("[1.0, 2.0]", nil,
 //     expr.UnionOf(expr.ListOf(expr.TFloat), expr.ListOf(expr.TInt)))
@@ -958,18 +974,25 @@
 //     before Go parses it and then on the parsed tree (resize.go);
 //     limits.go says why, and which of the reference's largest accepted
 //     patterns it admits.
-//     None of the six is the spec's configurable memory and operation
+//     A seventh, maxRegexThreadInts (2^24 capture ints), bounds the memory
+//     one search's NFA threads may hold, checked on the compiled program
+//     before anything matches. maxRegexInstructions cannot see it, because
+//     it is a product of branches that run at once and capture groups: a
+//     12 KB alternation of 3,000 capturing branches holds 3,000 threads of
+//     6,002 ints each, about 18 million, at its first input position.
+//     None of the seven is the spec's configurable memory and operation
 //     limits (sections 1.3.9 and 1.3.10), which are a separate mechanism,
-//     covered in the bounded evaluation bullet above. The six bounds here
+//     covered in the bounded evaluation bullet above. The seven bounds here
 //     stop one operation from allocating unbounded memory, stop the parser
 //     and the evaluator from overflowing the stack, stop one
 //     expression's source from being large enough that reading it costs
 //     hundreds of megabytes, and stop one pattern from compiling to a
-//     program that size, a narrower job than the configurable limits,
-//     which stop a pathological expression from doing unbounded total work
-//     across many operations. The one remaining walk over a parsed tree,
-//     ast.go's walk, which Expression.Names uses, needs no bound: it is
-//     iterative, with an explicit stack, so its Go stack depth is constant
+//     program that size or matching with threads that size, a narrower job
+//     than the configurable limits, which stop a pathological expression
+//     from doing unbounded total work across many operations. The one
+//     remaining walk over a parsed tree, ast.go's walk, which
+//     Expression.Names uses, needs no bound: it is iterative, with an
+//     explicit stack, so its Go stack depth is constant
 //     however deep the tree is. Names returns []string with no error
 //     channel, and a tree that parsed cannot fail to be walked.
 //

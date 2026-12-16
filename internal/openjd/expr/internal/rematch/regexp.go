@@ -128,13 +128,26 @@ func (re *Regexp) get() *machine {
 	if !ok {
 		m = new(machine)
 	}
+	re.ready(m) // sqi: split out so a test can ready a machine without the pool
+	return m
+}
+
+// sqi: ready prepares m, new or from the pool, to match re.
+func (re *Regexp) ready(m *machine) {
 	m.re = re
 	m.p = re.prog
-	if cap(m.matchcap) < re.matchcap {
+	// sqi: upstream grows the capture size and resizes every pooled thread to
+	// it, and a new thread takes the machine's capacity. A machine is shared
+	// by every regexp of a size class, so that charges one regexp for the
+	// threads another left (a many-group regexp after a many-branch one pays
+	// branches x groups) and a later regexp for the groups an earlier one had.
+	// The threads are sized to exactly the regexp using the machine instead,
+	// and a size change drops the pool, so a search holds no more than
+	// NFAThreadInts.
+	if cap(m.matchcap) != re.matchcap {
 		m.matchcap = make([]int, re.matchcap)
-		for _, t := range m.pool {
-			t.cap = make([]int, re.matchcap)
-		}
+		clear(m.pool)
+		m.pool = m.pool[:0]
 	}
 
 	// Allocate queues if needed.
@@ -147,7 +160,23 @@ func (re *Regexp) get() *machine {
 		m.q0 = queue{make([]uint32, n), make([]entry, 0, n)}
 		m.q1 = queue{make([]uint32, n), make([]entry, 0, n)}
 	}
-	return m
+}
+
+// sqi: NFAThreadInts bounds the capture ints the NFA's threads hold during one
+// search of re, before any of it runs. A thread lives only at an instruction
+// that consumes input or matches, at most one per such instruction in each of
+// the two run queues, and each holds re's capture slice. The other engines
+// hold one or two capture slices whatever the program, so this bounds them
+// too.
+func (re *Regexp) NFAThreadInts() int64 {
+	var leaves int64
+	for i := range re.prog.Inst {
+		switch re.prog.Inst[i].Op {
+		case syntax.InstMatch, syntax.InstRune, syntax.InstRune1, syntax.InstRuneAny, syntax.InstRuneAnyNotNL:
+			leaves++
+		}
+	}
+	return 2 * leaves * int64(re.matchcap)
 }
 
 // put returns a machine to the correct machine pool.

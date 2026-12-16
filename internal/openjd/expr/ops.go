@@ -316,7 +316,9 @@ var binaryShapes = map[Op][]Shape{
 	// Params[0] note below) rather than the searched-for item: rule 2/3 charge
 	// scales with what is iterated or scanned, which is the container, not
 	// the (constant-size) needle. The reference charges the same way; see
-	// TestOperationCount_InOperator.
+	// TestOperationCount_InOperator. A list or range_expr needle is not
+	// constant-size: containsElem charges the equality each comparison does
+	// on top (TestOperationCount_MembershipChargesListEquality).
 	//
 	// The operand order: the AST puts the searched-for value on the left
 	// ("item in list"), matching containsString's own (needle, haystack)
@@ -338,7 +340,7 @@ var binaryShapes = map[Op][]Shape{
 	// "'1' in range_expr('1-10')".
 	OpIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(containsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, Fn: shapeBinary(containsElem)},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, FnCtx: shapeBinaryCtx(containsElem)},
 		// This row and its OpNotIn twin charge although the reference's
 		// count does not scale with the range's size (see
 		// TestOperationCount_InOperator). The specification outranks the
@@ -357,7 +359,7 @@ var binaryShapes = map[Op][]Shape{
 	},
 	OpNotIn: {
 		{Params: []Type{TString, TString}, Ret: TBool, Promote: promoteNoRangeText, Cost: Cost{ArgBytes: []int{1}}, Fn: shapeBinary(notContainsString)},
-		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, Fn: shapeBinary(negate(containsElem))},
+		{Params: []Type{varT, ListOf(varT1)}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Admit: membershipAdmits, FnCtx: shapeBinaryCtx(negateCtx(containsElem))},
 		{Params: []Type{TInt, TRangeExpr}, Ret: TBool, Cost: Cost{ArgElements: []int{1}}, Fn: shapeBinary(negate(containsRangeInt))},
 	},
 
@@ -544,22 +546,14 @@ func applyEquality(ec evalCtx, op Op, l, r Value) (Value, error) {
 	// when the left operand is a list or range_expr. It is charged against
 	// the left operand only (TestOperationCount_ListEquality): 1 (call) + 2
 	// (elements) = 3 for a two-element comparison.
-	if n, err := elementCountBounded(ec, l); err != nil {
-		return Value{}, err
-	} else if err := ec.m.chargeElements(n); err != nil {
+	if err := chargeEquality(ec, l, r); err != nil {
 		return Value{}, err
 	}
-	// The right operand is reserved, never charged (reserveEqualityExpansion,
-	// rangeexpr.go): the reservation refuses the expansion listOrRangeEqual
-	// performs on whichever side is a range_expr, which nothing else bounds
-	// for a right-hand one.
-	if err := reserveEqualityExpansion(ec, l, r); err != nil {
+	eq, err := valuesEqual(ec, l, r)
+	if err != nil {
 		return Value{}, err
 	}
-	if op == OpEq {
-		return Bool(valuesEqual(l, r)), nil
-	}
-	return Bool(!valuesEqual(l, r)), nil
+	return Bool(eq == (op == OpEq)), nil
 }
 
 // applyUnary dispatches a prefix operator.
@@ -733,6 +727,23 @@ func elementCountBounded(ec evalCtx, v Value) (int, error) {
 		}
 	}
 	return elementCount(v)
+}
+
+// chargeEquality charges one equality comparison of l with r past rule 1's
+// flat charge: rule 2's element count of the left operand, then the
+// reservation for the expansion listOrRangeEqual performs on whichever side is
+// a range_expr. The right operand is reserved, never charged
+// (reserveEqualityExpansion, rangeexpr.go), because nothing else bounds a
+// right-hand range_expr's expansion.
+func chargeEquality(ec evalCtx, l, r Value) error {
+	n, err := elementCountBounded(ec, l)
+	if err != nil {
+		return err
+	}
+	if err := ec.m.chargeElements(n); err != nil {
+		return err
+	}
+	return reserveEqualityExpansion(ec, l, r)
 }
 
 // elementCount is a value's rule-2 element count.
@@ -1153,21 +1164,36 @@ func boolRank(b bool) int {
 //     expanded and compared elementwise (both via listOrRangeEqual below)
 //   - every other cross-type pair is unequal
 //
-// The null and bool cases are split out from numericOrStringEqual below to
-// keep this function's cyclomatic complexity under the repo's lint
+// It reserves nothing for the operands themselves: a caller comparing two
+// values it was handed charges and reserves them first (chargeEquality, or
+// equalReserved for one that charges nothing per element). What it reserves is
+// every range_expr it reaches inside a list, which no caller can see
+// (listsEqual), and the only error it returns is such a reservation's.
+//
+// The int/float/string/path cases are split out into numericOrStringEqual
+// below to keep this function's cyclomatic complexity under the repo's lint
 // threshold.
-func valuesEqual(l, r Value) bool {
+func valuesEqual(ec evalCtx, l, r Value) (bool, error) {
 	switch {
 	case l.Type.Code == CodeNull || r.Type.Code == CodeNull:
-		return l.Type.Code == r.Type.Code
+		return l.Type.Code == r.Type.Code, nil
 	case l.Type.Code == CodeBool || r.Type.Code == CodeBool:
-		return l.Type.Code == r.Type.Code && l.AsBool() == r.AsBool()
+		return l.Type.Code == r.Type.Code && l.AsBool() == r.AsBool(), nil
+	case isListOrRange(l) || isListOrRange(r):
+		return listOrRangeEqual(ec, l, r)
 	}
-	return numericOrStringEqual(l, r)
+	return numericOrStringEqual(l, r), nil
 }
 
-// numericOrStringEqual handles the int/float/string cases of valuesEqual.
-// Callers must have already excluded null and bool operands.
+// isListOrRange reports whether v is a list or a range_expr, the two types
+// whose equality is elementwise.
+func isListOrRange(v Value) bool {
+	return v.Type.Code == CodeList || v.Type.Code == CodeRangeExpr
+}
+
+// numericOrStringEqual handles the int/float/string/path cases of
+// valuesEqual. Callers must have already excluded null, bool, list and
+// range_expr operands.
 func numericOrStringEqual(l, r Value) bool {
 	switch {
 	case l.Type.Code == CodeInt && r.Type.Code == CodeInt:
@@ -1183,7 +1209,7 @@ func numericOrStringEqual(l, r Value) bool {
 	case l.Type.Code == CodePath || r.Type.Code == CodePath:
 		return pathEqual(l, r)
 	}
-	return listOrRangeEqual(l, r)
+	return false
 }
 
 // listOrRangeEqual handles the list and range_expr equality rows of
@@ -1203,55 +1229,86 @@ func numericOrStringEqual(l, r Value) bool {
 //
 // An expansion failure elsewhere in this function (list vs an oversized
 // range_expr, or two different range_expr texts where at least one is
-// oversized) becomes false rather than propagating: valuesEqual returns a
-// bare bool by design, since section 1.2.5 makes equality total and gives it
-// no error channel. The only way to reach an expansion failure is a
-// range_expr past the size bound, which cannot be materialized to compare
-// against a list — or another differently-spelled range_expr — anyway.
+// oversized) becomes false rather than propagating, since section 1.2.5 makes
+// equality total and gives it no error channel. The only way to reach an
+// expansion failure is a range_expr past the size bound, which cannot be
+// materialized to compare against a list, or another differently-spelled
+// range_expr, anyway. The error this does return is the meter's, refusing a
+// nested expansion before it happens (listsEqual).
 //
 // Anything else reaching here is a cross-type pair 1.2.5 makes unequal.
-func listOrRangeEqual(l, r Value) bool {
+func listOrRangeEqual(ec evalCtx, l, r Value) (bool, error) {
 	switch {
 	case l.Type.Code == CodeList && r.Type.Code == CodeList:
-		return listsEqual(l.AsList(), r.AsList())
+		return listsEqual(ec, l.AsList(), r.AsList())
 	case l.Type.Code == CodeRangeExpr && r.Type.Code == CodeList:
-		expanded, err := rangeInts(l)
-		if err != nil {
-			return false
+		expanded, ok := expandForEquality(l)
+		if !ok {
+			return false, nil
 		}
-		return listsEqual(intValues(expanded), r.AsList())
+		return listsEqual(ec, expanded, r.AsList())
 	case l.Type.Code == CodeList && r.Type.Code == CodeRangeExpr:
-		expanded, err := rangeInts(r)
-		if err != nil {
-			return false
+		expanded, ok := expandForEquality(r)
+		if !ok {
+			return false, nil
 		}
-		return listsEqual(l.AsList(), intValues(expanded))
+		return listsEqual(ec, l.AsList(), expanded)
 	case l.Type.Code == CodeRangeExpr && r.Type.Code == CodeRangeExpr:
 		if l.s == r.s {
-			return true
+			return true, nil
 		}
-		lInts, lErr := rangeInts(l)
-		rInts, rErr := rangeInts(r)
-		if lErr != nil || rErr != nil {
-			return false
+		lVals, lOK := expandForEquality(l)
+		rVals, rOK := expandForEquality(r)
+		if !lOK || !rOK {
+			return false, nil
 		}
-		return listsEqual(intValues(lInts), intValues(rInts))
+		return listsEqual(ec, lVals, rVals)
 	}
-	return false
+	return false, nil
+}
+
+// expandForEquality expands a range_expr for listOrRangeEqual, reporting
+// false for one past the size bound, which compares unequal (see
+// listOrRangeEqual's doc comment) rather than erring.
+func expandForEquality(v Value) ([]Value, bool) {
+	ints, err := rangeInts(v)
+	if err != nil {
+		return nil, false
+	}
+	return intValues(ints), true
 }
 
 // listsEqual compares two element slices with the language's own cross-type
 // equality, so that [1] == [1.0] is true (section 1.2.5).
-func listsEqual(a, b []Value) bool {
+//
+// Each pair goes through equalReserved, because an element can be a
+// range_expr that the comparison expands and that nothing above this sees:
+// the caller charged and reserved only the two lists it was handed.
+// Unreserved, "[range_expr('1-5')] in [[range_expr('1-5000000')]] * k" would
+// expand five million values per element for two operations each, with no
+// meter call between them for a deadline or a cancel to stop it.
+func listsEqual(ec evalCtx, a, b []Value) (bool, error) {
 	if len(a) != len(b) {
-		return false
+		return false, nil
 	}
 	for i := range a {
-		if !valuesEqual(a[i], b[i]) {
-			return false
+		eq, err := equalReserved(ec, a[i], b[i])
+		if err != nil || !eq {
+			return false, err
 		}
 	}
-	return true
+	return true, nil
+}
+
+// equalReserved is valuesEqual for a comparison whose operands nothing has
+// reserved: it first reserves each range_expr expansion listOrRangeEqual will
+// perform (reserveComparedRanges, rangeexpr.go). Reserving refuses without
+// pricing, so no operation count moves.
+func equalReserved(ec evalCtx, l, r Value) (bool, error) {
+	if err := reserveComparedRanges(ec, l, r); err != nil {
+		return false, err
+	}
+	return valuesEqual(ec, l, r)
 }
 
 // intValues wraps expanded range integers as list elements. It is the single
@@ -1467,9 +1524,25 @@ func repeatString(ec evalCtx, l, r Value) (Value, error) {
 // containsElem implements section 2.1.3's membership test. It uses the
 // language's own cross-type equality (section 1.2.5) rather than Value.Equal, so
 // that "2.0 in [1, 2, 3]" is true.
-func containsElem(item, list Value) (Value, error) {
+//
+// Each comparison is an equality, and is charged as applyEquality charges one
+// apart from rule 1's flat charge, which the membership call has already paid:
+// the item's element count (rule 2's "list/range equality comparisons"), and
+// the reservation for a range_expr element's expansion, both before the
+// comparison runs. Without them "x in [L, L, ...]" would compare len(x)
+// elements per element for one operation each, and a range_expr item or
+// element would expand uncharged. Only the comparisons made are charged: the
+// walk stops at the first equal element.
+func containsElem(ec evalCtx, item, list Value) (Value, error) {
 	for _, elem := range list.AsList() {
-		if valuesEqual(item, elem) {
+		if err := chargeEquality(ec, item, elem); err != nil {
+			return Value{}, err
+		}
+		eq, err := valuesEqual(ec, item, elem)
+		if err != nil {
+			return Value{}, err
+		}
+		if eq {
 			return Bool(true), nil
 		}
 	}
@@ -1490,6 +1563,18 @@ func containsRangeInt(item, rng Value) (Value, error) {
 func negate(f func(l, r Value) (Value, error)) func(l, r Value) (Value, error) {
 	return func(l, r Value) (Value, error) {
 		v, err := f(l, r)
+		if err != nil {
+			return Value{}, err
+		}
+		return Bool(!v.AsBool()), nil
+	}
+}
+
+// negateCtx is negate for an implementation that takes the evaluation
+// context.
+func negateCtx(f func(ec evalCtx, l, r Value) (Value, error)) func(ec evalCtx, l, r Value) (Value, error) {
+	return func(ec evalCtx, l, r Value) (Value, error) {
+		v, err := f(ec, l, r)
 		if err != nil {
 			return Value{}, err
 		}
