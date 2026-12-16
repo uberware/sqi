@@ -1822,7 +1822,10 @@ The server treats reports, registrations and cancels as follows.
   process than the registered one (both non-empty and different) is acked and
   otherwise ignored: `UpdateWorkerHeartbeat` writes nothing and reports
   `OtherInstance`, so it neither refreshes the row's liveness nor overwrites
-  its health reason, and the attempt reconciler never sees its attempt list.
+  its health reason, and its attempt list never feeds the reconciler's
+  reclaim, which would take the registered process's tasks. It feeds only the
+  cancel resend (`reconciler.recordOther`): a closed attempt that process
+  still reports is canceled, by attempt ID, on the worker's cancel subject.
   The row's `last_heartbeat_at` is therefore the registered process's own,
   which is what lets the lease refusal say why another process is refused:
   - the row is offline (the heartbeat sweep found the registered process
@@ -1848,12 +1851,17 @@ The server treats reports, registrations and cancels as follows.
   sweep once a process stops asking), so a new leader can delay
   `worker_id_in_use` by up to `heartbeat_timeout` but never send it wrongly.
   Only a process whose registered predecessor's row is offline is told to
-  register again, so two live processes do not trade the ID while both stay
-  connected. They still can when the registered one loses the broker for
-  longer than `heartbeat_timeout` (its row goes offline, the other registers,
-  and the first registers again when it reconnects, each registration handing
-  the other's running tasks back to ready), so the remedy for
-  `worker_id_in_use` is to stop one of them, not to rely on the server. An
+  register again, so the lease path does not move the ID between two live
+  processes. A worker also registers on every reconnect (a server restart with
+  the embedded broker reconnects every worker); one told `worker_id_in_use`
+  stops registering (`Registrar.SetYielding`) until it is told
+  `not_registered` or leased work, so a reconnect does not take the ID back
+  either. Before the first `worker_id_in_use` (up to `heartbeat_timeout` after
+  the second process starts), or when the registered one loses the broker for
+  longer than `heartbeat_timeout`, a reconnect can still move the
+  registration, handing the other's running tasks back to ready; the cancel
+  resend above then stops those runs on the process that lost it. The remedy
+  for `worker_id_in_use` is to stop one of them, not to rely on the server. An
   offline row that may not take new work only for a reason a registration
   clears (a health reason the dead process reported, or a capacity sleep) is
   told `not_registered` too; a disabled, revoked or retiring one is held as
@@ -2165,9 +2173,9 @@ The store does not close the following.
   registered process has heartbeated through `heartbeat_timeout` of refusals
   it is told `worker_id_in_use` (see the instance-ID notes above). Once such a
   process has been refused 30 times in a row the server logs a Warn naming
-  the worker and both instance IDs, at most once every 5 minutes per process. A request from a worker ID the store
-  does not hold (its registration has not landed yet, or never will), or one
-  the store fails to read, is held for the same `leaseRefusalDelay` but counts
+  the worker and both instance IDs, at most once every 5 minutes per process.
+  A request from a worker ID the store does not hold (its registration has
+  not landed yet, or never will), or one the store fails to read, is held for the same `leaseRefusalDelay` but counts
   toward no Warn. Without that delay every worker waiting to register would
   ask again immediately, each ask a store read, and on PostgreSQL those reads
   take the connections the registrations need, so a large fleet starting
