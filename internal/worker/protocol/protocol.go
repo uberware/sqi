@@ -510,6 +510,14 @@ type HeartbeatMsg struct {
 	// WorkerID identifies the sender.
 	WorkerID string `json:"worker_id"`
 
+	// InstanceID identifies the sending process: the same ID it sends in
+	// [RegisterMsg] and [LeaseRequest]. The server records a heartbeat only
+	// from the process whose registration it holds, so a process whose
+	// registration never landed neither keeps an earlier process's row
+	// alive nor speaks for a live one. An empty InstanceID matches any
+	// stored registration.
+	InstanceID string `json:"instance_id,omitempty"`
+
 	// At is the worker's local timestamp when the heartbeat was composed. The
 	// server uses it only to spot a delayed or skewed worker; liveness is timed
 	// by the broker's stream timestamp, so a wrong worker clock cannot take a

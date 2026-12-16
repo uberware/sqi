@@ -166,6 +166,24 @@ func TestPublish_CorrectFields(t *testing.T) {
 	}
 }
 
+// TestPublish_CarriesInstanceID pins that a heartbeat names the process that
+// sent it, so the server records it only for that process's registration.
+func TestPublish_CarriesInstanceID(t *testing.T) {
+	var data []byte
+	nc := &stubConn{publishFn: func(_ string, d []byte) error { data = d; return nil }}
+	p := New(nc, "worker-abc", 1, 15*time.Second, NoopStateSource{}, &stubRegistrar{}, discardLogger()).
+		WithInstanceID("inst-1")
+	p.publish(context.Background())
+
+	var msg protocol.HeartbeatMsg
+	if err := json.Unmarshal(data, &msg); err != nil {
+		t.Fatalf("unmarshal HeartbeatMsg: %v", err)
+	}
+	if msg.InstanceID != "inst-1" {
+		t.Fatalf("InstanceID = %q, want %q", msg.InstanceID, "inst-1")
+	}
+}
+
 // TestPublish_StateSourceFieldsForwarded verifies that values from a non-noop
 // StateSource are included in the published message.
 func TestPublish_StateSourceFieldsForwarded(t *testing.T) {

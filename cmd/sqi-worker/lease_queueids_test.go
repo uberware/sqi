@@ -31,6 +31,7 @@ type stubRegistration struct{}
 
 func (*stubRegistration) Register(context.Context) error { return nil }
 func (*stubRegistration) LastRegisteredAt() time.Time    { return time.Time{} }
+func (*stubRegistration) SetYielding(bool)               {}
 
 // TestLeaseConfig_CarriesTheRegistrar pins that the lease loop is given the
 // worker's registrar, so a "not registered" refusal makes the worker register

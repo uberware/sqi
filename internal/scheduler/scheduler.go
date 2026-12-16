@@ -454,13 +454,13 @@ type Scheduler struct {
 	// exprCapWarned: a few entries per worker that ever drew one.
 	capWarned sync.Map // capWarnKey -> string
 
-	// instanceRefusals counts, per worker process, the lease requests refused
-	// in a row because that process's registration has not landed, so one
-	// that never lands is reported at Warn (see
-	// [Scheduler.noteInstanceRefusal]). An entry is dropped when that
-	// process's request is next served. A process that is refused and then
-	// gone for good leaves its entry until this server restarts: one small
-	// record per such process.
+	// instanceRefusals holds, per worker process, the run of lease requests
+	// refused because that process's registration has not landed: its count,
+	// so one that never lands is reported at Warn, and its start, which the
+	// refusal's reason is judged by (see [Scheduler.noteInstanceRefusal] and
+	// [Scheduler.instanceRefusalReason]). An entry is dropped when that
+	// process's request is next served, and by the sweep once it has asked
+	// nothing for WorkerTimeout ([Scheduler.pruneInstanceRefusals]).
 	instanceRefusals sync.Map // instanceRefusalKey -> *instanceRefusal
 
 	// instanceRefusalWarnAfter and instanceRefusalWarnEvery set when that Warn
@@ -1735,9 +1735,15 @@ func (s *Scheduler) handleWorkerDeregister(ctx context.Context, msg jetstream.Ms
 // same stamp orders heartbeats, so an out-of-order redelivery is ignored. At
 // is still what the reconciler checks for a delayed or skewed worker.
 //
-// The handler reads WorkerID, At and UptimeSeconds (which dates the worker's
-// process, [processStart]) and passes AttemptsReported and ActiveAttemptIDs to
-// the reconciler (see attemptreconcile.go), but decodes the whole
+// The handler reads WorkerID, InstanceID, At and UptimeSeconds (which dates
+// the worker's process, [processStart]) and passes AttemptsReported and
+// ActiveAttemptIDs to the reconciler (see attemptreconcile.go). A heartbeat
+// from another process than the one whose registration is stored
+// ([store.HeartbeatOutcome.OtherInstance]) is acked and recorded only for the
+// cancel resend ([Scheduler.noteOtherInstanceHeartbeat]): it is not this
+// row's liveness, and its attempt list, empty while the process is refused
+// work, would have the reconciler reclaim the registered process's tasks.
+// The handler decodes the whole
 // [protocol.HeartbeatMsg], including the fields it ignores (active task IDs and
 // counts, last-assignment time). Decoding into a narrower local
 // struct would drop every field outside it whatever the version says, which
@@ -1782,7 +1788,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 	// The worker writes its own health reason: bound it before it is stored.
 	unhealthy := store.TruncateReason(m.Unhealthy)
 	prior := s.priorHealthReason(ctx, m.WorkerID, unhealthy)
-	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
+	out, err := s.store.UpdateWorkerHeartbeat(ctx, m.WorkerID, m.InstanceID, seen, stamp, processStart(stamp, m.UptimeSeconds), unhealthy)
 	healthChanged := s.settleHealthReason(m.WorkerID, unhealthy, prior, out, err)
 	if err != nil {
 		if s.stopIfFenced(ctx, err) {
@@ -1805,6 +1811,11 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.Any("error", err),
 		)
 		s.nakMsg(ctx, msg, ingestRef{worker: subjectWorkerID})
+		return
+	}
+	if out.OtherInstance {
+		s.noteOtherInstanceHeartbeat(ctx, m, at, received)
+		s.ackMsg(ctx, msg)
 		return
 	}
 	s.maybeAskReregister(ctx, m.WorkerID, out)
@@ -1833,6 +1844,24 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 			slog.String("worker_id", m.WorkerID), slog.Time("worker_at", at))
 	}
 	s.ackMsg(ctx, msg)
+}
+
+// noteOtherInstanceHeartbeat handles a heartbeat from a process whose
+// registration is not the stored one. Nothing about the row is recorded; its
+// attempt list goes to the cancel resend alone ([reconciler.recordOther]), so
+// a process that lost the registration to another sharing its worker ID has
+// the runs that registration handed back stopped.
+func (s *Scheduler) noteOtherInstanceHeartbeat(ctx context.Context, m protocol.HeartbeatMsg, at, received time.Time) {
+	// Debug: a restarted worker sends a few before its registration lands,
+	// and the lease refusal is what tells a process that stays refused.
+	s.logger.DebugContext(
+		ctx, "scheduler: heartbeat from a worker process whose registration is not the stored one — not recorded",
+		slog.String("worker_id", m.WorkerID),
+		slog.String("request_instance_id", m.InstanceID),
+	)
+	if s.reconciler != nil && m.AttemptsReported && len(m.ActiveAttemptIDs) <= maxReportedAttempts {
+		s.reconciler.recordOther(m.WorkerID, m.InstanceID, at, received, m.ActiveAttemptIDs)
+	}
 }
 
 // priorHealth is a worker's stored health reason before a heartbeat's write,
@@ -1988,6 +2017,7 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		s.finalizeSettledJobs,
 		s.sweepBlockedJobsOnce,
 		s.pruneReregisterAsks,
+		s.pruneInstanceRefusals,
 		func(context.Context) { s.waiters.pruneMarks() },
 		// The gauges refresh on the same tick, so there is no separate
 		// metrics loop.

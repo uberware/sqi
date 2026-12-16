@@ -303,7 +303,7 @@ func (s *Store) OfflineWorker(ctx context.Context, id, instanceID string, now ti
 	if !ok {
 		return nil, false, store.ErrNotFound
 	}
-	if instanceID != "" && w.InstanceID != "" && w.InstanceID != instanceID {
+	if store.OtherInstance(w.InstanceID, instanceID) {
 		return nil, false, nil
 	}
 	return s.offlineWorkerLocked(id, now), true, nil

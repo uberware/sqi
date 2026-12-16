@@ -6,9 +6,14 @@ package integration
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/uberware/sqi/internal/server"
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -70,5 +75,109 @@ func removeWorkerRow(t *testing.T, st store.Store, w store.Worker) {
 			t.Fatalf("DeleteWorkerIfRemovable after %d attempts: %v", attempt, err)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// startServerWithShortWorkerTimeout starts a server that takes a silent
+// worker offline after 10 s, sweeping every 2 s, so a test of what follows
+// does not wait out the 30 s default. The sweep's grace after the bus comes
+// up is cut to 1 s as well: by default it covers a worker's longest redial
+// wait (about 2.8 min here), and the sweep acts on nothing until it passes.
+func startServerWithShortWorkerTimeout(t *testing.T) *testServer {
+	t.Helper()
+	return startServerWith(t, func(c *server.Config) {
+		c.Scheduler.WorkerTimeout = 10 * time.Second
+		c.Scheduler.HeartbeatSweepInterval = 2 * time.Second
+		c.Scheduler.BusReconnectGrace = time.Second
+	})
+}
+
+// TestWorkerRegistersAgainWhenAnotherInstanceIsStored pins recovery from a
+// restart whose registration was lost while the previous process's row
+// survives. The test stands a "ghost" process's registration in for that row
+// over a live worker. The live worker's heartbeats are then not recorded (they
+// come from another instance), so the ghost row goes stale, the sweep takes it
+// offline, the worker's lease requests are refused as "not registered", and
+// it registers again and is leased work.
+func TestWorkerRegistersAgainWhenAnotherInstanceIsStored(t *testing.T) {
+	ts := startServerWithShortWorkerTimeout(t)
+	farmID, queueID := seedFarmAndQueue(t, ts)
+	workerID := startRealWorker(t, ts, farmID, queueID)
+	st := openTestStore(t, ts.Store)
+
+	w, err := st.GetWorker(t.Context(), workerID)
+	if err != nil || w.InstanceID == "" {
+		t.Fatalf("GetWorker = (instance %q, %v), want a live worker with an instance ID", w.InstanceID, err)
+	}
+	live := w.InstanceID
+	ghost := w
+	ghost.InstanceID = "ghost"
+	now := time.Now().UTC()
+	ghost.LastHeartbeatAt = &now
+	if _, _, err := st.RegisterWorker(t.Context(), ghost); err != nil {
+		t.Fatalf("RegisterWorker(ghost): %v", err)
+	}
+
+	waitUntil(t, 120*time.Second, "the live worker registers again", func() (bool, string) {
+		w, err := st.GetWorker(t.Context(), workerID)
+		return err == nil && w.Status == store.WorkerStatusOnline && w.InstanceID == live,
+			fmt.Sprintf("status %s, instance %q, err %v", w.Status, w.InstanceID, err)
+	})
+
+	jobID := submitJob(t, ts, farmID, queueID)
+	if status := pollJobStatus(t, ts, jobID, []string{"completed", "failed", "canceled"}, 60*time.Second); status != "completed" {
+		t.Fatalf("job after registering again = %q, want completed", status)
+	}
+}
+
+// TestSecondProcessWithTheSameWorkerIDIsToldItsIDIsInUse pins what happens
+// when two live processes share a worker ID, as a copied data directory or a
+// cloned machine image makes them: the process whose registration is stored
+// keeps it and is leased work, and the other logs an Error naming the problem
+// instead of taking the ID back.
+func TestSecondProcessWithTheSameWorkerIDIsToldItsIDIsInUse(t *testing.T) {
+	ts := startServerWithShortWorkerTimeout(t)
+	farmID, queueID := seedFarmAndQueue(t, ts)
+	st := openTestStore(t, ts.Store)
+
+	dirA, dirB := t.TempDir(), t.TempDir()
+	outA := &lockedBuffer{}
+	startRealWorkerTo(t, ts, farmID, queueID, nil, []string{"SQI_WORKER_DATA_DIR=" + dirA}, false, outA)
+	workerID := pollForOnlineWorker(t, ts, farmID, 30*time.Second)
+	first, err := st.GetWorker(t.Context(), workerID)
+	if err != nil {
+		t.Fatalf("GetWorker: %v", err)
+	}
+
+	id, err := os.ReadFile(filepath.Join(dirA, "worker.id"))
+	if err != nil {
+		t.Fatalf("read worker.id: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirB, "worker.id"), id, 0o600); err != nil {
+		t.Fatalf("copy worker.id: %v", err)
+	}
+	startRealWorkerTo(t, ts, farmID, queueID, nil, []string{"SQI_WORKER_DATA_DIR=" + dirB}, false, nil)
+
+	// B registers last, so its registration is the stored one.
+	var second store.Worker
+	waitUntil(t, 30*time.Second, "the second process registers", func() (bool, string) {
+		second, err = st.GetWorker(t.Context(), workerID)
+		return err == nil && store.OtherInstance(first.InstanceID, second.InstanceID),
+			fmt.Sprintf("instance %q, err %v", second.InstanceID, err)
+	})
+
+	const inUse = "another worker process is registered with this worker ID"
+	waitUntil(t, 90*time.Second, "the first process logs that its ID is in use", func() (bool, string) {
+		out := outA.String()
+		return strings.Contains(out, inUse), "its output:\n" + out
+	})
+
+	jobID := submitJob(t, ts, farmID, queueID)
+	if status := pollJobStatus(t, ts, jobID, []string{"completed", "failed", "canceled"}, 60*time.Second); status != "completed" {
+		t.Fatalf("job with two processes on one worker ID = %q, want completed", status)
+	}
+	if w, err := st.GetWorker(t.Context(), workerID); err != nil || w.InstanceID != second.InstanceID {
+		t.Fatalf("stored instance = (%q, %v), want still the second process's %q: the two traded the ID",
+			w.InstanceID, err, second.InstanceID)
 	}
 }

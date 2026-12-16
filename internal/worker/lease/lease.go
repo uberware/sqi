@@ -44,6 +44,9 @@ type Registration interface {
 	Register(ctx context.Context) error
 	// LastRegisteredAt is when Register last succeeded, zero if never.
 	LastRegisteredAt() time.Time
+	// SetYielding makes Register publish nothing while yield is true: another
+	// live process holds this worker ID ([protocol.LeaseRefusalWorkerIDInUse]).
+	SetYielding(yield bool)
 }
 
 // Gate reports why the worker should take no work, "" when it may.
@@ -95,7 +98,7 @@ type Loop struct {
 	// reregisterEvery is the least time between two registrations the loop
 	// starts, counted from the later of the last successful one and the last
 	// attempt. mismatchLogEvery is the least time between two protocol
-	// mismatch errors.
+	// mismatch errors, and between two worker-ID-in-use errors.
 	reregisterEvery  time.Duration
 	mismatchLogEvery time.Duration
 
@@ -108,6 +111,9 @@ type Loop struct {
 	lastReregister time.Time
 	// lastMismatchLog is when the loop last logged a protocol mismatch.
 	lastMismatchLog time.Time
+	// lastIDInUseLog is when the loop last logged that another process holds
+	// this worker ID.
+	lastIDInUseLog time.Time
 	// unknownCodes holds the refusal codes already logged as unknown.
 	unknownCodes map[string]bool
 }
@@ -171,19 +177,28 @@ func (l *Loop) runQueue(ctx context.Context, queueID string) {
 			l.onRefusal(ctx, rep.Refusal)
 			continue
 		}
-		batch := l.decodeBatch(ctx, rep.Assignments)
-		// Hold the whole batch first: dispatch is sequential, and an attempt
-		// waiting behind another's session setup must already be reported.
-		if h, ok := l.dispatch.(holder); ok {
-			for _, m := range batch {
-				h.Hold(m.AttemptID)
-			}
-		}
+		l.dispatchBatch(ctx, rep.Assignments)
+	}
+}
+
+// dispatchBatch decodes and dispatches one reply's assignments.
+func (l *Loop) dispatchBatch(ctx context.Context, raws []json.RawMessage) {
+	if len(raws) > 0 {
+		// Only the registered process is leased work.
+		l.setYielding(false)
+	}
+	batch := l.decodeBatch(ctx, raws)
+	// Hold the whole batch first: dispatch is sequential, and an attempt
+	// waiting behind another's session setup must already be reported.
+	if h, ok := l.dispatch.(holder); ok {
 		for _, m := range batch {
-			// A hand-back was logged by the dispatcher already.
-			if err := l.dispatch.Dispatch(ctx, m); err != nil && !errors.Is(err, ErrHandedBack) {
-				l.logger.WarnContext(ctx, "lease: dispatch failed", slog.String("task_id", m.TaskID), slog.Any("error", err))
-			}
+			h.Hold(m.AttemptID)
+		}
+	}
+	for _, m := range batch {
+		// A hand-back was logged by the dispatcher already.
+		if err := l.dispatch.Dispatch(ctx, m); err != nil && !errors.Is(err, ErrHandedBack) {
+			l.logger.WarnContext(ctx, "lease: dispatch failed", slog.String("task_id", m.TaskID), slog.Any("error", err))
 		}
 	}
 }

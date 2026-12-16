@@ -300,6 +300,8 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	// The executor is wired in as the StateSource so each heartbeat carries
 	// the current active-task count, active task IDs, and last-assignment time,
 	// and the health monitor alongside it so it carries the unhealthy reason.
+	// Each heartbeat names this process's instance ID, so the server records
+	// it only while this process's registration is the stored one.
 	//
 	// The Publisher also runs an internal watchdog goroutine that polls NATS
 	// connection status and triggers re-registration when a reconnect is
@@ -312,7 +314,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 		heartbeatState{Executor: exec, health: mon},
 		reg,
 		logger,
-	)
+	).WithInstanceID(reg.InstanceID())
 
 	// The Publisher runs on its own context, not ctx: ctx is canceled the moment shutdown
 	// begins, and the worker must keep heartbeating through the drain that

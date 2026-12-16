@@ -124,6 +124,10 @@ type Registrar struct {
 	// recent successful Register call. Stored atomically so the heartbeat
 	// watchdog can read it without a mutex.
 	lastRegisteredAt atomic.Int64
+
+	// yielding is set while the server says another live process holds this
+	// worker ID ([Registrar.SetYielding]).
+	yielding atomic.Bool
 }
 
 // hostInfo is the hostname and IP address a registration reports.
@@ -203,6 +207,11 @@ func New(
 // It blocks while the SQI_WORKER stream does not exist yet, returning an error
 // once [RetryBudget] or ctx expires (see package-level documentation).
 func (r *Registrar) Register(ctx context.Context) error {
+	if r.yielding.Load() {
+		r.logger.DebugContext(ctx, "registration: another worker process holds this worker ID; not registering",
+			slog.String("worker_id", r.workerID))
+		return nil
+	}
 	hostname, ip := r.hostAddr()
 
 	msg := protocol.RegisterMsg{
@@ -416,6 +425,14 @@ func (r *Registrar) SetupReconnectHook(_ context.Context) {
 		}
 	})
 }
+
+// SetYielding makes Register publish nothing while yield is true. The lease
+// loop sets it when the server says another live process holds this worker
+// ID's registration: registering again, as every reconnect does, would take
+// the ID back and hand that process's running tasks back to the queue, and
+// the two would trade it on every reconnect. The loop clears it when the
+// server says it holds no registration for this worker, or leases it work.
+func (r *Registrar) SetYielding(yield bool) { r.yielding.Store(yield) }
 
 // LastRegisteredAt returns the time of the most recent successful Register
 // call, or the zero time if Register has never succeeded in this process
