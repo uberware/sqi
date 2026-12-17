@@ -652,7 +652,7 @@ curl -s -X POST "$BASE/labels" \
 ```
 
 Every create, change and delete, and every change to a product's defaults,
-sends a push with `kind: "labels"` on the `jobs` WebSocket subject (see
+sends a push on the `labels` WebSocket subject (see
 [Available subjects](#available-subjects)).
 
 ---
@@ -1295,6 +1295,7 @@ a client that cannot see the job; it carries no job data.
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
 | `workers` | Worker registration and heartbeat events, and farm failure alert changes (two payload shapes, below) | worker status: `kind, worker_id, name, hostname, farm_id, status`; farm alert: `kind, farm_id, reason` |
 | `diagnostics` | Diagnostic (operational) log records from the server and every worker | `component, level, msg, attrs, at` |
+| `labels` | A label created, changed or deleted, or a product's default labels set | none: the payload is `{}` |
 
 A `tasks/{task-id}/logs` push carries a `seq_num` and the chunk content but —
 unlike the REST `GET /tasks/{id}/logs` chunks — omits `id`, `nats_seq`, and
@@ -1305,6 +1306,13 @@ principal without it gets a rejected `ack` carrying
 `forbidden: diagnostics requires diagnostics.read`. `component` is `server` or
 `worker:<worker-id>`, and `attrs` is omitted when the record carries no
 structured attributes.
+
+Subscribing to `labels` requires `jobs.read`, as `GET /labels` does; a
+principal without it gets a rejected `ack` carrying
+`forbidden: labels requires jobs.read`. A push on it names no job, so every
+subscriber receives it, with auth on too: re-read the labels, and the jobs and
+products that show them. A job's own label change is a job event with
+`change: "labels"` on `jobs` and `jobs/{job-id}` instead.
 
 A `workers` push is one of two shapes, told apart by `kind`. `status` is a
 worker's status change. `farm_alert` reports that a farm's failure alert was
@@ -1340,12 +1348,6 @@ A task event (on `jobs/{job-id}/tasks`, and on `jobs`, where it carries a
 `task_id`) has a `kind`: `progress` when it only carries a progress snapshot
 (`progress`, `status_text`) of a task already running, `status` otherwise. A
 job event on `jobs` has no `kind`.
-
-A push on `jobs` with `kind: "labels"` and no other field reports that a label
-was created, changed or deleted, or that a product's default labels were set.
-It names no job, so every `jobs` subscriber receives it, with auth on too:
-re-read the labels, and the jobs and products that show them. A job's own
-label change is a job event with `change: "labels"` instead.
 
 Example `push` frame:
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query'
+import { hashKey, useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { apiFetch } from './client'
 import { invalidateLabelled, queryKeys } from './queries'
 import { evictAllExceptAuthMe } from './queryEviction'
@@ -352,22 +352,35 @@ export function useSetJobNote() {
 }
 
 /**
- * Replace the labels a job carries. Writes the saved labels into the job's
- * detail, so the page shows them without waiting for the refetch, then
- * refetches every job query and the labels, whose job counts moved.
+ * A mutation replacing the labels of one job or product. On success it writes
+ * the saved labels into the cached detail with `merge`, so the page shows them
+ * without waiting for the refetch, then refetches the labels, whose usage
+ * counts moved, and every query under `holders`.
  */
-export function useSetJobLabels() {
+function useSetLabelsOf<V, R, D>(
+  put: (vars: V) => Promise<R>,
+  detailKey: (vars: V) => QueryKey,
+  merge: (old: D, saved: R) => D,
+  holders: QueryKey,
+) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, labels }: { id: string; labels: string[] }) => fetchSetJobLabels(id, labels),
-    onSuccess: (job, { id }) => {
-      queryClient.setQueryData<JobDetail>(queryKeys.jobs.detail(id), (old) =>
-        old ? { ...old, labels: job.labels } : old,
-      )
-      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
+    mutationFn: put,
+    onSuccess: (saved, vars) => {
+      queryClient.setQueryData<D>(detailKey(vars), (old) => (old ? merge(old, saved) : old))
+      invalidateLabelled(queryClient, [holders])
     },
   })
+}
+
+/** Replace the labels a job carries; see {@link useSetLabelsOf}. */
+export function useSetJobLabels() {
+  return useSetLabelsOf(
+    ({ id, labels }: { id: string; labels: string[] }) => fetchSetJobLabels(id, labels),
+    ({ id }) => queryKeys.jobs.detail(id),
+    (old: JobDetail, job: Job) => ({ ...old, labels: job.labels }),
+    queryKeys.jobs.all,
+  )
 }
 
 /** Retry a failed or canceled task. Invalidates all task and job queries. */
@@ -1068,24 +1081,14 @@ export function fetchSetProductLabels(name: string, labels: string[]): Promise<P
   })
 }
 
-/**
- * Replace a product's default labels. Writes the saved defaults into the
- * product's detail, then refetches the products and the labels, whose product
- * counts moved.
- */
+/** Replace a product's default labels; see {@link useSetLabelsOf}. */
 export function useSetProductLabels() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ name, labels }: { name: string; labels: string[] }) =>
-      fetchSetProductLabels(name, labels),
-    onSuccess: (product, { name }) => {
-      queryClient.setQueryData<Product>(queryKeys.products.detail(name), (old) =>
-        old ? { ...old, default_labels: product.default_labels } : old,
-      )
-      void queryClient.invalidateQueries({ queryKey: queryKeys.products.all })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
-    },
-  })
+  return useSetLabelsOf(
+    ({ name, labels }: { name: string; labels: string[] }) => fetchSetProductLabels(name, labels),
+    ({ name }) => queryKeys.products.detail(name),
+    (old: Product, product: Product) => ({ ...old, default_labels: product.default_labels }),
+    queryKeys.products.all,
+  )
 }
 
 // ── Labels ────────────────────────────────────────────────────────────────────

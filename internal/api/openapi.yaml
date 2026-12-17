@@ -5396,8 +5396,8 @@ paths:
       description: |
         Replaces the default labels of a built-in or stored product: the
         labels every job later submitted from it carries. Requires
-        `products.manage`. Subscribers to the `jobs` WebSocket subject receive
-        a push with `kind: "labels"`.
+        `products.manage`. Subscribers to the `labels` WebSocket subject
+        receive a push.
 
         A name that matches no label is a 400 whose detail names every such
         name, and more than 16 labels is a 400 naming the limit; either
@@ -5476,8 +5476,7 @@ paths:
       description: |
         Requires `labels.manage`. A name another label has, ignoring case, is
         a 409; a color outside the palette is a 400 whose detail lists the
-        palette. Subscribers to the `jobs` WebSocket subject receive a push
-        with `kind: "labels"`.
+        palette. Subscribers to the `labels` WebSocket subject receive a push.
       requestBody:
         required: true
         content:
@@ -5529,8 +5528,8 @@ paths:
       description: |
         Requires `labels.manage`. Jobs and products that carry the label keep
         it under its new name and color. A name another label has, ignoring
-        case, is a 409. Subscribers to the `jobs` WebSocket subject receive a
-        push with `kind: "labels"`.
+        case, is a 409. Subscribers to the `labels` WebSocket subject receive a
+        push.
       requestBody:
         required: true
         content:
@@ -5562,7 +5561,7 @@ paths:
       description: |
         Requires `labels.manage`. Removes the label from every job that
         carries it and every product that applies it by default. Subscribers
-        to the `jobs` WebSocket subject receive a push with `kind: "labels"`.
+        to the `labels` WebSocket subject receive a push.
       responses:
         "204":
           description: Label deleted.
@@ -6226,10 +6225,10 @@ paths:
 
         ## Labels push
 
-        A push on `jobs` with `kind: "labels"` and no other field reports that
-        a label was created, changed or deleted, or that a product's default
-        labels were set.  It names no job, so every `jobs` subscriber receives
-        it; re-read the labels, and the jobs and products showing them.
+        A push on `labels`, whose payload is `{}`, reports that a label was
+        created, changed or deleted, or that a product's default labels were
+        set.  It names no job, so every `labels` subscriber receives it;
+        re-read the labels, and the jobs and products showing them.
 
         ## Subscription limit
 
@@ -6249,6 +6248,7 @@ paths:
         | `workers`                  | Worker status changes |
         | `tasks/{task_id}/logs`     | Log chunks for the given task attempt |
         | `diagnostics`              | Diagnostic log records from the server and every worker (requires `diagnostics.read`) |
+        | `labels`                   | A label created, changed or deleted, or a product's default labels set (requires `jobs.read`) |
 
         ## Authentication and per-subject authorization
 
@@ -6256,7 +6256,7 @@ paths:
         REST request (session cookie or `Authorization: Bearer`), and a failure
         is answered with an RFC-7807 `401` before the handshake.  Subscribing to
         `diagnostics` additionally requires the `diagnostics.read` permission,
-        and subscribing to `jobs/{job_id}/tasks` or `tasks/{task_id}/logs`
+        subscribing to `labels` requires `jobs.read`, and subscribing to `jobs/{job_id}/tasks` or `tasks/{task_id}/logs`
         requires access to that job; a refusal is returned as a non-empty
         `error` in the `ack` rather than as a connection close.  With auth
         disabled every connection is the anonymous superuser and nothing is

@@ -23,7 +23,7 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, Union, overload
 from urllib.parse import quote
 
 import httpx
@@ -232,6 +232,7 @@ class SqiClient:
             self, "/usage-pools", UsagePool.from_dict
         )
         self._products: _CrudResource[Product] = _CrudResource(self, "/products", Product.from_dict)
+        self._labels: _CrudResource[Label] = _CrudResource(self, "/labels", Label.from_dict)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -559,7 +560,7 @@ class SqiClient:
             "depends_on": depends_on,
             "estimated_seconds": estimated_seconds,
             "paused": "true" if paused else None,
-            "label": _label_names(labels) if labels is not None else None,
+            "label": _label_names(labels),
         }
         data = self._request_json(
             "POST",
@@ -815,7 +816,7 @@ class SqiClient:
         labels: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         return {
-            "label": _label_names(labels) if labels is not None else None,
+            "label": _label_names(labels),
             "status": _enum_value(status),
             "farm_id": farm_id,
             "queue_id": queue_id,
@@ -1904,15 +1905,11 @@ class SqiClient:
         ``job_count`` and ``product_count`` are filled only for a caller that
         may manage labels.
         """
-        data = self._request_json("GET", "/labels")
-        if not isinstance(data, list):
-            return []
-        return [Label.from_dict(item) for item in data if isinstance(item, dict)]
+        return self._labels.list_all()
 
     def get_label(self, label_id: str) -> Label:
         """Return one label by ID."""
-        data = self._request_json("GET", f"/labels/{quote(label_id, safe='')}")
-        return Label.from_dict(data)
+        return self._labels.get(label_id)
 
     def create_label(self, name: str, color: str, *, description: str = "") -> Label:
         """Create a label. Needs the ``labels.manage`` permission.
@@ -1924,9 +1921,7 @@ class SqiClient:
             color: A palette key such as ``"red"`` or ``"teal"``.
             description: Optional text of at most 200 characters.
         """
-        body = {"name": name, "color": color, "description": description}
-        data = self._request_json("POST", "/labels", json=body)
-        return Label.from_dict(data)
+        return self._labels.create({"name": name, "color": color, "description": description})
 
     def update_label(
         self,
@@ -1953,7 +1948,7 @@ class SqiClient:
 
     def delete_label(self, label_id: str) -> None:
         """Delete a label, removing it from every job and product. Needs ``labels.manage``."""
-        self._request("DELETE", f"/labels/{quote(label_id, safe='')}")
+        self._labels.delete(label_id)
 
     def set_job_labels(self, job_id: str, labels: Sequence[str]) -> Job:
         """Replace a job's labels with exactly ``labels`` (names) and return the job.
@@ -2321,8 +2316,12 @@ _MIN_JOB_PRIORITY = 1
 _MAX_ESTIMATED_SECONDS = 2_147_483_647
 
 
-def _label_names(labels: Sequence[str]) -> list[str]:
-    """Return ``labels`` as a list of names.
+@overload
+def _label_names(labels: Sequence[str]) -> list[str]: ...
+@overload
+def _label_names(labels: None) -> None: ...
+def _label_names(labels: Sequence[str] | None) -> list[str] | None:
+    """Return ``labels`` as a list of names, or ``None`` for ``None``.
 
     Raises:
         TypeError: ``labels`` is a ``str`` (or ``bytes``), which would otherwise
@@ -2333,7 +2332,7 @@ def _label_names(labels: Sequence[str]) -> list[str]:
             f"labels must be a sequence of label names, not {type(labels).__name__}: "
             f"pass [{labels!r}]"
         )
-    return list(labels)
+    return None if labels is None else list(labels)
 
 
 def _check_estimated_seconds(seconds: int | None) -> None:

@@ -87,27 +87,6 @@ export function isJobEvent(payload: unknown): payload is WsJobEvent {
 }
 
 /**
- * Payload received on the "jobs" subject when a label was created, changed or
- * deleted, or a product's default labels were set. It names no job, so
- * {@link isJobEvent} and {@link isTaskEvent} reject it; the
- * `WebSocketProvider` refetches the labels, jobs and products on it.
- */
-export interface WsLabelsEvent {
-  kind: 'labels'
-}
-
-/** Returns true when payload is a {@link WsLabelsEvent}. */
-export function isLabelsEvent(payload: unknown): payload is WsLabelsEvent {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    'kind' in payload &&
-    payload.kind === 'labels' &&
-    !('job_id' in payload)
-  )
-}
-
-/**
  * Returns true when a WebSocket event is older than the job or task state
  * already held, so applying it would move that row backwards. A new subscriber
  * is replayed the server's buffered events, and that buffer can hold a row's

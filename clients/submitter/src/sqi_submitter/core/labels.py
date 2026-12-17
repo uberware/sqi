@@ -32,31 +32,19 @@ def addable_labels(all_labels: Sequence[Label], defaults: Sequence[Label]) -> li
     return sorted(addable, key=_name_key)
 
 
-def without_defaults(chosen: Sequence[Label], defaults: Sequence[Label]) -> list[Label]:
-    """``chosen`` minus any label that is one of ``defaults``, order kept.
-
-    A label counts as a default when its id matches, or its name matches
-    ignoring case (the server matches names that way).
-    """
-    default_ids = {label.id for label in defaults}
-    default_names = {_name_key(label) for label in defaults}
-    return [
-        label
-        for label in chosen
-        if label.id not in default_ids and _name_key(label) not in default_names
-    ]
-
-
 def chosen_label_names(defaults: Sequence[Label], chosen: Sequence[Label]) -> list[str]:
     """The label names to send: the chosen labels that are not defaults, each once.
 
-    Duplicates are dropped ignoring case, keeping the first spelling.
+    A label counts as a default when its id matches, or its name matches
+    ignoring case (the server matches names that way). Duplicates are dropped
+    ignoring case, keeping the first spelling.
     """
+    default_ids = {label.id for label in defaults}
+    seen = {_name_key(label) for label in defaults}
     names: list[str] = []
-    seen: set[str] = set()
-    for label in without_defaults(chosen, defaults):
+    for label in chosen:
         key = _name_key(label)
-        if key not in seen:
+        if label.id not in default_ids and key not in seen:
             seen.add(key)
             names.append(label.name)
     return names

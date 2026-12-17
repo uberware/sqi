@@ -376,6 +376,7 @@ func TestProductHandlerFor_CarriesTheConfiguredBounds(t *testing.T) {
 	h := productHandlerFor(
 		Config{ExprLimits: want, ExprSubmissionDeadline: configured},
 		Deps{Store: st, Submitter: &stubSubmitter{}, Products: product.NewCatalog(st)},
+		nil,
 		newTestLogger(),
 	)
 

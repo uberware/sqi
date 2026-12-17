@@ -440,7 +440,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 			slog.String("farm_id", farmID), slog.String("queue_id", queueID)) {
 			return
 		}
-		if writeLabelProblem(w, r, err) {
+		if writeLabelProblem(w, r, err, jobLabelsLimitProblem) {
 			return
 		}
 		// Parse and validation errors are the client's; the rest are storage errors.
@@ -594,12 +594,6 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	pg.Validate() //nolint:errcheck // Validate only clamps; never errors
 
-	labels := labelFilterNames(q["label"])
-	if len(labels) > store.MaxLabelsPerJob {
-		writeProblem(w, r, http.StatusBadRequest, labelFilterLimitProblem)
-		return
-	}
-
 	opts := store.ListJobsOptions{
 		FarmID:  q.Get("farm_id"),
 		QueueID: q.Get("queue_id"),
@@ -607,7 +601,7 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 		Owner:   q.Get("owner"),
 		Project: q.Get("project"),
 		Search:  q.Get("search"),
-		Labels:  labels,
+		Labels:  q["label"],
 		SortBy:  toJobSortField(q.Get("sort_by")),
 		SortDir: toSortDir(q.Get("sort_dir")),
 
@@ -638,6 +632,10 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var err error
 		page, err = h.store.ListJobs(ctx, opts)
+		if errors.Is(err, store.ErrTooManyLabels) {
+			writeProblem(w, r, http.StatusBadRequest, labelFilterLimitProblem)
+			return
+		}
 		if err != nil {
 			h.logger.ErrorContext(ctx, "jobs: list failed", slog.Any("error", err))
 			writeProblem(w, r, http.StatusInternalServerError, "failed to list jobs")
@@ -695,19 +693,6 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// labelFilterNames returns the label names a job list filters on: values,
-// without blank ones and without repeats of a name ignoring ASCII case, as
-// label names are matched.
-func labelFilterNames(values []string) []string {
-	names := make([]string, 0, len(values))
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			names = append(names, v)
-		}
-	}
-	return store.DedupeLabelNames(names)
 }
 
 // labelFilterLimitProblem is the 400 detail for a job list naming more label
@@ -1011,13 +996,6 @@ func (h *jobHandler) putJobNote(w http.ResponseWriter, r *http.Request) {
 
 // ── PUT /api/v1/jobs/{id}/labels ──────────────────────────────────────────────
 
-// putJobLabelsRequest is the body accepted by PUT /api/v1/jobs/{id}/labels.
-// Labels is a pointer so that a body without it is refused instead of
-// clearing the labels.
-type putJobLabelsRequest struct {
-	Labels *[]string `json:"labels"`
-}
-
 // putJobLabels replaces the labels a job carries in any job status, product
 // defaults included, and announces the change over the job notifier. An empty
 // list clears them.
@@ -1025,19 +1003,14 @@ func (h *jobHandler) putJobLabels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
 
-	var req putJobLabelsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, bodyDecodeProblem(err))
-		return
-	}
-	if req.Labels == nil {
-		writeProblem(w, r, http.StatusBadRequest, "missing required field: labels")
+	names, ok := decodeSetLabels(w, r)
+	if !ok {
 		return
 	}
 
-	updated, err := h.store.SetJobLabels(ctx, id, *req.Labels)
+	updated, err := h.store.SetJobLabels(ctx, id, names)
 	if err != nil {
-		if writeLabelProblem(w, r, err) {
+		if writeLabelProblem(w, r, err, jobLabelsLimitProblem) {
 			return
 		}
 		handleStoreError(w, r, err, h.logger, "jobs: set labels failed", id)

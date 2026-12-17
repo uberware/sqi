@@ -196,19 +196,15 @@ def _print_labels(what: str, labels: Sequence[Label], as_json: bool) -> None:
         print(f"{what} labels: {_names(labels)}")
 
 
-def _run_set_job_labels(client: SqiClient, args: argparse.Namespace, server: str) -> ExitCode:
+def _run_set_labels(client: SqiClient, args: argparse.Namespace, server: str) -> ExitCode:
+    """Replace the labels of the job or product ``args.target`` names."""
+
     def action() -> ExitCode:
-        job = client.set_job_labels(args.job_id, args.names)
-        _print_labels(f"job {args.job_id}", job.labels, args.as_json)
-        return ExitCode.COMPLETED
-
-    return _guard(server, action)
-
-
-def _run_set_product_labels(client: SqiClient, args: argparse.Namespace, server: str) -> ExitCode:
-    def action() -> ExitCode:
-        product = client.set_product_labels(args.product, args.names)
-        _print_labels(f"product {args.product}", product.default_labels, args.as_json)
+        if args.target == "job":
+            labels = client.set_job_labels(args.ref, args.names).labels
+        else:
+            labels = client.set_product_labels(args.ref, args.names).default_labels
+        _print_labels(f"{args.target} {args.ref}", labels, args.as_json)
         return ExitCode.COMPLETED
 
     return _guard(server, action)
@@ -287,10 +283,6 @@ def add_set_labels(
         epilog=EXIT_CODES_HELP + "\n" + settings_help,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    if target == "job":
-        parser.add_argument("job_id")
-        parser.set_defaults(run=_run_set_job_labels)
-    else:
-        parser.add_argument("product")
-        parser.set_defaults(run=_run_set_product_labels)
+    parser.add_argument("ref", metavar="job_id" if target == "job" else "product")
+    parser.set_defaults(run=_run_set_labels, target=target)
     parser.add_argument("names", nargs="*", metavar="NAME", help="label names")

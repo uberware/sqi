@@ -565,7 +565,9 @@ global `jobs` subject is filtered per event. A client that cannot resolve a
 job's owner receives nothing for it rather than everything. The `diagnostics`
 subject is gated separately at subscribe time on `diagnostics.read`, so a
 `read-only` or `user` principal is refused the server-log feed on the socket
-as it is on `GET /api/v1/diagnostics/logs`.
+as it is on `GET /api/v1/diagnostics/logs`. The `labels` subject is gated at
+subscribe time on `jobs.read`, as `GET /api/v1/labels` is; its pushes name no
+job, so they are not filtered by owner.
 
 ## Task isolation
 

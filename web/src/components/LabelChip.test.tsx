@@ -34,11 +34,22 @@ describe('LabelChip', () => {
     expect(within(chip).getByText('(Due Friday)')).toHaveClass('visuallyHidden')
   })
 
-  it.each(LABEL_COLORS)('gives a %s label its color class', (color) => {
+  /** The palette key whose tokens the chip's custom properties name. */
+  function colorOf(chip: HTMLElement): { bg: string; text: string } {
+    return {
+      bg: chip.style.getPropertyValue('--chip-bg'),
+      text: chip.style.getPropertyValue('--chip-text'),
+    }
+  }
+
+  it.each(LABEL_COLORS)("draws a %s label with that color's tokens", (color) => {
     render(<LabelChip label={{ name: 'x', color, description: '' }} />)
     const chip = screen.getByText(labelChip('Label: x'))
-    expect(styles[color]).toBeTruthy()
-    expect(chip).toHaveClass(styles.chip ?? 'chip', styles[color] ?? color)
+    expect(chip).toHaveClass(styles.chip ?? 'chip')
+    expect(colorOf(chip)).toEqual({
+      bg: `var(--color-label-${color}-bg)`,
+      text: `var(--color-label-${color}-text)`,
+    })
   })
 
   it('falls back to gray for a color it does not know', () => {
@@ -47,6 +58,9 @@ describe('LabelChip', () => {
       typeof LabelChip
     >[0]['label']
     render(<LabelChip label={label} />)
-    expect(screen.getByText(labelChip('Label: x'))).toHaveClass(styles.gray ?? 'gray')
+    expect(colorOf(screen.getByText(labelChip('Label: x')))).toEqual({
+      bg: 'var(--color-label-gray-bg)',
+      text: 'var(--color-label-gray-text)',
+    })
   })
 })

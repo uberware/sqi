@@ -384,15 +384,12 @@ Subjects mirror the server's hub (e.g. `jobs`, `jobs/{jobId}/tasks`, `workers`,
 connection state in the sidebar so operators can tell whether live updates are
 flowing.
 
-One push is handled centrally rather than in each view. The `{"kind":"labels"}`
-push on `jobs` (a label created, changed or deleted, or a product's default
-labels set) names no job, so `WebSocketProvider` refetches the labels, jobs and
-products once per push, through `WebSocketClient.onPush`. It reaches the
-provider only while some view subscribes to `jobs`; the views' `isJobEvent` and
-`isTaskEvent` guards skip it. A view that shows labels but subscribes to no job
-list (the Labels admin page, product detail and product submit) calls
-`useLabelsLive()`, which subscribes to `jobs` while it is mounted and leaves the
-push to the provider.
+One subject is handled centrally rather than in each view. `WebSocketProvider`
+subscribes to `labels` for as long as it is mounted, and on each push (a label
+created, changed or deleted, or a product's default labels set) refetches the
+labels, jobs and products once, through `invalidateLabelled`, since any view
+may show a label. The Labels admin page also subscribes to `jobs`, to refetch
+the label usage counts when a job's labels change (`change: "labels"`).
 
 Pushes can be missed, and the provider covers both ways: after a reconnect, and
 after an `overflow` frame (the server dropped pushes for a subject because this

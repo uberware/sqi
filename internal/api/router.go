@@ -498,7 +498,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	computeLocs := newComputeLocationHandler(deps.Store, logger)
 	usagePools := newUsagePoolHandler(deps.Store, logger)
 	capacityGroups := newCapacityGroupHandler(deps.Store, deps.CapacityStatus, deps.NATSAuthEnabled, deps.CapacityProviderNames, logger)
-	products := productHandlerFor(cfg, deps, logger)
+	products := productHandlerFor(cfg, deps, notifier, logger)
 	labels := labelHandlerFor(deps, notifier, logger)
 	presets := newPresetHandler(deps.PresetLib, deps.Products, deps.Store, logger,
 		cfg.ExprLimits, cfg.ExprSubmissionDeadline)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useQuery, type QueryClient } from '@tanstack/react-query'
+import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { apiFetch } from './client'
 import type {
   ApiKey,
@@ -177,7 +177,6 @@ export const queryKeys = {
   },
   labels: {
     all: ['labels'] as const,
-    detail: (id: string) => ['labels', 'detail', id] as const,
   },
   presets: {
     all: ['presets'] as const,
@@ -204,14 +203,16 @@ export const queryKeys = {
 } as const
 
 /**
- * Refetches the labels and the jobs and products that show them: what a
- * label rename, recolor or delete, or the `jobs` push reporting one, makes
- * stale.
+ * Refetches the labels and the queries under each of `holders` that show
+ * them. By default the holders are the jobs and products: what a label
+ * rename, recolor or delete, or the `labels` push reporting one, makes stale.
  */
-export function invalidateLabelled(queryClient: QueryClient): void {
+export function invalidateLabelled(
+  queryClient: QueryClient,
+  holders: readonly QueryKey[] = [queryKeys.jobs.all, queryKeys.products.all],
+): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
-  void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all })
-  void queryClient.invalidateQueries({ queryKey: queryKeys.products.all })
+  for (const queryKey of holders) void queryClient.invalidateQueries({ queryKey })
 }
 
 // ── Raw fetch functions ───────────────────────────────────────────────────────
@@ -427,11 +428,6 @@ export function fetchProductParameters(name: string): Promise<ProductParameter[]
 /** Fetch every label from `GET /labels` (bare array, ordered by name). */
 export function fetchListLabels(): Promise<Label[]> {
   return apiFetch('/labels')
-}
-
-/** Fetch one label from `GET /labels/{id}`. */
-export function fetchGetLabel(id: string): Promise<Label> {
-  return apiFetch(`/labels/${encodeURIComponent(id)}`)
 }
 
 /** Fetch all presets from `GET /presets` (bare array, no pagination). Pass refresh=true to force a remote check. */
@@ -755,15 +751,6 @@ export function useProductParameters(name: string) {
  */
 export function useLabels() {
   return useQuery({ queryKey: queryKeys.labels.all, queryFn: fetchListLabels })
-}
-
-/** Load a single label by id. Disabled when id is empty. */
-export function useLabel(id: string) {
-  return useQuery({
-    queryKey: queryKeys.labels.detail(id),
-    queryFn: () => fetchGetLabel(id),
-    enabled: id !== '',
-  })
 }
 
 /** List all presets in the catalog (bare array, no pagination). Pass refresh=true to force a remote check. */

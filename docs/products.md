@@ -476,7 +476,7 @@ stored one. Needs `products.manage`.
 ```
 
 The body must carry `labels`; `[]` clears the defaults, and a body without the
-key, or with `null`, is rejected with 400 (`labels is required`). Names match
+key, or with `null`, is rejected with 400 (`missing required field: labels`). Names match
 ignoring case, and a name given twice counts once. A name that matches no
 label is rejected with 400 naming every such name (`unknown label(s): a, b`),
 and more than 16 is rejected with 400 (`a product may carry at most 16 default

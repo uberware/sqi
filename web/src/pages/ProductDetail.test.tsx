@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router'
 import { ToastProvider } from '@/components/Toast'
-import { WebSocketProvider } from '@/ws/context'
 import ProductDetail from './ProductDetail'
 import type { Label, Principal, Product } from '@/api/types'
 
@@ -48,57 +47,16 @@ function setPrincipal(principal: Principal) {
   })
 }
 
-// ── Mock WebSocket ────────────────────────────────────────────────────────────
-
-class MockWebSocket {
-  static instances: MockWebSocket[] = []
-  static readonly CONNECTING = 0
-  static readonly OPEN = 1
-  static readonly CLOSING = 2
-  static readonly CLOSED = 3
-
-  readyState = MockWebSocket.CONNECTING
-  onopen: ((event: Event) => void) | null = null
-  onclose: ((event: CloseEvent) => void) | null = null
-  onerror: ((event: Event) => void) | null = null
-  onmessage: ((event: MessageEvent) => void) | null = null
-  sentMessages: string[] = []
-  url: string
-
-  constructor(url: string) {
-    this.url = url
-    MockWebSocket.instances.push(this)
-  }
-
-  send(data: string): void {
-    this.sentMessages.push(data)
-  }
-
-  close(): void {
-    this.readyState = MockWebSocket.CLOSED
-  }
-
-  simulateOpen(): void {
-    this.readyState = MockWebSocket.OPEN
-    this.onopen?.(new Event('open'))
-  }
-}
-
 const fetchMock = vi.fn<typeof fetch>()
 beforeEach(() => {
-  MockWebSocket.instances = []
   fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
-  vi.stubGlobal('WebSocket', MockWebSocket)
   // Default every test to an operator principal so the gated
   // controls render; the read-only gating tests override
   // this via setPrincipal(READONLY_PRINCIPAL).
   setPrincipal(OPERATOR_PRINCIPAL)
 })
-afterEach(() => {
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
-})
+afterEach(() => vi.restoreAllMocks())
 
 function ok(body: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), {
@@ -140,16 +98,14 @@ function renderDetail(path: string) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <WebSocketProvider url="ws://test">
-          <ToastProvider>
-            <Routes>
-              <Route path="/products/:name" element={<ProductDetail />} />
-              <Route path="/products/:name/edit" element={<LocationDisplay />} />
-              <Route path="/products/new" element={<LocationDisplay />} />
-              <Route path="/products" element={<LocationDisplay />} />
-            </Routes>
-          </ToastProvider>
-        </WebSocketProvider>
+        <ToastProvider>
+          <Routes>
+            <Route path="/products/:name" element={<ProductDetail />} />
+            <Route path="/products/:name/edit" element={<LocationDisplay />} />
+            <Route path="/products/new" element={<LocationDisplay />} />
+            <Route path="/products" element={<LocationDisplay />} />
+          </Routes>
+        </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -448,21 +404,5 @@ describe('ProductDetail default labels', () => {
     await user.click(screen.getByRole('button', { name: 'Save default labels' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('unknown label "x"')
-  })
-
-  // The labels push arrives on `jobs` only while some view subscribes to it.
-  it('subscribes to jobs while mounted, for live label changes', async () => {
-    serve(makeProduct({ default_labels: [lighting] }))
-    renderDetail('/products/my-render')
-    await screen.findByRole('region', { name: 'Default labels' })
-
-    const ws = MockWebSocket.instances[0]
-    if (!ws) throw new Error('no socket')
-    ws.simulateOpen()
-    const subjects = ws.sentMessages
-      .map((m) => JSON.parse(m) as { type: string; subject: string })
-      .filter((m) => m.type === 'subscribe')
-      .map((m) => m.subject)
-    expect(subjects).toContain('jobs')
   })
 })

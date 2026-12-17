@@ -294,10 +294,14 @@ func (s *Store) ListJobs(_ context.Context, opts store.ListJobsOptions) (store.P
 	if err := opts.Pagination.Validate(); err != nil {
 		return store.Page[store.Job]{}, err
 	}
+	labels, err := store.LabelFilterNames(opts.Labels)
+	if err != nil {
+		return store.Page[store.Job]{}, err
+	}
 
 	jobs := make([]store.Job, 0, len(s.jobs))
 	for _, j := range s.jobs {
-		if filterJob(j, opts) && s.jobCarriesLabelsLocked(j.ID, opts.Labels) {
+		if filterJob(j, opts) && s.jobCarriesLabelsLocked(j.ID, labels) {
 			jobs = append(jobs, j)
 		}
 	}

@@ -90,6 +90,55 @@ func TestDedupeLabelNames(t *testing.T) {
 	}
 }
 
+func TestLimitAndFilterLabelNames(t *testing.T) {
+	distinct := make([]string, store.MaxLabelsPerJob+1)
+	for i := range distinct {
+		distinct[i] = fmt.Sprintf("l%d", i)
+	}
+	tests := []struct {
+		name       string
+		in         []string
+		limit      []string // LimitLabelNames result; nil means ErrTooManyLabels
+		filter     []string // LabelFilterNames result; nil means ErrTooManyLabels
+		filterSame bool     // filter equals limit
+	}{
+		{name: "none", in: nil, limit: []string{}, filterSame: true},
+		{name: "repeats", in: []string{"MAYA", "maya", "nuke"}, limit: []string{"MAYA", "nuke"}, filterSame: true},
+		{name: "blanks", in: []string{"", "maya", " ", "\t"}, limit: []string{"", "maya", " ", "\t"}, filter: []string{"maya"}},
+		{name: "at the limit", in: distinct[:store.MaxLabelsPerJob], limit: distinct[:store.MaxLabelsPerJob], filterSame: true},
+		{name: "over the limit", in: distinct, filterSame: true},
+		{name: "over the limit with blanks", in: append([]string{"", " "}, distinct[1:]...), filter: distinct[1:]},
+	}
+	check := func(t *testing.T, fn string, got []string, err error, want []string) {
+		t.Helper()
+		if want == nil {
+			if !errors.Is(err, store.ErrTooManyLabels) {
+				t.Errorf("%s = %v, %v; want ErrTooManyLabels", fn, got, err)
+			}
+			return
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s = %q, %v; want %q", fn, got, err, want)
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := slices.Clone(tt.in)
+			got, err := store.LimitLabelNames(in)
+			check(t, "LimitLabelNames", got, err, tt.limit)
+			want := tt.filter
+			if tt.filterSame {
+				want = tt.limit
+			}
+			got, err = store.LabelFilterNames(in)
+			check(t, "LabelFilterNames", got, err, want)
+			if !slices.Equal(in, tt.in) {
+				t.Errorf("input changed to %q, want %q", in, tt.in)
+			}
+		})
+	}
+}
+
 // mustCreateLabel creates a label named name with color teal.
 func mustCreateLabel(t *testing.T, st store.Store, name string) store.Label {
 	t.Helper()
@@ -661,6 +710,9 @@ func TestLabelStore_ListJobsLabelFilter(t *testing.T) {
 				{[]string{"nope"}, nil},
 				{[]string{"maya", "nope"}, nil},
 				{[]string{"café"}, nil},
+				{[]string{"", " "}, []string{"job-a", "job-b", "job-c"}},
+				{[]string{"", "maya", " "}, []string{"job-a", "job-b"}},
+				{slices.Repeat([]string{"maya", "MAYA"}, store.MaxLabelsPerJob), []string{"job-a", "job-b"}},
 			}
 			for _, tt := range tests {
 				page, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tt.filter, SortBy: store.JobSortByName})
@@ -680,6 +732,17 @@ func TestLabelStore_ListJobsLabelFilter(t *testing.T) {
 				if !slices.Equal(ids, tt.ids) || page.Total != len(tt.ids) {
 					t.Errorf("ListJobs(labels %v) = %v (total %d), want %v", tt.filter, ids, page.Total, tt.ids)
 				}
+			}
+
+			tooMany := []string{" "}
+			for i := range store.MaxLabelsPerJob + 1 {
+				tooMany = append(tooMany, fmt.Sprintf("l%d", i))
+			}
+			if _, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tooMany}); !errors.Is(err, store.ErrTooManyLabels) {
+				t.Fatalf("ListJobs(%d label names) error = %v, want ErrTooManyLabels", len(tooMany)-1, err)
+			}
+			if _, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tooMany[:store.MaxLabelsPerJob+1]}); err != nil {
+				t.Fatalf("ListJobs(%d label names and a blank): %v", store.MaxLabelsPerJob, err)
 			}
 
 			byJob, err := st.ListJobLabels(ctx, []string{"job-a", "job-c", "missing"})

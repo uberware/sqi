@@ -434,6 +434,62 @@ func TestWSSubscribe_DiagnosticsRequiresPermission(t *testing.T) {
 	})
 }
 
+// TestWSSubscribe_LabelsRequiresJobsRead pins the jobs.read gate on the
+// SubjectLabels WebSocket subject, the permission GET /labels needs: a
+// read-only principal subscribes and receives the push, one without jobs.read
+// is nacked and never registered with the hub.
+func TestWSSubscribe_LabelsRequiresJobsRead(t *testing.T) {
+	cases := []struct {
+		name      string
+		principal *auth.Principal // nil: auth.Anonymous(), a superuser
+		allowed   bool
+	}{
+		{"read-only", &auth.Principal{Subject: "ro1", Roles: []string{"read-only"}, Kind: auth.KindUser}, true},
+		{"no role", &auth.Principal{Subject: "nobody", Kind: auth.KindUser}, false},
+		{"anonymous superuser", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
+			var srv *httptest.Server
+			if tc.principal == nil {
+				srv = newWSTestServer(t, hub)
+			} else {
+				srv = newWSTestServerWithPrincipal(t, hub, *tc.principal)
+			}
+			conn := dialTestWS(t, srv)
+			ctx := context.Background()
+
+			wsWrite(t, ctx, conn, internalws.Envelope{
+				Type:    internalws.TypeSubscribe,
+				Subject: internalws.SubjectLabels,
+				Seq:     1,
+			})
+			ack := mustAck(t, ctx, conn, 1)
+			if tc.allowed != (ack.Error == "") {
+				t.Fatalf("ack error = %q, want allowed=%v", ack.Error, tc.allowed)
+			}
+			if !tc.allowed && !strings.Contains(ack.Error, "forbidden") {
+				t.Fatalf("ack error = %q, want it to mention forbidden", ack.Error)
+			}
+
+			hub.NotifyLabels()
+			if tc.allowed {
+				if env := wsRead(t, ctx, conn); env.Type != internalws.TypePush || env.Subject != internalws.SubjectLabels {
+					t.Fatalf("got %q on %q, want a labels push", env.Type, env.Subject)
+				}
+				return
+			}
+			// Not registered: confirm the connection is alive via ping/pong
+			// rather than a push.
+			wsWrite(t, ctx, conn, internalws.Envelope{Type: internalws.TypePing})
+			if env := wsRead(t, ctx, conn); env.Type != internalws.TypePong {
+				t.Fatalf("got %q, want TypePong (no labels push)", env.Type)
+			}
+		})
+	}
+}
+
 func TestWSHandler_Unsubscribe_ReturnsAck(t *testing.T) {
 	hub := internalws.NewHub(newTestLogger(), internalws.HubOptions{})
 	srv := newWSTestServer(t, hub)

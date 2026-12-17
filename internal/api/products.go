@@ -85,18 +85,16 @@ func newProductHandler(
 	return h
 }
 
-// productHandlerFor builds the product handler from cfg and deps.
+// productHandlerFor builds the product handler from cfg and deps, announcing
+// default-label changes over notifier.
 //
 // It is separate from [NewRouter] so a test can check the Config -> handler
 // mapping; NewRouter returns only a chi.Mux, which hides a cfg field dropped
 // at that call site. The same applies to internal/server's routerConfig.
-func productHandlerFor(cfg Config, deps Deps, logger *slog.Logger) *productHandler {
+func productHandlerFor(cfg Config, deps Deps, notifier ws.Notifier, logger *slog.Logger) *productHandler {
 	h := newProductHandler(deps.Products, deps.Submitter, deps.Scheduler, deps.Store, logger,
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline, cfg.ExprLimits)
-	// A nil *ws.Hub stored in the interface would not compare equal to nil.
-	if deps.Hub != nil {
-		h.notifier = deps.Hub
-	}
+	h.notifier = notifier
 	return h
 }
 
@@ -372,25 +370,14 @@ func (h *productHandler) updateProduct(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, productResponseAfterWrite(r.Context(), h.store, h.logger, updated))
 }
 
-// setProductLabelsRequest is the body of PUT /api/v1/products/{name}/labels.
-// Labels is a pointer so a body without it is told apart from an empty list.
-type setProductLabelsRequest struct {
-	Labels *[]string `json:"labels"`
-}
-
 // putProductLabels replaces a product's default labels, the labels every job
 // submitted from it carries. The product may be built-in or stored. The
 // defaults are kept by name, so they outlive the product's deletion and apply
 // again to a product later created under the same name.
 func (h *productHandler) putProductLabels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var req setProductLabelsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if req.Labels == nil {
-		writeProblem(w, r, http.StatusBadRequest, "labels is required")
+	names, ok := decodeSetLabels(w, r)
+	if !ok {
 		return
 	}
 	p, err := h.catalog.GetByName(ctx, nameParam(r))
@@ -402,9 +389,9 @@ func (h *productHandler) putProductLabels(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusInternalServerError, "failed to load product")
 		return
 	}
-	labels, err := h.store.SetProductLabels(ctx, p.Name, *req.Labels)
+	labels, err := h.store.SetProductLabels(ctx, p.Name, names)
 	if err != nil {
-		if writeProductLabelProblem(w, r, err) {
+		if writeLabelProblem(w, r, err, productLabelsLimitProblem) {
 			return
 		}
 		h.logger.ErrorContext(ctx, "products: setting default labels failed",
@@ -547,7 +534,7 @@ func (h *productHandler) writeSubmitProblem(w http.ResponseWriter, r *http.Reque
 		exprDeadlineProblemDetail, h.exprDeadline) {
 		return
 	}
-	if writeLabelProblem(w, r, err) {
+	if writeLabelProblem(w, r, err, jobLabelsLimitProblem) {
 		return
 	}
 	if isSubmitValidationError(err) {

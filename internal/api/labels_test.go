@@ -650,12 +650,12 @@ func TestPutProductLabels(t *testing.T) {
 		{
 			name: "labels key missing", role: "operator", product: "maya-render",
 			body:     map[string]any{},
-			wantCode: http.StatusBadRequest, wantDetail: []string{"labels is required"},
+			wantCode: http.StatusBadRequest, wantDetail: []string{"missing required field: labels"},
 		},
 		{
 			name: "labels null", role: "operator", product: "maya-render",
 			body:     `{"labels":null}`,
-			wantCode: http.StatusBadRequest, wantDetail: []string{"labels is required"},
+			wantCode: http.StatusBadRequest, wantDetail: []string{"missing required field: labels"},
 		},
 		{
 			name: "invalid JSON", role: "operator", product: "maya-render",

@@ -541,14 +541,14 @@ class SubmitDialog(QtWidgets.QDialog):
         is dropped, so it stays unticked if the artist switches back.
         """
         product = self._current_product()
-        defaults = self._default_labels()
+        defaults = list(product.default_labels) if product is not None else []
         failed = self._all_labels is None
         self._addable_labels = addable_labels(self._all_labels or [], defaults)
         chosen_ids = {label.id for label in self._chosen_labels}
         self._chosen_labels = [label for label in self._addable_labels if label.id in chosen_ids]
 
         self._set_default_chips(defaults)
-        self._populate_label_list()
+        self._populate_label_list(chosen_ids)
         self._labels_note.setVisible(failed)
         self._labels_row.setVisible(
             product is not None and (failed or bool(defaults) or bool(self._addable_labels))
@@ -576,9 +576,9 @@ class SubmitDialog(QtWidgets.QDialog):
             layout.insertWidget(i, chip)
         self._default_chips.setVisible(bool(defaults))
 
-    def _populate_label_list(self) -> None:
+    def _populate_label_list(self, chosen_ids: set[str]) -> None:
+        """List the addable labels, ticking those whose id is in ``chosen_ids``."""
         widget = self._label_list
-        chosen_ids = {label.id for label in self._chosen_labels}
         widget.blockSignals(True)
         widget.clear()
         # Row i is self._addable_labels[i]: _on_label_ticked relies on that order.

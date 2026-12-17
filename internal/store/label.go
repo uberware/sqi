@@ -88,6 +88,25 @@ func DedupeLabelNames(names []string) []string {
 	return out
 }
 
+// LimitLabelNames returns names without repeats ([DedupeLabelNames]), or
+// [ErrTooManyLabels] when more than [MaxLabelsPerJob] remain.
+func LimitLabelNames(names []string) ([]string, error) {
+	names = DedupeLabelNames(names)
+	if len(names) > MaxLabelsPerJob {
+		return nil, ErrTooManyLabels
+	}
+	return names, nil
+}
+
+// LabelFilterNames returns the label names a job list filters on
+// ([ListJobsOptions.Labels]): names without blank ones, then as
+// [LimitLabelNames] returns them.
+func LabelFilterNames(names []string) ([]string, error) {
+	return LimitLabelNames(slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+		return strings.TrimSpace(n) == ""
+	}))
+}
+
 // ErrUnknownLabel is matched by [UnknownLabelsError] with errors.Is.
 var ErrUnknownLabel = errors.New("store: unknown label")
 

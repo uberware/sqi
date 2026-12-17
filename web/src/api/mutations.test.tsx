@@ -1218,7 +1218,7 @@ describe('label mutation hooks', () => {
       { id: 'job-1', labels: ['urgent'] },
       makeOkResponse({ id: 'job-1', labels: [label] }),
     )
-    expect(keys).toEqual([queryKeys.jobs.all, queryKeys.labels.all])
+    expect(keys).toEqual([queryKeys.labels.all, queryKeys.jobs.all])
   })
 
   it('useSetJobLabels writes the saved labels into the job detail', async () => {
@@ -1259,6 +1259,6 @@ describe('label mutation hooks', () => {
       { name: 'blender', labels: ['urgent'] },
       makeOkResponse({ name: 'blender', default_labels: [label] }),
     )
-    expect(keys).toEqual([queryKeys.products.all, queryKeys.labels.all])
+    expect(keys).toEqual([queryKeys.labels.all, queryKeys.products.all])
   })
 })

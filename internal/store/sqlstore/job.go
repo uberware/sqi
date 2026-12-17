@@ -693,6 +693,11 @@ var jobSortColumns = map[store.JobSortField]string{
 // being interpolated into the SQL to prevent injection.
 func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store.Page[store.Job], error) {
 	opts.Pagination.Validate() //nolint:errcheck // Validate only clamps; never errors
+	labels, err := store.LabelFilterNames(opts.Labels)
+	if err != nil {
+		return store.Page[store.Job]{}, err
+	}
+	opts.Labels = labels
 
 	where, args, ok := s.listJobsWhere(opts)
 	if !ok {
@@ -747,9 +752,10 @@ func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store
 }
 
 // listJobsWhere returns the WHERE clause of a ListJobs query, from " WHERE",
-// and its arguments. ok is false when opts filters on a name that is not a
-// valid label name ([store.ValidLabelName]): no label has one, so no job
-// matches and the query is not run. Running it would not be safe either:
+// and its arguments; opts.Labels is as [store.LabelFilterNames] returns it. ok
+// is false when opts filters on a name that is not a valid label name
+// ([store.ValidLabelName]): no label has one, so no job matches and the query
+// is not run. Running it would not be safe either:
 // PostgreSQL's lower() of the bound name folds by the database's default
 // collation, which may fold beyond ASCII, so "\u212Aaya" (KELVIN SIGN) could
 // match the label "kaya" there and not on SQLite.
@@ -781,8 +787,7 @@ func (s *Store) listJobsWhere(opts store.ListJobsOptions) (where string, args []
 		where += frag
 		args = append(args, sargs...)
 	}
-	labelNames := store.DedupeLabelNames(opts.Labels)
-	for _, n := range labelNames {
+	for _, n := range opts.Labels {
 		if !store.ValidLabelName(n) {
 			return "", nil, false
 		}
@@ -790,7 +795,7 @@ func (s *Store) listJobsWhere(opts store.ListJobsOptions) (where string, args []
 	}
 	// One EXISTS per name, each the same text; the names are bound in order.
 	jobHasLabel := sqlJobHasLabel + s.d.CIEqual("l.name") + ")"
-	where += strings.Repeat(jobHasLabel, len(labelNames))
+	where += strings.Repeat(jobHasLabel, len(opts.Labels))
 	return where, args, true
 }
 

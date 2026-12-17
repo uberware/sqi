@@ -26,7 +26,6 @@ import { validateAll } from '@/lib/productValidation'
 import { useAuth } from '@/auth/context'
 import { can } from '@/auth/policy'
 import type { ProductParameter } from '@/api/types'
-import { useLabelsLive } from '@/ws/context'
 import styles from './ProductSubmit.module.css'
 
 const QUEUE_STORAGE_KEY = 'sqi:submit:last-queue-id'
@@ -49,8 +48,6 @@ export default function ProductSubmit() {
   const farms = useFarmsWithQueues()
   const submit = useSubmitProductJob()
   const farmLabels = useLabels()
-  // Keep the labels current when one is renamed, recolored or deleted.
-  useLabelsLive()
   const labelsId = useId()
 
   const [values, setValues] = useState<Record<string, string>>({})

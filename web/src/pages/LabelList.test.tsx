@@ -200,18 +200,40 @@ describe('LabelList', () => {
     expect(banner).toHaveTextContent('store down')
   })
 
-  // The labels push arrives on `jobs` only while some view subscribes to it.
-  it('subscribes to jobs while mounted, for live label changes', async () => {
+  // A job's labels changing moves the usage counts; other job pushes do not.
+  it("refetches the labels when a job's labels change", async () => {
     renderPage()
     await row('urgent')
     const ws = MockWebSocket.instances[0]
     if (!ws) throw new Error('no socket')
-    ws.simulateOpen()
+    act(() => ws.simulateOpen())
     const subjects = ws.sentMessages
       .map((m) => JSON.parse(m) as { type: string; subject: string })
       .filter((m) => m.type === 'subscribe')
       .map((m) => m.subject)
     expect(subjects).toContain('jobs')
+    const gets = () => sent.filter((r) => r.method === 'GET' && r.path === '/labels').length
+    const before = gets()
+    const job = { job_id: 'j1', status: 'running', updated_at: '' }
+    act(() => ws.simulateMessage({ type: 'push', subject: 'jobs', payload: job, seq: 1 }))
+    act(() =>
+      ws.simulateMessage({
+        type: 'push',
+        subject: 'jobs',
+        payload: { ...job, change: 'note' },
+        seq: 2,
+      }),
+    )
+    expect(gets()).toBe(before)
+    act(() =>
+      ws.simulateMessage({
+        type: 'push',
+        subject: 'jobs',
+        payload: { ...job, change: 'labels' },
+        seq: 3,
+      }),
+    )
+    await waitFor(() => expect(gets()).toBeGreaterThan(before))
   })
 
   describe('color picker', () => {
@@ -430,9 +452,7 @@ describe('LabelList', () => {
       const gets = () => sent.filter((r) => r.method === 'GET' && r.path === '/labels').length
       const before = gets()
       serverLabels = [beta, { ...urgent, color: 'blue' }]
-      act(() =>
-        ws.simulateMessage({ type: 'push', subject: 'jobs', payload: { kind: 'labels' }, seq: 1 }),
-      )
+      act(() => ws.simulateMessage({ type: 'push', subject: 'labels', payload: {}, seq: 1 }))
       await waitFor(() => expect(gets()).toBeGreaterThan(before))
 
       const description = within(form).getByLabelText(/description/i)

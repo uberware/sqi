@@ -84,15 +84,38 @@ FROM labels WHERE `
 	sqlResolveLabelsOrder = ` ORDER BY lower(name), id`
 )
 
-func scanLabel(row scanner) (store.Label, error) {
+func scanLabel(row scanner) (store.Label, error) { return scanLabelAfter(row) }
+
+// scanLabelAfter scans a row holding the columns lead points to and then a
+// label's id, name, color, description, created_at and updated_at.
+func scanLabelAfter(row scanner, lead ...any) (store.Label, error) {
 	var l store.Label
 	var createdAt, updatedAt string
-	if err := row.Scan(&l.ID, &l.Name, &l.Color, &l.Description, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(append(lead, &l.ID, &l.Name, &l.Color, &l.Description, &createdAt, &updatedAt)...); err != nil {
 		return store.Label{}, err
 	}
 	l.CreatedAt = mustTime(createdAt)
 	l.UpdatedAt = mustTime(updatedAt)
 	return l, nil
+}
+
+// queryKeyedLabels runs query, whose rows are a key and then a label's
+// columns, and appends each row's label to out[key].
+func (s *Store) queryKeyedLabels(ctx context.Context, out map[string][]store.Label, query string, args []any) error {
+	rows, err := s.r.QueryContext(ctx, query, args...)
+	if err != nil {
+		return mapErr(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		l, err := scanLabelAfter(rows, &key)
+		if err != nil {
+			return mapErr(err)
+		}
+		out[key] = append(out[key], l)
+	}
+	return mapErr(rows.Err())
 }
 
 // CreateLabel implements [store.LabelStore].
@@ -186,22 +209,10 @@ func (s *Store) ListProductLabels(ctx context.Context, productNames []string) (m
 		return out, nil
 	}
 	// qmarks holds only "?" marks; every key is bound.
-	rows, err := s.r.QueryContext(ctx, sqlListProductLabels+qmarks(len(keys))+sqlListProductLabelsTail, keys...)
-	if err != nil {
-		return nil, mapErr(err)
+	if err := s.queryKeyedLabels(ctx, out, sqlListProductLabels+qmarks(len(keys))+sqlListProductLabelsTail, keys); err != nil {
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var key, createdAt, updatedAt string
-		var l store.Label
-		if err := rows.Scan(&key, &l.ID, &l.Name, &l.Color, &l.Description, &createdAt, &updatedAt); err != nil {
-			return nil, mapErr(err)
-		}
-		l.CreatedAt = mustTime(createdAt)
-		l.UpdatedAt = mustTime(updatedAt)
-		out[key] = append(out[key], l)
-	}
-	return out, mapErr(rows.Err())
+	return out, nil
 }
 
 // SetProductLabels implements [store.LabelStore]. A product's defaults have no
@@ -212,9 +223,9 @@ func (s *Store) ListProductLabels(ctx context.Context, productNames []string) (m
 // The labels named are then locked shared by [resolveLabelNamesTx], before the
 // product's rows are written.
 func (s *Store) SetProductLabels(ctx context.Context, productName string, names []string) ([]store.Label, error) {
-	names = store.DedupeLabelNames(names)
-	if len(names) > store.MaxLabelsPerJob {
-		return nil, store.ErrTooManyLabels
+	names, err := store.LimitLabelNames(names)
+	if err != nil {
+		return nil, err
 	}
 	key := store.ProductLabelKey(productName)
 	return inTxValue(ctx, s, "set product labels", func(tx *dbTx) ([]store.Label, txOutcome, error) {
@@ -241,10 +252,11 @@ func (s *Store) SetProductLabels(ctx context.Context, productName string, names 
 }
 
 // resolveLabelNamesTx looks up names in tx, ignoring ASCII case, and returns
-// the labels found, ordered by name ignoring case and then ID, and the names
-// that match no label, each once ignoring case, in request order. A name that
-// is not a valid label name ([store.ValidLabelName]) matches none without a
-// query; callers bound how many names they pass.
+// the labels found (empty but not nil when none is), ordered by name ignoring
+// case and then ID, and the names that match no label, each once ignoring
+// case, in request order. A name that is not a valid label name
+// ([store.ValidLabelName]) matches none without a query; callers bound how
+// many names they pass.
 //
 // With lock set, on PostgreSQL the labels found are locked FOR SHARE until tx
 // ends, so a label delete waits for tx and tx never links a label a delete has
@@ -263,7 +275,7 @@ func resolveLabelNamesTx(ctx context.Context, tx *dbTx, names []string, lock boo
 			args = append(args, n)
 		}
 	}
-	var found []store.Label
+	found := []store.Label{}
 	if len(conds) > 0 {
 		q := sqlResolveLabels + strings.Join(conds, " OR ") + sqlResolveLabelsOrder
 		if lock {
@@ -310,23 +322,19 @@ func resolveLabelNamesTx(ctx context.Context, tx *dbTx, names []string, lock boo
 // labels are locked as [resolveLabelNamesTx] locks them, so the caller must
 // take no anchor afterwards.
 func submissionLabelsTx(ctx context.Context, tx *dbTx, requested []string, product string, lock bool) ([]store.Label, error) {
-	requested = store.DedupeLabelNames(requested)
-	if len(requested) > store.MaxLabelsPerJob {
-		return nil, store.ErrTooManyLabels
+	requested, err := store.LimitLabelNames(requested)
+	if err != nil {
+		return nil, err
 	}
 	names := requested
 	if product != "" {
-		defaults, err := queryNamesTx(ctx, tx, sqlProductLabelNames, store.ProductLabelKey(product))
+		defaults, err := queryIDs(ctx, &tx.dbConn, sqlProductLabelNames, store.ProductLabelKey(product))
 		if err != nil {
 			return nil, err
 		}
-		names = store.DedupeLabelNames(append(slices.Clone(requested), defaults...))
-	}
-	if len(names) > store.MaxLabelsPerJob {
-		return nil, store.ErrTooManyLabels
-	}
-	if len(names) == 0 {
-		return []store.Label{}, nil
+		if names, err = store.LimitLabelNames(append(slices.Clone(requested), defaults...)); err != nil {
+			return nil, err
+		}
 	}
 	found, unknown, err := resolveLabelNamesTx(ctx, tx, names, lock)
 	if err != nil {
@@ -345,28 +353,7 @@ func submissionLabelsTx(ctx context.Context, tx *dbTx, requested []string, produ
 	if len(refused) > 0 {
 		return nil, &store.UnknownLabelsError{Names: refused}
 	}
-	if found == nil {
-		found = []store.Label{}
-	}
 	return found, nil
-}
-
-// queryNamesTx runs a one-column string query in tx and returns the values.
-func queryNamesTx(ctx context.Context, tx *dbTx, query string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, mapErr(err)
-		}
-		out = append(out, n)
-	}
-	return out, mapErr(rows.Err())
 }
 
 // linkJobLabelsTx links job jobID to each of labels in tx.
@@ -384,9 +371,9 @@ func linkJobLabelsTx(ctx context.Context, tx *dbTx, jobID string, labels []store
 // the only anchor it takes. Like a job's note, its labels annotate the job:
 // updated_at is left as it is.
 func (s *Store) SetJobLabels(ctx context.Context, jobID string, names []string) (store.Job, error) {
-	names = store.DedupeLabelNames(names)
-	if len(names) > store.MaxLabelsPerJob {
-		return store.Job{}, store.ErrTooManyLabels
+	names, err := store.LimitLabelNames(names)
+	if err != nil {
+		return store.Job{}, err
 	}
 	return inTxValue(ctx, s, "set job labels", func(tx *dbTx) (store.Job, txOutcome, error) {
 		if err := tx.lockAnchors(ctx, jobAnchor(jobID)); err != nil {
@@ -410,9 +397,6 @@ func (s *Store) SetJobLabels(ctx context.Context, jobID string, names []string) 
 			return store.Job{}, txRollback, err
 		}
 		job.Labels = labels
-		if job.Labels == nil {
-			job.Labels = []store.Label{}
-		}
 		return job, txCommit, nil
 	})
 }
@@ -420,51 +404,36 @@ func (s *Store) SetJobLabels(ctx context.Context, jobID string, names []string) 
 // ListJobLabels implements [store.LabelStore].
 func (s *Store) ListJobLabels(ctx context.Context, jobIDs []string) (map[string][]store.Label, error) {
 	out := map[string][]store.Label{}
-	if len(jobIDs) == 0 {
-		return out, nil
+	if err := s.queryJobLabels(ctx, out, jobIDs); err != nil {
+		return nil, err
 	}
-	args := make([]any, len(jobIDs))
-	for i, id := range jobIDs {
-		args[i] = id
-	}
-	// qmarks holds only "?" marks; every ID is bound.
-	rows, err := s.r.QueryContext(ctx, sqlListJobLabels+qmarks(len(jobIDs))+sqlListJobLabelsTail, args...)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var jobID, createdAt, updatedAt string
-		var l store.Label
-		if err := rows.Scan(&jobID, &l.ID, &l.Name, &l.Color, &l.Description, &createdAt, &updatedAt); err != nil {
-			return nil, mapErr(err)
-		}
-		l.CreatedAt = mustTime(createdAt)
-		l.UpdatedAt = mustTime(updatedAt)
-		out[jobID] = append(out[jobID], l)
-	}
-	return out, mapErr(rows.Err())
+	return out, nil
 }
 
-// fillJobLabels sets the Labels of each of jobs from one [Store.ListJobLabels]
-// query, to an empty slice for a job that carries none.
-func (s *Store) fillJobLabels(ctx context.Context, jobs []store.Job) error {
-	if len(jobs) == 0 {
+// queryJobLabels appends the labels each of jobIDs carries to out[jobID]
+// with one query, run only when there are IDs.
+func (s *Store) queryJobLabels(ctx context.Context, out map[string][]store.Label, jobIDs []string) error {
+	if len(jobIDs) == 0 {
 		return nil
 	}
+	// qmarks holds only "?" marks; every ID is bound.
+	return s.queryKeyedLabels(ctx, out, sqlListJobLabels+qmarks(len(jobIDs))+sqlListJobLabelsTail, stringArgs(jobIDs))
+}
+
+// fillJobLabels sets the Labels of each of jobs from one query, to an empty
+// slice for a job that carries none.
+func (s *Store) fillJobLabels(ctx context.Context, jobs []store.Job) error {
 	ids := make([]string, len(jobs))
+	byJob := make(map[string][]store.Label, len(jobs))
 	for i, j := range jobs {
 		ids[i] = j.ID
+		byJob[j.ID] = []store.Label{}
 	}
-	byJob, err := s.ListJobLabels(ctx, ids)
-	if err != nil {
+	if err := s.queryJobLabels(ctx, byJob, ids); err != nil {
 		return err
 	}
 	for i := range jobs {
 		jobs[i].Labels = byJob[jobs[i].ID]
-		if jobs[i].Labels == nil {
-			jobs[i].Labels = []store.Label{}
-		}
 	}
 	return nil
 }

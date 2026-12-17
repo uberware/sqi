@@ -6,7 +6,6 @@ import { MemoryRouter, Routes, Route } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
 import { ToastProvider } from '@/components/Toast'
-import { WebSocketProvider } from '@/ws/context'
 import type { Label, Principal } from '@/api/types'
 import ProductSubmit from './ProductSubmit'
 import { ApiError } from '@/api/client'
@@ -180,45 +179,7 @@ vi.mock('@/api/mutations', async (orig) => ({
   useSubmitProductJob: () => ({ mutateAsync: submitMock, isPending: false }),
 }))
 
-// ── Mock WebSocket ────────────────────────────────────────────────────────────
-
-class MockWebSocket {
-  static instances: MockWebSocket[] = []
-  static readonly CONNECTING = 0
-  static readonly OPEN = 1
-  static readonly CLOSING = 2
-  static readonly CLOSED = 3
-
-  readyState = MockWebSocket.CONNECTING
-  onopen: ((event: Event) => void) | null = null
-  onclose: ((event: CloseEvent) => void) | null = null
-  onerror: ((event: Event) => void) | null = null
-  onmessage: ((event: MessageEvent) => void) | null = null
-  sentMessages: string[] = []
-  url: string
-
-  constructor(url: string) {
-    this.url = url
-    MockWebSocket.instances.push(this)
-  }
-
-  send(data: string): void {
-    this.sentMessages.push(data)
-  }
-
-  close(): void {
-    this.readyState = MockWebSocket.CLOSED
-  }
-
-  simulateOpen(): void {
-    this.readyState = MockWebSocket.OPEN
-    this.onopen?.(new Event('open'))
-  }
-}
-
 beforeEach(() => {
-  MockWebSocket.instances = []
-  vi.stubGlobal('WebSocket', MockWebSocket)
   h.state.defaultLabels = []
   h.state.labels = []
   h.state.productError = null
@@ -248,11 +209,9 @@ function tree(qc: QueryClient, ui: ReactElement = <ProductSubmit />) {
     <QueryClientProvider client={qc}>
       <ToastProvider>
         <MemoryRouter initialEntries={['/submit/product/blender']}>
-          <WebSocketProvider url="ws://test">
-            <Routes>
-              <Route path="/submit/product/:name" element={ui} />
-            </Routes>
-          </WebSocketProvider>
+          <Routes>
+            <Route path="/submit/product/:name" element={ui} />
+          </Routes>
         </MemoryRouter>
       </ToastProvider>
     </QueryClientProvider>
@@ -562,18 +521,5 @@ describe('ProductSubmit labels', () => {
     h.state.defaultLabels = []
     renderPage()
     expect(screen.queryByRole('group', { name: 'Labels' })).not.toBeInTheDocument()
-  })
-
-  // The labels push arrives on `jobs` only while some view subscribes to it.
-  it('subscribes to jobs while mounted, for live label changes', () => {
-    renderPage()
-    const ws = MockWebSocket.instances[0]
-    if (!ws) throw new Error('no socket')
-    ws.simulateOpen()
-    const subjects = ws.sentMessages
-      .map((m) => JSON.parse(m) as { type: string; subject: string })
-      .filter((m) => m.type === 'subscribe')
-      .map((m) => m.subject)
-    expect(subjects).toContain('jobs')
   })
 })

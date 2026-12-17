@@ -964,10 +964,11 @@ receive `status: "removed"` for a job ID. The retention sweep runs on the same
 heartbeat-sweep tick that handles offline-worker cleanup, controlled by
 `scheduler.job_retention` and `scheduler.job_retention_include_failed`.
 
-The `jobs` subject also carries a push with `kind: "labels"` and no job
-(`Hub.NotifyLabels`), sent by the label and product-defaults handlers after a
-label is created, changed or deleted or a product's default labels are set. It
-is not owner-scoped, since it names nothing. A job's own label change
+The `labels` subject carries an empty push (`Hub.NotifyLabels`), sent by the
+label and product-defaults handlers after a label is created, changed or
+deleted or a product's default labels are set. It is not owner-scoped, since it
+names nothing; subscribing needs `jobs.read`, as `GET /labels` does. A job's
+own label change
 (`PUT /jobs/{id}/labels`) is a job event with `change: "labels"`; like a note
 edit it leaves the job's `updated_at` as it was.
 

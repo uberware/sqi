@@ -10,7 +10,7 @@ import respx
 from sqi_client.models import Label
 from sqi_submitter.core.errors import SubmitterError
 from sqi_submitter.core.joboptions import JobOptions
-from sqi_submitter.core.labels import addable_labels, chosen_label_names, without_defaults
+from sqi_submitter.core.labels import addable_labels, chosen_label_names
 from sqi_submitter.core.session import SubmitterSession
 
 BASE = "http://test-server:8080"
@@ -64,10 +64,17 @@ def test_chosen_label_names_is_empty_with_nothing_chosen() -> None:
     assert chosen_label_names([HERO, DAILIES], []) == []
 
 
-def test_without_defaults_drops_chosen_labels_that_became_defaults() -> None:
+def test_chosen_label_names_drops_chosen_labels_that_became_defaults() -> None:
     # Switching product: a label the artist ticked is now one of the product's
     # defaults, so it is no longer the artist's to choose.
-    assert without_defaults([ALPHA, HERO, DAILIES], [HERO]) == [ALPHA, DAILIES]
+    assert chosen_label_names([HERO], [ALPHA, HERO, DAILIES]) == ["alpha", "Dailies"]
+
+
+def test_chosen_label_names_drops_a_default_matched_by_name_or_id() -> None:
+    # The server matches names ignoring case; a renamed default keeps its id.
+    hero_by_name = _label("l9", "HERO", "red")
+    renamed_alpha = _label("l3", "alpha-renamed", "amber")
+    assert chosen_label_names([HERO, renamed_alpha], [hero_by_name, ALPHA, DAILIES]) == ["Dailies"]
 
 
 def test_job_options_with_labels_is_not_empty() -> None:

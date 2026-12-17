@@ -242,7 +242,7 @@ var concatAllowed = []string{
 	`s.d.CIEqual("l.name")`,
 	// job.go listJobsWhere: jobHasLabel is the constant sqlJobHasLabel, the
 	// CIEqual above and ")", repeated once per label name, each bound.
-	"strings.Repeat(jobHasLabel, len(labelNames))",
+	"strings.Repeat(jobHasLabel, len(opts.Labels))",
 }
 
 // sqlKeyword marks a string literal as SQL.

@@ -174,9 +174,9 @@ func (s *Store) ListProductLabels(_ context.Context, productNames []string) (map
 
 // SetProductLabels implements [store.LabelStore].
 func (s *Store) SetProductLabels(ctx context.Context, productName string, names []string) ([]store.Label, error) {
-	names = store.DedupeLabelNames(names)
-	if len(names) > store.MaxLabelsPerJob {
-		return nil, store.ErrTooManyLabels
+	names, err := store.LimitLabelNames(names)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,11 +200,13 @@ func (s *Store) SetProductLabels(ctx context.Context, productName string, names 
 	return labels, nil
 }
 
-// resolveLabelNamesLocked returns the labels names match ignoring ASCII case,
-// ordered as compareLabels orders them, and the names that match none, each
+// resolveLabelNamesLocked returns the labels names match ignoring ASCII case
+// (empty but not nil when none does), ordered as compareLabels orders them,
+// and the names that match none, each
 // once ignoring case, in request order, as sqlstore's resolveLabelNamesTx
 // does. Only a valid label name can match. The caller holds s.mu.
 func (s *Store) resolveLabelNamesLocked(names []string) (found []store.Label, unknown []string) {
+	found = []store.Label{}
 	for _, n := range store.DedupeLabelNames(names) {
 		matched := false
 		if store.ValidLabelName(n) {
@@ -271,19 +273,17 @@ func (s *Store) jobCarriesLabelsLocked(id string, names []string) bool {
 // each once ignoring ASCII case, at most [store.MaxLabelsPerJob] of them, and
 // every requested name matching a label. The caller holds s.mu.
 func (s *Store) submissionLabelsLocked(requested []string, product string) ([]store.Label, error) {
-	requested = store.DedupeLabelNames(requested)
-	if len(requested) > store.MaxLabelsPerJob {
-		return nil, store.ErrTooManyLabels
+	names, err := store.LimitLabelNames(requested)
+	if err != nil {
+		return nil, err
 	}
-	names := slices.Clone(requested)
 	if product != "" {
 		for _, l := range s.labelsByIDLocked(s.productLabels[store.ProductLabelKey(product)]) {
 			names = append(names, l.Name)
 		}
-		names = store.DedupeLabelNames(names)
-	}
-	if len(names) > store.MaxLabelsPerJob {
-		return nil, store.ErrTooManyLabels
+		if names, err = store.LimitLabelNames(names); err != nil {
+			return nil, err
+		}
 	}
 	found, unknown := s.resolveLabelNamesLocked(names)
 	if len(unknown) > 0 {
@@ -291,18 +291,15 @@ func (s *Store) submissionLabelsLocked(requested []string, product string) ([]st
 		// be unknown here.
 		return nil, &store.UnknownLabelsError{Names: unknown}
 	}
-	if found == nil {
-		found = []store.Label{}
-	}
 	return found, nil
 }
 
 // SetJobLabels implements [store.LabelStore]. Like SetJobNote it leaves the
 // job's UpdatedAt as stored.
 func (s *Store) SetJobLabels(ctx context.Context, jobID string, names []string) (store.Job, error) {
-	names = store.DedupeLabelNames(names)
-	if len(names) > store.MaxLabelsPerJob {
-		return store.Job{}, store.ErrTooManyLabels
+	names, err := store.LimitLabelNames(names)
+	if err != nil {
+		return store.Job{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

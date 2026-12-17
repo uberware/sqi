@@ -24,7 +24,6 @@ import {
   fetchPresets,
   fetchPreset,
   fetchListLabels,
-  fetchGetLabel,
 } from './queries'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -534,21 +533,14 @@ describe('queryKeys.presets', () => {
 // ── Labels ────────────────────────────────────────────────────────────────────
 
 describe('labels', () => {
-  it('queryKeys.labels shares one prefix for the list and each label', () => {
+  it('queryKeys.labels.all is the labels prefix', () => {
     expect(queryKeys.labels.all).toEqual(['labels'])
-    expect(queryKeys.labels.detail('l-1')).toEqual(['labels', 'detail', 'l-1'])
   })
 
   it('fetchListLabels calls /api/v1/labels', async () => {
     fetchMock.mockResolvedValueOnce(makeOkResponse([]))
     await expect(fetchListLabels()).resolves.toEqual([])
     expect(calledUrl()).toBe('/api/v1/labels')
-  })
-
-  it('fetchGetLabel calls /api/v1/labels/:id, URL-encoded', async () => {
-    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'a b' }))
-    await fetchGetLabel('a b')
-    expect(calledUrl()).toBe('/api/v1/labels/a%20b')
   })
 
   it('fetchListJobs sends each label as its own label parameter', async () => {

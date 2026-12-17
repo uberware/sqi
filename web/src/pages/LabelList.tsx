@@ -8,11 +8,14 @@ import IconButton from '@/components/IconButton'
 import LabelChip from '@/components/LabelChip'
 import { Pencil, Trash } from '@/components/icons'
 import { useToast } from '@/components/Toast'
-import { useLabels } from '@/api/queries'
+import { useQueryClient } from '@tanstack/react-query'
+import { queryKeys, useLabels } from '@/api/queries'
 import { useCreateLabel, useDeleteLabel, useUpdateLabel } from '@/api/mutations'
 import { LABEL_COLORS } from '@/api/types'
 import type { Label, LabelColor, UpdateLabelInput } from '@/api/types'
-import { useLabelsLive } from '@/ws/context'
+import { errorMessage, plural } from '@/lib/text'
+import { useWebSocket } from '@/ws/context'
+import { isJobEvent } from '@/ws/events'
 import styles from './LabelList.module.css'
 
 // The server's rules, mirrored for quick feedback; the server stays authoritative.
@@ -28,14 +31,6 @@ interface LabelValues {
   name: string
   color: LabelColor
   description: string
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`
-}
-
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : 'Unknown error'
 }
 
 /** The delete confirmation, naming what carries the label when the counts are known. */
@@ -214,7 +209,13 @@ export default function LabelList() {
   const updateLabel = useUpdateLabel()
   const deleteLabel = useDeleteLabel()
   const { showToast } = useToast()
-  useLabelsLive()
+  const queryClient = useQueryClient()
+  // A job's labels changing moves the usage counts.
+  useWebSocket('jobs', (payload) => {
+    if (isJobEvent(payload) && payload.change === 'labels') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
+    }
+  })
 
   const [creating, setCreating] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)

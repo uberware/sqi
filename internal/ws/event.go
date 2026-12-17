@@ -118,11 +118,6 @@ const JobChangeNote = "note"
 // labels the job carries changed.
 const JobChangeLabels = "labels"
 
-// JobKindLabels is the kind of a [SubjectJobs] push that reports a label
-// created, updated or deleted, or a product's default labels set. It names no
-// job: clients re-read the labels and whatever shows them.
-const JobKindLabels = "labels"
-
 // DiagEvent is published when a diagnostic log record is ingested (from the
 // server's own logger or a worker's worker.diag stream).  The Hub fans this out
 // to clients subscribed to [SubjectDiagnostics].

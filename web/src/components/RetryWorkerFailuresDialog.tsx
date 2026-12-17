@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import ErrorBanner from '@/components/ErrorBanner'
 import { useRetryWorkerFailedTasks } from '@/api/mutations'
 import type { RetryWorkerFailedTasksResponse, WorkerDetail } from '@/api/types'
+import { errorMessage, plural } from '@/lib/text'
 import styles from './RetryWorkerFailuresDialog.module.css'
 
 type Preset = 'failures' | 'hour' | 'day' | 'custom'
@@ -12,10 +13,6 @@ interface Props {
   worker: Pick<WorkerDetail, 'id' | 'name' | 'hostname'> &
     Partial<Pick<WorkerDetail, 'excluded_jobs'>>
   onClose: () => void
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`
 }
 
 /** Wait after the last edit of the custom time before counting. */
@@ -59,10 +56,6 @@ function failedLine(r: RetryWorkerFailedTasksResponse): string | null {
   const n = r.failed_jobs.length
   if (n === 0) return null
   return `${plural(n, 'job', 'jobs')} hit an error and may be only partly retried. Run it again to retry what is still failed.`
-}
-
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : 'Unknown error'
 }
 
 /** One line per distinct skip reason, in first-seen order. */

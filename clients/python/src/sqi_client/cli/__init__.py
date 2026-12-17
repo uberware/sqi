@@ -184,27 +184,22 @@ def _build_parser() -> argparse.ArgumentParser:
     job_commands = job.add_subparsers(dest="job_command", metavar="COMMAND")
     job_commands.required = True
 
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--server", metavar="URL", help="server URL (default: see the end of this help)"
-    )
-    common.add_argument(
-        "--timeout",
-        type=_positive_seconds,
-        metavar="SECONDS",
-        help="give up (exit 5) after this many seconds (default: wait until the job ends)",
-    )
-    common.add_argument(
-        "--json", dest="as_json", action="store_true", help="print JSON instead of text"
-    )
-
-    # Shared by the label commands, which take no --timeout.
+    # --server and --json, for every command; the label commands take no more.
     base = argparse.ArgumentParser(add_help=False)
     base.add_argument(
         "--server", metavar="URL", help="server URL (default: see the end of this help)"
     )
     base.add_argument(
         "--json", dest="as_json", action="store_true", help="print JSON instead of text"
+    )
+
+    # wait and watch add --timeout.
+    common = argparse.ArgumentParser(add_help=False, parents=[base])
+    common.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        metavar="SECONDS",
+        help="give up (exit 5) after this many seconds (default: wait until the job ends)",
     )
 
     wait = job_commands.add_parser(

@@ -131,24 +131,36 @@ var (
 	productLabelsLimitProblem = fmt.Sprintf("a product may carry at most %d default labels", store.MaxLabelsPerJob)
 )
 
-// writeLabelProblem answers a job write that named labels and was refused for
+// setLabelsRequest is the body of PUT /api/v1/jobs/{id}/labels and PUT
+// /api/v1/products/{name}/labels. Labels is a pointer so that a body without
+// it is refused instead of clearing the labels.
+type setLabelsRequest struct {
+	Labels *[]string `json:"labels"`
+}
+
+// decodeSetLabels reads a [setLabelsRequest] body and returns its label names.
+// For a body that does not decode or lacks labels it writes a 400 and returns
+// false.
+func decodeSetLabels(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+	var req setLabelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, bodyDecodeProblem(err))
+		return nil, false
+	}
+	if req.Labels == nil {
+		writeProblem(w, r, http.StatusBadRequest, "missing required field: labels")
+		return nil, false
+	}
+	return *req.Labels, true
+}
+
+// writeLabelProblem answers a write that named labels and was refused for
 // them: a 400 naming every unknown label for an [store.UnknownLabelsError],
-// and a 400 naming the limit for [store.ErrTooManyLabels]. It reports whether
-// err was one of the two; for any other error it writes nothing.
-func writeLabelProblem(w http.ResponseWriter, r *http.Request, err error) bool {
-	return writeLabelProblemWith(w, r, err, jobLabelsLimitProblem)
-}
-
-// writeProductLabelProblem is [writeLabelProblem] for a write of a product's
-// default labels, whose limit is worded for a product.
-func writeProductLabelProblem(w http.ResponseWriter, r *http.Request, err error) bool {
-	return writeLabelProblemWith(w, r, err, productLabelsLimitProblem)
-}
-
-// writeLabelProblemWith is the mapping both share; tooMany is the detail for
-// [store.ErrTooManyLabels]. A name that is not a valid label name cannot
-// exist, so the store reports it as unknown too.
-func writeLabelProblemWith(w http.ResponseWriter, r *http.Request, err error, tooMany string) bool {
+// and a 400 with detail tooMany for [store.ErrTooManyLabels]. It reports
+// whether err was one of the two; for any other error it writes nothing. A
+// name that is not a valid label name cannot exist, so the store reports it
+// as unknown too.
+func writeLabelProblem(w http.ResponseWriter, r *http.Request, err error, tooMany string) bool {
 	var unknown *store.UnknownLabelsError
 	switch {
 	case errors.As(err, &unknown):

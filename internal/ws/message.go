@@ -105,6 +105,10 @@ const (
 	// server and all workers.  Payload is a [DiagnosticsPush]; subscribers
 	// filter by component client-side.
 	SubjectDiagnostics = "diagnostics"
+
+	// SubjectLabels streams a [LabelsPush] each time a label is created,
+	// updated or deleted, or a product's default labels are set.
+	SubjectLabels = "labels"
 )
 
 // Envelope is the single message type used for all WebSocket communication.
