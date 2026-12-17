@@ -33,11 +33,13 @@ pg_throwaway_start() {
   # creates an anonymous volume for any declared path no mount covers.
   docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null || return $?
   local volumes tmpfs=() v
-  volumes="$(docker image inspect -f '{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}' "$IMAGE")" || return $?
-  for v in $volumes; do tmpfs+=(--tmpfs "$v"); done
+  volumes="$(docker image inspect -f '{{range $path, $_ := .Config.Volumes}}{{println $path}}{{end}}' "$IMAGE")" || return $?
+  while IFS= read -r v; do
+    if [ -n "$v" ]; then tmpfs+=(--tmpfs "$v"); fi
+  done <<<"$volumes"
   # Docker picks the host port (-p 127.0.0.1::5432); it is read back below.
   NAME="sqi-pg-test-$$"
-  docker run -d --rm --name "$NAME" "${tmpfs[@]}" \
+  docker run -d --rm --name "$NAME" ${tmpfs[@]+"${tmpfs[@]}"} \
     -e POSTGRES_PASSWORD=sqi -p 127.0.0.1::5432 "$IMAGE" >/dev/null || return $?
   trap 'docker rm -f -v "$NAME" >/dev/null 2>&1 || true' EXIT
   # -h 127.0.0.1 makes pg_isready use TCP. The image's entrypoint first runs a
