@@ -864,7 +864,7 @@ func (s *Scheduler) applyRetireResults(
 			slog.String("group", g.Name), slog.String("worker_id", w.ID))
 	}
 	if anyFinished {
-		s.capState.act.gate.do(func() { s.refreshWorkerGauge(ctx) })
+		s.markWorkerGaugeStale()
 	}
 }
 

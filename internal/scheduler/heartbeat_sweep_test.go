@@ -3,8 +3,8 @@
 package scheduler
 
 // Tests for the heartbeat-timeout sweep in scheduler.go: sweepStaleWorkers.
-// White-box tests in package scheduler driven by a fake store. A real metrics
-// registry is used because sweepStaleWorkers refreshes the WorkersTotal gauge.
+// White-box tests in package scheduler driven by a fake store. The sweep
+// writes to a real metrics registry.
 
 import (
 	"context"

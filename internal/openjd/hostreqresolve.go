@@ -4,6 +4,7 @@ package openjd
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 )
@@ -42,8 +43,8 @@ func resolveHostRequirements(
 	for i, a := range hr.Attributes {
 		ptr := fmt.Sprintf("%s/attributes/%d", base, i)
 		a.Name = r.resolve(a.Name, ptr+"/name")
-		a.AnyOf = r.resolveAll(a.AnyOf, ptr+"/anyOf")
-		a.AllOf = r.resolveAll(a.AllOf, ptr+"/allOf")
+		a.AnyOf = r.resolveValues(a.Name, "anyOf", a.AnyOf, ptr)
+		a.AllOf = r.resolveValues(a.Name, "allOf", a.AllOf, ptr)
 		out.Attributes[i] = a
 	}
 	r.errs = append(r.errs, b.errs()...)
@@ -70,32 +71,9 @@ type hostReqResolver struct {
 }
 
 // resolve resolves one host-requirement string as a string-valued format
-// string, charging one position under EXPR, the way a range-list entry of a
-// STRING task parameter is resolved.
+// string, the way a range-list entry of a STRING task parameter is resolved.
 func (r *hostReqResolver) resolve(s, ptr string) string {
-	if !strings.Contains(s, "{{") || (r.sc.exprEnabled && !r.b.chargePositions(1, ptr)) {
-		return s
-	}
-	out, err := resolveRangeListEntry(r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits)
-	if err != nil {
-		if !r.b.recordDeadline(err) {
-			r.errs = append(r.errs, ValidationError{Pointer: ptr, Message: err.Error()})
-		}
-		return s
-	}
-	// Substitution does not re-read its own output, so text that still looks
-	// like a format string came from a parameter value. It is not a reference
-	// to resolve later, and no capability name or value may contain it; the
-	// name checks in resolveHostRequirements would otherwise take it for one
-	// and skip it.
-	if strings.Contains(out, "{{") {
-		r.errs = append(r.errs, ValidationError{
-			Pointer: ptr,
-			Message: fmt.Sprintf("resolved to %q, which still holds a format string", out),
-		})
-		return s
-	}
-	return out
+	return r.resolveEntry(s, ptr, false)[0]
 }
 
 func (r *hostReqResolver) resolvePtr(s *string, ptr string) *string {
@@ -106,15 +84,77 @@ func (r *hostReqResolver) resolvePtr(s *string, ptr string) *string {
 	return &v
 }
 
-func (r *hostReqResolver) resolveAll(vs []string, ptr string) []string {
-	if vs == nil {
-		return nil
+// resolveValues resolves the anyOf or allOf (field) of the attribute named
+// attr, whose pointer is attrPtr. Each entry resolves the way a range-list
+// element of a STRING task parameter does: under EXPR an entry that is exactly
+// "{{<expr>}}" is a list item (Expression Language §1.3.2), contributing
+// nothing when it resolves to null and each member when it resolves to a list,
+// so the result may be shorter or longer than vs. A field written with values
+// that resolves to none is refused: it needs at least one value after
+// resolution as it does when written (Template Schemas §3.3.2, §3.3 item 3).
+func (r *hostReqResolver) resolveValues(attr, field string, vs []string, attrPtr string) []string {
+	if len(vs) == 0 {
+		return vs
 	}
-	out := make([]string, len(vs))
+	ptr := attrPtr + "/" + field
+	out := make([]string, 0, len(vs))
 	for k, v := range vs {
-		out[k] = r.resolve(v, fmt.Sprintf("%s/%d", ptr, k))
+		out = append(out, r.resolveEntry(v, fmt.Sprintf("%s/%d", ptr, k), true)...)
+	}
+	// An entry that fails keeps its written text, so out is empty only when
+	// every entry resolved, to nothing.
+	if len(out) == 0 {
+		r.errs = append(r.errs, ValidationError{
+			Pointer: ptr,
+			Message: fmt.Sprintf("%s of %q has no values once resolved", field, attr),
+		})
 	}
 	return out
+}
+
+// resolveEntry resolves one host-requirement entry to its values, charging
+// one position under EXPR. listItem selects the list-item reading of a lone
+// "{{<expr>}}" (resolveRangeListElement); otherwise the entry resolves to
+// exactly one value. On an error it records the error and returns the entry
+// as written.
+func (r *hostReqResolver) resolveEntry(s, ptr string, listItem bool) []string {
+	if !strings.Contains(s, "{{") || (r.sc.exprEnabled && !r.b.chargePositions(1, ptr)) {
+		return []string{s}
+	}
+	var vals []string
+	var err error
+	if listItem {
+		// No room limit: the value count is bounded by the expression memory
+		// limit, and by the attribute value cap once resolved.
+		vals, err = resolveRangeListElement(
+			r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits, math.MaxInt,
+		)
+	} else {
+		var out string
+		out, err = resolveRangeListEntry(r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits)
+		vals = []string{out}
+	}
+	if err != nil {
+		if !r.b.recordDeadline(err) {
+			r.errs = append(r.errs, ValidationError{Pointer: ptr, Message: err.Error()})
+		}
+		return []string{s}
+	}
+	// Substitution does not re-read its own output, so text that still looks
+	// like a format string came from a parameter value. It is not a reference
+	// to resolve later, and no capability name or value may contain it; the
+	// name checks in resolveHostRequirements would otherwise take it for one
+	// and skip it.
+	for _, v := range vals {
+		if strings.Contains(v, "{{") {
+			r.errs = append(r.errs, ValidationError{
+				Pointer: ptr,
+				Message: fmt.Sprintf("resolved to %q, which still holds a format string", v),
+			})
+			return []string{s}
+		}
+	}
+	return vals
 }
 
 // hostRequirementsHaveFormatStrings reports whether any name or value of hr

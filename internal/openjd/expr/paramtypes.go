@@ -33,7 +33,7 @@ import (
 // symbol", which is worse than typing it loosely.
 //
 // This is the single, shared definition of the mapping. internal/openjd's
-// phase-1/phase-2 symbol-table builder (exprcheck.go's jobParamTypes) and the
+// phase-1/phase-2 symbol-table builder (exprcheck.go's symbolsFor) and the
 // worker's phase-3 builder (internal/worker/fmtres/exprsyms.go) both call this
 // function rather than each keeping their own copy. internal/openjd itself
 // cannot be imported by the worker binary — it pulls in internal/store, which
@@ -55,32 +55,22 @@ func JobParamTypes(declared string) (paramType, rawType Type) {
 	return t, t
 }
 
-// TaskParamType maps a declared OpenJD task-parameter type per section
-// 1.2.2's task table. CHUNK[INT] is range_expr, not list[int], so that a
-// frame range need not be expanded. Task.Param.<name> and
-// Task.RawParam.<name> share this same type for every declared task-
-// parameter type, including PATH. §1.2.2's task table gives one expression
-// type per declared type, with no Param/RawParam split at all; the
-// value-versus-type distinction comes from Template Schemas' own task-
-// parameter definitions, which describe Task.Param.<name> as "the value of
-// the parameter with relevant path mapping rules applied to it" and
-// Task.RawParam.<name> as "the value of the parameter as it was defined,
-// with no path mapping rules applied"
-// (wiki/2023-09-Template-Schemas.md:1248-1249). It is a value difference,
-// not a type difference; both remain path.
+// TaskParamTypes maps a declared OpenJD task-parameter type to the
+// expression types of Task.Param.<name> and Task.RawParam.<name>, per section
+// 1.2.2's task table. The two share one type for every declared type except
+// PATH, where Task.RawParam is a string holding the unmapped value, which may
+// be a path for another operating system, as RawParam.<name> of a PATH job
+// parameter is. CHUNK[INT] is range_expr, so a frame range need not be
+// expanded.
 //
-// An unrecognized spelling floors to "any", for the same reason
-// JobParamTypes does. See that function's doc comment for why this mapping
-// is shared rather than duplicated per caller.
-func TaskParamType(declared string) Type {
+// Every other type maps as it does for a job parameter, so this defers to
+// JobParamTypes; see its doc comment for why the mapping is shared rather
+// than duplicated per caller.
+func TaskParamTypes(declared string) (paramType, rawType Type) {
 	if declared == "CHUNK[INT]" {
-		return TRangeExpr
+		return TRangeExpr, TRangeExpr
 	}
-	t, err := ParseType(strings.ToLower(declared))
-	if err != nil {
-		return TAny
-	}
-	return t
+	return JobParamTypes(declared)
 }
 
 // ValueFromText converts a parameter's submitted raw text into a concrete

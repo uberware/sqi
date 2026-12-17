@@ -67,6 +67,7 @@ func (s *Scheduler) onNewExclusion(ctx context.Context, job store.Job, workerID,
 		return
 	}
 	if disabled {
+		s.markWorkerGaugeStale()
 		s.announceAutoDisabled(ctx, job.FarmID, w, reason, counted, last)
 		return
 	}

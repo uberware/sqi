@@ -23,9 +23,10 @@ var (
 	TargetString = expr.TString
 	// TargetInt is the target for a timeout.
 	TargetInt = expr.TInt
-	// TargetArgItem is the target for a single entry of an args list, per
-	// section 1.3.2's list-item rule: a string is one argument, None drops the
-	// argument, and a list[string] flattens inline. UnionOf/OptionalOf's
+	// TargetArgItem is the target for a single entry of a list of strings (an
+	// args entry, or a host-requirement attribute's anyOf/allOf value), per
+	// section 1.3.2's list-item rule: a string is one item, None drops the
+	// item, and a list[string] flattens inline. UnionOf/OptionalOf's
 	// normalization collapses OptionalOf(TString)'s own union with the
 	// list[string] member into one flat three-member union rather than a
 	// union nested inside a union.
@@ -56,9 +57,9 @@ var (
 // pass it. A nil env binds no Env.File symbols, the same way a nil step binds
 // no Task.File or Task.Param symbols.
 //
-// This is the only server-side copy of the type-mapping rules (PATH,
-// LIST[PATH], CHUNK[INT], and the ParseType floor) — see jobParamTypes for
-// the one the worker shares, since it cannot import this package.
+// The type-mapping rules (PATH, LIST[PATH], CHUNK[INT], and the ParseType
+// floor) live in expr.JobParamTypes and expr.TaskParamTypes, which the worker
+// shares, since it cannot import this package.
 func symbolsFor(
 	tmpl *JobTemplate, step *StepTemplate, env *Environment, scope Scope, params map[string]string,
 ) expr.MapSymbols {
@@ -118,7 +119,7 @@ func bindJobParamSymbols(tmpl *JobTemplate, params map[string]string, syms expr.
 		if def.Name == "" {
 			continue
 		}
-		paramType, rawType := jobParamTypes(string(def.Type))
+		paramType, rawType := expr.JobParamTypes(string(def.Type))
 		if raw, ok := params[def.Name]; ok {
 			syms["Param."+def.Name] = concreteJobParamValue(paramType, raw)
 			syms["RawParam."+def.Name] = concreteJobParamValue(rawType, raw)
@@ -129,27 +130,13 @@ func bindJobParamSymbols(tmpl *JobTemplate, params map[string]string, syms expr.
 	}
 }
 
-// jobParamTypes maps a declared job-parameter type to the expression types of
-// Param.<name> and RawParam.<name>, per section 1.2.2's job-parameter table.
-//
-// This is a thin wrapper over expr.JobParamTypes, the shared definition of
-// the mapping (see its doc comment for why RawParam is not uniformly string).
-// The mapping lives in internal/openjd/expr because the worker-side phase-3
-// symbol table (internal/worker/fmtres/exprsyms.go) needs the identical
-// mapping and cannot import this package (internal/openjd imports
-// internal/store, which the worker binary must not depend on). One copy keeps
-// phase 2 and phase 3 from typing the same declared parameter differently.
-func jobParamTypes(declared string) (paramType, rawType expr.Type) {
-	return expr.JobParamTypes(declared)
-}
-
 // concreteJobParamValue converts a submitted job-parameter value into a Value
 // of type t. Thin wrapper over expr.ValueFromText -- see that function's doc
 // comment for the two distinct situations where it returns Unresolved(t)
 // (parse failure vs. by-construction) and for the section 1.3.4 float-text
 // rationale. Sharing the one definition in internal/openjd/expr keeps this
 // package's phase 2 and the worker's phase 3 from drifting apart; see
-// jobParamTypes.
+// expr.JobParamTypes.
 //
 // PathPOSIX is hardcoded: symbolsFor takes no PathFormat, and no caller in
 // this package evaluates with a non-default path format. A caller that set
@@ -171,17 +158,10 @@ func bindTaskParamSymbols(step *StepTemplate, syms expr.MapSymbols) {
 		if def.Name == "" {
 			continue
 		}
-		t := taskParamType(def.Type)
-		syms["Task.Param."+def.Name] = expr.Unresolved(t)
-		syms["Task.RawParam."+def.Name] = expr.Unresolved(t)
+		paramType, rawType := expr.TaskParamTypes(string(def.Type))
+		syms["Task.Param."+def.Name] = expr.Unresolved(paramType)
+		syms["Task.RawParam."+def.Name] = expr.Unresolved(rawType)
 	}
-}
-
-// taskParamType maps a declared task-parameter type per section 1.2.2's task
-// table. Thin wrapper over expr.TaskParamType -- see jobParamTypes' doc
-// comment just above for why the mapping lives there rather than here.
-func taskParamType(declared TaskParamType) expr.Type {
-	return expr.TaskParamType(string(declared))
 }
 
 // bindEmbeddedFileSymbols binds prefix+<name> as an unresolved path for every
@@ -1425,8 +1405,12 @@ func checkHostRequirementAmount(b *templateBudget, a AmountRequirement, amtPtr s
 }
 
 // checkHostRequirementAttribute checks one attribute's anyOf/allOf entries --
-// extracted for the same reason as checkHostRequirementAmount, above.
+// extracted for the same reason as checkHostRequirementAmount, above. Each
+// entry is a list item (section 1.3.2) resolved as a range-list element of a
+// STRING task parameter is, so it targets that element's list-item type, the
+// one resolveHostRequirements resolves it against.
 func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, attrPtr string, syms expr.MapSymbols) ValidationErrors {
+	target := rangeListItemType(TaskParamTypeString)
 	errs := checkCapabilityName(b, a.Name, attrPtr+"/name", syms)
 	for k, v := range a.AnyOf {
 		if !b.ok() {
@@ -1435,7 +1419,7 @@ func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, at
 		p := fmt.Sprintf("%s/anyOf/%d", attrPtr, k)
 		if b.chargePositions(1, p) {
 			errs = append(errs, checkFormatString(
-				b, v, p, ScopeJob, syms, TargetString,
+				b, v, p, ScopeJob, syms, target,
 			)...)
 		}
 	}
@@ -1446,7 +1430,7 @@ func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, at
 		p := fmt.Sprintf("%s/allOf/%d", attrPtr, k)
 		if b.chargePositions(1, p) {
 			errs = append(errs, checkFormatString(
-				b, v, p, ScopeJob, syms, TargetString,
+				b, v, p, ScopeJob, syms, target,
 			)...)
 		}
 	}
