@@ -235,45 +235,28 @@ steps:
 // attr.worker.os.family may hold at most one value, and when an entry holds
 // {{ }} that is counted after resolution, at Job creation.
 
-func osFamilyAllOfTemplate(allOf string) string {
-	return `
-specificationVersion: jobtemplate-2023-09
-extensions: [EXPR]
-name: AllOfFormatStrings
-parameterDefinitions:
-  - {name: X, type: BOOL, default: true}
-steps:
-  - name: Step1
-    hostRequirements:
-      attributes:
-        - name: attr.worker.os.family
-          allOf: ` + allOf + `
-    script:
-      actions:
-        onRun:
-          command: echo
-`
+// osFamilyAllOf is a host-requirement block requiring allOf of
+// attr.worker.os.family.
+func osFamilyAllOf(allOf string) string {
+	return "      attributes: [{name: attr.worker.os.family, allOf: " + allOf + "}]"
 }
 
 func submitOSFamilyAllOf(t *testing.T, allOf string, params map[string]string) (*openjd.SubmitResult, error) {
 	t.Helper()
-	st := fake.New()
-	farmID, queueID := seedSubmitPrereqs(t, st)
-	return openjd.NewSubmitter(st).Submit(t.Context(), osFamilyAllOfTemplate(allOf), store.TemplateFormatYAML,
-		openjd.SubmitOptions{FarmID: farmID, QueueID: queueID, Parameters: params})
+	return submitHostReqTemplate(t, "extensions: [EXPR]", osFamilyAllOf(allOf), params)
 }
 
 func TestSubmit_AllOfEntriesThatResolveToNullAreSkipped(t *testing.T) {
-	const allOf = `["{{ 'linux' if Param.X else null }}", "{{ 'windows' if not Param.X else null }}"]`
+	const allOf = `["{{ 'linux' if Param.Value == 'blue' else null }}", "{{ 'windows' if Param.Value != 'blue' else null }}"]`
 	tests := []struct {
-		x, want string
+		value, want string
 	}{
-		{"true", "linux"},
-		{"false", "windows"},
+		{"blue", "linux"},
+		{"red", "windows"},
 	}
 	for _, tc := range tests {
-		t.Run("X="+tc.x, func(t *testing.T) {
-			res, err := submitOSFamilyAllOf(t, allOf, map[string]string{"X": tc.x})
+		t.Run("Value="+tc.value, func(t *testing.T) {
+			res, err := submitOSFamilyAllOf(t, allOf, map[string]string{"Value": tc.value})
 			if err != nil {
 				t.Fatalf("Submit() error = %v", err)
 			}
@@ -286,11 +269,8 @@ func TestSubmit_AllOfEntriesThatResolveToNullAreSkipped(t *testing.T) {
 }
 
 func TestSubmit_AnyOfListEntryIsFlattened(t *testing.T) {
-	st := fake.New()
-	farmID, queueID := seedSubmitPrereqs(t, st)
-	res, err := openjd.NewSubmitter(st).Submit(t.Context(), hostReqTemplate("extensions: [EXPR]",
-		"      attributes: [{name: attr.custom, anyOf: [red, \"{{ [Param.Value, 'green'] }}\", \"{{ null }}\"]}]"),
-		store.TemplateFormatYAML, openjd.SubmitOptions{FarmID: farmID, QueueID: queueID})
+	res, err := submitHostReqTemplate(t, "extensions: [EXPR]",
+		"      attributes: [{name: attr.custom, anyOf: [red, \"{{ [Param.Value, 'green'] }}\", \"{{ null }}\"]}]", nil)
 	if err != nil {
 		t.Fatalf("Submit() error = %v", err)
 	}
@@ -301,7 +281,7 @@ func TestSubmit_AnyOfListEntryIsFlattened(t *testing.T) {
 }
 
 func TestSubmit_SingleValueAllOfIsCountedAfterResolution(t *testing.T) {
-	_, err := submitOSFamilyAllOf(t, `["{{ 'linux' }}", "{{ 'windows' if Param.X else null }}"]`, nil)
+	_, err := submitOSFamilyAllOf(t, `["{{ 'linux' }}", "{{ 'windows' if Param.Value == 'blue' else null }}"]`, nil)
 	if _, ok := errors.AsType[*openjd.SubmitValidationError](err); !ok {
 		t.Fatalf("Submit() error = %v, want a SubmitValidationError", err)
 	}
@@ -312,7 +292,7 @@ func TestSubmit_SingleValueAllOfIsCountedAfterResolution(t *testing.T) {
 }
 
 func TestSubmit_ReservedAttributeValueIsCheckedAfterResolution(t *testing.T) {
-	_, err := submitOSFamilyAllOf(t, `["{{ 'solaris' if Param.X else null }}"]`, nil)
+	_, err := submitOSFamilyAllOf(t, `["{{ 'solaris' if Param.Value == 'blue' else null }}"]`, nil)
 	if !strings.Contains(err.Error(), `resolve step "Step1"`) || !strings.Contains(err.Error(), `value "solaris" is not allowed`) {
 		t.Errorf("Submit() error = %v, want the resolved value refused", err)
 	}
@@ -343,5 +323,5 @@ func TestSubmit_AttributeLeftWithNoValuesIsRefused(t *testing.T) {
 }
 
 func TestValidate_LiteralSingleValueAllOfIsRefused(t *testing.T) {
-	assertValidationContains(t, mustParse(t, osFamilyAllOfTemplate(`[linux, windows]`)), "cannot require 2")
+	assertValidationContains(t, mustParse(t, hostReqTemplate("", osFamilyAllOf(`[linux, windows]`))), "cannot require 2")
 }

@@ -57,9 +57,9 @@ var (
 // pass it. A nil env binds no Env.File symbols, the same way a nil step binds
 // no Task.File or Task.Param symbols.
 //
-// This is the only server-side copy of the type-mapping rules (PATH,
-// LIST[PATH], CHUNK[INT], and the ParseType floor) — see jobParamTypes for
-// the one the worker shares, since it cannot import this package.
+// The type-mapping rules (PATH, LIST[PATH], CHUNK[INT], and the ParseType
+// floor) live in expr.JobParamTypes and expr.TaskParamTypes, which the worker
+// shares, since it cannot import this package.
 func symbolsFor(
 	tmpl *JobTemplate, step *StepTemplate, env *Environment, scope Scope, params map[string]string,
 ) expr.MapSymbols {
@@ -119,7 +119,7 @@ func bindJobParamSymbols(tmpl *JobTemplate, params map[string]string, syms expr.
 		if def.Name == "" {
 			continue
 		}
-		paramType, rawType := jobParamTypes(string(def.Type))
+		paramType, rawType := expr.JobParamTypes(string(def.Type))
 		if raw, ok := params[def.Name]; ok {
 			syms["Param."+def.Name] = concreteJobParamValue(paramType, raw)
 			syms["RawParam."+def.Name] = concreteJobParamValue(rawType, raw)
@@ -130,27 +130,13 @@ func bindJobParamSymbols(tmpl *JobTemplate, params map[string]string, syms expr.
 	}
 }
 
-// jobParamTypes maps a declared job-parameter type to the expression types of
-// Param.<name> and RawParam.<name>, per section 1.2.2's job-parameter table.
-//
-// This is a thin wrapper over expr.JobParamTypes, the shared definition of
-// the mapping (see its doc comment for why RawParam is not uniformly string).
-// The mapping lives in internal/openjd/expr because the worker-side phase-3
-// symbol table (internal/worker/fmtres/exprsyms.go) needs the identical
-// mapping and cannot import this package (internal/openjd imports
-// internal/store, which the worker binary must not depend on). One copy keeps
-// phase 2 and phase 3 from typing the same declared parameter differently.
-func jobParamTypes(declared string) (paramType, rawType expr.Type) {
-	return expr.JobParamTypes(declared)
-}
-
 // concreteJobParamValue converts a submitted job-parameter value into a Value
 // of type t. Thin wrapper over expr.ValueFromText -- see that function's doc
 // comment for the two distinct situations where it returns Unresolved(t)
 // (parse failure vs. by-construction) and for the section 1.3.4 float-text
 // rationale. Sharing the one definition in internal/openjd/expr keeps this
 // package's phase 2 and the worker's phase 3 from drifting apart; see
-// jobParamTypes.
+// expr.JobParamTypes.
 //
 // PathPOSIX is hardcoded: symbolsFor takes no PathFormat, and no caller in
 // this package evaluates with a non-default path format. A caller that set

@@ -33,7 +33,7 @@ import (
 // symbol", which is worse than typing it loosely.
 //
 // This is the single, shared definition of the mapping. internal/openjd's
-// phase-1/phase-2 symbol-table builder (exprcheck.go's jobParamTypes) and the
+// phase-1/phase-2 symbol-table builder (exprcheck.go's symbolsFor) and the
 // worker's phase-3 builder (internal/worker/fmtres/exprsyms.go) both call this
 // function rather than each keeping their own copy. internal/openjd itself
 // cannot be imported by the worker binary — it pulls in internal/store, which
@@ -63,21 +63,14 @@ func JobParamTypes(declared string) (paramType, rawType Type) {
 // a PATH job parameter is. CHUNK[INT] is range_expr, not list[int], so that
 // a frame range need not be expanded.
 //
-// An unrecognized spelling floors to "any", for the same reason
-// JobParamTypes does. See that function's doc comment for why this mapping
-// is shared rather than duplicated per caller.
+// Every other type maps as it does for a job parameter, so this defers to
+// JobParamTypes; see its doc comment for why the mapping is shared rather
+// than duplicated per caller.
 func TaskParamTypes(declared string) (paramType, rawType Type) {
-	switch declared {
-	case "CHUNK[INT]":
+	if declared == "CHUNK[INT]" {
 		return TRangeExpr, TRangeExpr
-	case "PATH":
-		return TPath, TString
 	}
-	t, err := ParseType(strings.ToLower(declared))
-	if err != nil {
-		return TAny, TAny
-	}
-	return t, t
+	return JobParamTypes(declared)
 }
 
 // ValueFromText converts a parameter's submitted raw text into a concrete

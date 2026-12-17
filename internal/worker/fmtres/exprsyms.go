@@ -226,11 +226,10 @@ func EnvSymbols(
 
 // bindJobParamSymbols binds Param.<name> and RawParam.<name> for every entry
 // in msg.JobParameters, typed from msg.JobParameterTypes[name] via
-// expr.JobParamTypes, the mapping internal/openjd's phase-2 symbolsFor uses
-// (exprcheck.go's jobParamTypes delegates to it), so a declared type cannot
-// type differently between the two phases. A name missing from
-// JobParameterTypes falls to expr.TAny via expr.JobParamTypes' rule for an
-// unrecognized spelling. That case is defensive: JobParameterTypes and
+// expr.JobParamTypes, the mapping internal/openjd's phase-2 symbolsFor uses,
+// so a declared type cannot type differently between the two phases. A name
+// missing from JobParameterTypes falls to expr.TAny via expr.JobParamTypes'
+// rule for an unrecognized spelling. That case is defensive: JobParameterTypes and
 // JobParameters share a key set (buildJobParameterTypes/buildJobParameters in
 // internal/scheduler/assign.go both walk the template's parameter
 // definitions).
