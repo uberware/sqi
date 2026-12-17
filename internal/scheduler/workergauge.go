@@ -67,11 +67,8 @@ func (s *Scheduler) refreshWorkerGauge(ctx context.Context) {
 		// Total from a one-row page gives the count without fetching all rows.
 		page, err := s.store.ListWorkers(ctx, opts)
 		if err != nil {
-			s.logger.WarnContext(
-				ctx, "scheduler: refresh worker gauge failed",
-				slog.String("status", string(status)),
-				slog.Any("error", err),
-			)
+			s.warnUnlessStopped(ctx, err, "scheduler: refresh worker gauge failed",
+				slog.String("status", string(status)))
 			continue
 		}
 		s.metrics.WorkersTotal.WithLabelValues(string(status)).Set(float64(page.Total))

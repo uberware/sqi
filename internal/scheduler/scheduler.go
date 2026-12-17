@@ -14,8 +14,8 @@
 //     registry until new work appears or the hold elapses, then replies.
 //
 //  2. Worker registry: a NATS push-consumer for worker.register.<worker> messages that
-//     persists capability data via [store.WorkerStore.RegisterWorker] and keeps
-//     the WorkersTotal Prometheus gauge current.
+//     persists capability data via [store.WorkerStore.RegisterWorker] and marks
+//     the WorkersTotal Prometheus gauge stale for its refresh loop.
 //
 //  3. Heartbeat sweep: a NATS push-consumer that updates each worker's
 //     LastHeartbeatAt on worker.heartbeat messages, paired with a periodic
@@ -1982,7 +1982,9 @@ func processStart(stamp *time.Time, uptimeSeconds float64) *time.Time {
 // ([Scheduler.finalizeSettledJobs]), re-evaluates cross-job dependencies for any job
 // stuck blocked ([sweepBlockedJobs], the backstop for
 // [Scheduler.ReconcileDependents]), and refreshes the queue-depth, idle-worker
-// and usage-claim Prometheus gauges.
+// and usage-claim Prometheus gauges. Each tick also marks the WorkersTotal
+// gauge stale, which picks up the sweep's own changes and any the API made
+// (an operator's disable, enable or deletion).
 func (s *Scheduler) runHeartbeatSweep(ctx context.Context) {
 	ticker := time.NewTicker(s.cfg.HeartbeatSweepInterval)
 	defer ticker.Stop()
@@ -1993,6 +1995,7 @@ func (s *Scheduler) runHeartbeatSweep(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.sweepOnce(ctx)
+			s.markWorkerGaugeStale()
 		}
 	}
 }
@@ -2168,7 +2171,7 @@ func (s *Scheduler) notifyTaskReady(task store.Task, now time.Time) {
 }
 
 // sweepStaleWorkers finds workers whose heartbeat has expired, marks them
-// offline, reclaims their assigned/running tasks, and marks the
+// offline, and reclaims their assigned/running tasks; its tick then marks the
 // WorkersTotal gauge stale. A disabled worker is swept like any other and stays
 // disabled, so its event carries its effective status, disabled,
 // not offline: the event still tells clients it changed (it is now
@@ -2261,8 +2264,6 @@ func (s *Scheduler) sweepStaleWorkers(ctx context.Context) {
 
 		s.reclaimOfflineWorkerTasks(ctx, w.ID, w.Hostname, reclaimOffline, reclaimed)
 	}
-
-	s.markWorkerGaugeStale()
 }
 
 // livenessDeferred reports whether, at now, the sweeps that judge a worker by
@@ -2365,8 +2366,6 @@ func (s *Scheduler) sweepRetiredWorkers(ctx context.Context) {
 	for _, w := range removed {
 		s.announceRemovedWorker(w)
 	}
-
-	s.markWorkerGaugeStale()
 }
 
 // sweepRetiredJobs hard-deletes terminal jobs older than JobRetention along with

@@ -529,7 +529,7 @@ PostgreSQL. Sizes are starting points.
 | Scenario | Axis | Shape | Duration |
 |---|---|---|---|
 | `smoke` | all, tiny | 20 workers (8 cores each); 50 jobs of 2 steps x 10 tasks (1,000 tasks) with 20 log lines each; 5 WebSocket clients; crash rate sized for about one crash with a 10 s restart. Run by CI (`load-smoke`). | 1m |
-| `workers-ramp` | nodes | 10,000 idle workers ramping at 250/s, then 1 job/s of 10 tasks; 2 pollers on `workers-list`. Heartbeat and parked-lease cost. Raises `workers-offline-under-load` on every run: the last workers register after the 2m warmup. | 20m |
+| `workers-ramp` | nodes | 10,000 idle workers ramping at 250/s, then 1 job/s of 10 tasks; 2 pollers on `workers-list`. Heartbeat and parked-lease cost. | 20m |
 | `workers-churn` | nodes | 2,000 workers with 6 crashes and 12 disconnects per worker per hour, 30 s restarts; 5 jobs/s of 2 x 20 tasks. Reclaim correctness. | 30m |
 | `jobs-flood` | jobs | 200 workers (16 cores); 100,000 one-task jobs submitted as fast as accepted; 5 pollers on `jobs-list` and `job-detail`. Submission path and `GET /jobs` cost. | 1h |
 | `tasks-wide` | tasks | 1,000 workers (32 cores); one job of 1,000,000 tasks (sqi's per-job ceiling), 1 s each. Submission write time and drain rate. | 1h |

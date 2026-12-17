@@ -50,10 +50,8 @@ func onlineGauge(s *Scheduler) float64 {
 // TestWorkerMessages_DoNotCountTheFleet pins that registrations and
 // deregistrations leave the WorkersTotal gauge to its refresh loop. Counting
 // the workers table scans it whole, and the worker consumer applies one
-// message at a time, so a count per registration made each registration
-// slower as the fleet grew: at 10,000 workers on PostgreSQL the consumer
-// applied about 20 registrations a second, and a ramp of 250 a second fell
-// behind until registrations aged out of SQI_WORKER.
+// message at a time, so a count per message would slow every registration as
+// the fleet grows.
 func TestWorkerMessages_DoNotCountTheFleet(t *testing.T) {
 	s, spy := newGaugeSpy(t)
 	for _, id := range []string{"w-1", "w-2", "w-3"} {
@@ -74,15 +72,17 @@ func TestWorkerMessages_DoNotCountTheFleet(t *testing.T) {
 	}
 }
 
-// TestWorkerGauge_RefreshesOnceForABurst pins that the refresh loop turns any
-// number of marks into one refresh per interval, and that a mark after a
-// refresh is not lost.
-func TestWorkerGauge_RefreshesOnceForABurst(t *testing.T) {
+// gaugeCountsPerRefresh is the ListWorkers calls one refresh makes: one per
+// status the gauge reports.
+const gaugeCountsPerRefresh = 3
+
+// TestWorkerGauge_RefreshesAtMostOncePerInterval pins that marks made while
+// the loop waits out its interval wait for it and become one refresh, and
+// that the loop stops when its context is canceled.
+func TestWorkerGauge_RefreshesAtMostOncePerInterval(t *testing.T) {
 	s, spy := newGaugeSpy(t)
-	s.workerGaugeEvery = 20 * time.Millisecond
-	for _, id := range []string{"w-1", "w-2", "w-3"} {
-		registerForGauge(t, s, id) // each marks the gauge stale
-	}
+	s.workerGaugeEvery = time.Second
+	registerForGauge(t, s, "w-1")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -90,18 +90,24 @@ func TestWorkerGauge_RefreshesOnceForABurst(t *testing.T) {
 		defer close(done)
 		s.runWorkerGaugeRefresh(ctx)
 	}()
-	waitForGauge(t, s, 3)
-	time.Sleep(5 * s.workerGaugeEvery)
-	perRefresh := spy.callCount("ListWorkers")
-	if perRefresh == 0 {
-		t.Fatal("the gauge changed without a ListWorkers call")
+	waitForGauge(t, s, 1)
+	waitForCalls(t, spy, gaugeCountsPerRefresh)
+
+	// Three registrations spread over the first part of the interval: none
+	// may refresh before it ends.
+	for _, id := range []string{"w-2", "w-3", "w-4"} {
+		registerForGauge(t, s, id)
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := spy.callCount("ListWorkers"); n != gaugeCountsPerRefresh {
+		t.Fatalf("ListWorkers calls = %d before the interval ended, want %d", n, gaugeCountsPerRefresh)
 	}
 
-	registerForGauge(t, s, "w-4")
 	waitForGauge(t, s, 4)
-	time.Sleep(5 * s.workerGaugeEvery)
-	if n := spy.callCount("ListWorkers"); n != 2*perRefresh {
-		t.Errorf("ListWorkers calls = %d after two bursts, want %d (one refresh each)", n, 2*perRefresh)
+	waitForCalls(t, spy, 2*gaugeCountsPerRefresh)
+	time.Sleep(2 * s.workerGaugeEvery)
+	if n := spy.callCount("ListWorkers"); n != 2*gaugeCountsPerRefresh {
+		t.Errorf("ListWorkers calls = %d, want %d (the marks made in one interval refresh once)", n, 2*gaugeCountsPerRefresh)
 	}
 
 	cancel()
@@ -109,6 +115,42 @@ func TestWorkerGauge_RefreshesOnceForABurst(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("refresh loop did not stop when its context was canceled")
+	}
+}
+
+// TestHeartbeatSweep_MarksWorkerGaugeEveryTick pins the sweep's catch-all
+// mark, which picks up status changes made outside the scheduler (an
+// operator's disable, enable or deletion through the API).
+func TestHeartbeatSweep_MarksWorkerGaugeEveryTick(t *testing.T) {
+	s, _ := newGaugeSpy(t)
+	s.cfg.HeartbeatSweepInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runHeartbeatSweep(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	select {
+	case <-s.workerGaugeStale:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the heartbeat sweep did not mark the workers gauge stale")
+	}
+}
+
+func waitForCalls(t *testing.T, spy *spyStore, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for spy.callCount("ListWorkers") < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("ListWorkers calls = %d, want %d", spy.callCount("ListWorkers"), want)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
