@@ -57,7 +57,7 @@
 //
 // # Subjects
 //
-// Six subscription subjects are supported:
+// Seven subscription subjects are supported:
 //
 //	"jobs"              — aggregate job-summary events
 //	"jobs/{id}"         — one job's own summary events
@@ -65,6 +65,7 @@
 //	"workers"           — worker status events
 //	"tasks/{id}/logs"   — live task log chunks
 //	"diagnostics"       — diagnostic log records from the server and workers
+//	"labels"            — a label or a product's default labels changed
 
 package ws
 

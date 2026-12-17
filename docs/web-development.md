@@ -385,7 +385,9 @@ connection state in the sidebar so operators can tell whether live updates are
 flowing.
 
 One subject is handled centrally rather than in each view. `WebSocketProvider`
-subscribes to `labels` for as long as it is mounted, and on each push (a label
+subscribes to `labels` for as long as it is mounted, live (`subscribe(subject,
+handler, { live: true })` replays none of the subject's buffered pushes, since
+the provider refetches on reconnect anyway), and on each push (a label
 created, changed or deleted, or a product's default labels set) refetches the
 labels, jobs and products once, through `invalidateLabelled`, since any view
 may show a label. The Labels admin page also subscribes to `jobs`, to refetch
@@ -409,8 +411,9 @@ component that appends pushes to state of its own has to catch up itself:
 - `DiagnosticsPanel` needs no callback: its query is one the provider refetches,
   and it then shows only the live records newer than the newest one returned.
 
-A resubscribe after a reconnect also replays the pushes the server still holds,
-so a component that keeps pushes must ignore one it already shows.
+A resubscribe after a reconnect also replays the pushes the server still holds
+(except on a live subscription), so a component that keeps pushes must ignore
+one it already shows.
 
 `JobList` exposes per-row and bulk retry affordances: each row for a job with
 `failed` or `canceled` tasks shows a **Retry** button (backed by `POST

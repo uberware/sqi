@@ -42,8 +42,8 @@ info:
     an anonymous superuser and no route returns 403. `GET /ws` (the
     WebSocket upgrade) is likewise not gated by the permission matrix, but is
     not unauthenticated either: it runs its own upgrade hook (a valid
-    principal is still required) plus a subject-level `diagnostics.read`
-    check before allowing a subscription to the diagnostics feed.
+    principal is still required) plus subject-level checks: `diagnostics.read`
+    for the diagnostics feed and `jobs.read` for the `labels` subject.
 
     `POST /workers/enroll` is unauthenticated for a different reason than the
     login-related routes above: the join token in its request body is itself
@@ -6256,8 +6256,9 @@ paths:
         REST request (session cookie or `Authorization: Bearer`), and a failure
         is answered with an RFC-7807 `401` before the handshake.  Subscribing to
         `diagnostics` additionally requires the `diagnostics.read` permission,
-        subscribing to `labels` requires `jobs.read`, and subscribing to `jobs/{job_id}/tasks` or `tasks/{task_id}/logs`
-        requires access to that job; a refusal is returned as a non-empty
+        subscribing to `labels` requires `jobs.read`, and subscribing to
+        `jobs/{job_id}/tasks` or `tasks/{task_id}/logs` requires access to that
+        job; a refusal is returned as a non-empty
         `error` in the `ack` rather than as a connection close.  With auth
         disabled every connection is the anonymous superuser and nothing is
         gated.

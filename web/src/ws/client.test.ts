@@ -268,6 +268,44 @@ describe('reconnect sequencing', () => {
     expect(subjects).toContain('workers')
   })
 
+  it('subscribes live, with no replay, when asked, including after reconnect', () => {
+    const client = new WebSocketClient('ws://test')
+    client.connect()
+    const ws0 = instance(0)
+    ws0.simulateOpen()
+    client.subscribe('labels', vi.fn(), { live: true })
+    client.subscribe('jobs', vi.fn())
+
+    const payloads = (ws: MockWebSocket) =>
+      Object.fromEntries(
+        ws.sentMessages
+          .map((m) => JSON.parse(m) as { type: string; subject: string; payload: unknown })
+          .filter((m) => m.type === 'subscribe')
+          .map((m) => [m.subject, m.payload]),
+      )
+
+    expect(payloads(ws0)).toEqual({ labels: { live: true }, jobs: { since_seq: 0 } })
+
+    ws0.simulateClose()
+    vi.advanceTimersByTime(1_000)
+    const ws1 = instance(1)
+    ws1.simulateOpen()
+    expect(payloads(ws1)).toEqual({ labels: { live: true }, jobs: { since_seq: 0 } })
+  })
+
+  it('forgets a live subscribe once its last handler is gone', () => {
+    const [client, ws] = makeConnected()
+    const handler = vi.fn()
+    client.subscribe('labels', handler, { live: true })
+    client.unsubscribe('labels', handler)
+    client.subscribe('labels', vi.fn())
+    const last = ws.sentMessages
+      .map((m) => JSON.parse(m) as { type: string; subject: string; payload: unknown })
+      .filter((m) => m.type === 'subscribe')
+      .at(-1)
+    expect(last?.payload).toEqual({ since_seq: 0 })
+  })
+
   it('transitions to failed after max reconnect attempts are exhausted', () => {
     const states: ConnectionState[] = []
     const client = new WebSocketClient('ws://test')

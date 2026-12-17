@@ -352,6 +352,12 @@ describe('labels subject', () => {
   it('subscribes to labels while the provider is mounted', () => {
     const { unmount } = setup()
     expect(sent('subscribe')).toContain('labels')
+    // Live: the provider refetches what it needs on connect, so replaying the
+    // subject's buffered pushes would only repeat that refetch once per push.
+    const labelsSubscribe = instance(0)
+      .sentMessages.map((m) => JSON.parse(m) as { type: string; subject: string; payload: unknown })
+      .find((m) => m.type === 'subscribe' && m.subject === 'labels')
+    expect(labelsSubscribe?.payload).toEqual({ live: true })
     unmount()
     expect(sent('unsubscribe')).toContain('labels')
   })

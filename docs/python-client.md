@@ -463,9 +463,9 @@ with sqi.events() as stream:
 ```
 
 Subjects: `jobs`, `jobs/{job-id}`, `jobs/{job-id}/tasks`, `tasks/{task-id}/logs`,
-`workers`, and `diagnostics` (see [`api.md`](./api.md#available-subjects) for
-payload shapes). Subscribing to `diagnostics` requires the `diagnostics.read`
-permission. A refused subscription is raised as `SqiSubscriptionError` (whose
+`workers`, `diagnostics` and `labels` (see [`api.md`](./api.md#available-subjects)
+for payload shapes). Subscribing to `diagnostics` requires the `diagnostics.read`
+permission, and to `labels` the `jobs.read` permission. A refused subscription is raised as `SqiSubscriptionError` (whose
 `reason` is the server's text, e.g. `forbidden: …`) and a server `error` frame
 as `SqiError`.
 

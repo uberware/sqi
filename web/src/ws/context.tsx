@@ -79,7 +79,9 @@ export function WebSocketProvider({ children, url }: { children: ReactNode; url?
     const onLabels: MessageHandler = () => {
       invalidateLabelled(queryClient)
     }
-    client.subscribe('labels', onLabels)
+    // Live: a reconnect already refetches everything, so a replay of the
+    // subject's buffered pushes would only repeat that refetch once per push.
+    client.subscribe('labels', onLabels, { live: true })
     client.connect()
     return () => {
       off()
