@@ -893,10 +893,14 @@ func (*Submitter) validateStepLocRefs(steps []StepTemplate, cache locRootCache) 
 		if len(stepNames) == 0 {
 			continue
 		}
-		_, computeLoc := toStoreHostRequirements(st.HostRequirements)
-		if strings.Contains(computeLoc, "{{") {
-			continue // checked against the resolved value, in buildStepWithTasks
+		// A format string anywhere in the host requirements can change the
+		// compute location once resolved (a name, or a list item that is
+		// skipped or flattened), so such a step is checked against the
+		// resolved value, in buildStepWithTasks.
+		if hostRequirementsHaveFormatStrings(st.HostRequirements) {
+			continue
 		}
+		_, computeLoc := toStoreHostRequirements(st.HostRequirements)
 		for _, name := range stepNames {
 			errs = append(errs, checkLocRootCoverage(i, name, computeLoc, cache)...)
 		}
@@ -925,10 +929,10 @@ func (*Submitter) validateJobLocRefs(tmpl *JobTemplate, cache locRootCache) []st
 }
 
 // checkResolvedLocCoverage checks a step's storage-location roots against its
-// resolved compute location when the template wrote that location as a format
-// string, the case validateStepLocRefs leaves to Job creation.
+// resolved compute location when the template's host requirements hold a
+// format string, the case validateStepLocRefs leaves to Job creation.
 func checkResolvedLocCoverage(stepTmpl StepTemplate, stepIdx int, computeLoc string, cache locRootCache) error {
-	if _, written := toStoreHostRequirements(stepTmpl.HostRequirements); !strings.Contains(written, "{{") {
+	if !hostRequirementsHaveFormatStrings(stepTmpl.HostRequirements) {
 		return nil
 	}
 	var errs []string

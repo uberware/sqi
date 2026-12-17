@@ -150,9 +150,8 @@ func TestTaskSymbols_TaskParamTypes(t *testing.T) {
 	if !ok || !frame.Type.Equal(expr.TInt) || frame.AsInt() != 7 {
 		t.Errorf("Task.Param.Frame = %+v, want concrete int 7", frame)
 	}
-	// Task.RawParam shares Task.Param's type for every declared type,
-	// including PATH (section 1.2.2: the two differ in whether path
-	// mapping was applied, not in type).
+	// Task.RawParam shares Task.Param's type for every declared type except
+	// PATH (section 1.2.2's task table).
 	rawFrame, ok := syms.Lookup("Task.RawParam.Frame")
 	if !ok || !rawFrame.Type.Equal(expr.TInt) || rawFrame.AsInt() != 7 {
 		t.Errorf("Task.RawParam.Frame = %+v, want concrete int 7", rawFrame)
@@ -163,8 +162,8 @@ func TestTaskSymbols_TaskParamTypes(t *testing.T) {
 		t.Errorf("Task.Param.Out = %+v, want path", out)
 	}
 	rawOut, ok := syms.Lookup("Task.RawParam.Out")
-	if !ok || !rawOut.Type.Equal(expr.TPath) {
-		t.Errorf("Task.RawParam.Out = %+v, want path (not string)", rawOut)
+	if !ok || !rawOut.Type.Equal(expr.TString) {
+		t.Errorf("Task.RawParam.Out = %+v, want string (not path)", rawOut)
 	}
 }
 
@@ -215,9 +214,8 @@ func TestTaskSymbols_JobPathParamIsMappedAtBindTime(t *testing.T) {
 }
 
 // TestTaskSymbols_TaskPathParamIsMappedAtBindTime is the task-parameter
-// counterpart. Here Task.RawParam has Task.Param's type (path; see
-// TestTaskSymbols_TaskParamTypes), and the two differ only in whether mapping
-// was applied.
+// counterpart: Task.RawParam.<name> of a PATH task parameter is a string
+// holding the unmapped text, as RawParam.<name> of a PATH job parameter is.
 func TestTaskSymbols_TaskPathParamIsMappedAtBindTime(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		Parameters:     map[string]string{"Scene": "/mnt/shared/project/shot.ma"},
@@ -244,14 +242,12 @@ func TestTaskSymbols_TaskPathParamIsMappedAtBindTime(t *testing.T) {
 	}
 
 	raw, ok := syms.Lookup("Task.RawParam.Scene")
-	if !ok || !raw.Type.Equal(expr.TPath) {
-		t.Fatalf("Task.RawParam.Scene = %+v, want path (same type as Task.Param, section 1.2.2)", raw)
+	if !ok || !raw.Type.Equal(expr.TString) {
+		t.Fatalf("Task.RawParam.Scene = %+v, want string (section 1.2.2)", raw)
 	}
-	// raw is unmapped but still a path, so its rendering also uses the host's
-	// separators; the expected text is built the same way, with no rules.
-	wantRaw := wantPathText(t, "RAW", expr.MapSymbols{"RAW": expr.Path("/mnt/shared/project/shot.ma", expr.PathNative)})
-	if raw.String() != wantRaw {
-		t.Errorf("Task.RawParam.Scene = %q, want the ORIGINAL unmapped text %q", raw.String(), wantRaw)
+	if raw.AsStr() != "/mnt/shared/project/shot.ma" {
+		t.Errorf("Task.RawParam.Scene = %q, want the unmapped text %q",
+			raw.AsStr(), "/mnt/shared/project/shot.ma")
 	}
 }
 

@@ -73,6 +73,41 @@ func TestSymbolsFor_JobParameterTypes(t *testing.T) {
 	}
 }
 
+func TestSymbolsFor_TaskParameterTypes(t *testing.T) {
+	step := &StepTemplate{
+		Name: "S",
+		ParameterSpace: &StepParameterSpace{
+			TaskParameterDefinitions: []TaskParamDefinition{
+				{Name: "F", Type: "INT"},
+				{Name: "C", Type: "CHUNK[INT]"},
+				{Name: "P", Type: "PATH"},
+			},
+		},
+	}
+	tmpl := &JobTemplate{Name: "T", Steps: []StepTemplate{*step}}
+	syms := symbolsFor(tmpl, step, nil, ScopeStepScript, nil)
+	tests := []struct{ name, want string }{
+		{"Task.Param.F", "unresolved[int]"},
+		{"Task.RawParam.F", "unresolved[int]"},
+		{"Task.RawParam.C", "unresolved[range_expr]"},
+		// Section 1.2.2's task table: like a PATH job parameter, a PATH task
+		// parameter is `path` via Task.Param and `string` via Task.RawParam.
+		{"Task.Param.P", "unresolved[path]"},
+		{"Task.RawParam.P", "unresolved[string]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, ok := syms[tc.name]
+			if !ok {
+				t.Fatalf("%s missing", tc.name)
+			}
+			if got := v.Type.String(); got != tc.want {
+				t.Errorf("%s typed %s, want %s", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestSymbolsFor_ConcreteParamsAtPhaseTwo pins that the two evaluation phases
 // differ only in the symbol table: with values supplied, Param.* is concrete.
 func TestSymbolsFor_ConcreteParamsAtPhaseTwo(t *testing.T) {

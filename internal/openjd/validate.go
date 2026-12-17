@@ -811,12 +811,19 @@ var sqiReservedScopeNames = []string{
 // underscore. Length is capped separately by validateHostRequirementLimits.
 var attributeValueRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
+// isFormatString reports whether a host-requirement entry holds a {{ }}
+// reference, so its constraints apply to what it resolves to at Job creation
+// (resolveHostRequirements), not to the text as written.
+func isFormatString(s string) bool {
+	return strings.Contains(s, "{{")
+}
+
 // validateAttributeValue checks one attribute anyOf/allOf value against the
 // spec grammar. A value the scheduler can never match — empty, punctuation, or
 // digit-leading — leaves the step permanently unschedulable rather than failing
 // loudly, so this is structural correctness.
 func validateAttributeValue(v, ptr string) ValidationErrors {
-	if strings.Contains(v, "{{") {
+	if isFormatString(v) {
 		return nil
 	}
 	if !attributeValueRE.MatchString(v) {
@@ -1303,8 +1310,12 @@ func validateHostRequirements(hr HostRequirements, base string, exprDeclared boo
 		}
 		// A reserved attribute with a fixed value set names a single property of
 		// the host — an OS family cannot be both linux and windows — so an allOf
-		// demanding more than one of its values can never be satisfied.
-		if _, reserved := reservedAttributeAllowed[strings.ToLower(a.Name)]; reserved && len(a.AllOf) > 1 {
+		// demanding more than one of its values can never be satisfied. An
+		// allOf with an entry holding {{ }} is counted once resolved, at Job
+		// creation (§3.3.2.1): under EXPR an entry may resolve to null and be
+		// skipped, or to a list and be flattened.
+		if _, reserved := reservedAttributeAllowed[strings.ToLower(a.Name)]; reserved && len(a.AllOf) > 1 &&
+			!slices.ContainsFunc(a.AllOf, isFormatString) {
 			errs = append(errs, ValidationError{
 				Pointer: ptr + "/allOf",
 				Message: fmt.Sprintf("%q holds a single value, so allOf cannot require %d of them", a.Name, len(a.AllOf)),
@@ -1457,7 +1468,7 @@ func parseAmountBound(val *string, ptr string) (value float64, ok bool, errs Val
 // validateReservedAttributes checks that any attribute with a reserved name
 // (matched case-insensitively) has all anyOf and allOf values within the
 // allowed set defined by the OpenJD spec. Attributes with non-reserved names
-// are unconstrained.
+// are unconstrained. A value holding {{ }} is checked once resolved.
 //
 // Attribute values are compared case-insensitively, per OpenJD
 // jobtemplate-2023-09 ("This comparison is case-insensitive") and matching the
@@ -1473,7 +1484,7 @@ func validateReservedAttributes(attrs []AttributeRequirement, base string) Valid
 		ptr := fmt.Sprintf("%s/attributes/%d", base, i)
 		allowedList := sortedMapKeys(allowed)
 		for m, v := range a.AnyOf {
-			if !allowed[strings.ToLower(v)] {
+			if !isFormatString(v) && !allowed[strings.ToLower(v)] {
 				errs = append(errs, ValidationError{
 					Pointer: fmt.Sprintf("%s/anyOf/%d", ptr, m),
 					Message: fmt.Sprintf(
@@ -1484,7 +1495,7 @@ func validateReservedAttributes(attrs []AttributeRequirement, base string) Valid
 			}
 		}
 		for m, v := range a.AllOf {
-			if !allowed[strings.ToLower(v)] {
+			if !isFormatString(v) && !allowed[strings.ToLower(v)] {
 				errs = append(errs, ValidationError{
 					Pointer: fmt.Sprintf("%s/allOf/%d", ptr, m),
 					Message: fmt.Sprintf(
