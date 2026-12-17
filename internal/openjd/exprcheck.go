@@ -1406,9 +1406,11 @@ func checkHostRequirementAmount(b *templateBudget, a AmountRequirement, amtPtr s
 
 // checkHostRequirementAttribute checks one attribute's anyOf/allOf entries --
 // extracted for the same reason as checkHostRequirementAmount, above. Each
-// entry is a list item (section 1.3.2), so it targets TargetArgItem, as
-// resolveHostRequirements resolves it.
+// entry is a list item (section 1.3.2) resolved as a range-list element of a
+// STRING task parameter is, so it targets that element's list-item type, the
+// one resolveHostRequirements resolves it against.
 func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, attrPtr string, syms expr.MapSymbols) ValidationErrors {
+	target := rangeListItemType(TaskParamTypeString)
 	errs := checkCapabilityName(b, a.Name, attrPtr+"/name", syms)
 	for k, v := range a.AnyOf {
 		if !b.ok() {
@@ -1417,7 +1419,7 @@ func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, at
 		p := fmt.Sprintf("%s/anyOf/%d", attrPtr, k)
 		if b.chargePositions(1, p) {
 			errs = append(errs, checkFormatString(
-				b, v, p, ScopeJob, syms, TargetArgItem,
+				b, v, p, ScopeJob, syms, target,
 			)...)
 		}
 	}
@@ -1428,7 +1430,7 @@ func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, at
 		p := fmt.Sprintf("%s/allOf/%d", attrPtr, k)
 		if b.chargePositions(1, p) {
 			errs = append(errs, checkFormatString(
-				b, v, p, ScopeJob, syms, TargetArgItem,
+				b, v, p, ScopeJob, syms, target,
 			)...)
 		}
 	}

@@ -189,22 +189,23 @@ func TestSubmit_ResolvedHostRequirementsHoldNoFormatStrings(t *testing.T) {
 // will run in: the resolved attr.worker.computelocation, not the
 // format string that produces it.
 func TestSubmit_StorageLocationCoverageUsesTheResolvedComputeLocation(t *testing.T) {
-	template := func(site string) string {
+	template := func(ext, anyOf, site string) string {
 		return fmt.Sprintf(`
 specificationVersion: jobtemplate-2023-09
+%s
 name: LocJob
 parameterDefinitions:
   - {name: Site, type: STRING, default: %s}
 steps:
   - name: Step1
     hostRequirements:
-      attributes: [{name: attr.worker.computelocation, anyOf: ["{{Param.Site}}"]}]
+      attributes: [{name: attr.worker.computelocation, anyOf: %s}]
     script:
       actions:
         onRun: {command: cp, args: ["loc://site_assets/a.ma", "b.ma"]}
-`, site)
+`, ext, site, anyOf)
 	}
-	submit := func(t *testing.T, site string) error {
+	submit := func(t *testing.T, ext, anyOf, site string) error {
 		t.Helper()
 		st := fake.New()
 		farmID, queueID := seedSubmitPrereqs(t, st)
@@ -214,17 +215,29 @@ steps:
 		}); err != nil {
 			t.Fatal(err)
 		}
-		_, err := openjd.NewSubmitter(st).Submit(t.Context(), template(site), store.TemplateFormatYAML, openjd.SubmitOptions{
+		_, err := openjd.NewSubmitter(st).Submit(t.Context(), template(ext, anyOf, site), store.TemplateFormatYAML, openjd.SubmitOptions{
 			FarmID: farmID, QueueID: queueID,
 		})
 		return err
 	}
-	if err := submit(t, "windows_workers"); err != nil {
-		t.Errorf("Submit() with a covered resolved compute location = %v, want nil", err)
+	tests := []struct {
+		name, ext, anyOf string
+	}{
+		{"a format string", "", `["{{Param.Site}}"]`},
+		// Written with two entries, but one is skipped: only the resolved
+		// list says there is one compute location.
+		{"a list item that is skipped", "extensions: [EXPR]", `["{{ null }}", "{{ Param.Site }}"]`},
 	}
-	err := submit(t, "linux_workers")
-	if err == nil || !strings.Contains(err.Error(), `no root for compute location "linux_workers"`) {
-		t.Errorf("Submit() with an uncovered resolved compute location = %v, want a coverage error naming it", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := submit(t, tc.ext, tc.anyOf, "windows_workers"); err != nil {
+				t.Errorf("Submit() with a covered resolved compute location = %v, want nil", err)
+			}
+			err := submit(t, tc.ext, tc.anyOf, "linux_workers")
+			if err == nil || !strings.Contains(err.Error(), `no root for compute location "linux_workers"`) {
+				t.Errorf("Submit() with an uncovered resolved compute location = %v, want a coverage error naming it", err)
+			}
+		})
 	}
 }
 
@@ -293,6 +306,9 @@ func TestSubmit_SingleValueAllOfIsCountedAfterResolution(t *testing.T) {
 
 func TestSubmit_ReservedAttributeValueIsCheckedAfterResolution(t *testing.T) {
 	_, err := submitOSFamilyAllOf(t, `["{{ 'solaris' if Param.Value == 'blue' else null }}"]`, nil)
+	if err == nil {
+		t.Fatal("Submit() error = nil, want the resolved value refused")
+	}
 	if !strings.Contains(err.Error(), `resolve step "Step1"`) || !strings.Contains(err.Error(), `value "solaris" is not allowed`) {
 		t.Errorf("Submit() error = %v, want the resolved value refused", err)
 	}
@@ -312,13 +328,40 @@ func TestSubmit_ReservedAttributeFormatStringWithoutEXPR(t *testing.T) {
 	}
 }
 
-func TestSubmit_AttributeLeftWithNoValuesIsRefused(t *testing.T) {
-	_, err := submitOSFamilyAllOf(t, `["{{ null }}"]`, nil)
-	if _, ok := errors.AsType[*openjd.SubmitValidationError](err); !ok {
-		t.Fatalf("Submit() error = %v, want a SubmitValidationError", err)
+// Template Schemas §3.3.2 and §3.3 item 3: an anyOf or allOf needs at least
+// one value, after resolution as when written, so one whose entries all
+// resolve to nothing is refused at Job creation, naming the step and the
+// attribute, even when the attribute's other field has values.
+func TestSubmit_FieldResolvingToNoValuesIsRefused(t *testing.T) {
+	tests := []struct {
+		name, hr, want string
+	}{
+		{
+			"an allOf whose only entry is null",
+			osFamilyAllOf(`["{{ null }}"]`),
+			`/attributes/0/allOf: allOf of "attr.worker.os.family" has no values once resolved`,
+		},
+		{
+			"an anyOf that is an empty list beside an allOf",
+			`      attributes: [{name: attr.custom, anyOf: ["{{ [] }}"], allOf: [red]}]`,
+			`/attributes/0/anyOf: anyOf of "attr.custom" has no values once resolved`,
+		},
+		{
+			"an anyOf of nulls beside an allOf",
+			`      attributes: [{name: attr.worker.os.family, anyOf: ["{{ null }}", "{{ null }}"], allOf: [linux]}]`,
+			`/attributes/0/anyOf: anyOf of "attr.worker.os.family" has no values once resolved`,
+		},
 	}
-	if !strings.Contains(err.Error(), `resolve step "Step1": /steps/0/hostRequirements/attributes/0: attribute must declare`) {
-		t.Errorf("Submit() error = %v, want the attribute refused once its only value is skipped", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := submitHostReqTemplate(t, "extensions: [EXPR]", tc.hr, nil)
+			if _, ok := errors.AsType[*openjd.SubmitValidationError](err); !ok {
+				t.Fatalf("Submit() error = %v, want a SubmitValidationError", err)
+			}
+			if !strings.Contains(err.Error(), `resolve step "Step1": /steps/0/hostRequirements`+tc.want) {
+				t.Errorf("Submit() error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 
