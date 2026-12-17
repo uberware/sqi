@@ -558,8 +558,8 @@ func (wc *wsConn) logCapRefusal(ctx context.Context, subject string, err error) 
 // authorizeSubscribe checks whether the connection may subscribe to subject,
 // returning a non-empty ack error message when it may not (empty means
 // allowed). It covers the SubjectDiagnostics and SubjectLabels permission
-// gates and the per-job/per-task ownership gate; handleSubscribe sends whatever it returns
-// straight back as the ack error.
+// gates and the per-job/per-task ownership gate; handleSubscribe sends
+// whatever it returns straight back as the ack error.
 func (wc *wsConn) authorizeSubscribe(ctx context.Context, subject string) string {
 	if subject == internalws.SubjectDiagnostics {
 		if p, ok := auth.FromContext(ctx); !ok || !policy.Can(p, policy.DiagnosticsRead) {

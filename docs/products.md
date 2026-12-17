@@ -583,7 +583,7 @@ the product's page in the web UI, by a principal holding `products.manage`.
   carries the product's defaults plus any `labels` the request names, each
   label once. Names in the request must all exist (each unknown one is named
   in the 400), and the union may hold at most 16 labels. A default whose label
-  was deleted is simply gone, since deleting a label removes it from every
+  was deleted is gone, since deleting a label removes it from every
   product.
 - **After submission.** The job does not record which of its labels came from
   the product. `PUT /api/v1/jobs/{id}/labels` replaces the whole set, so any of

@@ -278,7 +278,7 @@ def add_set_labels(
         parents=[base],
         help=f"replace a {target}'s labels (no names clears them)",
         description=f"Replace a {target}'s labels with exactly the names given; "
-        "with no names, remove them all. Prints the labels it now has; with --json, as a "
+        "with no names, remove them all. Prints the resulting labels; with --json, as a "
         "JSON list.",
         epilog=EXIT_CODES_HELP + "\n" + settings_help,
         formatter_class=argparse.RawDescriptionHelpFormatter,

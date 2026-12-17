@@ -164,8 +164,7 @@ func TestSubmitJob_LabelRefusals(t *testing.T) {
 }
 
 // TestSubmitJob_NoLabelsLeavesResponseUnchanged pins that a submission naming
-// no labels answers exactly the response it did before labels existed, plus
-// "labels": [].
+// no labels answers the usual job response plus "labels": [].
 func TestSubmitJob_NoLabelsLeavesResponseUnchanged(t *testing.T) {
 	st := fake.New()
 	farm, queue := seedFarmQueue(t, st)

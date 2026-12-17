@@ -645,8 +645,7 @@ class Job:
     product_version: str | None = None
     """Version of the product the job was submitted from, if any."""
     labels: list[Label] = field(default_factory=list)
-    """Labels on the job, ordered by name; empty when none or the server
-    predates labels."""
+    """Labels on the job, ordered by name; empty when it carries none."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Job:
@@ -1743,8 +1742,8 @@ class Product:
     template: str = ""
     format: str = ""
     default_labels: list[Label] = field(default_factory=list)
-    """Labels every job submitted from the product receives; empty when none or
-    the server predates labels."""
+    """Labels every job submitted from the product receives; empty when it has
+    none."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Product:

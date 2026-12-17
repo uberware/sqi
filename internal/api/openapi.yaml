@@ -6227,7 +6227,7 @@ paths:
 
         A push on `labels`, whose payload is `{}`, reports that a label was
         created, changed or deleted, or that a product's default labels were
-        set.  It names no job, so every `labels` subscriber receives it;
+        set. It names no job, so every `labels` subscriber receives it;
         re-read the labels, and the jobs and products showing them.
 
         ## Subscription limit

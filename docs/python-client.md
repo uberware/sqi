@@ -418,8 +418,7 @@ are none.
 carry. Each is a `Label` with `id`, `name`, `color` (a palette key: `red`,
 `orange`, `amber`, `yellow`, `lime`, `green`, `teal`, `cyan`, `blue`, `indigo`,
 `purple`, `pink`, `gray`) and `description`. `Job.labels` holds the labels a
-job carries, ordered by name ignoring case, and is empty when it carries none
-(or the server predates labels).
+job carries, ordered by name ignoring case, and is empty when it carries none.
 
 | Method | Description |
 |---|---|

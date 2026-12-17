@@ -359,7 +359,7 @@ Filter parameters (all optional):
 | `farm_id` | UUID | Filter by farm |
 | `owner` | string | Filter by owner |
 | `project` | string | Filter by project |
-| `label` | label name, repeatable (at most 16) | Keep the jobs carrying **every** named label (`?label=maya&label=lighting`). Names match ignoring case. Blank values and a name given twice are ignored. A name no label has gives an empty page, not an error, so a saved URL keeps working after a label is deleted. More than 16 names is a `400` |
+| `label` | label name, repeatable (at most 16) | Keep the jobs carrying every named label (`?label=maya&label=lighting`). Names match ignoring case. Blank values and a name given twice are ignored. A name no label has gives an empty page, not an error, so a saved URL keeps working after a label is deleted. More than 16 names is a `400` |
 | `search` | string | Case-insensitive substring over name, id, owner, project, note. Whitespace-separated words are matched as independent terms, ANDed and order-independent (e.g. `night alice` matches a job named "Nightly" owned by "alice") |
 | `sort_by` | `created_at`, `priority`, `status`, `updated_at`, `name` | Sort field (default: `created_at`) |
 | `sort_dir` | `asc`, `desc` | Sort direction (default: `asc`) |

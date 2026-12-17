@@ -202,9 +202,9 @@ func (s *Store) SetProductLabels(ctx context.Context, productName string, names 
 
 // resolveLabelNamesLocked returns the labels names match ignoring ASCII case
 // (empty but not nil when none does), ordered as compareLabels orders them,
-// and the names that match none, each
-// once ignoring case, in request order, as sqlstore's resolveLabelNamesTx
-// does. Only a valid label name can match. The caller holds s.mu.
+// and the names that match none, each once ignoring case, in request order, as
+// sqlstore's resolveLabelNamesTx does. Only a valid label name can match. The
+// caller holds s.mu.
 func (s *Store) resolveLabelNamesLocked(names []string) (found []store.Label, unknown []string) {
 	found = []store.Label{}
 	for _, n := range store.DedupeLabelNames(names) {

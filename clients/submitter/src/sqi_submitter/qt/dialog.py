@@ -537,7 +537,7 @@ class SubmitDialog(QtWidgets.QDialog):
     def _refresh_labels(self) -> None:
         """Show the selected product's defaults and offer the rest.
 
-        A chosen label that is now one of the defaults, or no longer exists,
+        A chosen label that is one of the defaults, or no longer exists,
         is dropped, so it stays unticked if the artist switches back.
         """
         product = self._current_product()

@@ -65,8 +65,8 @@ def test_chosen_label_names_is_empty_with_nothing_chosen() -> None:
 
 
 def test_chosen_label_names_drops_chosen_labels_that_became_defaults() -> None:
-    # Switching product: a label the artist ticked is now one of the product's
-    # defaults, so it is no longer the artist's to choose.
+    # Switching product: a label the artist ticked that is one of the new
+    # product's defaults is not the artist's to choose, so it is not sent.
     assert chosen_label_names([HERO], [ALPHA, HERO, DAILIES]) == ["alpha", "Dailies"]
 
 
