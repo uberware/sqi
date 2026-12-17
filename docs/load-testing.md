@@ -1227,20 +1227,20 @@ server.
   sending heartbeats, so the consumer handled roughly 900 a second, about a
   third more than the steady load. That is derived from one drain, not a
   measured saturation point ([question 1](#open-questions)).
-- **The 250-a-second registration ramp keeps up.** In runs A and B it did
-  not: the backlog grew through the 40 second ramp, then held at 80,000 to
-  90,000 messages, about two minutes of heartbeats, for about five minutes,
-  and registrations aged out of the stream before the consumer read them.
-  Each registration refreshed the `sqi_workers_total` gauge by counting the
-  workers table, about 50 ms at 10,000 rows, so the consumer, which applies
-  one message at a time, applied about 20 registrations a second. The server
-  now refreshes that gauge at most once a second, apart from the consumer. A
-  10-minute `workers-ramp` run on that server (commit `439abbd2`, same host,
-  2026-12-16) had an empty `SQI_WORKER` backlog at every sample, no repeated
-  registrations, all 10,000 workers online from 5 s after its first sample, no
-  `workers-offline-under-load` finding, and 7/7 invariants. First-lease p99
-  fell from 142 ms to 27 ms and `terminal_ingest` p99 from 52 ms to 23 ms
-  against a run of the earlier server on the same day.
+- **The 250-a-second registration ramp keeps up from commit `439abbd2`.**
+  Runs A and B predate it. On that server each registration refreshed the
+  `sqi_workers_total` gauge by counting the workers table, about 50 ms at
+  10,000 rows, so the consumer, which applies one message at a time, applied
+  about 20 registrations a second: the backlog held at 80,000 to 90,000
+  messages for about five minutes and registrations aged out of the stream
+  before the consumer read them. The table's online-time, repeated-registration
+  and backlog rows show that. The server refreshes the gauge at most once a
+  second, apart from the consumer. A 10-minute `workers-ramp` run on
+  `439abbd2` (same host, 2026-12-16) had an empty `SQI_WORKER` backlog at
+  every sample, no repeated registrations, all 10,000 workers online from 5 s
+  after its first sample, no `workers-offline-under-load` finding, and 7/7
+  invariants. Against a run of the earlier server on the same day, first-lease
+  p99 was 27 ms against 142 ms and `terminal_ingest` p99 23 ms against 52 ms.
 - **Parked lease requests are cheap at this size.** The server held about
   three goroutines and one open file per worker, and first-lease latency
   stayed at a p50 of 17 ms. The idle fleet's lease requests, each asked again

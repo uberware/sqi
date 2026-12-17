@@ -76,9 +76,9 @@ func TestWorkerMessages_DoNotCountTheFleet(t *testing.T) {
 // status the gauge reports.
 const gaugeCountsPerRefresh = 3
 
-// TestWorkerGauge_RefreshesAtMostOncePerInterval pins that marks made while
-// the loop waits out its interval wait for it and become one refresh, and
-// that the loop stops when its context is canceled.
+// TestWorkerGauge_RefreshesAtMostOncePerInterval pins that marks made during
+// the loop's wait are held until the interval ends and then become one
+// refresh, and that the loop stops when its context is canceled.
 func TestWorkerGauge_RefreshesAtMostOncePerInterval(t *testing.T) {
 	s, spy := newGaugeSpy(t)
 	s.workerGaugeEvery = time.Second
