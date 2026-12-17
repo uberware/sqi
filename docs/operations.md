@@ -2730,7 +2730,7 @@ described in [Writing to a file](#writing-to-a-file).
 | `sqi_capacity_actions_total` | counter | `group`, `action`, `result` | Capacity provider actions, by action and result (see [capacity metrics](capacity.md)) |
 | `sqi_capacity_boot_timeouts_total` | counter | `group` | Woken machines that did not register within their group's boot timeout |
 | `sqi_capacity_group_degraded` | gauge | `group` | `1` while an acting capacity group is degraded, `0` otherwise |
-| `sqi_workers_total` | gauge | `status` | Registered workers by status |
+| `sqi_workers_total` | gauge | `status` | Registered workers by status. Refreshed at most once a second after a worker registers, deregisters or is quarantined, and on every heartbeat sweep (every 15 s), which picks up workers gone offline and an operator's disable, enable or deletion |
 | `sqi_nats_published_total` | counter | `subject` | NATS messages published by subject |
 | `sqi_nats_consumed_total` | counter | `subject` | NATS messages consumed by subject |
 | `sqi_db_query_duration_seconds` | histogram | `operation` | SQLite query latency by operation |

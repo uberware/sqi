@@ -529,7 +529,7 @@ PostgreSQL. Sizes are starting points.
 | Scenario | Axis | Shape | Duration |
 |---|---|---|---|
 | `smoke` | all, tiny | 20 workers (8 cores each); 50 jobs of 2 steps x 10 tasks (1,000 tasks) with 20 log lines each; 5 WebSocket clients; crash rate sized for about one crash with a 10 s restart. Run by CI (`load-smoke`). | 1m |
-| `workers-ramp` | nodes | 10,000 idle workers ramping at 250/s, then 1 job/s of 10 tasks; 2 pollers on `workers-list`. Heartbeat and parked-lease cost. Raises `workers-offline-under-load` on every run: the last workers register after the 2m warmup. | 20m |
+| `workers-ramp` | nodes | 10,000 idle workers ramping at 250/s, then 1 job/s of 10 tasks; 2 pollers on `workers-list`. Heartbeat and parked-lease cost. | 20m |
 | `workers-churn` | nodes | 2,000 workers with 6 crashes and 12 disconnects per worker per hour, 30 s restarts; 5 jobs/s of 2 x 20 tasks. Reclaim correctness. | 30m |
 | `jobs-flood` | jobs | 200 workers (16 cores); 100,000 one-task jobs submitted as fast as accepted; 5 pollers on `jobs-list` and `job-detail`. Submission path and `GET /jobs` cost. | 1h |
 | `tasks-wide` | tasks | 1,000 workers (32 cores); one job of 1,000,000 tasks (sqi's per-job ceiling), 1 s each. Submission write time and drain rate. | 1h |
@@ -691,7 +691,7 @@ Neither changes the exit status.
 | `ws-drops` | error | WebSocket clients saw gaps in the push sequence: the server dropped pushes to a client whose buffer was full. |
 | `rate-limited` | error | Any submission was answered 429. The server's rate limiter throttled the run; set `http.rate_limit.enabled: false` or use more source addresses. |
 | `submissions-rejected` | warn, or error above 1% | Submissions the server did not accept: any status outside 2xx, or no answer. The message counts them per status. Their jobs are not in the run, so it measured less load than the scenario offers. |
-| `workers-offline-under-load` | error | The scenario has no churn, yet `workers.online` fell below the live fleet in some sample between warmup and the end of the run. A fleet still registering after the warmup raises it too, as `workers-ramp` does on every run (see [A fast registration ramp loses registrations](#a-fast-registration-ramp-loses-registrations)). |
+| `workers-offline-under-load` | error | The scenario has no churn, yet `workers.online` fell below the live fleet in some sample between warmup and the end of the run. A fleet still registering after the warmup raises it too. |
 | `churn-failed` | error | A churn event failed to restart or reconnect its worker, so the fleet ran short. |
 | `goroutine-growth` | warn | Server goroutines rose steadily after warmup (slope above 0, r² above 0.8). |
 | `rss-growth` | warn | Server RSS rose with r² of at least 0.5 and projects to more than 1 GiB of growth over 7 days. |
@@ -1227,11 +1227,20 @@ server.
   sending heartbeats, so the consumer handled roughly 900 a second, about a
   third more than the steady load. That is derived from one drain, not a
   measured saturation point ([question 1](#open-questions)).
-- **The 250-a-second registration ramp does not keep up.** The backlog grew
-  through the 40 second ramp, then held at 80,000 to 90,000 messages, about two
-  minutes of heartbeats, for about five minutes. The online count reached
-  10,000 5 to 7 minutes after the ramp began. See
-  [A fast registration ramp loses registrations](#a-fast-registration-ramp-loses-registrations).
+- **The 250-a-second registration ramp keeps up from commit `439abbd2`.**
+  Runs A and B predate it. On that server each registration refreshed the
+  `sqi_workers_total` gauge by counting the workers table, about 50 ms at
+  10,000 rows, so the consumer, which applies one message at a time, applied
+  about 20 registrations a second: the backlog held at 80,000 to 90,000
+  messages for about five minutes and registrations aged out of the stream
+  before the consumer read them. The table's online-time, repeated-registration
+  and backlog rows show that. The server refreshes the gauge at most once a
+  second, apart from the consumer. A 10-minute `workers-ramp` run on
+  `439abbd2` (same host, 2026-12-16) had an empty `SQI_WORKER` backlog at
+  every sample, no repeated registrations, all 10,000 workers online from 5 s
+  after its first sample, no `workers-offline-under-load` finding, and 7/7
+  invariants. Against a run of the earlier server on the same day, first-lease
+  p99 was 27 ms against 142 ms and `terminal_ingest` p99 23 ms against 52 ms.
 - **Parked lease requests are cheap at this size.** The server held about
   three goroutines and one open file per worker, and first-lease latency
   stayed at a p50 of 17 ms. The idle fleet's lease requests, each asked again
@@ -1269,23 +1278,6 @@ Attempt reconciliation closes it: the server reclaims an attempt a live
 worker's heartbeats stop reporting, after `scheduler.reconcile_grace` (default
 2 minutes). `chaos-churn-instant-restart`, whose churn restarts a worker at
 once, tests this path.
-
-### A fast registration ramp loses registrations
-
-When workers register faster than the server applies the `SQI_WORKER` stream,
-the consumer falls up to the stream's 2-minute age limit behind, and
-registrations still queued when they age out are lost. A heartbeat that
-arrives before its worker's registration is retried a second later, which
-adds to the backlog while workers are registering. A worker whose registration
-was lost finds out at its next lease request and registers again, at most once
-every 30 s (see [Verifying the deployment](worker-deployment.md#verifying-the-deployment)),
-so the online count rises in steps for minutes after the ramp ends. No worker
-goes offline meanwhile, because the server holds the heartbeat sweep while its
-consumer is at the expiry front
-([Ingest lag and liveness](observability.md#ingest-lag-and-liveness)).
-`workers-ramp` hits this on every run: at 250 a second on PostgreSQL the last
-of 10,000 workers registered 5 to 7 minutes after the ramp began (see
-[10,000 workers on PostgreSQL](#10000-workers-on-postgresql)).
 
 ---
 
