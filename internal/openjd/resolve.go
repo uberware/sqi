@@ -369,11 +369,26 @@ func rangeListItemType(typ TaskParamType) expr.Type {
 // list-item type and returns the elements it contributes: none for null, one
 // per member for a list, and one otherwise.
 func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, lim ExprLimits, room int) ([]string, error) {
+	vals, err := evalListItem(body, rangeListItemType(typ), syms, lim)
+	if err != nil {
+		return nil, err
+	}
+	if len(vals) > room {
+		return nil, fmt.Errorf("the range list resolves to more than %d values, the most a step may have tasks", maxTasksPerStep)
+	}
+	return vals, nil
+}
+
+// evalListItem evaluates body, a lone list-item expression, against target,
+// a list-item type T? | list[T] (Expression Language §1.3.2), and returns the
+// rendered values it contributes: none for null, one per member for a list,
+// and one otherwise.
+func evalListItem(body string, target expr.Type, syms expr.MapSymbols, lim ExprLimits) ([]string, error) {
 	e, err := expr.Parse(body)
 	if err != nil {
 		return nil, err
 	}
-	v, err := e.Eval(syms, rangeListItemType(typ), lim.evalOptions()...)
+	v, err := e.Eval(syms, target, lim.evalOptions()...)
 	if err != nil {
 		return nil, err
 	}
@@ -384,9 +399,6 @@ func resolveRangeListItem(body string, typ TaskParamType, syms expr.MapSymbols, 
 		return nil, nil
 	case v.Type.Code == expr.CodeList:
 		elems := v.AsList()
-		if len(elems) > room {
-			return nil, fmt.Errorf("the range list resolves to more than %d values, the most a step may have tasks", maxTasksPerStep)
-		}
 		out := make([]string, len(elems))
 		for k, elem := range elems {
 			if elem.IsUnresolved() {

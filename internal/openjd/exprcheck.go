@@ -23,9 +23,10 @@ var (
 	TargetString = expr.TString
 	// TargetInt is the target for a timeout.
 	TargetInt = expr.TInt
-	// TargetArgItem is the target for a single entry of an args list, per
-	// section 1.3.2's list-item rule: a string is one argument, None drops the
-	// argument, and a list[string] flattens inline. UnionOf/OptionalOf's
+	// TargetArgItem is the target for a single entry of a list of strings (an
+	// args entry, or a host-requirement attribute's anyOf/allOf value), per
+	// section 1.3.2's list-item rule: a string is one item, None drops the
+	// item, and a list[string] flattens inline. UnionOf/OptionalOf's
 	// normalization collapses OptionalOf(TString)'s own union with the
 	// list[string] member into one flat three-member union rather than a
 	// union nested inside a union.
@@ -171,17 +172,10 @@ func bindTaskParamSymbols(step *StepTemplate, syms expr.MapSymbols) {
 		if def.Name == "" {
 			continue
 		}
-		t := taskParamType(def.Type)
-		syms["Task.Param."+def.Name] = expr.Unresolved(t)
-		syms["Task.RawParam."+def.Name] = expr.Unresolved(t)
+		paramType, rawType := expr.TaskParamTypes(string(def.Type))
+		syms["Task.Param."+def.Name] = expr.Unresolved(paramType)
+		syms["Task.RawParam."+def.Name] = expr.Unresolved(rawType)
 	}
-}
-
-// taskParamType maps a declared task-parameter type per section 1.2.2's task
-// table. Thin wrapper over expr.TaskParamType -- see jobParamTypes' doc
-// comment just above for why the mapping lives there rather than here.
-func taskParamType(declared TaskParamType) expr.Type {
-	return expr.TaskParamType(string(declared))
 }
 
 // bindEmbeddedFileSymbols binds prefix+<name> as an unresolved path for every
@@ -1425,7 +1419,9 @@ func checkHostRequirementAmount(b *templateBudget, a AmountRequirement, amtPtr s
 }
 
 // checkHostRequirementAttribute checks one attribute's anyOf/allOf entries --
-// extracted for the same reason as checkHostRequirementAmount, above.
+// extracted for the same reason as checkHostRequirementAmount, above. Each
+// entry is a list item (section 1.3.2), so it targets TargetArgItem, as
+// resolveHostRequirements resolves it.
 func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, attrPtr string, syms expr.MapSymbols) ValidationErrors {
 	errs := checkCapabilityName(b, a.Name, attrPtr+"/name", syms)
 	for k, v := range a.AnyOf {
@@ -1435,7 +1431,7 @@ func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, at
 		p := fmt.Sprintf("%s/anyOf/%d", attrPtr, k)
 		if b.chargePositions(1, p) {
 			errs = append(errs, checkFormatString(
-				b, v, p, ScopeJob, syms, TargetString,
+				b, v, p, ScopeJob, syms, TargetArgItem,
 			)...)
 		}
 	}
@@ -1446,7 +1442,7 @@ func checkHostRequirementAttribute(b *templateBudget, a AttributeRequirement, at
 		p := fmt.Sprintf("%s/allOf/%d", attrPtr, k)
 		if b.chargePositions(1, p) {
 			errs = append(errs, checkFormatString(
-				b, v, p, ScopeJob, syms, TargetString,
+				b, v, p, ScopeJob, syms, TargetArgItem,
 			)...)
 		}
 	}

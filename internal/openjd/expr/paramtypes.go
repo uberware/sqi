@@ -55,32 +55,29 @@ func JobParamTypes(declared string) (paramType, rawType Type) {
 	return t, t
 }
 
-// TaskParamType maps a declared OpenJD task-parameter type per section
-// 1.2.2's task table. CHUNK[INT] is range_expr, not list[int], so that a
-// frame range need not be expanded. Task.Param.<name> and
-// Task.RawParam.<name> share this same type for every declared task-
-// parameter type, including PATH. §1.2.2's task table gives one expression
-// type per declared type, with no Param/RawParam split at all; the
-// value-versus-type distinction comes from Template Schemas' own task-
-// parameter definitions, which describe Task.Param.<name> as "the value of
-// the parameter with relevant path mapping rules applied to it" and
-// Task.RawParam.<name> as "the value of the parameter as it was defined,
-// with no path mapping rules applied"
-// (wiki/2023-09-Template-Schemas.md:1248-1249). It is a value difference,
-// not a type difference; both remain path.
+// TaskParamTypes maps a declared OpenJD task-parameter type to the
+// expression types of Task.Param.<name> and Task.RawParam.<name>, per section
+// 1.2.2's task table. The two share one type for every declared type except
+// PATH, where Task.RawParam is a string holding the unmapped value, since it
+// may be a path for another operating system, exactly as RawParam.<name> of
+// a PATH job parameter is. CHUNK[INT] is range_expr, not list[int], so that
+// a frame range need not be expanded.
 //
 // An unrecognized spelling floors to "any", for the same reason
 // JobParamTypes does. See that function's doc comment for why this mapping
 // is shared rather than duplicated per caller.
-func TaskParamType(declared string) Type {
-	if declared == "CHUNK[INT]" {
-		return TRangeExpr
+func TaskParamTypes(declared string) (paramType, rawType Type) {
+	switch declared {
+	case "CHUNK[INT]":
+		return TRangeExpr, TRangeExpr
+	case "PATH":
+		return TPath, TString
 	}
 	t, err := ParseType(strings.ToLower(declared))
 	if err != nil {
-		return TAny
+		return TAny, TAny
 	}
-	return t
+	return t, t
 }
 
 // ValueFromText converts a parameter's submitted raw text into a concrete

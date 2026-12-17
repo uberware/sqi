@@ -122,12 +122,9 @@ scope-checked, expression-checked at submission with concrete parameters, and
 resolved on the worker at run time. `EXPR/job_templates` is scored by
 `TestConformance_Templates` through the same `openjd.Parse` +
 `openjd.ValidateWithOptions` path as every other live directory. It scores
-234 / 240 pass, 6 baselined.
+235 / 240 pass, 5 baselined.
 
-Three of the baselined fixtures are EXPR gaps.
-`7.3--task-rawparam-path-property.invalid.yaml` is invalid, and `sqi` accepts
-it. `Task.RawParam.<name>` of a `PATH` task parameter is a string, but `sqi`
-types it as a path, so it allows the path property `name` on it.
+Two of the baselined fixtures are EXPR gaps.
 `expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml` (rejected)
 and `expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml`
 (accepted) follow §1.3.7 as revised by openjd-specifications#245, which `sqi`
@@ -360,7 +357,7 @@ results:
 | `base/jobs` | 158 / 184 pass, 26 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
-| `EXPR/job_templates` | 234 / 240 pass, 6 baselined — see [EXPR](#expr) |
+| `EXPR/job_templates` | 235 / 240 pass, 5 baselined — see [EXPR](#expr) |
 | `EXPR/jobs` | 197 / 242 pass, 45 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
@@ -385,7 +382,7 @@ The six `EXPR/env_templates` fixtures are `environment-2023-09` documents, a
 top-level format `sqi` does not implement, so they are not applicable whichever
 extension they declare.
 
-1,087 template fixtures collected in total: 705 live passes, 6 baselined
+1,087 template fixtures collected in total: 706 live passes, 5 baselined
 failures, 376 not applicable.
 
 **Scope.** Template-validation tests run for every directory. Job-execution
@@ -469,10 +466,6 @@ cause. The main gaps:
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
   the unstaged-S3 check fails those tasks first.
-- `Task.RawParam` of a `PATH` task parameter is typed as a path, not a
-  string (see [EXPR](#expr)).
-- A host-requirement `allOf` of format strings is checked before the items
-  that resolve to null are dropped.
 
 CI runs the suite on Linux. The results above are for a POSIX worker; there
 are no Windows results.

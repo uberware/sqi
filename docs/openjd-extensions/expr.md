@@ -399,6 +399,31 @@ feature (`expr1.3.11--float-range-expression.yaml`,
 it runs the real checker and the real resolver and expander against the same
 templates and asserts they agree on every verdict.
 
+## Host-requirement attribute values
+
+Each entry of a host-requirement attribute's `anyOf` or `allOf` is a list item
+(section 1.3.2). An entry that is exactly `{{<expr>}}` targets
+`string? | list[string]`: a `null` result drops the entry and a list result is
+flattened into one value per member. Any other entry resolves to one string.
+The checker and the resolver (`hostreqresolve.go`) use the same target,
+`TargetArgItem`, so a template the checker accepts resolves without a type
+error.
+
+The constraints on the values apply after resolution, when the job is
+created: the value grammar (Template Schemas §3.3.2.2), the allowed values of
+`attr.worker.os.family` and `attr.worker.cpu.arch`, and the rule that an
+`allOf` for either of those holds at most one value (§3.3.2.1). So
+
+```yaml
+- name: attr.worker.os.family
+  allOf: ["{{ 'linux' if Param.X else null }}", "{{ 'windows' if not Param.X else null }}"]
+```
+
+is accepted, and resolves to one value. An `allOf` of more than one entry is
+refused at upload only when no entry holds `{{ }}`. An attribute whose values
+all resolve to `null` is refused at submission, as one that declares neither
+`anyOf` nor `allOf` is.
+
 ## The wire protocol
 
 The server → worker `AssignMsg` (`internal/worker/protocol/protocol.go`)
@@ -808,9 +833,6 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   `TestConformance_JobFixtures` (`make test-conformance-jobs`) runs them
   through a real server and workers on Linux. The ones that fail are listed,
   each with its reason, in `test/conformance/baseline-jobs.txt`.
-- **`Task.RawParam.<name>` of a `PATH` task parameter is typed as a path.**
-  The spec makes it a string, so `sqi` accepts path properties on it, such as
-  `Task.RawParam.Out.name`, that the spec rejects.
 - **A comprehension over a union with a member that cannot be iterated is
   refused.** §1.3.7 (openjd-specifications#245) says such a member adds
   nothing to the loop variable's type, so `[x for x in (Task.Param.Frame if

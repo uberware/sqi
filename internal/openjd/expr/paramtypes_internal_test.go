@@ -38,24 +38,29 @@ func TestJobParamTypes(t *testing.T) {
 	}
 }
 
-func TestTaskParamType(t *testing.T) {
+func TestTaskParamTypes(t *testing.T) {
 	tests := []struct {
-		declared string
-		want     Type
+		declared           string
+		wantParam, wantRaw Type
 	}{
-		{"STRING", TString},
-		{"INT", TInt},
-		{"FLOAT", TFloat},
-		{"PATH", TPath},
-		{"CHUNK[INT]", TRangeExpr},
-		{"", TAny},
-		{"not-a-type", TAny},
+		// Section 1.2.2's task table: Task.Param and Task.RawParam share the
+		// same type for every declared type except PATH.
+		{"STRING", TString, TString},
+		{"INT", TInt, TInt},
+		{"FLOAT", TFloat, TFloat},
+		{"PATH", TPath, TString},
+		{"CHUNK[INT]", TRangeExpr, TRangeExpr},
+		{"", TAny, TAny},
+		{"not-a-type", TAny, TAny},
 	}
 	for _, tc := range tests {
 		t.Run(tc.declared, func(t *testing.T) {
-			got := TaskParamType(tc.declared)
-			if !got.Equal(tc.want) {
-				t.Errorf("TaskParamType(%q) = %s, want %s", tc.declared, got, tc.want)
+			gotParam, gotRaw := TaskParamTypes(tc.declared)
+			if !gotParam.Equal(tc.wantParam) {
+				t.Errorf("TaskParamTypes(%q) paramType = %s, want %s", tc.declared, gotParam, tc.wantParam)
+			}
+			if !gotRaw.Equal(tc.wantRaw) {
+				t.Errorf("TaskParamTypes(%q) rawType = %s, want %s", tc.declared, gotRaw, tc.wantRaw)
 			}
 		})
 	}

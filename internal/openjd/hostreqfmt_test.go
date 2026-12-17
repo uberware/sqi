@@ -5,6 +5,7 @@ package openjd_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,4 +226,122 @@ steps:
 	if err == nil || !strings.Contains(err.Error(), `no root for compute location "linux_workers"`) {
 		t.Errorf("Submit() with an uncovered resolved compute location = %v, want a coverage error naming it", err)
 	}
+}
+
+// Template Schemas §3.3.2.1 and Expression Language §1.3.2: under EXPR an
+// anyOf or allOf entry is a list item, typed string? | list[string], so an
+// entry that resolves to null is skipped and one that resolves to a list is
+// flattened. An allOf for a single-valued attribute such as
+// attr.worker.os.family may hold at most one value, and when an entry holds
+// {{ }} that is counted after resolution, at Job creation.
+
+func osFamilyAllOfTemplate(allOf string) string {
+	return `
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: AllOfFormatStrings
+parameterDefinitions:
+  - {name: X, type: BOOL, default: true}
+steps:
+  - name: Step1
+    hostRequirements:
+      attributes:
+        - name: attr.worker.os.family
+          allOf: ` + allOf + `
+    script:
+      actions:
+        onRun:
+          command: echo
+`
+}
+
+func submitOSFamilyAllOf(t *testing.T, allOf string, params map[string]string) (*openjd.SubmitResult, error) {
+	t.Helper()
+	st := fake.New()
+	farmID, queueID := seedSubmitPrereqs(t, st)
+	return openjd.NewSubmitter(st).Submit(t.Context(), osFamilyAllOfTemplate(allOf), store.TemplateFormatYAML,
+		openjd.SubmitOptions{FarmID: farmID, QueueID: queueID, Parameters: params})
+}
+
+func TestSubmit_AllOfEntriesThatResolveToNullAreSkipped(t *testing.T) {
+	const allOf = `["{{ 'linux' if Param.X else null }}", "{{ 'windows' if not Param.X else null }}"]`
+	tests := []struct {
+		x, want string
+	}{
+		{"true", "linux"},
+		{"false", "windows"},
+	}
+	for _, tc := range tests {
+		t.Run("X="+tc.x, func(t *testing.T) {
+			res, err := submitOSFamilyAllOf(t, allOf, map[string]string{"X": tc.x})
+			if err != nil {
+				t.Fatalf("Submit() error = %v", err)
+			}
+			got := res.Steps[0].HostRequirements.Attributes[0].AllOf
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("stored allOf = %q, want [%s]", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubmit_AnyOfListEntryIsFlattened(t *testing.T) {
+	st := fake.New()
+	farmID, queueID := seedSubmitPrereqs(t, st)
+	res, err := openjd.NewSubmitter(st).Submit(t.Context(), hostReqTemplate("extensions: [EXPR]",
+		"      attributes: [{name: attr.custom, anyOf: [red, \"{{ [Param.Value, 'green'] }}\", \"{{ null }}\"]}]"),
+		store.TemplateFormatYAML, openjd.SubmitOptions{FarmID: farmID, QueueID: queueID})
+	if err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+	got := res.Steps[0].HostRequirements.Attributes[0].AnyOf
+	if want := []string{"red", "blue", "green"}; !slices.Equal(got, want) {
+		t.Errorf("stored anyOf = %q, want %q", got, want)
+	}
+}
+
+func TestSubmit_SingleValueAllOfIsCountedAfterResolution(t *testing.T) {
+	_, err := submitOSFamilyAllOf(t, `["{{ 'linux' }}", "{{ 'windows' if Param.X else null }}"]`, nil)
+	if _, ok := errors.AsType[*openjd.SubmitValidationError](err); !ok {
+		t.Fatalf("Submit() error = %v, want a SubmitValidationError", err)
+	}
+	if !strings.Contains(err.Error(), `resolve step "Step1": /steps/0/hostRequirements/attributes/0/allOf:`) ||
+		!strings.Contains(err.Error(), "cannot require 2") {
+		t.Errorf("Submit() error = %v, want the allOf count refused after resolution", err)
+	}
+}
+
+func TestSubmit_ReservedAttributeValueIsCheckedAfterResolution(t *testing.T) {
+	_, err := submitOSFamilyAllOf(t, `["{{ 'solaris' if Param.X else null }}"]`, nil)
+	if !strings.Contains(err.Error(), `resolve step "Step1"`) || !strings.Contains(err.Error(), `value "solaris" is not allowed`) {
+		t.Errorf("Submit() error = %v, want the resolved value refused", err)
+	}
+}
+
+// TestSubmit_ReservedAttributeFormatStringWithoutEXPR pins that the reserved
+// value check applies to the resolved value in a base-spec template too.
+func TestSubmit_ReservedAttributeFormatStringWithoutEXPR(t *testing.T) {
+	res, err := submitHostReqTemplate(t, "",
+		"      attributes: [{name: attr.worker.os.family, allOf: [\"{{Param.Value}}\"]}]",
+		map[string]string{"Value": "linux"})
+	if err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+	if got := res.Steps[0].HostRequirements.Attributes[0].AllOf; !slices.Equal(got, []string{"linux"}) {
+		t.Errorf("stored allOf = %q, want [linux]", got)
+	}
+}
+
+func TestSubmit_AttributeLeftWithNoValuesIsRefused(t *testing.T) {
+	_, err := submitOSFamilyAllOf(t, `["{{ null }}"]`, nil)
+	if _, ok := errors.AsType[*openjd.SubmitValidationError](err); !ok {
+		t.Fatalf("Submit() error = %v, want a SubmitValidationError", err)
+	}
+	if !strings.Contains(err.Error(), `resolve step "Step1": /steps/0/hostRequirements/attributes/0: attribute must declare`) {
+		t.Errorf("Submit() error = %v, want the attribute refused once its only value is skipped", err)
+	}
+}
+
+func TestValidate_LiteralSingleValueAllOfIsRefused(t *testing.T) {
+	assertValidationContains(t, mustParse(t, osFamilyAllOfTemplate(`[linux, windows]`)), "cannot require 2")
 }

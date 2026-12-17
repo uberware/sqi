@@ -238,10 +238,8 @@ func EnvSymbols(
 // Param.<name> goes through [paramValueForBinding], which applies
 // msg.PathMap for a PATH-declared parameter (section 1.2.2: "path mapping
 // rules already applied"); RawParam.<name> is always built from the raw text
-// ("the original unmapped value"), never mapped, even where rawType is
-// CodePath. That cannot happen for a job parameter (expr.JobParamTypes
-// degrades RawParam to string for every PATH-family declared type) but can
-// for a task parameter; see bindTaskParamSymbols below.
+// ("the original unmapped value"), never mapped: expr.JobParamTypes types
+// RawParam as string for every PATH-family declared type.
 //
 // An error is returned only when mapping a PATH parameter's value fails
 // (see [mapPathParamValue]); INT/FLOAT/STRING parsing failures fall back to
@@ -255,30 +253,17 @@ func bindJobParamSymbols(msg *protocol.AssignMsg, syms expr.MapSymbols, opts []e
 
 // bindTaskParamSymbols binds Task.Param.<name> and Task.RawParam.<name> for
 // every entry in msg.Parameters, typed from msg.ParameterTypes[name] via
-// expr.TaskParamType.
+// expr.TaskParamTypes.
 //
 // The assignment carries one value per task-parameter name (no separate raw
-// and path-mapped wire variants). For a PATH-declared task parameter, section
-// 1.2.2 gives Task.RawParam the same type as Task.Param (the job-parameter
-// pair degrades RawParam to string) but still distinguishes them by whether
-// mapping was applied, so this works like bindJobParamSymbols:
-// Task.Param.<name> goes through [paramValueForBinding] (mapped when t is
-// TPath), and Task.RawParam.<name> is built from the raw text, unmapped, even
-// though both share the declared type.
-//
-// That type rule is the only difference from [bindJobParamSymbols], and the
-// types func passed to [bindParamSymbols] states it: returning
-// expr.TaskParamType's one type twice is §1.2.2's "a task parameter's
-// RawParam keeps the declared type; a job parameter's degrades to string".
+// and path-mapped wire variants). It works like bindJobParamSymbols: for a
+// PATH-declared task parameter, Task.Param.<name> goes through
+// [paramValueForBinding] (mapped), and Task.RawParam.<name> is a string
+// holding the raw text, unmapped (section 1.2.2's task table).
 func bindTaskParamSymbols(msg *protocol.AssignMsg, syms expr.MapSymbols, opts []expr.Option) error {
 	return bindParamSymbols(
 		syms, "task", "Task.Param.", "Task.RawParam.",
-		msg.Parameters, msg.ParameterTypes,
-		func(declared string) (paramType, rawType expr.Type) {
-			t := expr.TaskParamType(declared)
-			return t, t
-		},
-		opts,
+		msg.Parameters, msg.ParameterTypes, expr.TaskParamTypes, opts,
 	)
 }
 

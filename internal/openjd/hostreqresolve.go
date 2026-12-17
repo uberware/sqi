@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/uberware/sqi/internal/openjd/fmtstring"
 )
 
 // resolveHostRequirements resolves every format string in a step's host
@@ -106,15 +108,52 @@ func (r *hostReqResolver) resolvePtr(s *string, ptr string) *string {
 	return &v
 }
 
+// resolveAll resolves an attribute's anyOf or allOf. Under EXPR an entry that
+// is exactly "{{<expr>}}" is a list item (Expression Language §1.3.2): it
+// contributes nothing when it resolves to null and each member when it
+// resolves to a list, so the result may be shorter or longer than vs. Every
+// other entry resolves to one string.
 func (r *hostReqResolver) resolveAll(vs []string, ptr string) []string {
 	if vs == nil {
 		return nil
 	}
-	out := make([]string, len(vs))
+	out := make([]string, 0, len(vs))
 	for k, v := range vs {
-		out[k] = r.resolve(v, fmt.Sprintf("%s/%d", ptr, k))
+		itemPtr := fmt.Sprintf("%s/%d", ptr, k)
+		if body, ok := fmtstring.LoneRef(v); ok && r.sc.exprEnabled {
+			out = append(out, r.resolveItem(body, v, itemPtr)...)
+			continue
+		}
+		out = append(out, r.resolve(v, itemPtr))
 	}
 	return out
+}
+
+// resolveItem resolves one lone list-item expression of an anyOf or allOf to
+// the values it contributes, charging one position as resolve does. On an
+// error it records it and returns the entry as written.
+func (r *hostReqResolver) resolveItem(body, entry, ptr string) []string {
+	if !r.b.chargePositions(1, ptr) {
+		return []string{entry}
+	}
+	vals, err := evalListItem(body, TargetArgItem, r.sc.syms, r.b.limits)
+	if err != nil {
+		if !r.b.recordDeadline(err) {
+			r.errs = append(r.errs, ValidationError{Pointer: ptr, Message: err.Error()})
+		}
+		return []string{entry}
+	}
+	for _, v := range vals {
+		// As in resolve: substitution does not re-read its own output.
+		if strings.Contains(v, "{{") {
+			r.errs = append(r.errs, ValidationError{
+				Pointer: ptr,
+				Message: fmt.Sprintf("resolved to %q, which still holds a format string", v),
+			})
+			return []string{entry}
+		}
+	}
+	return vals
 }
 
 // hostRequirementsHaveFormatStrings reports whether any name or value of hr
