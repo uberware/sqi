@@ -27,11 +27,19 @@ pg_throwaway_image() {
 pg_throwaway_start() {
   [ -z "${SQI_TEST_POSTGRES_DSN:-}" ] || return 0
   docker info >/dev/null 2>&1 || return 3
+  # A tmpfs over every volume the image declares keeps the cluster off the
+  # Docker disk. The images differ: postgres:16 declares
+  # /var/lib/postgresql/data and postgres:18 /var/lib/postgresql, and Docker
+  # creates an anonymous volume for any declared path no mount covers.
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null || return $?
+  local volumes tmpfs=() v
+  volumes="$(docker image inspect -f '{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}' "$IMAGE")" || return $?
+  for v in $volumes; do tmpfs+=(--tmpfs "$v"); done
   # Docker picks the host port (-p 127.0.0.1::5432); it is read back below.
   NAME="sqi-pg-test-$$"
-  docker run -d --rm --name "$NAME" --tmpfs /var/lib/postgresql \
+  docker run -d --rm --name "$NAME" "${tmpfs[@]}" \
     -e POSTGRES_PASSWORD=sqi -p 127.0.0.1::5432 "$IMAGE" >/dev/null || return $?
-  trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
+  trap 'docker rm -f -v "$NAME" >/dev/null 2>&1 || true' EXIT
   # -h 127.0.0.1 makes pg_isready use TCP. The image's entrypoint first runs a
   # temporary server that listens on the Unix socket only, then restarts it;
   # the default (socket) probe passes during that temporary phase and the
