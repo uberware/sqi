@@ -90,6 +90,13 @@ const ADMIN_LINKS: AdminLink[] = [
     permission: 'products.manage',
   },
   {
+    id: 'labels',
+    label: 'Labels',
+    description: 'Colored labels for jobs and products',
+    to: '/labels',
+    permission: 'labels.manage',
+  },
+  {
     id: 'log',
     label: 'Server Log',
     description: 'Live server diagnostic log',

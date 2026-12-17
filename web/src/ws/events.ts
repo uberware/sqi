@@ -15,10 +15,11 @@ export interface WsJobEvent {
   status: JobStatus | typeof JOB_REMOVED_STATUS
   /**
    * Set when the event is not a status change: `estimate` when only the job's
-   * estimate moved, `note` when only its note changed. `status` is the
-   * job's status in the row the event was read from.
+   * estimate moved, `note` when only its note changed, `labels` when only
+   * the labels it carries changed. `status` is the job's status in the row
+   * the event was read from.
    */
-  change?: 'estimate' | 'note'
+  change?: 'estimate' | 'note' | 'labels'
   updated_at: string
 }
 
@@ -82,6 +83,27 @@ export function isJobEvent(payload: unknown): payload is WsJobEvent {
     'job_id' in payload &&
     'status' in payload &&
     !('task_id' in payload)
+  )
+}
+
+/**
+ * Payload received on the "jobs" subject when a label was created, changed or
+ * deleted, or a product's default labels were set. It names no job, so
+ * {@link isJobEvent} and {@link isTaskEvent} reject it; the
+ * `WebSocketProvider` refetches the labels, jobs and products on it.
+ */
+export interface WsLabelsEvent {
+  kind: 'labels'
+}
+
+/** Returns true when payload is a {@link WsLabelsEvent}. */
+export function isLabelsEvent(payload: unknown): payload is WsLabelsEvent {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    'kind' in payload &&
+    payload.kind === 'labels' &&
+    !('job_id' in payload)
   )
 }
 

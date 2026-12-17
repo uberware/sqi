@@ -429,3 +429,42 @@ describe('malformed message handling', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 })
+
+// ── Push listeners ────────────────────────────────────────────────────────────
+
+describe('push listeners', () => {
+  it('sees each dispatched push once, whatever the number of handlers', () => {
+    const [client, ws] = makeConnected()
+    client.subscribe('jobs', vi.fn())
+    client.subscribe('jobs', vi.fn())
+    const listener = vi.fn()
+    client.onPush(listener)
+
+    ws.simulateMessage({ type: 'push', subject: 'jobs', payload: { kind: 'labels' }, seq: 1 })
+
+    expect(listener).toHaveBeenCalledExactlyOnceWith('jobs', { kind: 'labels' })
+  })
+
+  it('does not see a push for a subject nothing subscribes to, or a non-push frame', () => {
+    const [client, ws] = makeConnected()
+    const listener = vi.fn()
+    client.onPush(listener)
+
+    ws.simulateMessage({ type: 'push', subject: 'jobs', payload: {}, seq: 1 })
+    ws.simulateMessage({ type: 'overflow', subject: 'jobs', seq: 0 })
+
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('stops seeing pushes once detached', () => {
+    const [client, ws] = makeConnected()
+    client.subscribe('jobs', vi.fn())
+    const listener = vi.fn()
+    const off = client.onPush(listener)
+    off()
+
+    ws.simulateMessage({ type: 'push', subject: 'jobs', payload: {}, seq: 1 })
+
+    expect(listener).not.toHaveBeenCalled()
+  })
+})

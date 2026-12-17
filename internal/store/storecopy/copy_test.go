@@ -47,8 +47,8 @@ func TestStoreCopy_CopiesEveryRowVerbatim(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("copied %d tables in %s", len(res.Tables), res.Elapsed)
-	if len(res.Tables) != 27 {
-		t.Errorf("copied %d tables, want 27", len(res.Tables))
+	if len(res.Tables) != 30 {
+		t.Errorf("copied %d tables, want 30", len(res.Tables))
 	}
 	counts := sqliteCounts(t, src)
 	for _, tr := range res.Tables {
@@ -598,9 +598,15 @@ func seedEveryTable(t *testing.T, path string) {
 		})
 		must("task log", err)
 	}
+	_, err = st.CreateLabel(ctx, store.Label{ID: "label-1", Name: "Lighting", Color: "amber", Description: "Lïghting pass"})
+	must("label", err)
+	_, err = st.SetProductLabels(ctx, "Studio/Render", []string{"lighting"})
+	must("product labels", err)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Link the label to the running job.
+	execSQLite(t, path, `INSERT INTO job_labels (job_id, label_id) VALUES ('job-main', 'label-1')`)
 	seedServerHA(t, path, now)
 	seedCapacityGroupState(t, path, now)
 	seedBadWorkerColumns(t, path, now)

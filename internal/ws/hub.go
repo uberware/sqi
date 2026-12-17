@@ -168,6 +168,13 @@ type FarmAlertPush struct {
 	Reason string `json:"reason"`
 }
 
+// LabelsPush is the TypePush payload of a [SubjectJobs] push of kind
+// [JobKindLabels]. It carries no job, so it is not owner-scoped and reaches
+// every subscriber of [SubjectJobs].
+type LabelsPush struct {
+	Kind string `json:"kind"` // JobKindLabels
+}
+
 // TaskLogPush is the TypePush payload for "tasks/{id}/logs" subscriptions.
 type TaskLogPush struct {
 	TaskID    string    `json:"task_id"`
@@ -935,6 +942,19 @@ func (h *Hub) NotifyJobMissed(jobID string) {
 			c.markOverflow(subject)
 		}
 	}
+}
+
+// NotifyLabels fans a [LabelsPush] to all SubjectJobs subscribers.
+func (h *Hub) NotifyLabels() {
+	if !h.watched(SubjectJobs) {
+		return
+	}
+	env, err := buildEnvelope(SubjectJobs, LabelsPush{Kind: JobKindLabels})
+	if err != nil {
+		h.logger.WarnContext(context.Background(), "ws: hub: NotifyLabels envelope", slog.Any("error", err))
+		return
+	}
+	h.fanout(SubjectJobs, env)
 }
 
 // NotifyDiag fans a diagnostic log record to all SubjectDiagnostics subscribers.

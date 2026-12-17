@@ -293,6 +293,13 @@ func scanJob(row scanner) (store.Job, error) {
 //
 // Each step and task row is stamped with its own, strictly later time from one
 // [rowClock]; see insertTasksTx for why the rows must not share one timestamp.
+//
+// The job's labels ([submissionLabelsTx]) are resolved twice, like its
+// upstreams: unlocked before the first step insert, so a submission naming an
+// unknown label fails before it writes its tasks, and then locked FOR SHARE
+// after the locked upstream check, the transaction's last anchor lock, so no
+// anchor is taken after a label is locked (labels come after every anchor in
+// the lock order) and the label locks are held only until the commit.
 func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission) (store.JobSubmission, error) {
 	return inTxValue(ctx, s, "create job submission", func(tx *dbTx) (store.JobSubmission, txOutcome, error) {
 		now := TimeText(time.Now().UTC())
@@ -316,6 +323,9 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 		if err := checkUpstreamsTx(ctx, tx, sub.DependsOn, false); err != nil {
 			return store.JobSubmission{}, txRollback, err
 		}
+		if _, err := submissionLabelsTx(ctx, tx, sub.Labels, sub.LabelsProduct, false); err != nil {
+			return store.JobSubmission{}, txRollback, err
+		}
 		var clock rowClock
 		if out.Steps, err = insertStepsTx(ctx, tx, &clock, sub.Steps); err != nil {
 			return store.JobSubmission{}, txRollback, err
@@ -331,6 +341,13 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 		// (PostgreSQL) only until the commit, so a large submission still
 		// inserting its tasks makes no writer on an upstream job wait.
 		if err := checkUpstreamsTx(ctx, tx, sub.DependsOn, true); err != nil {
+			return store.JobSubmission{}, txRollback, err
+		}
+		// No anchor is locked after this point.
+		if out.Job.Labels, err = submissionLabelsTx(ctx, tx, sub.Labels, sub.LabelsProduct, true); err != nil {
+			return store.JobSubmission{}, txRollback, err
+		}
+		if err := linkJobLabelsTx(ctx, tx, out.Job.ID, out.Job.Labels); err != nil {
 			return store.JobSubmission{}, txRollback, err
 		}
 		return out, txCommit, nil
@@ -677,32 +694,9 @@ var jobSortColumns = map[store.JobSortField]string{
 func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store.Page[store.Job], error) {
 	opts.Pagination.Validate() //nolint:errcheck // Validate only clamps; never errors
 
-	where := ` WHERE 1=1`
-	args := make([]any, 0, 5)
-
-	if opts.FarmID != "" {
-		where += ` AND farm_id = ?`
-		args = append(args, opts.FarmID)
-	}
-	if opts.QueueID != "" {
-		where += ` AND queue_id = ?`
-		args = append(args, opts.QueueID)
-	}
-	if opts.Status != "" {
-		where += ` AND status = ?`
-		args = append(args, string(opts.Status))
-	}
-	if opts.Owner != "" {
-		where += " AND " + s.d.CIEqual("owner")
-		args = append(args, opts.Owner)
-	}
-	if opts.Project != "" {
-		where += ` AND project = ?`
-		args = append(args, opts.Project)
-	}
-	if frag, sargs := searchClause(s.d, []string{"name", "id", "owner", "project", "note"}, opts.Search); frag != "" {
-		where += frag
-		args = append(args, sargs...)
+	where, args, ok := s.listJobsWhere(opts)
+	if !ok {
+		return store.Page[store.Job]{Items: []store.Job{}, Limit: opts.Pagination.Limit, Offset: opts.Pagination.Offset}, nil
 	}
 
 	// COUNT total matching rows (same WHERE, no ORDER/LIMIT).
@@ -741,12 +735,63 @@ func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store
 	if err := rows.Err(); err != nil {
 		return store.Page[store.Job]{}, err
 	}
+	if err := s.fillJobLabels(ctx, jobs); err != nil {
+		return store.Page[store.Job]{}, err
+	}
 	return store.Page[store.Job]{
 		Items:  jobs,
 		Total:  total,
 		Limit:  opts.Pagination.Limit,
 		Offset: opts.Pagination.Offset,
 	}, nil
+}
+
+// listJobsWhere returns the WHERE clause of a ListJobs query, from " WHERE",
+// and its arguments. ok is false when opts filters on a name that is not a
+// valid label name ([store.ValidLabelName]): no label has one, so no job
+// matches and the query is not run. Running it would not be safe either:
+// PostgreSQL's lower() of the bound name folds by the database's default
+// collation, which may fold beyond ASCII, so "\u212Aaya" (KELVIN SIGN) could
+// match the label "kaya" there and not on SQLite.
+func (s *Store) listJobsWhere(opts store.ListJobsOptions) (where string, args []any, ok bool) {
+	where = ` WHERE 1=1`
+	args = make([]any, 0, 5)
+
+	if opts.FarmID != "" {
+		where += ` AND farm_id = ?`
+		args = append(args, opts.FarmID)
+	}
+	if opts.QueueID != "" {
+		where += ` AND queue_id = ?`
+		args = append(args, opts.QueueID)
+	}
+	if opts.Status != "" {
+		where += ` AND status = ?`
+		args = append(args, string(opts.Status))
+	}
+	if opts.Owner != "" {
+		where += " AND " + s.d.CIEqual("owner")
+		args = append(args, opts.Owner)
+	}
+	if opts.Project != "" {
+		where += ` AND project = ?`
+		args = append(args, opts.Project)
+	}
+	if frag, sargs := searchClause(s.d, []string{"name", "id", "owner", "project", "note"}, opts.Search); frag != "" {
+		where += frag
+		args = append(args, sargs...)
+	}
+	labelNames := store.DedupeLabelNames(opts.Labels)
+	for _, n := range labelNames {
+		if !store.ValidLabelName(n) {
+			return "", nil, false
+		}
+		args = append(args, n)
+	}
+	// One EXISTS per name, each the same text; the names are bound in order.
+	jobHasLabel := sqlJobHasLabel + s.d.CIEqual("l.name") + ")"
+	where += strings.Repeat(jobHasLabel, len(labelNames))
+	return where, args, true
 }
 
 // UpdateJob implements [store.JobStore].

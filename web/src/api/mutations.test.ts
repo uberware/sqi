@@ -9,6 +9,11 @@ import {
   fetchDeleteProduct,
   fetchSubmitProductJob,
   fetchSetJobNote,
+  fetchCreateLabel,
+  fetchUpdateLabel,
+  fetchDeleteLabel,
+  fetchSetJobLabels,
+  fetchSetProductLabels,
   retryOverrides,
 } from './mutations'
 import type { ProductInput } from './mutations'
@@ -275,5 +280,87 @@ describe('retryOverrides', () => {
     const out = retryOverrides(input)
     expect(out).toEqual({ max_attempts: 3, worker_failure_limit: 0 })
     expect(out).not.toHaveProperty('bogus')
+  })
+})
+
+describe('label mutations', () => {
+  beforeEach(() => vi.mocked(apiFetch).mockReset())
+
+  it('fetchCreateLabel POSTs the label to /labels', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'l1' })
+    await fetchCreateLabel({ name: 'urgent', color: 'red', description: 'Now' })
+    expect(apiFetch).toHaveBeenCalledWith('/labels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'urgent', color: 'red', description: 'Now' }),
+    })
+  })
+
+  it('fetchUpdateLabel PATCHes only the fields given', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'a/b' })
+    await fetchUpdateLabel('a/b', { color: 'teal' })
+    expect(apiFetch).toHaveBeenCalledWith('/labels/a%2Fb', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ color: 'teal' }),
+    })
+  })
+
+  it('fetchDeleteLabel DELETEs /labels/{id}', async () => {
+    vi.mocked(apiFetch).mockResolvedValue(undefined)
+    await fetchDeleteLabel('a/b')
+    expect(apiFetch).toHaveBeenCalledWith('/labels/a%2Fb', { method: 'DELETE' })
+  })
+
+  it('fetchSetJobLabels PUTs the names to the job labels path', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'j/1' })
+    await fetchSetJobLabels('j/1', ['a', 'b'])
+    expect(apiFetch).toHaveBeenCalledWith('/jobs/j%2F1/labels', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ labels: ['a', 'b'] }),
+    })
+  })
+
+  it('fetchSetProductLabels PUTs the names to the product labels path', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ name: 'my product' })
+    await fetchSetProductLabels('my product', [])
+    expect(apiFetch).toHaveBeenCalledWith('/products/my%20product/labels', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ labels: [] }),
+    })
+  })
+
+  it('fetchSubmitJob sends each label as its own label parameter', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    await fetchSubmitJob({
+      farmId: 'f',
+      queueId: 'q',
+      template: '{}',
+      format: 'json',
+      labels: ['a', 'b'],
+    })
+    const url = vi.mocked(apiFetch).mock.calls[0]?.[0] as string
+    expect(new URLSearchParams(url.split('?')[1]).getAll('label')).toEqual(['a', 'b'])
+  })
+
+  it('fetchSubmitJob sends no label parameter when none are given', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    await fetchSubmitJob({ farmId: 'f', queueId: 'q', template: '{}', format: 'json' })
+    const url = vi.mocked(apiFetch).mock.calls[0]?.[0] as string
+    expect(url).not.toContain('label=')
+  })
+
+  it('fetchSubmitProductJob sends labels in the body only when given', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ id: 'job-1' })
+    const input = { productName: 'p', name: 'n', farmId: 'f', queueId: 'q', parameters: {} }
+    await fetchSubmitProductJob({ ...input, labels: ['a'] })
+    await fetchSubmitProductJob(input)
+    const bodies = vi
+      .mocked(apiFetch)
+      .mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string) as object)
+    expect(bodies[0]).toMatchObject({ labels: ['a'] })
+    expect(bodies[1]).not.toHaveProperty('labels')
   })
 })

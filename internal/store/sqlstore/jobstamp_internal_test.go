@@ -22,6 +22,7 @@ type stampTestDialect struct{}
 func (stampTestDialect) Rebind(q string) string                                { return q }
 func (stampTestDialect) Classify(error) ErrClass                               { return ErrClassOther }
 func (stampTestDialect) LockAnchors(context.Context, *sql.Tx, ...Anchor) error { return nil }
+func (stampTestDialect) LockKey(context.Context, *sql.Tx, string) error        { return nil }
 func (stampTestDialect) BindTime(t time.Time) any                              { return TimeText(t) }
 func (stampTestDialect) BindBool(b bool) any                                   { return b }
 func (stampTestDialect) CIEqual(col string) string                             { return col + " = ?" }

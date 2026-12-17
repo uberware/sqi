@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sqi_client import SqiClient
-from sqi_client.models import Farm, Job, Product, ProductParameter, Queue
+from sqi_client.models import Farm, Job, Label, Product, ProductParameter, Queue
 from sqi_submitter.core.errors import translate_errors
 from sqi_submitter.core.joboptions import JobOptions
 from sqi_submitter.core.mapping import normalize_name
@@ -140,6 +140,10 @@ class SubmitterSession:
         with translate_errors(self.server_url):
             return list(self.client.iter_queues(farm_id=farm_id))
 
+    def list_labels(self) -> list[Label]:
+        with translate_errors(self.server_url):
+            return self.client.list_labels()
+
     def submit(
         self,
         product_name: str,
@@ -166,6 +170,7 @@ class SubmitterSession:
                 retry_delay_seconds=opts.retry_delay_seconds,
                 failure_limit=opts.failure_limit,
                 paused=opts.paused,
+                labels=opts.labels,
             )
 
 

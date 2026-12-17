@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState, useCallback, useRef, useEffect } from 'react'
+import { useState, useCallback, useRef, useEffect, useId } from 'react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -17,7 +17,9 @@ import ErrorBanner from '@/components/ErrorBanner'
 import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
 import RefreshControls from '@/components/RefreshControls'
-import { useListJobs, queryKeys } from '@/api/queries'
+import LabelChip from '@/components/LabelChip'
+import LabelPicker from '@/components/LabelPicker'
+import { useLabels, useListJobs, queryKeys } from '@/api/queries'
 import { useJobActions } from '@/api/mutations'
 import { useActionRunner } from '@/hooks/useActionRunner'
 import { useListFilters } from '@/hooks/useListFilters'
@@ -65,6 +67,38 @@ function formatTime(iso: string | undefined): string {
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
+
+/** How many label chips a row shows before counting the rest as "+N". */
+const ROW_LABEL_CHIPS = 3
+
+/**
+ * A row's labels: the first {@link ROW_LABEL_CHIPS} as chips on one line, then
+ * "+N" naming the rest in its tooltip and, for screen readers, in text.
+ */
+function LabelsCell({ job }: { job: Job }) {
+  if (job.labels.length === 0) return null
+  const shown = job.labels.slice(0, ROW_LABEL_CHIPS)
+  const rest = job.labels.slice(ROW_LABEL_CHIPS).map((l) => l.name)
+  return (
+    <ul className={styles.labelList}>
+      {shown.map((l) => (
+        <li key={l.id} className={styles.labelItem}>
+          <LabelChip label={l} className={styles.labelChip} />
+        </li>
+      ))}
+      {rest.length > 0 && (
+        <li className={styles.labelMore}>
+          <span aria-hidden="true" title={rest.join(', ')}>
+            +{rest.length}
+          </span>
+          <span className="visuallyHidden">
+            {rest.length} more {rest.length === 1 ? 'label' : 'labels'}: {rest.join(', ')}
+          </span>
+        </li>
+      )}
+    </ul>
+  )
+}
 
 function ProgressCell({ job }: { job: Job }) {
   const counts = job.task_counts
@@ -162,9 +196,15 @@ export default function JobList() {
     defaultSortDir: 'desc',
   })
 
+  // The label filter shows once the farm has labels, or while the URL names some.
+  const { data: farmLabels } = useLabels()
+  const showLabelFilter = (farmLabels?.length ?? 0) > 0 || filters.labels.length > 0
+  const labelFilterId = useId()
+
   const queryParams: Parameters<typeof useListJobs>[0] = {
     ...(filters.status ? { status: filters.status } : {}),
     ...(filters.search ? { search: filters.search } : {}),
+    ...(filters.labels.length > 0 ? { labels: filters.labels } : {}),
     sort_by: filters.sortField,
     sort_dir: filters.sortDir,
     limit: filters.pageSize,
@@ -371,7 +411,20 @@ export default function JobList() {
         onSearchChange={filters.setSearch}
         searchPlaceholder="Search by name, ID, owner, or note…"
         searchLabel="Search jobs"
-      />
+      >
+        {showLabelFilter && (
+          <div className={styles.labelFilter}>
+            <span id={labelFilterId} className={styles.labelFilterLabel}>
+              Labels (has all of)
+            </span>
+            <LabelPicker
+              value={filters.labels}
+              onChange={filters.setLabels}
+              aria-labelledby={labelFilterId}
+            />
+          </div>
+        )}
+      </FilterToolbar>
 
       {isError && (
         <ErrorBanner>
@@ -401,6 +454,7 @@ export default function JobList() {
                 direction={sortDirFor('name')}
                 onSort={() => filters.toggleSort('name')}
               />
+              <th>Labels</th>
               <th>ID</th>
               <th>Owner</th>
               <th>Queue</th>
@@ -428,12 +482,12 @@ export default function JobList() {
           <tbody>
             {isLoading && (
               <tr className={styles.emptyRow}>
-                <td colSpan={12}>Loading…</td>
+                <td colSpan={13}>Loading…</td>
               </tr>
             )}
             {!isLoading && jobs.length === 0 && (
               <tr className={styles.emptyRow}>
-                <td colSpan={12}>No jobs found.</td>
+                <td colSpan={13}>No jobs found.</td>
               </tr>
             )}
             {jobs.map((job) => {
@@ -457,6 +511,9 @@ export default function JobList() {
                         {jobNoteFirstLine(job.note)}
                       </span>
                     )}
+                  </td>
+                  <td className={styles.labelsCell}>
+                    <LabelsCell job={job} />
                   </td>
                   <td>
                     <CopyableId id={job.id} />

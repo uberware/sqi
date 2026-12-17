@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from sqi_client.models import Farm, Product, ProductParameter, Queue
+from sqi_client.models import Farm, Label, Product, ProductParameter, Queue
 from sqi_submitter.core import (
     FormInvalidError,
     FormModel,
@@ -28,6 +28,7 @@ from sqi_submitter.core import (
 )
 from sqi_submitter.core.handoff import ContextAdapter
 from sqi_submitter.core.joboptions import JobOptions
+from sqi_submitter.core.labels import addable_labels, chosen_label_names
 from sqi_submitter.core.submit import scene_save_failed
 from sqi_submitter.qt._compat import QtCore, QtGui, QtWidgets, require_qt
 from sqi_submitter.qt.widgets import PREFILL_TIP, build_form, refresh_field
@@ -48,6 +49,31 @@ _TICK_HINT = "Tick at least one target."
 _FROM_EACH_TARGET_TIP = "From each target"
 _LOCKED_TIP = "Kept per target (e.g. a movie renders as one task)"
 _CLOSE_WAIT_MS = 10_000
+_LABELS_NOTE = "Labels could not be loaded; the product's default labels still apply."
+_DEFAULT_LABEL_TIP = "Added by the product"
+_LABEL_LIST_ROWS = 4
+_SWATCH_SIZE = 12
+
+# Label color key -> (background, text). Light tints with dark text of the
+# same hue, so a chip's name stays readable on light and dark host themes
+# alike. Checklist rows show only the background, as a small swatch: a tinted
+# row would read as a selection highlight. The name is always shown, so the
+# color is never the only signal.
+_LABEL_COLORS: dict[str, tuple[str, str]] = {
+    "red": ("#fecaca", "#7f1d1d"),
+    "orange": ("#fed7aa", "#7c2d12"),
+    "amber": ("#fde68a", "#78350f"),
+    "yellow": ("#fef08a", "#713f12"),
+    "lime": ("#d9f99d", "#365314"),
+    "green": ("#bbf7d0", "#14532d"),
+    "teal": ("#99f6e4", "#134e4a"),
+    "cyan": ("#a5f3fc", "#164e63"),
+    "blue": ("#bfdbfe", "#1e3a8a"),
+    "indigo": ("#c7d2fe", "#312e81"),
+    "purple": ("#e9d5ff", "#581c87"),
+    "pink": ("#fbcfe8", "#831843"),
+    "gray": ("#e5e7eb", "#1f2937"),
+}
 
 _SubmitCall = Callable[[], list[TargetResult]]
 
@@ -141,6 +167,11 @@ class SubmitDialog(QtWidgets.QDialog):
         self._form_root: QtWidgets.QWidget | None = None
         self._worker: _SubmitWorker | None = None
         self._submitting = False
+        # Every label on the server; None when listing them failed.
+        self._all_labels: list[Label] | None = []
+        # The labels the picker offers (row i is item i) and the ticked ones.
+        self._addable_labels: list[Label] = []
+        self._chosen_labels: list[Label] = []
         # Fields the artist changed, by parameter name. Each job takes these
         # over its target's own pre-fill (except target parameters and keys a
         # target locks); reset when the product changes.
@@ -198,6 +229,8 @@ class SubmitDialog(QtWidgets.QDialog):
         line = self._note_edit.fontMetrics().lineSpacing()
         self._note_edit.setFixedHeight(line * 3 + 2 * self._note_edit.frameWidth() + 8)
 
+        self._labels_row = self._build_labels_row()
+
         self._submit_paused_check = QtWidgets.QCheckBox("Submit paused", self)
         self._submit_paused_check.setObjectName("submitPausedCheck")
         self._submit_paused_check.setToolTip("Nothing runs until you resume the job.")
@@ -241,11 +274,41 @@ class SubmitDialog(QtWidgets.QDialog):
         layout.addWidget(self._job_name_edit)
         layout.addWidget(QtWidgets.QLabel("Note", self))
         layout.addWidget(self._note_edit)
+        layout.addWidget(self._labels_row)
         layout.addLayout(farm_row)
         layout.addWidget(self._submit_paused_check)
         layout.addWidget(self._save_scene_check)
         layout.addWidget(self._advanced_group)
         layout.addLayout(button_row)
+
+    def _build_labels_row(self) -> QtWidgets.QWidget:
+        """The Labels row: the product's defaults as fixed chips, then a checklist of the rest."""
+        row = QtWidgets.QWidget(self)
+        row.setObjectName("labelsRow")
+
+        self._default_chips = QtWidgets.QWidget(row)
+        self._default_chips.setObjectName("defaultLabels")
+        self._chips_layout = QtWidgets.QHBoxLayout(self._default_chips)
+        self._chips_layout.setContentsMargins(0, 0, 0, 0)
+        self._chips_layout.addStretch(1)
+
+        self._label_list = QtWidgets.QListWidget(row)
+        self._label_list.setObjectName("labelList")
+        self._label_list.setToolTip("Labels to add to the job")
+        self._label_list.setAccessibleName("Labels to add")
+
+        self._labels_note = QtWidgets.QLabel(_LABELS_NOTE, row)
+        self._labels_note.setObjectName("labelsNote")
+        self._labels_note.hide()
+
+        layout = QtWidgets.QVBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QtWidgets.QLabel("Labels", row))
+        layout.addWidget(self._default_chips)
+        layout.addWidget(self._label_list)
+        layout.addWidget(self._labels_note)
+        row.hide()
+        return row
 
     def _build_advanced_group(self) -> QtWidgets.QGroupBox:
         """Collapsible, initially-unchecked per-job override editors.
@@ -307,6 +370,7 @@ class SubmitDialog(QtWidgets.QDialog):
     def _wire_signals(self) -> None:
         self._product_combo.currentIndexChanged.connect(self._on_product_changed)
         self._target_list.itemChanged.connect(self._on_ticks_changed)
+        self._label_list.itemChanged.connect(self._on_label_ticked)
         self._farm_combo.currentIndexChanged.connect(self._on_farm_changed)
         self._reload_button.clicked.connect(self._load)
         self._submit_button.clicked.connect(self._on_submit)
@@ -328,6 +392,7 @@ class SubmitDialog(QtWidgets.QDialog):
             if not products:
                 self._show_error(_EMPTY_CATALOG_MESSAGE)
                 self._submit_button.setEnabled(False)
+            self._load_labels()
 
         try:
             farms = self.session.farms()
@@ -455,6 +520,93 @@ class SubmitDialog(QtWidgets.QDialog):
             return
         self._populate_queues(queues)
 
+    # -- labels -----------------------------------------------------------
+
+    def _load_labels(self) -> None:
+        """Fetch every label, then refresh the row. A failure is a note, not a banner."""
+        try:
+            self._all_labels = self.session.list_labels()
+        except SubmitterError:
+            self._all_labels = None
+        self._refresh_labels()
+
+    def _default_labels(self) -> list[Label]:
+        product = self._current_product()
+        return list(product.default_labels) if product is not None else []
+
+    def _refresh_labels(self) -> None:
+        """Show the selected product's defaults and offer the rest.
+
+        A chosen label that is now one of the defaults, or no longer exists,
+        is dropped, so it stays unticked if the artist switches back.
+        """
+        product = self._current_product()
+        defaults = self._default_labels()
+        failed = self._all_labels is None
+        self._addable_labels = addable_labels(self._all_labels or [], defaults)
+        chosen_ids = {label.id for label in self._chosen_labels}
+        self._chosen_labels = [label for label in self._addable_labels if label.id in chosen_ids]
+
+        self._set_default_chips(defaults)
+        self._populate_label_list()
+        self._labels_note.setVisible(failed)
+        self._labels_row.setVisible(
+            product is not None and (failed or bool(defaults) or bool(self._addable_labels))
+        )
+
+    def _set_default_chips(self, defaults: Sequence[Label]) -> None:
+        layout = self._chips_layout
+        while layout.count() > 1:  # the trailing stretch stays
+            item = layout.takeAt(0)
+            chip = item.widget() if item is not None else None
+            if chip is not None:
+                chip.hide()
+                chip.setParent(None)
+                chip.deleteLater()
+        for i, label in enumerate(defaults):
+            chip = QtWidgets.QLabel(label.name, self._default_chips)
+            chip.setObjectName("labelChip")
+            background, text = _label_colors(label.color)
+            chip.setStyleSheet(
+                f"QLabel {{ background-color: {background}; color: {text};"
+                " border-radius: 8px; padding: 1px 8px; }"
+            )
+            tip = f"{label.description}\n{_DEFAULT_LABEL_TIP}" if label.description else ""
+            chip.setToolTip(tip or _DEFAULT_LABEL_TIP)
+            layout.insertWidget(i, chip)
+        self._default_chips.setVisible(bool(defaults))
+
+    def _populate_label_list(self) -> None:
+        widget = self._label_list
+        chosen_ids = {label.id for label in self._chosen_labels}
+        widget.blockSignals(True)
+        widget.clear()
+        # Row i is self._addable_labels[i]: _on_label_ticked relies on that order.
+        for label in self._addable_labels:
+            item = QtWidgets.QListWidgetItem(label.name, widget)
+            item.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                QtCore.Qt.CheckState.Checked
+                if label.id in chosen_ids
+                else QtCore.Qt.CheckState.Unchecked
+            )
+            item.setIcon(_swatch_icon(label.color))
+            if label.description:
+                item.setToolTip(label.description)
+        widget.blockSignals(False)
+        rows = min(max(len(self._addable_labels), 1), _LABEL_LIST_ROWS)
+        widget.setFixedHeight(widget.sizeHintForRow(0) * rows + 2 * widget.frameWidth() + 2)
+        widget.setVisible(bool(self._addable_labels))
+
+    def _on_label_ticked(self, _item: object) -> None:
+        widget = self._label_list
+        self._chosen_labels = [
+            label
+            for i, label in enumerate(self._addable_labels)
+            if (item := widget.item(i)) is not None
+            and item.checkState() == QtCore.Qt.CheckState.Checked
+        ]
+
     # -- targets ----------------------------------------------------------
 
     @property
@@ -499,6 +651,7 @@ class SubmitDialog(QtWidgets.QDialog):
 
     def _on_product_changed(self, _index: int) -> None:
         self._rebuild_form()
+        self._refresh_labels()
 
     def _hidden_field_names(self, model: FormModel) -> frozenset[str]:
         """Scene-path fields are host-managed when a DCC adapter is present."""
@@ -647,16 +800,19 @@ class SubmitDialog(QtWidgets.QDialog):
         The group is opt-in: collapsed (unchecked) means "no overrides" even
         if widgets hold stale values from a prior expand. When checked, a
         spin box left at its ``0`` sentinel or a blank line edit maps to
-        ``None`` (inherit) rather than an explicit override. "Submit paused"
-        and the note sit outside the group and apply whether or not it is
-        expanded; a blank note is no note.
+        ``None`` (inherit) rather than an explicit override. "Submit paused",
+        the note and the labels sit outside the group and apply whether or not
+        it is expanded; a blank note is no note, and only the labels the artist
+        ticked are sent (the server adds the product's defaults itself).
         """
         paused = self._submit_paused_check.isChecked()
         note = self._note_edit.toPlainText().strip() or None
+        labels = chosen_label_names(self._default_labels(), self._chosen_labels) or None
         if self._advanced_group.isChecked():
             opts = JobOptions(
                 paused=paused,
                 note=note,
+                labels=labels,
                 owner=(self._owner_edit.text() or None) if self.session.may_submit_as else None,
                 priority=self._priority_spin.value() or None,
                 project=self._project_edit.text() or None,
@@ -665,7 +821,7 @@ class SubmitDialog(QtWidgets.QDialog):
                 failure_limit=self._failure_limit_spin.value() or None,
             )
         else:
-            opts = JobOptions(paused=paused, note=note)
+            opts = JobOptions(paused=paused, note=note, labels=labels)
         return None if opts.is_empty() else opts
 
     def _ready_product(self) -> Product | None:
@@ -906,6 +1062,31 @@ class SubmitDialog(QtWidgets.QDialog):
             arg__1.ignore()
             return
         super().closeEvent(arg__1)
+
+
+def _label_colors(key: str) -> tuple[str, str]:
+    """(background, text) for a label color key; gray for a key this build does not know."""
+    return _LABEL_COLORS.get(key, _LABEL_COLORS["gray"])
+
+
+def _swatch_icon(key: str) -> QtGui.QIcon:
+    """A small rounded square in the key's background color, outlined in its text color.
+
+    The outline keeps a pale swatch (gray, yellow) visible on a white list.
+    """
+    background, text = _label_colors(key)
+    pixmap = QtGui.QPixmap(_SWATCH_SIZE, _SWATCH_SIZE)
+    pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+    painter = QtGui.QPainter(pixmap)
+    try:
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setPen(QtGui.QPen(QtGui.QColor(text), 1))
+        painter.setBrush(QtGui.QColor(background))
+        edge = _SWATCH_SIZE - 1
+        painter.drawRoundedRect(QtCore.QRectF(0.5, 0.5, edge, edge), 3, 3)
+    finally:
+        painter.end()
+    return QtGui.QIcon(pixmap)
 
 
 _dialog_ref: SubmitDialog | None = None

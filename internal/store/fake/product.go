@@ -50,7 +50,7 @@ func (s *Store) ListProducts(_ context.Context) ([]store.Product, error) {
 	}
 	slices.SortFunc(out, func(a, b store.Product) int {
 		// products.name is COLLATE NOCASE on SQLite, which folds ASCII letters only.
-		return strings.Compare(asciiToLower(a.Name), asciiToLower(b.Name))
+		return strings.Compare(store.ASCIIToLower(a.Name), store.ASCIIToLower(b.Name))
 	})
 	return out, nil
 }

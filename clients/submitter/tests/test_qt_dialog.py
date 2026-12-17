@@ -30,6 +30,7 @@ from sqi_submitter.qt.widgets import PREFILL_TIP, build_form  # noqa: E402
 from tests.test_adapter_contract import BASE, MiniAdapter  # noqa: E402
 
 QtCore = compat.QtCore
+QtGui = compat.QtGui
 QtWidgets = compat.QtWidgets
 
 pytestmark = pytest.mark.usefixtures("_clean_settings")
@@ -40,13 +41,17 @@ def app() -> object:
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def _mock_server(products: "list[dict[str, str]] | None" = None) -> respx.Route:
+def _mock_server(
+    products: "list[dict[str, Any]] | None" = None,
+    labels: "list[dict[str, str]] | None" = None,
+) -> respx.Route:
     # `products` distinguishes "not given" (None: the default single product)
     # from "given as []" (an empty catalog); `products or [default]` would
     # discard a caller-supplied empty list.
     if products is None:
         products = [{"name": "mini-render", "title": "Mini Render"}]
     respx.get(f"{BASE}/api/v1/products").mock(return_value=httpx.Response(200, json=products))
+    respx.get(f"{BASE}/api/v1/labels").mock(return_value=httpx.Response(200, json=labels or []))
     respx.get(f"{BASE}/api/v1/products/mini-render/parameters").mock(
         return_value=httpx.Response(
             200,
@@ -1445,3 +1450,215 @@ def test_unchecked_save_never_saves_a_modified_scene(
     assert route.call_count == 1
     assert "save_scene" not in log.names()
     _assert_host_calls_on_main_thread(log)
+
+
+# -- labels -----------------------------------------------------------------
+
+_HERO = {"id": "l1", "name": "hero", "color": "red", "description": "Hero shots"}
+_DAILIES = {"id": "l2", "name": "dailies", "color": "green"}
+_ALPHA = {"id": "l3", "name": "Alpha", "color": "amber"}
+
+
+def _mock_labelled_server(
+    labels_response: "httpx.Response | None" = None,
+) -> respx.Route:
+    """``mini-render`` defaults to ``hero``; ``other-render`` to ``dailies``."""
+    route = _mock_server(
+        products=[
+            {"name": "mini-render", "title": "Mini Render", "default_labels": [_HERO]},
+            {"name": "other-render", "title": "Other Render", "default_labels": [_DAILIES]},
+        ],
+        labels=[_ALPHA, _DAILIES, _HERO],
+    )
+    if labels_response is not None:
+        respx.get(f"{BASE}/api/v1/labels").mock(return_value=labels_response)
+    respx.get(f"{BASE}/api/v1/products/other-render/parameters").mock(
+        return_value=httpx.Response(200, json=[{"name": "Frames", "type": "STRING"}])
+    )
+    respx.post(f"{BASE}/api/v1/products/other-render/jobs").mock(
+        return_value=httpx.Response(201, json={"id": "j2", "name": "Other Render"})
+    )
+    return route
+
+
+def _label_list(dialog: SubmitDialog) -> Any:
+    widget = dialog.findChild(QtWidgets.QListWidget, "labelList")
+    assert widget is not None
+    return widget
+
+
+def _label_items(dialog: SubmitDialog) -> list[Any]:
+    widget = _label_list(dialog)
+    return [widget.item(i) for i in range(widget.count())]
+
+
+def _tick_label(dialog: SubmitDialog, name: str, on: bool = True) -> None:
+    (item,) = _label_list(dialog).findItems(name, QtCore.Qt.MatchFlag.MatchExactly)
+    item.setCheckState(QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked)
+
+
+def _chip_names(dialog: SubmitDialog) -> list[str]:
+    chips = dialog.findChild(QtWidgets.QWidget, "defaultLabels")
+    assert chips is not None
+    return [
+        chip.text()
+        for chip in chips.findChildren(QtWidgets.QLabel)
+        if chip.objectName() == "labelChip" and not chip.isHidden()
+    ]
+
+
+@respx.mock
+def test_labels_row_shows_defaults_as_chips_and_offers_the_rest(app: object) -> None:
+    _mock_labelled_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    _select_product(dialog, "mini-render")
+    assert _chip_names(dialog) == ["hero"]
+    assert [item.text() for item in _label_items(dialog)] == ["Alpha", "dailies"]
+    assert all(item.checkState() == QtCore.Qt.CheckState.Unchecked for item in _label_items(dialog))
+    note = dialog.findChild(QtWidgets.QLabel, "labelsNote")
+    assert note is not None
+    assert note.isHidden()
+
+
+@respx.mock
+def test_ticked_label_is_sent_without_the_defaults(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    route = _mock_labelled_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    _select_product(dialog, "mini-render")
+    _tick_label(dialog, "dailies")
+    dialog.submit_and_wait()
+    body = json.loads(route.calls.last.request.content)
+    assert body["labels"] == ["dailies"]  # the server adds hero itself
+    assert "priority" not in body  # the Advanced group stays collapsed
+
+
+@respx.mock
+def test_no_ticked_label_sends_no_labels(app: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    route = _mock_labelled_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    _select_product(dialog, "mini-render")
+    dialog.submit_and_wait()
+    body = json.loads(route.calls.last.request.content)
+    assert "labels" not in body
+
+
+@respx.mock
+def test_changing_product_drops_a_chosen_label_that_became_a_default(app: object) -> None:
+    _mock_labelled_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    _select_product(dialog, "mini-render")
+    _tick_label(dialog, "dailies")
+    _tick_label(dialog, "Alpha")
+
+    _select_product(dialog, "other-render")
+    assert _chip_names(dialog) == ["dailies"]
+    assert [item.text() for item in _label_items(dialog)] == ["Alpha", "hero"]
+    ticked = [
+        item.text()
+        for item in _label_items(dialog)
+        if item.checkState() == QtCore.Qt.CheckState.Checked
+    ]
+    assert ticked == ["Alpha"]
+
+    # dailies was dropped, not merely hidden: it stays unticked on the way back.
+    _select_product(dialog, "mini-render")
+    ticked = [
+        item.text()
+        for item in _label_items(dialog)
+        if item.checkState() == QtCore.Qt.CheckState.Checked
+    ]
+    assert ticked == ["Alpha"]
+
+
+@respx.mock
+def test_labels_list_failure_shows_defaults_and_a_note_and_still_submits(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    route = _mock_labelled_server(labels_response=httpx.Response(403, json={"detail": "nope"}))
+    session = SubmitterSession(server_url=BASE, client=SqiClient(BASE, max_attempts=1))
+    dialog = SubmitDialog(session, adapter=MiniAdapter())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    _select_product(dialog, "mini-render")
+
+    assert _chip_names(dialog) == ["hero"]
+    assert _label_list(dialog).isHidden()
+    note = dialog.findChild(QtWidgets.QLabel, "labelsNote")
+    assert note is not None
+    assert not note.isHidden()
+    assert note.text()
+    error_label = dialog.findChild(QtWidgets.QLabel, "errorLabel")
+    assert error_label is not None
+    assert error_label.isHidden()  # labels are optional: no banner
+
+    dialog.submit_and_wait()
+    body = json.loads(route.calls.last.request.content)
+    assert "labels" not in body
+
+
+@respx.mock
+def test_labels_row_hidden_when_the_server_has_no_labels(app: object) -> None:
+    _mock_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    row = dialog.findChild(QtWidgets.QWidget, "labelsRow")
+    assert row is not None
+    assert row.isHidden()
+
+
+@respx.mock
+def test_label_chip_and_item_always_show_the_name(app: object) -> None:
+    _mock_server(
+        products=[{"name": "mini-render", "title": "Mini Render", "default_labels": [_HERO]}],
+        labels=[_HERO, {"id": "l9", "name": "odd", "color": "not-a-key"}],
+    )
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    assert _chip_names(dialog) == ["hero"]
+    (item,) = _label_items(dialog)
+    assert item.text() == "odd"  # an unknown color key still shows the label
+
+
+def _swatch_color(item: Any) -> Any:
+    icon = item.data(QtCore.Qt.ItemDataRole.DecorationRole)
+    assert isinstance(icon, QtGui.QIcon)
+    assert not icon.isNull()
+    image = icon.pixmap(qt_dialog._SWATCH_SIZE, qt_dialog._SWATCH_SIZE).toImage()
+    middle = qt_dialog._SWATCH_SIZE // 2
+    return image.pixelColor(middle, middle)
+
+
+@respx.mock
+def test_label_item_shows_its_color_as_a_swatch_not_a_row_background(app: object) -> None:
+    # A tinted row reads as a selection highlight; the color goes in a swatch instead.
+    _mock_labelled_server()
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    _select_product(dialog, "mini-render")
+    for item in _label_items(dialog):
+        assert item.data(QtCore.Qt.ItemDataRole.BackgroundRole) is None
+        assert item.data(QtCore.Qt.ItemDataRole.ForegroundRole) is None
+    alpha, dailies = _label_items(dialog)
+    assert _swatch_color(alpha) == QtGui.QColor(qt_dialog._LABEL_COLORS["amber"][0])
+    assert _swatch_color(dailies) == QtGui.QColor(qt_dialog._LABEL_COLORS["green"][0])
+
+
+@respx.mock
+def test_unknown_color_key_falls_back_to_gray_for_swatch_and_chip(app: object) -> None:
+    odd_default = {"id": "l8", "name": "strange", "color": "not-a-key"}
+    _mock_server(
+        products=[{"name": "mini-render", "title": "Mini Render", "default_labels": [odd_default]}],
+        labels=[odd_default, {"id": "l9", "name": "odd", "color": "also-not-a-key"}],
+    )
+    dialog = SubmitDialog(SubmitterSession(server_url=BASE), adapter=MiniAdapter())
+    gray_background, gray_text = qt_dialog._LABEL_COLORS["gray"]
+
+    (item,) = _label_items(dialog)
+    assert _swatch_color(item) == QtGui.QColor(gray_background)
+
+    chips = dialog.findChild(QtWidgets.QWidget, "defaultLabels")
+    assert chips is not None
+    (chip,) = [c for c in chips.findChildren(QtWidgets.QLabel) if c.objectName() == "labelChip"]
+    assert chip.text() == "strange"
+    assert f"background-color: {gray_background}" in chip.styleSheet()
+    assert f"color: {gray_text}" in chip.styleSheet()

@@ -51,6 +51,7 @@ type Store interface {
 	StorageLocationStore
 	ComputeLocationStore
 	ProductStore
+	LabelStore
 	UsagePoolStore
 	CapacityGroupStore
 	CapacityPowerStore

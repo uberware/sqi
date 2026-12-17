@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* The editor's form, label, buttons and error match JobNoteField's. */
+
+.block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  min-width: 0;
+}
+
+.empty {
+  color: var(--color-text-primary);
+}
+
+.form {
+  composes: form from './EstimateField.module.css';
+}
+
+.label {
+  composes: label from './EstimateField.module.css';
+}
+
+.actions {
+  composes: actions from './EstimateField.module.css';
+}
+
+.link {
+  composes: link from './EstimateField.module.css';
+}
+
+.error {
+  composes: error from './EstimateField.module.css';
+}

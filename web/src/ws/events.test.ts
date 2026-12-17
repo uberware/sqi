@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from 'vitest'
-import { isFarmAlertEvent, isStaleEvent, isWorkerEvent } from './events'
+import {
+  isFarmAlertEvent,
+  isJobEvent,
+  isLabelsEvent,
+  isStaleEvent,
+  isTaskEvent,
+  isWorkerEvent,
+} from './events'
 
 describe('isStaleEvent', () => {
   const current = { updated_at: '2024-01-01T10:05:00Z' }
@@ -40,5 +47,29 @@ describe('farm alert events', () => {
   it('isWorkerEvent rejects a farm alert and accepts a worker push', () => {
     expect(isWorkerEvent(alert)).toBe(false)
     expect(isWorkerEvent(worker)).toBe(true)
+  })
+})
+
+describe('labels events', () => {
+  const push = { kind: 'labels' }
+
+  it('isLabelsEvent accepts the labels push', () => {
+    expect(isLabelsEvent(push)).toBe(true)
+  })
+
+  it('isLabelsEvent rejects job, task and malformed payloads', () => {
+    const job = { job_id: 'j1', status: 'running', change: 'labels', updated_at: '' }
+    expect(isLabelsEvent(job)).toBe(false)
+    expect(isLabelsEvent({ job_id: 'j1', task_id: 't1', status: 'running', kind: 'status' })).toBe(
+      false,
+    )
+    expect(isLabelsEvent({ kind: 'farm_alert' })).toBe(false)
+    expect(isLabelsEvent(null)).toBe(false)
+    expect(isLabelsEvent('labels')).toBe(false)
+  })
+
+  it('the job and task guards ignore the labels push, which names no job', () => {
+    expect(isJobEvent(push)).toBe(false)
+    expect(isTaskEvent(push)).toBe(false)
   })
 })

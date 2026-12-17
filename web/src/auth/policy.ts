@@ -28,6 +28,7 @@ export type Permission =
   | 'apikeys.admin'
   | 'isolation.manage'
   | 'workers.enroll'
+  | 'labels.manage'
 
 // PERMISSION_SET exists only for compile-time exhaustiveness and to give a
 // test something with a runtime representation to check: the Permission
@@ -56,6 +57,7 @@ const PERMISSION_SET: Record<Permission, true> = {
   'apikeys.admin': true,
   'isolation.manage': true,
   'workers.enroll': true,
+  'labels.manage': true,
 }
 
 /** Every permission the server can grant, sorted. See PERMISSION_SET. */

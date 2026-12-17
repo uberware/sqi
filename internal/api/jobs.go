@@ -10,6 +10,8 @@ package api
 //	GET /api/v1/jobs — list jobs with pagination + filters
 //	GET /api/v1/jobs/{id} — job detail with steps and task counts
 //	PATCH /api/v1/jobs/{id} — priority, queue move, pause/resume
+//	PUT /api/v1/jobs/{id}/note — replace the job's note
+//	PUT /api/v1/jobs/{id}/labels — replace the labels the job carries
 //	POST /api/v1/jobs/{id}/cancel — cancel job
 //	POST /api/v1/jobs/{id}/retry — retry failed/canceled tasks
 //	DELETE /api/v1/jobs/{id} — delete job and all data
@@ -18,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -128,6 +131,9 @@ type jobResponse struct {
 	EstimatedSeconds *int   `json:"estimated_seconds,omitempty"`
 	ProductName      string `json:"product_name,omitempty"`
 	ProductVersion   string `json:"product_version,omitempty"`
+	// Labels are the labels the job carries, ordered by name ignoring case;
+	// [] when none.
+	Labels []labelResponse `json:"labels"`
 }
 
 // stepResponse is the JSON representation of a step within a job detail response.
@@ -352,7 +358,8 @@ func newJobHandler(
 // malformed or out-of-range value is a 400), estimated_seconds (optional
 // integer 1..2147483647, the job's estimated total task run time), paused
 // (optional boolean; true creates the job paused, so nothing runs until it is
-// resumed).
+// resumed), label (repeatable; each names a label the job carries, matched
+// ignoring case, and an unknown one is a 400 that creates nothing).
 // Job-parameter values are supplied as param.<Name>=<value> query parameters
 // (e.g. ?param.FrameStart=1&param.Quality=high).
 func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
@@ -420,6 +427,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		DependsOn:        r.URL.Query()["depends_on"],
 		Paused:           ov.paused,
 		Deadline:         exprDeadlineAt(h.exprDeadline),
+		Labels:           r.URL.Query()["label"],
 	}
 
 	result, err := h.submitter.Submit(ctx, string(body), storeFormat, opts)
@@ -430,6 +438,9 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		if writeExprDeadlineProblem(w, r, h.logger, err,
 			"jobs: submit exceeded its expression deadline", exprDeadlineProblemDetail, h.exprDeadline,
 			slog.String("farm_id", farmID), slog.String("queue_id", queueID)) {
+			return
+		}
+		if writeLabelProblem(w, r, err) {
 			return
 		}
 		// Parse and validation errors are the client's; the rest are storage errors.
@@ -524,10 +535,11 @@ func parsePausedQuery(q url.Values) (paused bool, problem string) {
 // refetchDependsOn re-fetches job by ID when requested is non-empty, so a
 // submit response echoes the persisted DependsOn edges: openjd.Submitter's
 // returned job never carries DependsOn (only [store.Store.GetJob] populates
-// it, via a join over job_dependencies). Best-effort: on failure it logs
-// under component (e.g. "jobs" or "products", matching each handler's other
-// log lines) and falls back to the unpopulated job rather than failing the
-// whole request. Shared by submitJob and productHandler.submitProductJob.
+// it, via a join over job_dependencies). The re-read job keeps the labels of
+// job, which GetJob leaves unread. Best-effort: on failure it logs under
+// component (e.g. "jobs" or "products", matching each handler's other log
+// lines) and falls back to the unpopulated job rather than failing the whole
+// request. Shared by submitJob and productHandler.submitProductJob.
 func refetchDependsOn(
 	ctx context.Context, st store.Store, logger *slog.Logger, job store.Job, requested []string, component string,
 ) store.Job {
@@ -540,6 +552,7 @@ func refetchDependsOn(
 			slog.String("job_id", job.ID), slog.Any("error", err))
 		return job
 	}
+	full.Labels = job.Labels
 	return full
 }
 
@@ -554,6 +567,10 @@ func refetchDependsOn(
 //   - queue_id  — filter by queue ID
 //   - project   — filter by project label
 //   - search    — case-insensitive substring over name, id, owner, project
+//   - label     — repeatable; keeps the jobs carrying every named label,
+//     matched ignoring case. Blank values and repeated names are ignored; at
+//     most [store.MaxLabelsPerJob] names remain. A name no label has gives an
+//     empty page.
 //   - sort_by   — created_at | priority | status | updated_at | name  (default: created_at)
 //   - sort_dir  — asc | desc  (default: asc)
 //   - limit     — page size, 1–1000  (default: 50)
@@ -577,6 +594,12 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	pg.Validate() //nolint:errcheck // Validate only clamps; never errors
 
+	labels := labelFilterNames(q["label"])
+	if len(labels) > store.MaxLabelsPerJob {
+		writeProblem(w, r, http.StatusBadRequest, labelFilterLimitProblem)
+		return
+	}
+
 	opts := store.ListJobsOptions{
 		FarmID:  q.Get("farm_id"),
 		QueueID: q.Get("queue_id"),
@@ -584,6 +607,7 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 		Owner:   q.Get("owner"),
 		Project: q.Get("project"),
 		Search:  q.Get("search"),
+		Labels:  labels,
 		SortBy:  toJobSortField(q.Get("sort_by")),
 		SortDir: toSortDir(q.Get("sort_dir")),
 
@@ -673,6 +697,23 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// labelFilterNames returns the label names a job list filters on: values,
+// without blank ones and without repeats of a name ignoring ASCII case, as
+// label names are matched.
+func labelFilterNames(values []string) []string {
+	names := make([]string, 0, len(values))
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			names = append(names, v)
+		}
+	}
+	return store.DedupeLabelNames(names)
+}
+
+// labelFilterLimitProblem is the 400 detail for a job list naming more label
+// filters than a job can carry.
+var labelFilterLimitProblem = fmt.Sprintf("at most %d label filters are allowed", store.MaxLabelsPerJob)
+
 // runningProgressBatch sums each listed job's running tasks' progress in one query.
 // A failure degrades every job to zero running progress (absent from the map)
 // rather than failing the list. No jobs skips the query.
@@ -734,14 +775,8 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
 
-	job, err := h.store.GetJob(ctx, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeProblem(w, r, http.StatusNotFound, "job not found")
-			return
-		}
-		h.logger.ErrorContext(ctx, "jobs: get failed", slog.String("id", id), slog.Any("error", err))
-		writeProblem(w, r, http.StatusInternalServerError, "failed to retrieve job")
+	job, ok := h.getJobWithLabels(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -828,6 +863,30 @@ func (h *jobHandler) getJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// getJobWithLabels reads job id and the labels it carries, which GetJob
+// leaves unread because it is on the scheduler's lease path. When either read
+// fails it writes the error response and reports false.
+func (h *jobHandler) getJobWithLabels(w http.ResponseWriter, r *http.Request, id string) (store.Job, bool) {
+	ctx := r.Context()
+	job, err := h.store.GetJob(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "job not found")
+			return store.Job{}, false
+		}
+		h.logger.ErrorContext(ctx, "jobs: get failed", slog.String("id", id), slog.Any("error", err))
+		writeProblem(w, r, http.StatusInternalServerError, "failed to retrieve job")
+		return store.Job{}, false
+	}
+	job, err = withJobLabels(ctx, h.store, job)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "jobs: list labels failed", slog.String("id", id), slog.Any("error", err))
+		writeProblem(w, r, http.StatusInternalServerError, "failed to retrieve job labels")
+		return store.Job{}, false
+	}
+	return job, true
+}
+
 // ── PATCH /api/v1/jobs/{id} ───────────────────────────────────────────────────
 
 // patchJob supports priority changes, queue moves, estimate and retry-override
@@ -894,15 +953,16 @@ func (h *jobHandler) patchJob(w http.ResponseWriter, r *http.Request) {
 		h.announceJob(r.Context(), updated.ID, ws.JobChangeEstimate)
 	}
 
-	writeJSON(w, http.StatusOK, toJobResponse(updated))
+	writeJSON(w, http.StatusOK, jobResponseAfterWrite(ctx, h.store, h.logger, updated))
 }
 
 // announceJob announces the committed row of job jobID with
-// [scheduler.AnnounceJob]. change is [ws.JobChangeEstimate] or
-// [ws.JobChangeNote] for an event sent because the estimate or note changed,
-// and empty for a status change. Either way the event's status and stamp come
-// from that one committed row, so a status the scheduler committed after the
-// handler's write travels with the stamp that covers it.
+// [scheduler.AnnounceJob]. change is [ws.JobChangeEstimate],
+// [ws.JobChangeNote] or [ws.JobChangeLabels] for an event sent because the
+// estimate, note or labels changed, and empty for a status change. Either way
+// the event's status and stamp come from that one committed row, so a status
+// the scheduler committed after the handler's write travels with the stamp
+// that covers it.
 func (h *jobHandler) announceJob(ctx context.Context, jobID, change string) {
 	if h.notifier == nil {
 		return
@@ -946,6 +1006,44 @@ func (h *jobHandler) putJobNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.announceJob(r.Context(), updated.ID, ws.JobChangeNote)
+	writeJSON(w, http.StatusOK, jobResponseAfterWrite(ctx, h.store, h.logger, updated))
+}
+
+// ── PUT /api/v1/jobs/{id}/labels ──────────────────────────────────────────────
+
+// putJobLabelsRequest is the body accepted by PUT /api/v1/jobs/{id}/labels.
+// Labels is a pointer so that a body without it is refused instead of
+// clearing the labels.
+type putJobLabelsRequest struct {
+	Labels *[]string `json:"labels"`
+}
+
+// putJobLabels replaces the labels a job carries in any job status, product
+// defaults included, and announces the change over the job notifier. An empty
+// list clears them.
+func (h *jobHandler) putJobLabels(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := chi.URLParam(r, "id")
+
+	var req putJobLabelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, bodyDecodeProblem(err))
+		return
+	}
+	if req.Labels == nil {
+		writeProblem(w, r, http.StatusBadRequest, "missing required field: labels")
+		return
+	}
+
+	updated, err := h.store.SetJobLabels(ctx, id, *req.Labels)
+	if err != nil {
+		if writeLabelProblem(w, r, err) {
+			return
+		}
+		handleStoreError(w, r, err, h.logger, "jobs: set labels failed", id)
+		return
+	}
+	h.announceJob(ctx, updated.ID, ws.JobChangeLabels)
 	writeJSON(w, http.StatusOK, toJobResponse(updated))
 }
 
@@ -1369,6 +1467,7 @@ func toJobResponse(j store.Job) jobResponse {
 		EstimatedSeconds:             j.EstimatedSeconds,
 		ProductName:                  j.ProductName,
 		ProductVersion:               j.ProductVersion,
+		Labels:                       toLabelResponses(j.Labels),
 	}
 }
 

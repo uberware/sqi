@@ -858,13 +858,15 @@ func TestConnect_ClockSkewPastUserTTLGivesUp(t *testing.T) {
 	defer nc.RemoveStatusListener(reconnected)
 
 	healthy.Shutdown()
+	// Taken before the skewed broker starts: its listener opens before Start
+	// returns, so the first refusal, which starts the grace, can come first.
+	skewedSince := time.Now()
 	startTestBrokerAuth(t, addr, dataDir, bus.AuthConfig{
 		Enabled: true,
 		UserTTL: time.Hour,
 		Lookup:  enrolled.lookup,
 		Now:     func() time.Time { return time.Now().Add(-2 * time.Hour) },
 	})
-	skewedSince := time.Now()
 
 	select {
 	case <-closedCh:

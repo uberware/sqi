@@ -90,6 +90,10 @@ tags:
     description: Compute-location configuration (CRUD)
   - name: products
     description: Product catalog (built-ins + custom, CRUD)
+  - name: labels
+    description: >-
+      Colored labels jobs carry and products apply by default. Read with
+      `jobs.read`; created, changed and deleted with `labels.manage`.
   - name: usage-pools
     description: Usage-pool configuration (CRUD)
   - name: capacity-groups
@@ -247,6 +251,7 @@ components:
         - template_format
         - created_at
         - updated_at
+        - labels
       properties:
         id:
           type: string
@@ -289,6 +294,16 @@ components:
           description: >-
             Free-text note kept on the job, set at submission or with
             PUT /jobs/{id}/note. Omitted when the job has no note.
+        labels:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/Label"
+          description: >-
+            The labels the job carries, ordered by name ignoring case; [] when
+            none. Set at submission (the requested labels plus the product's
+            default labels) or with PUT /jobs/{id}/labels. Present on every
+            job response.
         template_format:
           type: string
           enum: [yaml, json]
@@ -650,6 +665,19 @@ components:
           description: >-
             The new note; an empty string clears it. A body without this key,
             or with null, is a 400.
+    SetJobLabelsRequest:
+      type: object
+      required: [labels]
+      properties:
+        labels:
+          type: array
+          items:
+            type: string
+          description: >-
+            Names of the labels the job carries from now on, matched ignoring
+            case, at most 16 once duplicates are dropped; an empty list clears
+            them. A product default is replaced like any other label. A body
+            without this key, or with null, is a 400.
     PatchJobRequest:
       type: object
       properties:
@@ -2094,7 +2122,7 @@ components:
     # ── Products ──────────────────────────────────────────────────────────────
     Product:
       type: object
-      required: [name, title, source, template, format]
+      required: [name, title, source, template, format, default_labels]
       properties:
         name:
           type: string
@@ -2131,6 +2159,110 @@ components:
         format:
           type: string
           enum: [yaml, json]
+        default_labels:
+          type: array
+          items:
+            $ref: "#/components/schemas/Label"
+          description: >-
+            The labels every job submitted from this product carries, ordered
+            by name ignoring case; [] when none. Set with PUT
+            /products/{name}/labels. They are kept by product name, so they
+            outlive the product's deletion and apply again to a product later
+            created under the same name.
+
+    Label:
+      type: object
+      required: [id, name, color, description]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+          description: >-
+            Unique ignoring case, kept in the case it was typed. Wherever a
+            request names a label, the name matches ignoring case.
+        color:
+          $ref: "#/components/schemas/LabelColor"
+        description:
+          type: string
+          maxLength: 200
+          description: Empty when none.
+
+    LabelWithUsage:
+      description: >-
+        A label as GET /labels and GET /labels/{id} return it. The two counts
+        are present only for a caller holding `labels.manage`, and always
+        when auth is disabled.
+      allOf:
+        - $ref: "#/components/schemas/Label"
+        - type: object
+          properties:
+            job_count:
+              type: integer
+              minimum: 0
+              description: How many jobs carry the label.
+            product_count:
+              type: integer
+              minimum: 0
+              description: How many products, built-in or stored, apply the label by default. Defaults kept for a deleted product are not counted.
+
+    LabelColor:
+      type: string
+      enum: [red, orange, amber, yellow, lime, green, teal, cyan, blue, indigo, purple, pink, gray]
+      description: A key of the label palette, listed in palette order.
+
+    CreateLabelRequest:
+      type: object
+      required: [name, color]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+        color:
+          $ref: "#/components/schemas/LabelColor"
+        description:
+          type: string
+          maxLength: 200
+          description: >-
+            At most 200 characters (code points), valid UTF-8, with no
+            control characters. Defaults to empty.
+
+    UpdateLabelRequest:
+      type: object
+      description: Every field is optional; an absent field is left unchanged.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+        color:
+          $ref: "#/components/schemas/LabelColor"
+        description:
+          type: string
+          maxLength: 200
+          description: >-
+            At most 200 characters (code points), valid UTF-8, with no
+            control characters. An empty string clears it.
+
+    SetProductLabelsRequest:
+      type: object
+      required: [labels]
+      properties:
+        labels:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+          description: >-
+            The product's new default labels, by name, matched ignoring case;
+            a name repeated in any case counts once. An empty list clears
+            them. A body without this key, or with null, is a 400.
 
     CreateProductRequest:
       type: object
@@ -2297,6 +2429,15 @@ components:
             Create the job in status `paused`, so no task is leased until the
             job is resumed. A paused job still waiting on `depends_on`
             resumes to `blocked`.
+        labels:
+          type: array
+          items:
+            type: string
+          description: >-
+            Names of labels the job carries in addition to the product's
+            default labels, matched ignoring case. A name that matches no
+            label is a 400 naming every such name, and more than 16 labels
+            counting the defaults is a 400; either way nothing is created.
         parameters:
           type: object
           additionalProperties:
@@ -3347,6 +3488,20 @@ paths:
             resumes to `blocked` and is released or canceled like any blocked
             job. Accepts `true`/`false` (and `1`/`0`, `t`/`f`); any other value
             is rejected with 400.
+        - name: label
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+          description: >-
+            Names of labels the job carries; repeat for several. Matched
+            ignoring case, each once. A name that matches no label is a 400
+            naming every such name (`unknown label(s): a, b`), and more than
+            16 is a 400 (`a job may carry at most 16 labels`); either way
+            nothing is created.
       # param.<Name>=<value> query parameters are omitted
       # from this parameters list because OpenAPI 3.x does not support
       # arbitrary-suffix parameters.  Full semantics are documented in the
@@ -3434,6 +3589,20 @@ paths:
             Whitespace-separated words are matched as independent terms, ANDed
             and order-independent (e.g. "night alice" matches a job named
             "Nightly" owned by "alice").
+        - name: label
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 16
+            items:
+              type: string
+          description: >-
+            Keep only the jobs carrying every named label; repeat for several.
+            Names match ignoring case. Blank values and a name given twice
+            are ignored. A name no label has gives an empty page, not an
+            error. More than 16 names is a 400.
         - name: sort_by
           in: query
           schema:
@@ -3591,6 +3760,46 @@ paths:
       responses:
         "200":
           description: The job with its new note.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /jobs/{id}/labels:
+    parameters:
+      - $ref: "#/components/parameters/id"
+
+    put:
+      operationId: setJobLabels
+      summary: Replace the labels a job carries
+      tags: [jobs]
+      description: |
+        Replaces the job's labels in any job status, finished jobs included,
+        and changes nothing else about the job (its `updated_at` included).
+        Product default labels are replaced like any other, so one can be
+        removed. Needs `jobs.write`; with auth on, a `user` may relabel only
+        their own jobs. A name that matches no label is a 400 naming every
+        such name (`unknown label(s): a, b`), and more than 16 labels is a 400
+        (`a job may carry at most 16 labels`); either way nothing changes.
+        Subscribers to the `jobs` WebSocket subject receive an event with
+        `change: "labels"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetJobLabelsRequest"
+      responses:
+        "200":
+          description: The job with its new labels.
           content:
             application/json:
               schema:
@@ -5171,6 +5380,50 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProblemDetail"
 
+  /products/{name}/labels:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Product name slug.
+
+    put:
+      operationId: setProductLabels
+      summary: Set a product's default labels
+      tags: [products, labels]
+      description: |
+        Replaces the default labels of a built-in or stored product: the
+        labels every job later submitted from it carries. Requires
+        `products.manage`. Subscribers to the `jobs` WebSocket subject receive
+        a push with `kind: "labels"`.
+
+        A name that matches no label is a 400 whose detail names every such
+        name, and more than 16 labels is a 400 naming the limit; either
+        leaves the defaults unchanged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetProductLabelsRequest"
+      responses:
+        "200":
+          description: The product with its new default labels.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /products/{name}/parameters:
     get:
       summary: Parsed job parameters for a product's template
@@ -5193,6 +5446,133 @@ paths:
           $ref: "#/components/responses/Forbidden"
         '404': { description: Product not found }
         '422': { description: The product's stored template could not be parsed }
+
+  # ── Labels ─────────────────────────────────────────────────────────────────
+
+  /labels:
+    get:
+      operationId: listLabels
+      summary: List labels
+      tags: [labels]
+      description: Every label, ordered by name ignoring case.
+      responses:
+        "200":
+          description: Array of labels; [] when there are none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LabelWithUsage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    post:
+      operationId: createLabel
+      summary: Create a label
+      tags: [labels]
+      description: |
+        Requires `labels.manage`. A name another label has, ignoring case, is
+        a 409; a color outside the palette is a 400 whose detail lists the
+        palette. Subscribers to the `jobs` WebSocket subject receive a push
+        with `kind: "labels"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLabelRequest"
+      responses:
+        "201":
+          description: Label created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Label"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /labels/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+
+    get:
+      operationId: getLabel
+      summary: Get a label
+      tags: [labels]
+      responses:
+        "200":
+          description: Label.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LabelWithUsage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    patch:
+      operationId: updateLabel
+      summary: Rename, recolor or redescribe a label
+      tags: [labels]
+      description: |
+        Requires `labels.manage`. Jobs and products that carry the label keep
+        it under its new name and color. A name another label has, ignoring
+        case, is a 409. Subscribers to the `jobs` WebSocket subject receive a
+        push with `kind: "labels"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLabelRequest"
+      responses:
+        "200":
+          description: Updated label.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Label"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      operationId: deleteLabel
+      summary: Delete a label
+      tags: [labels]
+      description: |
+        Requires `labels.manage`. Removes the label from every job that
+        carries it and every product that applies it by default. Subscribers
+        to the `jobs` WebSocket subject receive a push with `kind: "labels"`.
+      responses:
+        "204":
+          description: Label deleted.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   # ── Presets ────────────────────────────────────────────────────────────────
 
   /presets:
@@ -5843,6 +6223,13 @@ paths:
         carries a `task_id`) has a `kind`: `progress` when it only carries a
         progress snapshot of a running task, `status` otherwise.  A job push
         on `jobs` has no `kind`.
+
+        ## Labels push
+
+        A push on `jobs` with `kind: "labels"` and no other field reports that
+        a label was created, changed or deleted, or that a product's default
+        labels were set.  It names no job, so every `jobs` subscriber receives
+        it; re-read the labels, and the jobs and products showing them.
 
         ## Subscription limit
 

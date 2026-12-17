@@ -100,10 +100,10 @@ type JobEvent struct {
 	QueueID   string
 	Status    string // store.JobStatus value
 	UpdatedAt time.Time
-	// Change is empty for a status change. JobChangeEstimate and
-	// JobChangeNote mark an event sent because the job's estimate or note
-	// changed. Status and UpdatedAt come from one committed job row, so
-	// Status is the job's status as of UpdatedAt.
+	// Change is empty for a status change. JobChangeEstimate, JobChangeNote
+	// and JobChangeLabels mark an event sent because the job's estimate, note
+	// or labels changed. Status and UpdatedAt come from one committed job
+	// row, so Status is the job's status as of UpdatedAt.
 	Change string
 }
 
@@ -113,6 +113,15 @@ const JobChangeEstimate = "estimate"
 // JobChangeNote is the [JobEvent.Change] of an event sent because only the
 // job's note changed.
 const JobChangeNote = "note"
+
+// JobChangeLabels is the [JobEvent.Change] of an event sent because only the
+// labels the job carries changed.
+const JobChangeLabels = "labels"
+
+// JobKindLabels is the kind of a [SubjectJobs] push that reports a label
+// created, updated or deleted, or a product's default labels set. It names no
+// job: clients re-read the labels and whatever shows them.
+const JobKindLabels = "labels"
 
 // DiagEvent is published when a diagnostic log record is ingested (from the
 // server's own logger or a worker's worker.diag stream).  The Hub fans this out
@@ -143,6 +152,9 @@ type Notifier interface {
 	// an overflow for that subject and re-reads.
 	NotifyJobMissed(jobID string)
 	NotifyDiag(e DiagEvent)
+	// NotifyLabels reports that a label was created, updated or deleted, or a
+	// product's default labels were set.
+	NotifyLabels()
 }
 
 // NoopNotifier is a [Notifier] that discards all events.  Use it in tests that
@@ -169,3 +181,6 @@ func (NoopNotifier) NotifyJobMissed(string) {}
 
 // NotifyDiag discards the event.
 func (NoopNotifier) NotifyDiag(DiagEvent) {}
+
+// NotifyLabels does nothing.
+func (NoopNotifier) NotifyLabels() {}

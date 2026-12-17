@@ -49,4 +49,22 @@ describe('FilterToolbar', () => {
     act(() => vi.advanceTimersByTime(300))
     expect(onSearchChange).toHaveBeenCalledWith('foo')
   })
+  it('renders extra filter controls after the search box', () => {
+    render(
+      <FilterToolbar
+        statuses={statuses}
+        activeStatus=""
+        onStatusChange={vi.fn()}
+        search=""
+        onSearchChange={vi.fn()}
+        searchPlaceholder="Search…"
+        searchLabel="Search items"
+      >
+        <button type="button">Extra filter</button>
+      </FilterToolbar>,
+    )
+    const search = screen.getByLabelText('Search items')
+    const extra = screen.getByRole('button', { name: 'Extra filter' })
+    expect(search.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 })

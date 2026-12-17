@@ -41,6 +41,9 @@ func (sqliteDialect) Classify(err error) sqlstore.ErrClass {
 // serializes every write transaction.
 func (sqliteDialect) LockAnchors(context.Context, *sql.Tx, ...sqlstore.Anchor) error { return nil }
 
+// LockKey does nothing: the single write connection serializes every writer.
+func (sqliteDialect) LockKey(context.Context, *sql.Tx, string) error { return nil }
+
 // BindTime binds the 30-character text form timestamps are stored in.
 func (sqliteDialect) BindTime(t time.Time) any { return sqlstore.TimeText(t) }
 

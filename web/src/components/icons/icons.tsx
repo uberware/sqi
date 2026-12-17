@@ -99,6 +99,18 @@ export function Document(props: IconProps) {
   )
 }
 
+/** Pencil — edit a row in place. */
+export function Pencil(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <g {...stroke}>
+        <path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z" />
+        <line x1="15" y1="5" x2="19" y2="9" />
+      </g>
+    </Icon>
+  )
+}
+
 /** Copy — copy a value to the clipboard. */
 export function Copy(props: IconProps) {
   return (

@@ -37,6 +37,7 @@ __all__ = [
     "GPUInfo",
     "Job",
     "JobStatus",
+    "Label",
     "LogChunk",
     "LogPage",
     "Page",
@@ -526,6 +527,41 @@ class ExcludedWorker:
 
 
 @dataclass(frozen=True)
+class Label:
+    """An admin-defined colored label that can be put on jobs and products."""
+
+    id: str
+    name: str
+    color: str
+    """Palette key: one of ``red``, ``orange``, ``amber``, ``yellow``, ``lime``,
+    ``green``, ``teal``, ``cyan``, ``blue``, ``indigo``, ``purple``, ``pink``,
+    ``gray``."""
+    description: str = ""
+    job_count: int | None = None
+    """Number of jobs carrying the label. ``None`` unless the caller may manage
+    labels (always present when the server has auth off)."""
+    product_count: int | None = None
+    """Number of products defaulting to the label; ``None`` as ``job_count``."""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Label:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        return cls(
+            id=_as_str(data.get("id")),
+            name=_as_str(data.get("name")),
+            color=_as_str(data.get("color")),
+            description=_as_str(data.get("description")),
+            job_count=_opt_int(data.get("job_count")),
+            product_count=_opt_int(data.get("product_count")),
+        )
+
+
+@dataclass(frozen=True)
 class Job:
     """A submitted job.
 
@@ -608,6 +644,9 @@ class Job:
     """Name of the product the job was submitted from, if any."""
     product_version: str | None = None
     """Version of the product the job was submitted from, if any."""
+    labels: list[Label] = field(default_factory=list)
+    """Labels on the job, ordered by name; empty when none or the server
+    predates labels."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Job:
@@ -674,6 +713,9 @@ class Job:
             as_of=_opt_datetime(data.get("as_of")),
             product_name=_opt_str(data.get("product_name")),
             product_version=_opt_str(data.get("product_version")),
+            labels=[
+                Label.from_dict(x) for x in _as_list(data.get("labels")) if isinstance(x, dict)
+            ],
         )
 
 
@@ -1700,6 +1742,9 @@ class Product:
     source: str = ""
     template: str = ""
     format: str = ""
+    default_labels: list[Label] = field(default_factory=list)
+    """Labels every job submitted from the product receives; empty when none or
+    the server predates labels."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Product:
@@ -1719,4 +1764,9 @@ class Product:
             source=_as_str(data.get("source")),
             template=_as_str(data.get("template")),
             format=_as_str(data.get("format")),
+            default_labels=[
+                Label.from_dict(x)
+                for x in _as_list(data.get("default_labels"))
+                if isinstance(x, dict)
+            ],
         )

@@ -474,7 +474,8 @@ policy. There are four built-in roles (there is no custom-role builder):
 | infra.read (farms/queues/storage/compute/usage-pools/capacity groups and providers) | ✅ | ✅ | ✅ | ✅ |
 | infra.manage | ❌ | ❌ | ✅ | ✅ |
 | products.read (products/presets) | ✅ | ✅ | ✅ | ✅ |
-| products.manage | ❌ | ❌ | ✅ | ✅ |
+| products.manage (including a product's default labels) | ❌ | ❌ | ✅ | ✅ |
+| `labels.manage` — create, rename, recolor and delete job labels | ❌ | ❌ | ✅ | ✅ |
 | diagnostics.read (server log) | ❌ | ❌ | ✅ | ✅ |
 | users.read | ❌ | ❌ | ❌ | ✅ |
 | users.manage | ❌ | ❌ | ❌ | ✅ |
@@ -485,6 +486,19 @@ policy. There are four built-in roles (there is no custom-role builder):
 
 `apikeys.admin` is enforced by `GET /users/{id}/api-keys` and
 `DELETE /users/{id}/api-keys/{keyId}`; see [API keys](#api-keys).
+
+**Job labels** ([`docs/api.md`](api.md#labels)) use three permissions. Anyone
+with `jobs.read` can list and read the labels. Creating, changing and deleting
+them needs `labels.manage`. Setting a product's default labels
+(`PUT /products/{name}/labels`) is product configuration, so it needs
+`products.manage`, built-in products included. Replacing the labels a job
+carries (`PUT /jobs/{id}/labels`) needs `jobs.write` and access to the job, like
+editing its note, so a `user` may relabel only their own jobs. Usage counts
+(`job_count`, `product_count` on `GET /labels` and `GET /labels/{id}`) are
+returned only to a principal holding `labels.manage`: a `user` sees only its
+own jobs, and a farm-wide count would tell it how many of other people's jobs
+carry a label. With auth off, the anonymous superuser holds every permission
+and always sees the counts.
 
 A denied request returns 403 with an RFC-7807 problem-details body, and
 is recorded to the audit log (`AuditEntry.Actor`) as well as the server's own

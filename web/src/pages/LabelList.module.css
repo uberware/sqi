@@ -1,0 +1,160 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/*
+ * The labels page: the shared list scaffold (entityList.module.css), an
+ * inline create form like ApiKeyList's, row edit forms, and the color picker.
+ * Form fields compose the shared entity-form scaffold (entityForm.module.css).
+ */
+
+.page {
+  composes: page from './entityList.module.css';
+}
+
+.tableWrap {
+  composes: tableWrap from './entityList.module.css';
+}
+
+.table {
+  composes: table from './entityList.module.css';
+}
+
+.emptyRow {
+  composes: emptyRow from './entityList.module.css';
+}
+
+.newBtn {
+  composes: newBtn from './entityList.module.css';
+}
+
+.actionsCell {
+  composes: actionsCell from './entityList.module.css';
+}
+
+.rowAction {
+  composes: rowAction from './entityList.module.css';
+}
+
+.deleteBtn {
+  composes: deleteBtn from './entityList.module.css';
+}
+
+/* ── Cells ───────────────────────────────────────────────────────────────────── */
+
+.description {
+  color: var(--color-text-secondary);
+  max-width: 32rem;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The row edit form sits on the plain surface, not the hover tint. */
+.table tbody tr.editRow,
+.table tbody tr.editRow:hover {
+  background: var(--color-surface);
+}
+
+/* ── Forms ───────────────────────────────────────────────────────────────────── */
+
+.createPanel {
+  padding: var(--space-4) var(--space-8);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.form {
+  composes: form from './entityForm.module.css';
+  max-width: var(--form-width);
+}
+
+.field {
+  composes: field from './entityForm.module.css';
+}
+
+.label {
+  composes: label from './entityForm.module.css';
+}
+
+.input {
+  composes: input from './entityForm.module.css';
+}
+
+.footer {
+  composes: footer from './entityForm.module.css';
+}
+
+.submitBtn {
+  composes: submitBtn from './entityForm.module.css';
+}
+
+.cancelBtn {
+  composes: cancelBtn from './entityForm.module.css';
+}
+
+.hint {
+  composes: hint from './entityForm.module.css';
+}
+
+.hintError {
+  font-size: var(--font-size-sm);
+  color: var(--color-error);
+}
+
+/* ── Color picker ────────────────────────────────────────────────────────────── */
+
+.colors {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.colors > legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+}
+
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.swatch {
+  position: relative;
+  display: inline-flex;
+  cursor: pointer;
+}
+
+/* The radio stays in the page for the keyboard and assistive tech; its chip is what shows. */
+.radio {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.swatchChip {
+  display: inline-flex;
+  border-radius: var(--radius-full);
+  padding: 2px;
+  border: 2px solid transparent;
+  transition: border-color var(--transition-fast);
+}
+
+.swatch:hover .swatchChip {
+  border-color: var(--color-border);
+}
+
+/* The chosen color is marked by a ring, not by its hue. */
+.radio:checked + .swatchChip {
+  border-color: var(--color-text-primary);
+}
+
+.radio:focus-visible + .swatchChip {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

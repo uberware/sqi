@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
 import { ToastProvider } from '@/components/Toast'
-import type { Principal } from '@/api/types'
+import { WebSocketProvider } from '@/ws/context'
+import type { Label, Principal } from '@/api/types'
 import ProductSubmit from './ProductSubmit'
 import { ApiError } from '@/api/client'
 
@@ -30,6 +31,7 @@ vi.mock('@/auth/context', () => ({
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, USER_PERMISSIONS } from '@/test/principals'
 import type { Permission } from '@/auth/policy'
+import { labelChip } from '@/test/labelChip'
 
 const submitMock = vi.fn().mockResolvedValue({ id: 'job-1' })
 const navigateMock = vi.fn()
@@ -96,6 +98,8 @@ const h = vi.hoisted(() => {
     defaultParams,
     makeJob,
     state: {
+      defaultLabels: [] as Label[],
+      labels: [] as Label[],
       params: defaultParams(),
       jobs: [makeJob()],
       productError: null as unknown,
@@ -122,10 +126,12 @@ vi.mock('@/api/queries', async (orig) => ({
       source: 'builtin' as const,
       template: '',
       format: 'yaml' as const,
+      default_labels: h.state.defaultLabels,
     },
     isLoading: false,
     error: h.state.productError,
   }),
+  useLabels: () => ({ data: h.state.labels, isLoading: false, isError: false }),
   useProductParameters: () => ({
     data: h.state.paramsError === null ? h.state.params : undefined,
     isLoading: false,
@@ -174,7 +180,47 @@ vi.mock('@/api/mutations', async (orig) => ({
   useSubmitProductJob: () => ({ mutateAsync: submitMock, isPending: false }),
 }))
 
+// ── Mock WebSocket ────────────────────────────────────────────────────────────
+
+class MockWebSocket {
+  static instances: MockWebSocket[] = []
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+
+  readyState = MockWebSocket.CONNECTING
+  onopen: ((event: Event) => void) | null = null
+  onclose: ((event: CloseEvent) => void) | null = null
+  onerror: ((event: Event) => void) | null = null
+  onmessage: ((event: MessageEvent) => void) | null = null
+  sentMessages: string[] = []
+  url: string
+
+  constructor(url: string) {
+    this.url = url
+    MockWebSocket.instances.push(this)
+  }
+
+  send(data: string): void {
+    this.sentMessages.push(data)
+  }
+
+  close(): void {
+    this.readyState = MockWebSocket.CLOSED
+  }
+
+  simulateOpen(): void {
+    this.readyState = MockWebSocket.OPEN
+    this.onopen?.(new Event('open'))
+  }
+}
+
 beforeEach(() => {
+  MockWebSocket.instances = []
+  vi.stubGlobal('WebSocket', MockWebSocket)
+  h.state.defaultLabels = []
+  h.state.labels = []
   h.state.productError = null
   h.state.paramsError = null
   h.state.farmsCalls = []
@@ -202,9 +248,11 @@ function tree(qc: QueryClient, ui: ReactElement = <ProductSubmit />) {
     <QueryClientProvider client={qc}>
       <ToastProvider>
         <MemoryRouter initialEntries={['/submit/product/blender']}>
-          <Routes>
-            <Route path="/submit/product/:name" element={ui} />
-          </Routes>
+          <WebSocketProvider url="ws://test">
+            <Routes>
+              <Route path="/submit/product/:name" element={ui} />
+            </Routes>
+          </WebSocketProvider>
         </MemoryRouter>
       </ToastProvider>
     </QueryClientProvider>
@@ -456,5 +504,76 @@ describe('ProductSubmit load errors', () => {
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent(/failed to load/i)
     expect(alert).not.toHaveTextContent(/undefined/)
+  })
+})
+
+describe('ProductSubmit labels', () => {
+  const lighting: Label = { id: 'l-1', name: 'lighting', color: 'amber', description: '' }
+  const review: Label = { id: 'l-2', name: 'review', color: 'blue', description: '' }
+  const urgent: Label = { id: 'l-3', name: 'urgent', color: 'red', description: '' }
+
+  beforeEach(() => {
+    h.state.labels = [lighting, review, urgent]
+    h.state.defaultLabels = [lighting]
+  })
+
+  it("shows the product's default labels as chips that cannot be removed", () => {
+    renderPage()
+    const picker = screen.getByRole('group', { name: 'Labels' })
+    expect(within(picker).getByText(labelChip('Label: lighting'))).toBeInTheDocument()
+    expect(within(picker).getByText('(added by default)')).toBeInTheDocument()
+    expect(
+      within(picker).queryByRole('button', { name: 'Remove label lighting' }),
+    ).not.toBeInTheDocument()
+    // A default is not offered again.
+    const select = within(picker).getByRole('combobox', { name: 'Add a label' })
+    expect(within(select).queryByRole('option', { name: 'lighting' })).not.toBeInTheDocument()
+  })
+
+  it('sends only the added label names, not the defaults', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    fireEvent.change(screen.getByLabelText(/Scene/), { target: { value: '/proj/a.blend' } })
+    const picker = screen.getByRole('group', { name: 'Labels' })
+    await user.selectOptions(
+      within(picker).getByRole('combobox', { name: 'Add a label' }),
+      'urgent',
+    )
+    await user.click(within(picker).getByRole('button', { name: 'Add label' }))
+    fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+    await waitFor(() => expect(submitMock).toHaveBeenCalled())
+    const arg = submitMock.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(arg).toMatchObject({ labels: ['urgent'] })
+  })
+
+  it('omits labels when none were added', async () => {
+    renderPage()
+    fireEvent.change(screen.getByLabelText(/Scene/), { target: { value: '/proj/a.blend' } })
+    fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+    await waitFor(() => expect(submitMock).toHaveBeenCalled())
+    const arg = submitMock.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(arg).not.toHaveProperty('labels')
+  })
+
+  it('offers no labels field when the farm has none and the product adds none', () => {
+    h.state.labels = []
+    h.state.defaultLabels = []
+    renderPage()
+    expect(screen.queryByRole('group', { name: 'Labels' })).not.toBeInTheDocument()
+  })
+
+  // The labels push arrives on `jobs` only while some view subscribes to it.
+  it('subscribes to jobs while mounted, for live label changes', () => {
+    renderPage()
+    const ws = MockWebSocket.instances[0]
+    if (!ws) throw new Error('no socket')
+    ws.simulateOpen()
+    const subjects = ws.sentMessages
+      .map((m) => JSON.parse(m) as { type: string; subject: string })
+      .filter((m) => m.type === 'subscribe')
+      .map((m) => m.subject)
+    expect(subjects).toContain('jobs')
   })
 })

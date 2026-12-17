@@ -160,8 +160,8 @@ Router.
      entries in `src/components/layout/Sidebar.tsx` — add a `<NavLink>` so the
      active link highlights based on the URL.
    - **Admin / management views** (farms, queues, usage pools, storage, compute
-     locations, capacity groups, products, preset library, server log, servers,
-     users, API keys) are not in the sidebar; they live on the **Admin hub**
+     locations, capacity groups, products, preset library, labels, server log,
+     servers, users, API keys) are not in the sidebar; they live on the **Admin hub**
      (`/admin`, `src/pages/Admin.tsx`). Add an entry
      to its `ADMIN_LINKS` registry (`label`, `description`, `to`) and the card grid
      renders it. The sidebar's only management entry is **Admin** itself; the server
@@ -383,6 +383,16 @@ Subjects mirror the server's hub (e.g. `jobs`, `jobs/{jobId}/tasks`, `workers`,
 (`WebSocketProvider` in `main.tsx`), and `ConnectionStatusBadge` surfaces the
 connection state in the sidebar so operators can tell whether live updates are
 flowing.
+
+One push is handled centrally rather than in each view. The `{"kind":"labels"}`
+push on `jobs` (a label created, changed or deleted, or a product's default
+labels set) names no job, so `WebSocketProvider` refetches the labels, jobs and
+products once per push, through `WebSocketClient.onPush`. It reaches the
+provider only while some view subscribes to `jobs`; the views' `isJobEvent` and
+`isTaskEvent` guards skip it. A view that shows labels but subscribes to no job
+list (the Labels admin page, product detail and product submit) calls
+`useLabelsLive()`, which subscribes to `jobs` while it is mounted and leaves the
+push to the provider.
 
 Pushes can be missed, and the provider covers both ways: after a reconnect, and
 after an `overflow` frame (the server dropped pushes for a subject because this

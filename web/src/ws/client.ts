@@ -20,9 +20,9 @@ function isEnvelope(v: unknown): v is Envelope {
  * Reconnects automatically with exponential backoff (capped at
  * {@link MAX_DELAY_MS}, giving up after {@link MAX_ATTEMPTS}), re-subscribes all
  * active subjects on reconnect, and dispatches incoming `push` messages to the
- * handlers registered for their subject. An `overflow` message (the server
- * dropped pushes for a subject because this connection fell behind) goes to
- * the {@link onOverflow} listeners instead. Malformed frames are logged and
+ * handlers registered for their subject, then to the {@link onPush} listeners.
+ * An `overflow` message (the server dropped pushes for a subject because this
+ * connection fell behind) goes to the {@link onOverflow} listeners instead. Malformed frames are logged and
  * discarded rather than thrown.
  */
 export class WebSocketClient {
@@ -31,6 +31,7 @@ export class WebSocketClient {
   private state: ConnectionState = 'disconnected'
   private stateListeners = new Set<(state: ConnectionState) => void>()
   private overflowListeners = new Set<(subject: string) => void>()
+  private pushListeners = new Set<(subject: string, payload: unknown) => void>()
   private handlers = new Map<string, Set<MessageHandler>>()
   private seq = 0
   /** Subject of each subscribe awaiting its ack, by the seq it was sent with. */
@@ -125,6 +126,19 @@ export class WebSocketClient {
     }
   }
 
+  /**
+   * Listen for every push dispatched to a subject's handlers, once per push
+   * however many handlers the subject has. Lets one place react to a push
+   * every view of a subject would otherwise each have to handle.
+   * @returns An unsubscribe function that detaches the listener.
+   */
+  onPush(listener: (subject: string, payload: unknown) => void): () => void {
+    this.pushListeners.add(listener)
+    return () => {
+      this.pushListeners.delete(listener)
+    }
+  }
+
   private _openSocket(): void {
     this._setState('connecting')
     const ws = new WebSocket(this.url)
@@ -199,8 +213,11 @@ export class WebSocketClient {
       return
     }
     if (parsed.type !== 'push' || !parsed.subject) return
-    const handlers = this.handlers.get(parsed.subject)
-    handlers?.forEach((h) => h(parsed.payload, parsed))
+    const subject = parsed.subject
+    const handlers = this.handlers.get(subject)
+    if (!handlers) return
+    handlers.forEach((h) => h(parsed.payload, parsed))
+    this.pushListeners.forEach((l) => l(subject, parsed.payload))
   }
 
   /**

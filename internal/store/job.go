@@ -132,6 +132,15 @@ type Job struct {
 	UpdatedAt      time.Time
 	StartedAt      *time.Time
 	CompletedAt    *time.Time
+
+	// Labels are the labels the job carries, ordered by name ignoring case,
+	// then by ID. Only ListJobs, SetJobLabels and the job CreateJobSubmission
+	// returns populate it, empty but not nil when the job carries none. Every
+	// other read leaves it nil, GetJob included: the scheduler calls GetJob on
+	// its lease and completion paths and never reads labels, so a caller that
+	// needs one job's labels reads them with [LabelStore.ListJobLabels]. Writes
+	// other than CreateJobSubmission and SetJobLabels ignore it.
+	Labels []Label
 }
 
 // ResumeStatus is the status [JobStore.ResumeJob] moves a paused job to:
@@ -201,12 +210,23 @@ type JobSubmission struct {
 	DependsOn []string
 	Steps     []Step
 	Tasks     []Task
+	// Labels names the labels requested for the job, matched ignoring case.
+	Labels []string
+	// LabelsProduct names the product whose default labels the job also
+	// carries ([ProductLabelKey]); empty for a raw-template job.
+	LabelsProduct string
 }
 
 // JobStore is the persistence interface for [Job] records.
 type JobStore interface {
 	// CreateJobSubmission atomically creates a job, its dependency edges, its
-	// steps and its tasks. On any error nothing is written.
+	// steps, its tasks and its labels. On any error nothing is written.
+	//
+	// The job carries the labels sub.Labels names and the default labels of
+	// sub.LabelsProduct, each once. More than [MaxLabelsPerJob] of them is
+	// [ErrTooManyLabels]; a name in sub.Labels that matches no label is an
+	// [UnknownLabelsError] naming every such name. A default label deleted
+	// while the submission runs is left off rather than refused.
 	//
 	// The rows must not be written by separate calls: a failure partway would
 	// strand a pending job that no sweep reaps, or leave a job whose missing
@@ -405,6 +425,10 @@ type ListJobsOptions struct {
 	// Search is a case-insensitive substring matched against name, id, owner,
 	// and project. Empty = no search filter.
 	Search string
+	// Labels keeps only the jobs that carry every named label, names matched
+	// ignoring case. A name that matches no label matches no job. Empty = no
+	// label filter.
+	Labels []string
 
 	// Ordering — zero values use JobSortByCreatedAt / SortAsc.
 	SortBy  JobSortField

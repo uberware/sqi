@@ -38,6 +38,11 @@ import {
   fetchRevokeUserApiKey,
   useUpdateMe,
   useRevokeUserApiKey,
+  useCreateLabel,
+  useUpdateLabel,
+  useDeleteLabel,
+  useSetJobLabels,
+  useSetProductLabels,
 } from './mutations'
 import { queryKeys } from './queries'
 
@@ -1145,5 +1150,115 @@ describe('self-service and admin key mutations', () => {
     })
 
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.apiKeys.forUser('u1') })
+  })
+})
+
+// ── Label mutation hooks ──────────────────────────────────────────────────────
+
+describe('label mutation hooks', () => {
+  /** Runs `mutate` through a hook and returns the keys it invalidated. */
+  async function invalidatedBy<T>(
+    useHook: () => { mutateAsync: (vars: T) => Promise<unknown> },
+    vars: T,
+    response: Response,
+  ): Promise<unknown[]> {
+    const client = makeClient()
+    const spy = vi.spyOn(client, 'invalidateQueries')
+    fetchMock.mockResolvedValueOnce(response)
+    const { result } = renderHook(useHook, { wrapper: wrapper(client) })
+    await act(async () => {
+      await result.current.mutateAsync(vars)
+    })
+    return spy.mock.calls.map((c) => c[0]?.queryKey)
+  }
+
+  const label = { id: 'l1', name: 'urgent', color: 'red', description: '' }
+
+  it('useCreateLabel refetches the labels', async () => {
+    const keys = await invalidatedBy(
+      useCreateLabel,
+      { name: 'urgent', color: 'red' },
+      makeOkResponse(label, 201),
+    )
+    expect(keys).toEqual([queryKeys.labels.all])
+  })
+
+  it.each([
+    ['useUpdateLabel', () => useUpdateLabel(), { id: 'l1', input: { name: 'now' } }],
+    ['useDeleteLabel', () => useDeleteLabel(), 'l1'],
+  ] as const)(
+    '%s refetches the labels and the jobs and products showing them',
+    async (_name, hook, vars) => {
+      const response =
+        typeof vars === 'string' ? new Response(null, { status: 204 }) : makeOkResponse(label)
+      const keys = await invalidatedBy(
+        hook as () => { mutateAsync: (v: typeof vars) => Promise<unknown> },
+        vars,
+        response,
+      )
+      expect(keys).toEqual([queryKeys.labels.all, queryKeys.jobs.all, queryKeys.products.all])
+    },
+  )
+
+  it('useUpdateLabel does not write the count-less response into the cache', async () => {
+    const client = makeClient()
+    const cached = [{ ...label, job_count: 3, product_count: 1 }]
+    client.setQueryData(queryKeys.labels.all, cached)
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ ...label, name: 'now' }))
+    const { result } = renderHook(() => useUpdateLabel(), { wrapper: wrapper(client) })
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'l1', input: { name: 'now' } })
+    })
+    expect(client.getQueryData(queryKeys.labels.all)).toBe(cached)
+  })
+
+  it('useSetJobLabels refetches the jobs and the label counts', async () => {
+    const keys = await invalidatedBy(
+      useSetJobLabels,
+      { id: 'job-1', labels: ['urgent'] },
+      makeOkResponse({ id: 'job-1', labels: [label] }),
+    )
+    expect(keys).toEqual([queryKeys.jobs.all, queryKeys.labels.all])
+  })
+
+  it('useSetJobLabels writes the saved labels into the job detail', async () => {
+    const client = makeClient()
+    client.setQueryData(queryKeys.jobs.detail('job-1'), { id: 'job-1', labels: [], steps: [] })
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ id: 'job-1', labels: [label] }))
+    const { result } = renderHook(() => useSetJobLabels(), { wrapper: wrapper(client) })
+    await act(async () => {
+      await result.current.mutateAsync({ id: 'job-1', labels: ['urgent'] })
+    })
+    expect(client.getQueryData(queryKeys.jobs.detail('job-1'))).toEqual({
+      id: 'job-1',
+      labels: [label],
+      steps: [],
+    })
+  })
+
+  it('useSetProductLabels writes the saved defaults into the product detail', async () => {
+    const client = makeClient()
+    client.setQueryData(queryKeys.products.detail('blender'), {
+      name: 'blender',
+      default_labels: [],
+    })
+    fetchMock.mockResolvedValueOnce(makeOkResponse({ name: 'blender', default_labels: [label] }))
+    const { result } = renderHook(() => useSetProductLabels(), { wrapper: wrapper(client) })
+    await act(async () => {
+      await result.current.mutateAsync({ name: 'blender', labels: ['urgent'] })
+    })
+    expect(client.getQueryData(queryKeys.products.detail('blender'))).toEqual({
+      name: 'blender',
+      default_labels: [label],
+    })
+  })
+
+  it('useSetProductLabels refetches the products and the label counts', async () => {
+    const keys = await invalidatedBy(
+      useSetProductLabels,
+      { name: 'blender', labels: ['urgent'] },
+      makeOkResponse({ name: 'blender', default_labels: [label] }),
+    )
+    expect(keys).toEqual([queryKeys.products.all, queryKeys.labels.all])
   })
 })

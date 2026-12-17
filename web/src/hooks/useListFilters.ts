@@ -11,6 +11,8 @@ export const SORT_FIELD_PARAM = 'sort'
 export const SORT_DIR_PARAM = 'dir'
 export const PAGE_PARAM = 'page'
 export const SIZE_PARAM = 'size'
+/** Repeated, one per label name: the list shows only items carrying all of them. */
+export const LABEL_PARAM = 'label'
 
 const DEFAULT_PAGE_SIZE = 50
 const DEFAULT_PAGE_SIZES = [25, 50, 100]
@@ -31,6 +33,8 @@ export interface UseListFiltersResult<S extends string, F extends string> {
   sortDir: SortDirection
   page: number
   pageSize: number
+  /** The `label` params, in URL order, blanks dropped. */
+  labels: string[]
   setStatus: (status: S | '') => void
   setSearch: (search: string) => void
   setSortFieldAndDir: (field: F, dir: SortDirection) => void
@@ -38,6 +42,8 @@ export interface UseListFiltersResult<S extends string, F extends string> {
   toggleSort: (field: F) => void
   setPage: (page: number) => void
   setPageSize: (size: number) => void
+  /** Replaces the `label` params with one per name and goes back to page 1. */
+  setLabels: (labels: string[]) => void
 }
 
 export function useListFilters<S extends string, F extends string>(
@@ -65,6 +71,8 @@ export function useListFilters<S extends string, F extends string>(
 
   const parsedSize = parseInt(searchParams.get(SIZE_PARAM) ?? '', 10)
   const pageSize = sizes.includes(parsedSize) ? parsedSize : defaultSize
+
+  const labels = searchParams.getAll(LABEL_PARAM).filter((l) => l !== '')
 
   const mutate = useCallback(
     (fn: (next: URLSearchParams) => void) => {
@@ -126,6 +134,16 @@ export function useListFilters<S extends string, F extends string>(
     [mutate],
   )
 
+  const setLabels = useCallback(
+    (values: string[]) =>
+      mutate((next) => {
+        next.delete(LABEL_PARAM)
+        for (const v of values) next.append(LABEL_PARAM, v)
+        next.delete(PAGE_PARAM)
+      }),
+    [mutate],
+  )
+
   return {
     status,
     search,
@@ -133,11 +151,13 @@ export function useListFilters<S extends string, F extends string>(
     sortDir,
     page,
     pageSize,
+    labels,
     setStatus,
     setSearch,
     setSortFieldAndDir,
     toggleSort,
     setPage,
     setPageSize,
+    setLabels,
   }
 }

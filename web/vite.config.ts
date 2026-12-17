@@ -31,6 +31,9 @@ export default defineConfig({
     exclude: ['**/._*', 'node_modules', 'dist'],
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    // CSS is not processed in tests (imports yield nothing), except the design
+    // tokens, which labelContrast.test.ts reads with `?raw` to check contrast.
+    css: { include: [/src\/styles\/tokens\.css/] },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

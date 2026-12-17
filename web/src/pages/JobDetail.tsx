@@ -18,7 +18,7 @@ import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
 import RefreshControls from '@/components/RefreshControls'
 import { useGetJob, useListTasks, useListWorkers, useTaskAttempts, queryKeys } from '@/api/queries'
-import { useRetryTask, useCancelTask, useJobActions } from '@/api/mutations'
+import { useRetryTask, useCancelTask, useJobActions, useSetJobLabels } from '@/api/mutations'
 import { useActionRunner } from '@/hooks/useActionRunner'
 import type { ActionRunner } from '@/hooks/useActionRunner'
 import { useAuth } from '@/auth/context'
@@ -28,6 +28,7 @@ import { useLiveNow } from '@/hooks/useLiveNow'
 import RemainingTime from '@/components/RemainingTime'
 import EstimateField from '@/components/EstimateField'
 import JobNoteField from '@/components/JobNoteField'
+import LabelsField from '@/components/LabelsField'
 import {
   canCancelJob,
   canPauseJob,
@@ -884,6 +885,7 @@ function JobDetail({ jobId }: { jobId: string }) {
 
   const queryClient = useQueryClient()
   const retryTask = useRetryTask()
+  const setJobLabels = useSetJobLabels()
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set())
   const [retryErrors, setRetryErrors] = useState<Map<string, string>>(new Map())
   const cancelTask = useCancelTask()
@@ -1250,6 +1252,12 @@ function JobDetail({ jobId }: { jobId: string }) {
       <div className={styles.jobNameArea}>
         <h2 className={styles.jobName}>{job.name}</h2>
         {canWrite && <JobActions job={job} action={jobAction} />}
+        <LabelsField
+          labels={job.labels}
+          editable={canWrite}
+          onSave={(labels) => setJobLabels.mutateAsync({ id: job.id, labels })}
+          className={styles.jobLabels}
+        />
         <JobNoteField
           jobId={job.id}
           note={job.note}

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ``sqi`` command line.
 
+``sqi label`` manages job labels, and ``sqi job set-labels`` and ``sqi product
+set-labels`` put them on a job or a product.
+
 ``sqi job wait <id>`` blocks until a job ends and exits with a code naming the
 outcome, so a person, script or agent wakes on the event instead of polling.
 ``sqi job watch <id>`` prints one line per job status change, task status
@@ -195,6 +198,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--json", dest="as_json", action="store_true", help="print JSON instead of text"
     )
 
+    # Shared by the label commands, which take no --timeout.
+    base = argparse.ArgumentParser(add_help=False)
+    base.add_argument(
+        "--server", metavar="URL", help="server URL (default: see the end of this help)"
+    )
+    base.add_argument(
+        "--json", dest="as_json", action="store_true", help="print JSON instead of text"
+    )
+
     wait = job_commands.add_parser(
         "wait",
         parents=[common],
@@ -224,6 +236,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     watch.add_argument("job_id", help="the job to watch")
     watch.set_defaults(run=_run_watch)
+
+    from .labels import add_label_commands, add_set_labels
+
+    add_set_labels(job_commands, base, _SETTINGS_HELP, target="job")
+    product = commands.add_parser("product", help="manage products", description="Manage products.")
+    product_commands = product.add_subparsers(dest="product_command", metavar="COMMAND")
+    product_commands.required = True
+    add_set_labels(product_commands, base, _SETTINGS_HELP, target="product")
+    add_label_commands(commands, base, _SETTINGS_HELP)
     return parser
 
 

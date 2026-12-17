@@ -1610,3 +1610,115 @@ func raceBackends() map[string]func(*testing.T) (store.Store, *pause) {
 	}
 	return backends
 }
+
+// TestPGRace_ProductLabelReplacesSerialize: two replaces of one product's
+// default labels with disjoint sets, the first paused at its insert (after its
+// delete), leave exactly one of the two sets, never their union. The second
+// waits for the first's lock on the product's key: there is no product row to
+// lock (a built-in product has none), and without that lock neither DELETE
+// sees the rows the other inserts.
+func TestPGRace_ProductLabelReplacesSerialize(t *testing.T) {
+	st, p := pgRace(t)
+	for _, n := range []string{"comp", "lighting", "maya", "nuke"} {
+		if _, err := st.CreateLabel(t.Context(), store.Label{Name: n, Color: "teal"}); err != nil {
+			t.Fatalf("CreateLabel(%s): %v", n, err)
+		}
+	}
+	first, second := []string{"lighting", "maya"}, []string{"comp", "nuke"}
+	p.atStatement(sqlstore.SQLInsertProductLabel)
+	errFirst, errSecond, waited := interleave(t, p,
+		func() error { _, err := st.SetProductLabels(t.Context(), "maya-render", first); return err },
+		func() error { _, err := st.SetProductLabels(t.Context(), "Maya-Render", second); return err })
+	assertPausedAt(t, p, sqlstore.SQLInsertProductLabel)
+	if errFirst != nil || errSecond != nil {
+		t.Fatalf("SetProductLabels errors: paused %v, competitor %v", errFirst, errSecond)
+	}
+	byProduct, err := st.ListProductLabels(t.Context(), []string{"maya-render"})
+	if err != nil {
+		t.Fatalf("ListProductLabels: %v", err)
+	}
+	var got []string
+	for _, l := range byProduct["maya-render"] {
+		got = append(got, l.Name)
+	}
+	if !slices.Equal(got, first) && !slices.Equal(got, second) {
+		t.Fatalf("defaults after two concurrent replaces = %v, want exactly %v or %v", got, first, second)
+	}
+	if !waited {
+		t.Error("the second replace did not wait for the first's lock on the product key")
+	}
+}
+
+// TestPGRace_LabelDeletedDuringSubmission: a label deleted while a submission
+// that names it is between resolving it and linking it to the new job never
+// leaves the job linked to a label that does not exist. The submission locks
+// the labels it resolves FOR SHARE, so the delete waits for it: the submission
+// commits its link and the delete then removes it with the label. (A
+// submission that lost the label first would instead fail with
+// [store.ErrUnknownLabel].)
+func TestPGRace_LabelDeletedDuringSubmission(t *testing.T) {
+	st, p := pgRace(t)
+	ctx := t.Context()
+	farmID, queueID := seedFarmQueueRace(t, st)
+	maya, err := st.CreateLabel(ctx, store.Label{Name: "maya", Color: "teal"})
+	if err != nil {
+		t.Fatalf("CreateLabel: %v", err)
+	}
+	if _, err := st.CreateLabel(ctx, store.Label{Name: "lighting", Color: "teal"}); err != nil {
+		t.Fatalf("CreateLabel: %v", err)
+	}
+	jobID, stepID := "job-"+uuid.NewString()[:8], "step-"+uuid.NewString()[:8]
+	seed := storetest.NewJob(jobID, farmID, queueID).Step(stepID, store.StepStatusReady)
+	seed.Task(jobID+"-t0", stepID, store.TaskStatusReady)
+	seed.Sub.Labels = []string{"maya", "lighting"}
+
+	p.atStatement(sqlstore.SQLInsertJobLabel)
+	serr, derr, waited := interleave(t, p,
+		func() error { _, err := st.CreateJobSubmission(ctx, seed.Sub); return err },
+		func() error { return st.DeleteLabel(ctx, maya.ID) })
+	assertPausedAt(t, p, sqlstore.SQLInsertJobLabel)
+	if derr != nil {
+		t.Fatalf("DeleteLabel: %v", derr)
+	}
+	switch {
+	case serr == nil:
+		byJob, err := st.ListJobLabels(ctx, []string{jobID})
+		if err != nil {
+			t.Fatalf("ListJobLabels: %v", err)
+		}
+		var names []string
+		for _, l := range byJob[jobID] {
+			if l.ID == maya.ID {
+				t.Fatalf("job labels after the delete = %+v, still carrying the deleted label", byJob[jobID])
+			}
+			names = append(names, l.Name)
+		}
+		if !slices.Equal(names, []string{"lighting"}) {
+			t.Fatalf("job labels after the delete = %v, want [lighting]", names)
+		}
+	case errors.Is(serr, store.ErrUnknownLabel):
+	default:
+		t.Fatalf("submission: %v, want success or ErrUnknownLabel", serr)
+	}
+	raw, err := sql.Open("pgx", st.DSNForTest())
+	if err != nil {
+		t.Fatalf("open a separate connection: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("close the separate connection: %v", err)
+		}
+	})
+	var dangling int
+	if err := raw.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM job_labels jl WHERE NOT EXISTS (SELECT 1 FROM labels l WHERE l.id = jl.label_id)`).Scan(&dangling); err != nil {
+		t.Fatalf("count dangling job labels: %v", err)
+	}
+	if dangling != 0 {
+		t.Fatalf("%d job_labels rows name a label that does not exist", dangling)
+	}
+	if !waited {
+		t.Error("the label delete did not wait for the submission that resolved the label: " +
+			"the submission does not lock the labels it links FOR SHARE")
+	}
+}

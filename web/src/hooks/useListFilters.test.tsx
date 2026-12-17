@@ -80,4 +80,27 @@ describe('useListFilters', () => {
     expect(result.current.pageSize).toBe(100)
     expect(result.current.page).toBe(1)
   })
+  it('reads every repeated label param, in order, skipping blanks', () => {
+    const { result } = renderHook(() => useListFilters(config), {
+      wrapper: wrapper('/?label=urgent&label=&label=lighting'),
+    })
+    expect(result.current.labels).toEqual(['urgent', 'lighting'])
+  })
+
+  it('has no labels when the URL names none', () => {
+    const { result } = renderHook(() => useListFilters(config), { wrapper: wrapper() })
+    expect(result.current.labels).toEqual([])
+  })
+
+  it('setLabels writes one label param per name and clears page', () => {
+    const { result } = renderHook(() => useListFilters(config), {
+      wrapper: wrapper('/?page=3&label=old&status=running'),
+    })
+    act(() => result.current.setLabels(['a', 'b']))
+    expect(result.current.labels).toEqual(['a', 'b'])
+    expect(result.current.page).toBe(1)
+    expect(result.current.status).toBe('running')
+    act(() => result.current.setLabels([]))
+    expect(result.current.labels).toEqual([])
+  })
 })

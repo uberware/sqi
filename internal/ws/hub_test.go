@@ -2207,3 +2207,44 @@ func TestHub_NotifyFarmAlert(t *testing.T) {
 		t.Errorf("payload = %s, want %s", env.Payload, want)
 	}
 }
+
+// TestHub_NotifyLabels: a labels push carries only its kind and reaches every
+// jobs subscriber, an owner-scoped one included, because it names no job.
+func TestHub_NotifyLabels(t *testing.T) {
+	h := newTestHub()
+	all := h.Register("all", Scope{All: true})
+	scoped := h.Register("bob", Scope{Owner: "bob"})
+	for _, id := range []string{"all", "bob"} {
+		if err := h.Subscribe(id, SubjectJobs, 0); err != nil {
+			t.Fatalf("subscribe %s: %v", id, err)
+		}
+	}
+
+	h.NotifyLabels()
+
+	for name, ch := range map[string]chan Envelope{"all": all, "scoped": scoped} {
+		env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+		if !ok {
+			t.Fatalf("%s: did not receive labels push", name)
+		}
+		if env.Subject != SubjectJobs {
+			t.Errorf("%s: subject = %q, want %q", name, env.Subject, SubjectJobs)
+		}
+		const want = `{"kind":"labels"}`
+		if string(env.Payload) != want {
+			t.Errorf("%s: payload = %s, want %s", name, env.Payload, want)
+		}
+	}
+}
+
+// TestHub_NotifyLabels_Unwatched: with no jobs subscriber nothing is built or
+// buffered.
+func TestHub_NotifyLabels_Unwatched(t *testing.T) {
+	h := newTestHub()
+	h.NotifyLabels()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if ring := h.rings[SubjectJobs]; ring != nil {
+		t.Errorf("jobs ring exists after an unwatched NotifyLabels")
+	}
+}

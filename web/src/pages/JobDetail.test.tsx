@@ -2,6 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { useState } from 'react'
@@ -10,7 +11,14 @@ import JobDetail from './JobDetail'
 import { WebSocketProvider } from '@/ws/context'
 import { ToastProvider } from '@/components/Toast'
 import { queryKeys } from '@/api/queries'
-import type { JobDetail as JobDetailType, ListResponse, Principal, Task, Worker } from '@/api/types'
+import type {
+  JobDetail as JobDetailType,
+  Label,
+  ListResponse,
+  Principal,
+  Task,
+  Worker,
+} from '@/api/types'
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 // JobDetail reads useAuth() to gate mutating controls behind 'jobs.write'. Mock
@@ -23,6 +31,7 @@ vi.mock('@/auth/context', () => ({
 }))
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, READ_ONLY_PERMISSIONS } from '@/test/principals'
+import { labelChip } from '@/test/labelChip'
 
 const OPERATOR_PRINCIPAL: Principal = {
   subject: 'u-operator',
@@ -127,6 +136,7 @@ function makeJob(overrides: Partial<JobDetailType> = {}): JobDetailType {
     priority: 50,
     status: 'running',
     template_format: 'yaml',
+    labels: [],
     failed_attempts: 0,
     excluded_workers: [],
     task_counts: {
@@ -389,6 +399,133 @@ describe('JobDetail', () => {
 
       expect(await screen.findByTestId('job-note-text')).toHaveTextContent('approved')
       expect(screen.queryByRole('button', { name: /note/i })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('labels', () => {
+    const lighting: Label = { id: 'l-1', name: 'lighting', color: 'amber', description: '' }
+    const urgent: Label = { id: 'l-2', name: 'urgent', color: 'red', description: 'Due Friday' }
+    const review: Label = { id: 'l-3', name: 'review', color: 'blue', description: '' }
+
+    /**
+     * Serves `job`, empty task and worker lists and the farm's labels; a PUT to
+     * the job's labels answers `putResponse`, or the job carrying the labels sent.
+     */
+    function renderJob(job: JobDetailType, putResponse?: () => Response) {
+      const farm = [lighting, review, urgent]
+      fetchMock.mockImplementation((input, init) => {
+        const url = String(input)
+        if (init?.method === 'PUT' && url.endsWith('/labels')) {
+          if (putResponse) return Promise.resolve(putResponse())
+          const body = JSON.parse(String(init.body)) as { labels: string[] }
+          return Promise.resolve(
+            okJson({ ...job, labels: farm.filter((l) => body.labels.includes(l.name)) }),
+          )
+        }
+        if (url.includes('/api/v1/labels')) return Promise.resolve(okJson(farm))
+        if (url.includes('/tasks')) return Promise.resolve(okJson(makeTaskListResponse([])))
+        if (url.includes('/workers')) return Promise.resolve(okJson(makeWorkerListResponse([])))
+        return Promise.resolve(okJson(job))
+      })
+      render(<JobDetail />, { wrapper: Wrapper })
+    }
+
+    /** The PUT requests sent so far, as [url, parsed body]. */
+    function puts(): [string, unknown][] {
+      return fetchMock.mock.calls
+        .filter(([, init]) => init?.method === 'PUT')
+        .map(([input, init]) => [String(input), JSON.parse(String(init?.body)) as unknown])
+    }
+
+    it("shows the job's labels as chips in the name area", async () => {
+      renderJob(makeJob({ labels: [lighting, urgent] }))
+
+      const section = await screen.findByRole('region', { name: 'Labels' })
+      expect(within(section).getByText(labelChip('Label: lighting'))).toBeInTheDocument()
+      expect(within(section).getByText(labelChip('Label: urgent (Due Friday)'))).toBeInTheDocument()
+      const nameArea = screen.getByRole('heading', { name: 'Test Render Job' }).parentElement
+      expect(nameArea).toContainElement(section)
+      expect(within(section).getByRole('button', { name: 'Edit labels' })).toBeInTheDocument()
+    })
+
+    it('offers Add labels on a job with none', async () => {
+      renderJob(makeJob({ labels: [] }))
+      expect(await screen.findByRole('button', { name: 'Add labels' })).toBeInTheDocument()
+    })
+
+    it('saves the full replacement set with PUT /jobs/{id}/labels', async () => {
+      const user = userEvent.setup()
+      renderJob(makeJob({ labels: [lighting, urgent] }))
+
+      await user.click(await screen.findByRole('button', { name: 'Edit labels' }))
+      const picker = screen.getByRole('group', { name: 'Labels' })
+      // A label a product default added is removable like any other.
+      await user.click(within(picker).getByRole('button', { name: 'Remove label lighting' }))
+      const select = await within(picker).findByRole('combobox', { name: 'Add a label' })
+      await user.selectOptions(select, 'review')
+      await user.click(within(picker).getByRole('button', { name: 'Add label' }))
+      await user.click(screen.getByRole('button', { name: 'Save labels' }))
+
+      await waitFor(() => expect(puts()).toHaveLength(1))
+      expect(puts()[0]).toEqual([
+        '/api/v1/jobs/job-aabbccdd-eeff/labels',
+        { labels: ['urgent', 'review'] },
+      ])
+      // The editor closes, back on the Edit button.
+      expect(await screen.findByRole('button', { name: 'Edit labels' })).toHaveFocus()
+    })
+
+    it('sends an empty list when every label is removed', async () => {
+      const user = userEvent.setup()
+      renderJob(makeJob({ labels: [urgent] }))
+
+      await user.click(await screen.findByRole('button', { name: 'Edit labels' }))
+      await user.click(screen.getByRole('button', { name: 'Remove label urgent' }))
+      await user.click(screen.getByRole('button', { name: 'Save labels' }))
+
+      await waitFor(() => expect(puts()).toHaveLength(1))
+      expect(puts()[0]?.[1]).toEqual({ labels: [] })
+    })
+
+    it('discards the edit on Cancel without sending anything', async () => {
+      const user = userEvent.setup()
+      renderJob(makeJob({ labels: [urgent] }))
+
+      await user.click(await screen.findByRole('button', { name: 'Edit labels' }))
+      await user.click(screen.getByRole('button', { name: 'Remove label urgent' }))
+      await user.click(screen.getByRole('button', { name: 'Cancel editing labels' }))
+
+      expect(await screen.findByText(labelChip('Label: urgent (Due Friday)'))).toBeInTheDocument()
+      expect(puts()).toHaveLength(0)
+    })
+
+    it("shows the server's reason when saving fails", async () => {
+      const user = userEvent.setup()
+      renderJob(makeJob({ labels: [urgent] }), () =>
+        problemJson(400, 'a job carries at most 16 labels'),
+      )
+
+      await user.click(await screen.findByRole('button', { name: 'Edit labels' }))
+      await user.click(screen.getByRole('button', { name: 'Save labels' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('a job carries at most 16 labels')
+      expect(screen.getByRole('button', { name: 'Save labels' })).toBeInTheDocument()
+    })
+
+    it('shows the labels read-only without jobs.write', async () => {
+      setPrincipal(READONLY_PRINCIPAL)
+      renderJob(makeJob({ labels: [urgent] }))
+
+      expect(await screen.findByText(labelChip('Label: urgent (Due Friday)'))).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /labels/i })).not.toBeInTheDocument()
+    })
+
+    it('shows nothing without jobs.write on a job with no labels', async () => {
+      setPrincipal(READONLY_PRINCIPAL)
+      renderJob(makeJob({ labels: [] }))
+
+      await screen.findByRole('heading', { name: 'Test Render Job' })
+      expect(screen.queryByRole('region', { name: 'Labels' })).not.toBeInTheDocument()
     })
   })
 

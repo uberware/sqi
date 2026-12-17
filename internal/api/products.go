@@ -13,6 +13,7 @@ import (
 	"github.com/uberware/sqi/internal/product"
 	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/ws"
 )
 
 // productWaker is the part of [scheduler.Scheduler] the product handler uses:
@@ -48,6 +49,9 @@ type productHandler struct {
 	// overwrites the field from ValidateOptions.Deadline, which
 	// templateValidateOptions computes per request.
 	exprLimits openjd.ExprLimits
+	// notifier pushes a labels event after a product's default labels are
+	// set. May be nil (no push).
+	notifier ws.Notifier
 }
 
 // newProductHandler returns a productHandler wired to the given catalog,
@@ -87,8 +91,13 @@ func newProductHandler(
 // mapping; NewRouter returns only a chi.Mux, which hides a cfg field dropped
 // at that call site. The same applies to internal/server's routerConfig.
 func productHandlerFor(cfg Config, deps Deps, logger *slog.Logger) *productHandler {
-	return newProductHandler(deps.Products, deps.Submitter, deps.Scheduler, deps.Store, logger,
+	h := newProductHandler(deps.Products, deps.Submitter, deps.Scheduler, deps.Store, logger,
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline, cfg.ExprLimits)
+	// A nil *ws.Hub stored in the interface would not compare equal to nil.
+	if deps.Hub != nil {
+		h.notifier = deps.Hub
+	}
+	return h
 }
 
 // templateValidateOptions bounds one validation of a client-supplied product
@@ -131,6 +140,9 @@ type productResponse struct {
 	Source      string `json:"source"`
 	Template    string `json:"template"`
 	Format      string `json:"format"`
+	// DefaultLabels are the labels every job submitted from the product
+	// carries, [] when none.
+	DefaultLabels []labelResponse `json:"default_labels"`
 }
 
 type createProductRequest struct {
@@ -144,11 +156,13 @@ type createProductRequest struct {
 	Format      string `json:"format"`
 }
 
-func toProductResponse(p store.Product) productResponse {
+// toProductResponse converts p, with defaults as its default labels.
+func toProductResponse(p store.Product, defaults []store.Label) productResponse {
 	return productResponse{
 		Name: p.Name, Title: p.Title, Description: p.Description, Readme: p.Readme,
 		Category: p.Category, Version: p.Version, Source: string(p.Source),
 		Template: p.Template, Format: string(p.Format),
+		DefaultLabels: toLabelResponses(defaults),
 	}
 }
 
@@ -288,9 +302,15 @@ func (h *productHandler) listProducts(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "failed to list products")
 		return
 	}
+	defaults, err := productDefaultLabels(r.Context(), h.store, list...)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "products: listing default labels failed", slog.Any("error", err))
+		writeProblem(w, r, http.StatusInternalServerError, "failed to list products")
+		return
+	}
 	out := make([]productResponse, len(list))
 	for i, p := range list {
-		out[i] = toProductResponse(p)
+		out[i] = toProductResponse(p, defaults[store.ProductLabelKey(p.Name)])
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -305,7 +325,13 @@ func (h *productHandler) getProduct(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "failed to get product")
 		return
 	}
-	writeJSON(w, http.StatusOK, toProductResponse(p))
+	defaults, err := productDefaultLabels(r.Context(), h.store, p)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "products: reading default labels failed", slog.Any("error", err))
+		writeProblem(w, r, http.StatusInternalServerError, "failed to get product")
+		return
+	}
+	writeJSON(w, http.StatusOK, toProductResponse(p, defaults[store.ProductLabelKey(p.Name)]))
 }
 
 func (h *productHandler) createProduct(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +348,7 @@ func (h *productHandler) createProduct(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "failed to create product")
 		return
 	}
-	writeJSON(w, http.StatusCreated, toProductResponse(created))
+	writeJSON(w, http.StatusCreated, productResponseAfterWrite(r.Context(), h.store, h.logger, created))
 }
 
 func (h *productHandler) updateProduct(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +369,51 @@ func (h *productHandler) updateProduct(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, toProductResponse(updated))
+	writeJSON(w, http.StatusOK, productResponseAfterWrite(r.Context(), h.store, h.logger, updated))
+}
+
+// setProductLabelsRequest is the body of PUT /api/v1/products/{name}/labels.
+// Labels is a pointer so a body without it is told apart from an empty list.
+type setProductLabelsRequest struct {
+	Labels *[]string `json:"labels"`
+}
+
+// putProductLabels replaces a product's default labels, the labels every job
+// submitted from it carries. The product may be built-in or stored. The
+// defaults are kept by name, so they outlive the product's deletion and apply
+// again to a product later created under the same name.
+func (h *productHandler) putProductLabels(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var req setProductLabelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Labels == nil {
+		writeProblem(w, r, http.StatusBadRequest, "labels is required")
+		return
+	}
+	p, err := h.catalog.GetByName(ctx, nameParam(r))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "product not found")
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "failed to load product")
+		return
+	}
+	labels, err := h.store.SetProductLabels(ctx, p.Name, *req.Labels)
+	if err != nil {
+		if writeProductLabelProblem(w, r, err) {
+			return
+		}
+		h.logger.ErrorContext(ctx, "products: setting default labels failed",
+			slog.String("product", p.Name), slog.Any("error", err))
+		writeProblem(w, r, http.StatusInternalServerError, "failed to set default labels")
+		return
+	}
+	notifyLabels(h.notifier)
+	writeJSON(w, http.StatusOK, toProductResponse(p, labels))
 }
 
 func (h *productHandler) deleteProduct(w http.ResponseWriter, r *http.Request) {
@@ -380,6 +450,9 @@ type submitProductRequest struct {
 	DependsOn        []string `json:"depends_on"`
 	// Paused creates the job paused, so nothing runs until it is resumed.
 	Paused bool `json:"paused"`
+	// Labels names the labels the job carries besides the product's
+	// defaults, matched ignoring case.
+	Labels []string `json:"labels"`
 }
 
 // submitProductJob loads the named product's template and submits a job via
@@ -449,21 +522,11 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		DependsOn:                    req.DependsOn,
 		Paused:                       req.Paused,
 		Deadline:                     exprDeadlineAt(h.exprDeadline),
+		Labels:                       req.Labels,
+		LabelsProduct:                p.Name,
 	})
 	if err != nil {
-		// The wall-clock deadline is checked first and answers 503; see
-		// writeExprDeadlineProblem.
-		if writeExprDeadlineProblem(w, r, h.logger, err,
-			"products: submit exceeded its expression deadline",
-			exprDeadlineProblemDetail, h.exprDeadline) {
-			return
-		}
-		if isSubmitValidationError(err) {
-			writeProblem(w, r, http.StatusUnprocessableEntity, err.Error())
-			return
-		}
-		h.logger.ErrorContext(ctx, "products: submit failed", slog.Any("error", err))
-		writeProblem(w, r, http.StatusInternalServerError, "failed to create job")
+		h.writeSubmitProblem(w, r, err)
 		return
 	}
 	if h.sched != nil && !req.Paused {
@@ -472,6 +535,27 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 
 	respJob := refetchDependsOn(ctx, h.store, h.logger, result.Job, req.DependsOn, "products")
 	writeJSON(w, http.StatusCreated, toJobResponse(respJob))
+}
+
+// writeSubmitProblem answers a failed product submission. The wall-clock
+// deadline is checked first and answers 503 (see writeExprDeadlineProblem);
+// refused labels and template validation errors are the client's, and
+// anything else is a logged 500.
+func (h *productHandler) writeSubmitProblem(w http.ResponseWriter, r *http.Request, err error) {
+	if writeExprDeadlineProblem(w, r, h.logger, err,
+		"products: submit exceeded its expression deadline",
+		exprDeadlineProblemDetail, h.exprDeadline) {
+		return
+	}
+	if writeLabelProblem(w, r, err) {
+		return
+	}
+	if isSubmitValidationError(err) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	h.logger.ErrorContext(r.Context(), "products: submit failed", slog.Any("error", err))
+	writeProblem(w, r, http.StatusInternalServerError, "failed to create job")
 }
 
 // decodeProductBody decodes and validates a product create/update body. When

@@ -144,12 +144,20 @@ var expectedRoutes = []routeExpectation{
 	{method: http.MethodPost, pattern: "/api/v1/jobs", perm: policy.JobsWrite},
 	{method: http.MethodPatch, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},
 	{method: http.MethodPut, pattern: "/api/v1/jobs/{id}/note", perm: policy.JobsWrite},
+	{method: http.MethodPut, pattern: "/api/v1/jobs/{id}/labels", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/cancel", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/retry", perm: policy.JobsWrite},
 	{method: http.MethodDelete, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/tasks/{id}/retry", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/tasks/{id}/cancel", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/products/{name}/jobs", perm: policy.JobsWrite},
+
+	// labels: read under jobs.read, written under labels.manage
+	{method: http.MethodGet, pattern: "/api/v1/labels", perm: policy.JobsRead},
+	{method: http.MethodGet, pattern: "/api/v1/labels/{id}", perm: policy.JobsRead},
+	{method: http.MethodPost, pattern: "/api/v1/labels", perm: policy.LabelsManage},
+	{method: http.MethodPatch, pattern: "/api/v1/labels/{id}", perm: policy.LabelsManage},
+	{method: http.MethodDelete, pattern: "/api/v1/labels/{id}", perm: policy.LabelsManage},
 
 	// workers.read / workers.manage
 	{method: http.MethodGet, pattern: "/api/v1/workers", perm: policy.WorkersRead},
@@ -217,6 +225,7 @@ var expectedRoutes = []routeExpectation{
 	{method: http.MethodPost, pattern: "/api/v1/products", perm: policy.ProductsManage},
 	{method: http.MethodPut, pattern: "/api/v1/products/{name}", perm: policy.ProductsManage},
 	{method: http.MethodDelete, pattern: "/api/v1/products/{name}", perm: policy.ProductsManage},
+	{method: http.MethodPut, pattern: "/api/v1/products/{name}/labels", perm: policy.ProductsManage},
 	{method: http.MethodPost, pattern: "/api/v1/presets/{name}/install", perm: policy.ProductsManage},
 
 	// diagnostics.read
@@ -410,7 +419,7 @@ func TestAuthz_RouteSweep_DisabledAuthAllowsAll(t *testing.T) {
 // assertion cannot tell the difference.
 // TestAuthz_OwnershipSweep_EnforcesOwnerScoping below seeds a real job (and
 // task) per owner and asserts a scoped `user` principal gets a non-403 on its
-// own object and a 403 on someone else's, for each of the 12 job and task
+// own object and a 403 on someone else's, for each of the 13 job and task
 // object routes that router.go wraps in requireJobAccessByJobID or
 // requireJobAccessByTaskID.
 
@@ -430,6 +439,7 @@ var ownershipGatedRoutes = []routeExpectation{
 	// jobs.write
 	{method: http.MethodPatch, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},
 	{method: http.MethodPut, pattern: "/api/v1/jobs/{id}/note", perm: policy.JobsWrite},
+	{method: http.MethodPut, pattern: "/api/v1/jobs/{id}/labels", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/cancel", perm: policy.JobsWrite},
 	{method: http.MethodPost, pattern: "/api/v1/jobs/{id}/retry", perm: policy.JobsWrite},
 	{method: http.MethodDelete, pattern: "/api/v1/jobs/{id}", perm: policy.JobsWrite},

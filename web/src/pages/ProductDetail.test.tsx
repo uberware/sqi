@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router'
 import { ToastProvider } from '@/components/Toast'
+import { WebSocketProvider } from '@/ws/context'
 import ProductDetail from './ProductDetail'
-import type { Principal, Product } from '@/api/types'
+import type { Label, Principal, Product } from '@/api/types'
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 // ProductDetail reads useAuth() to gate mutating controls behind
@@ -21,6 +22,7 @@ vi.mock('@/auth/context', () => ({
 }))
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, READ_ONLY_PERMISSIONS } from '@/test/principals'
+import { labelChip } from '@/test/labelChip'
 
 const OPERATOR_PRINCIPAL: Principal = {
   subject: 'u-operator',
@@ -46,16 +48,57 @@ function setPrincipal(principal: Principal) {
   })
 }
 
+// ── Mock WebSocket ────────────────────────────────────────────────────────────
+
+class MockWebSocket {
+  static instances: MockWebSocket[] = []
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+
+  readyState = MockWebSocket.CONNECTING
+  onopen: ((event: Event) => void) | null = null
+  onclose: ((event: CloseEvent) => void) | null = null
+  onerror: ((event: Event) => void) | null = null
+  onmessage: ((event: MessageEvent) => void) | null = null
+  sentMessages: string[] = []
+  url: string
+
+  constructor(url: string) {
+    this.url = url
+    MockWebSocket.instances.push(this)
+  }
+
+  send(data: string): void {
+    this.sentMessages.push(data)
+  }
+
+  close(): void {
+    this.readyState = MockWebSocket.CLOSED
+  }
+
+  simulateOpen(): void {
+    this.readyState = MockWebSocket.OPEN
+    this.onopen?.(new Event('open'))
+  }
+}
+
 const fetchMock = vi.fn<typeof fetch>()
 beforeEach(() => {
+  MockWebSocket.instances = []
   fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('WebSocket', MockWebSocket)
   // Default every test to an operator principal so the gated
   // controls render; the read-only gating tests override
   // this via setPrincipal(READONLY_PRINCIPAL).
   setPrincipal(OPERATOR_PRINCIPAL)
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 function ok(body: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), {
@@ -75,6 +118,7 @@ function makeProduct(over: Partial<Product> = {}): Product {
     source: 'custom',
     template: 'name: my-template',
     format: 'yaml',
+    default_labels: [],
     ...over,
   }
 }
@@ -96,14 +140,16 @@ function renderDetail(path: string) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <ToastProvider>
-          <Routes>
-            <Route path="/products/:name" element={<ProductDetail />} />
-            <Route path="/products/:name/edit" element={<LocationDisplay />} />
-            <Route path="/products/new" element={<LocationDisplay />} />
-            <Route path="/products" element={<LocationDisplay />} />
-          </Routes>
-        </ToastProvider>
+        <WebSocketProvider url="ws://test">
+          <ToastProvider>
+            <Routes>
+              <Route path="/products/:name" element={<ProductDetail />} />
+              <Route path="/products/:name/edit" element={<LocationDisplay />} />
+              <Route path="/products/new" element={<LocationDisplay />} />
+              <Route path="/products" element={<LocationDisplay />} />
+            </Routes>
+          </ToastProvider>
+        </WebSocketProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -312,5 +358,111 @@ describe('ProductDetail readme/template tabs', () => {
     expect(await screen.findByText('desc')).toBeInTheDocument()
     await user.click(screen.getByRole('tab', { name: 'OpenJD Template' }))
     expect(screen.getByText('desc')).toBeInTheDocument()
+  })
+})
+
+describe('ProductDetail default labels', () => {
+  const lighting: Label = { id: 'l-1', name: 'lighting', color: 'amber', description: '' }
+  const review: Label = { id: 'l-2', name: 'review', color: 'blue', description: '' }
+  const urgent: Label = { id: 'l-3', name: 'urgent', color: 'red', description: 'Due Friday' }
+
+  /**
+   * Serves `product` and the farm's labels; a PUT to the product's labels
+   * answers `putResponse`, or stores the labels sent and answers the product.
+   */
+  function serve(product: Product, putResponse?: () => Response) {
+    const farm = [lighting, review, urgent]
+    let current = product
+    fetchMock.mockImplementation((input, init) => {
+      const url = String(input)
+      if (init?.method === 'PUT') {
+        if (putResponse) return Promise.resolve(putResponse())
+        const body = JSON.parse(String(init.body)) as { labels: string[] }
+        current = { ...current, default_labels: farm.filter((l) => body.labels.includes(l.name)) }
+        return Promise.resolve(ok(current))
+      }
+      if (url === '/api/v1/labels') return Promise.resolve(ok(farm))
+      return Promise.resolve(ok(current))
+    })
+  }
+
+  function puts(): [string, unknown][] {
+    return fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'PUT')
+      .map(([input, init]) => [String(input), JSON.parse(String(init?.body)) as unknown])
+  }
+
+  it('shows the default labels read-only without products.manage', async () => {
+    setPrincipal(READONLY_PRINCIPAL)
+    serve(makeProduct({ default_labels: [urgent] }))
+    renderDetail('/products/my-render')
+
+    const field = await screen.findByRole('region', { name: 'Default labels' })
+    expect(within(field).getByText(labelChip('Label: urgent (Due Friday)'))).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /default labels/i })).not.toBeInTheDocument()
+  })
+
+  it('shows a dash for a product without default labels to a read-only viewer', async () => {
+    setPrincipal(READONLY_PRINCIPAL)
+    serve(makeProduct())
+    renderDetail('/products/my-render')
+
+    const field = await screen.findByRole('region', { name: 'Default labels' })
+    expect(field).toHaveTextContent('—')
+  })
+
+  it('edits the defaults of a built-in with products.manage, sending the full set', async () => {
+    const user = userEvent.setup()
+    serve(makeProduct({ name: 'script', source: 'builtin', default_labels: [lighting, urgent] }))
+    renderDetail('/products/script')
+
+    await user.click(await screen.findByRole('button', { name: 'Edit default labels' }))
+    const picker = screen.getByRole('group', { name: 'Default labels' })
+    await user.click(within(picker).getByRole('button', { name: 'Remove label urgent' }))
+    const select = await within(picker).findByRole('combobox', { name: 'Add a label' })
+    await user.selectOptions(select, 'review')
+    await user.click(within(picker).getByRole('button', { name: 'Add label' }))
+    await user.click(screen.getByRole('button', { name: 'Save default labels' }))
+
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]).toEqual([
+      '/api/v1/products/script/labels',
+      { labels: ['lighting', 'review'] },
+    ])
+    const field = await screen.findByRole('region', { name: 'Default labels' })
+    expect(within(field).getByText(labelChip('Label: review'))).toBeInTheDocument()
+    expect(within(field).queryByText(labelChip(/Label: urgent/))).not.toBeInTheDocument()
+  })
+
+  it("shows the server's reason when saving fails", async () => {
+    const user = userEvent.setup()
+    serve(makeProduct({ default_labels: [lighting] }), () =>
+      ok(
+        { type: 'about:blank', title: 'Bad Request', status: 400, detail: 'unknown label "x"' },
+        400,
+      ),
+    )
+    renderDetail('/products/my-render')
+
+    await user.click(await screen.findByRole('button', { name: 'Edit default labels' }))
+    await user.click(screen.getByRole('button', { name: 'Save default labels' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('unknown label "x"')
+  })
+
+  // The labels push arrives on `jobs` only while some view subscribes to it.
+  it('subscribes to jobs while mounted, for live label changes', async () => {
+    serve(makeProduct({ default_labels: [lighting] }))
+    renderDetail('/products/my-render')
+    await screen.findByRole('region', { name: 'Default labels' })
+
+    const ws = MockWebSocket.instances[0]
+    if (!ws) throw new Error('no socket')
+    ws.simulateOpen()
+    const subjects = ws.sentMessages
+      .map((m) => JSON.parse(m) as { type: string; subject: string })
+      .filter((m) => m.type === 'subscribe')
+      .map((m) => m.subject)
+    expect(subjects).toContain('jobs')
   })
 })

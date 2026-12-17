@@ -57,6 +57,7 @@ describe('Admin hub', () => {
     ['Storage', '/storage-locations'],
     ['Locations', '/compute-locations'],
     ['Products', '/products'],
+    ['Labels', '/labels'],
     ['Server Log', '/server-log'],
     ['Servers', '/servers'],
   ]
@@ -122,6 +123,38 @@ describe('Admin hub', () => {
         </MemoryRouter>,
       )
       expect(screen.queryByRole('link', { name: /^Servers/i })).not.toBeInTheDocument()
+    })
+
+    it('shows the Labels card for an operator, who holds labels.manage', () => {
+      setPrincipal({
+        subject: 's',
+        display_name: 'n',
+        roles: ['operator'],
+        kind: 'user',
+        permissions: OPERATOR_PERMISSIONS,
+      })
+      render(
+        <MemoryRouter>
+          <Admin />
+        </MemoryRouter>,
+      )
+      expect(screen.getByRole('link', { name: /^Labels/i })).toHaveAttribute('href', '/labels')
+    })
+
+    it('hides the Labels card for a user, who lacks labels.manage', () => {
+      setPrincipal({
+        subject: 's',
+        display_name: 'n',
+        roles: ['user'],
+        kind: 'user',
+        permissions: USER_PERMISSIONS,
+      })
+      render(
+        <MemoryRouter>
+          <Admin />
+        </MemoryRouter>,
+      )
+      expect(screen.queryByRole('link', { name: /^Labels/i })).not.toBeInTheDocument()
     })
 
     it('hides the Users card for an operator (users.read is admin-only)', () => {

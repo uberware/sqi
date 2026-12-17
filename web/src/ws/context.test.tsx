@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { render, renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
+import { queryKeys } from '@/api/queries'
 import {
   OVERFLOW_REFRESH_DELAY_MS,
   WebSocketProvider,
+  useLabelsLive,
   useMissedPushes,
   useWebSocket,
   useConnectionState,
@@ -305,6 +307,70 @@ describe('overflow refresh', () => {
   })
 })
 
+describe('labels push', () => {
+  /** Mounts the provider with two `jobs` subscribers, connected, and spies on invalidation. */
+  function setup() {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    function Wrapper({ children }: { children: ReactNode }) {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <WebSocketProvider url="ws://test">{children}</WebSocketProvider>
+        </QueryClientProvider>
+      )
+    }
+    const handler = vi.fn()
+    renderHook(
+      () => {
+        useWebSocket('jobs', handler)
+        useWebSocket('jobs', handler)
+        useWebSocket('workers', handler)
+      },
+      { wrapper: Wrapper },
+    )
+    act(() => {
+      instance(0).simulateOpen()
+    })
+    const push = (subject: string, payload: unknown) => {
+      act(() => {
+        instance(0).simulateMessage({ type: 'push', subject, payload, seq: 1 })
+      })
+    }
+    return { invalidate, handler, push }
+  }
+
+  const keys = (invalidate: ReturnType<typeof setup>['invalidate']) =>
+    invalidate.mock.calls.map((c) => c[0]?.queryKey)
+
+  // The push names no job: re-read the labels and whatever shows them, once,
+  // however many views subscribe to `jobs`.
+  it('refetches labels, jobs and products once for a labels push on jobs', () => {
+    const { invalidate, handler, push } = setup()
+    push('jobs', { kind: 'labels' })
+    expect(keys(invalidate)).toEqual([
+      queryKeys.labels.all,
+      queryKeys.jobs.all,
+      queryKeys.products.all,
+    ])
+    // The views' own handlers still receive it, and their guards ignore it.
+    expect(handler).toHaveBeenCalledTimes(2)
+  })
+
+  it("refetches the label counts when a job's labels change", () => {
+    const { invalidate, push } = setup()
+    push('jobs', { job_id: 'j1', status: 'running', change: 'labels', updated_at: '' })
+    expect(keys(invalidate)).toEqual([queryKeys.labels.all])
+  })
+
+  it('ignores other job pushes and pushes on other subjects', () => {
+    const { invalidate, push } = setup()
+    push('jobs', { job_id: 'j1', status: 'running', updated_at: '' })
+    push('jobs', { job_id: 'j1', status: 'running', change: 'note', updated_at: '' })
+    push('workers', { kind: 'labels' })
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+})
+
 describe('useMissedPushes', () => {
   function setup(subject = 'tasks/t1/logs') {
     const onMissed = vi.fn()
@@ -343,5 +409,48 @@ describe('useMissedPushes', () => {
       instance(1).simulateOpen()
     })
     expect(onMissed).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useLabelsLive', () => {
+  function sent(kind: string): string[] {
+    return instance(0)
+      .sentMessages.map((m) => JSON.parse(m) as { type: string; subject: string })
+      .filter((m) => m.type === kind)
+      .map((m) => m.subject)
+  }
+
+  function Live() {
+    useLabelsLive()
+    return null
+  }
+
+  // The labels push arrives on `jobs` only while something subscribes to it.
+  it('subscribes to jobs while mounted, so labels pushes reach the provider', () => {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const tree = (mounted: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <WebSocketProvider url="ws://test">{mounted && <Live />}</WebSocketProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(tree(true))
+    act(() => {
+      instance(0).simulateOpen()
+    })
+    expect(sent('subscribe')).toEqual(['jobs'])
+
+    act(() => {
+      instance(0).simulateMessage({
+        type: 'push',
+        subject: 'jobs',
+        payload: { kind: 'labels' },
+        seq: 1,
+      })
+    })
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toContainEqual(queryKeys.labels.all)
+
+    rerender(tree(false))
+    expect(sent('unsubscribe')).toEqual(['jobs'])
   })
 })

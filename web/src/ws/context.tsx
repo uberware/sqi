@@ -4,7 +4,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { invalidateLabelled, queryKeys } from '@/api/queries'
 import { WebSocketClient } from './client'
+import { isJobEvent, isLabelsEvent } from './events'
 import type { ConnectionState, MessageHandler } from './types'
 
 export type { ConnectionState, MessageHandler }
@@ -38,7 +40,8 @@ function useWsContext(): WsContextValue {
  * Provides a single {@link WebSocketClient} to the React tree and tracks its
  * connection state. Connects on mount and disconnects on unmount. Live queries
  * are refetched after a reconnect and after an `overflow`, since pushes missed
- * then are not replayed.
+ * then are not replayed. A labels push on `jobs` (while any view subscribes to
+ * it) refetches the labels, jobs and products, once per push.
  *
  * @param url - Optional explicit WebSocket URL; defaults to `/api/v1/ws` on the
  *   current origin (with `ws`/`wss` chosen from the page protocol).
@@ -73,10 +76,22 @@ export function WebSocketProvider({ children, url }: { children: ReactNode; url?
         void queryClient.invalidateQueries()
       }, OVERFLOW_REFRESH_DELAY_MS)
     })
+    // Label changes reach every `jobs` subscriber; handle them here, once, not
+    // in each view. A labels push names no job, so the views' guards skip it.
+    const offPush = client.onPush((subject, payload) => {
+      if (subject !== 'jobs') return
+      if (isLabelsEvent(payload)) {
+        invalidateLabelled(queryClient)
+      } else if (isJobEvent(payload) && payload.change === 'labels') {
+        // The job's own views refetch it; the label usage counts moved too.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
+      }
+    })
     client.connect()
     return () => {
       off()
       offOverflow()
+      offPush()
       if (overflowTimer !== null) clearTimeout(overflowTimer)
       client.disconnect()
     }
@@ -110,6 +125,19 @@ export function useWebSocket(subject: string, handler: MessageHandler): void {
       client.unsubscribe(subject, stableHandler)
     }
   }, [client, subject])
+}
+
+/** Subscribes to nothing in particular: the provider handles the pushes. */
+const ignorePush: MessageHandler = () => {}
+
+/**
+ * Keep the labels, and the jobs and products that show them, live while the
+ * calling component is mounted. The provider refetches them on a labels push,
+ * which arrives on `jobs` only while something subscribes to that subject, so
+ * a view that shows labels but no job list subscribes here.
+ */
+export function useLabelsLive(): void {
+  useWebSocket('jobs', ignorePush)
 }
 
 /**

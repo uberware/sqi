@@ -59,6 +59,36 @@
   --color-status-canceled-bg: #909ead;
   --color-status-canceled-text: #1c1e21;
 
+  /* ---- Labels (one bg/text pair per palette key; each pair >= 4.5:1, checked
+     by labelContrast.test.ts). The same pairs as the DCC submitter's chips
+     (clients/submitter qt/dialog.py _LABEL_COLORS). ---- */
+  --color-label-red-bg: #fecaca;
+  --color-label-red-text: #7f1d1d;
+  --color-label-orange-bg: #fed7aa;
+  --color-label-orange-text: #7c2d12;
+  --color-label-amber-bg: #fde68a;
+  --color-label-amber-text: #78350f;
+  --color-label-yellow-bg: #fef08a;
+  --color-label-yellow-text: #713f12;
+  --color-label-lime-bg: #d9f99d;
+  --color-label-lime-text: #365314;
+  --color-label-green-bg: #bbf7d0;
+  --color-label-green-text: #14532d;
+  --color-label-teal-bg: #99f6e4;
+  --color-label-teal-text: #134e4a;
+  --color-label-cyan-bg: #a5f3fc;
+  --color-label-cyan-text: #164e63;
+  --color-label-blue-bg: #bfdbfe;
+  --color-label-blue-text: #1e3a8a;
+  --color-label-indigo-bg: #c7d2fe;
+  --color-label-indigo-text: #312e81;
+  --color-label-purple-bg: #e9d5ff;
+  --color-label-purple-text: #581c87;
+  --color-label-pink-bg: #fbcfe8;
+  --color-label-pink-text: #831843;
+  --color-label-gray-bg: #e5e7eb;
+  --color-label-gray-text: #1f2937;
+
   /* ---- Severity ---- */
   --color-success: #2da44e;
   --color-success-muted: #dafbe1;
@@ -211,6 +241,36 @@
   /* ---- Status: canceled ---- */
   --color-status-canceled-bg: #3d3941;
   --color-status-canceled-text: #8d7c8b;
+
+  /* ---- Labels: each light pair swapped, so the 900 shade is the chip and the
+     200 shade its text; gray takes a lighter chip, since its light text color
+     is too close to the surface. Each pair >= 4.5:1. ---- */
+  --color-label-red-bg: #7f1d1d;
+  --color-label-red-text: #fecaca;
+  --color-label-orange-bg: #7c2d12;
+  --color-label-orange-text: #fed7aa;
+  --color-label-amber-bg: #78350f;
+  --color-label-amber-text: #fde68a;
+  --color-label-yellow-bg: #713f12;
+  --color-label-yellow-text: #fef08a;
+  --color-label-lime-bg: #365314;
+  --color-label-lime-text: #d9f99d;
+  --color-label-green-bg: #14532d;
+  --color-label-green-text: #bbf7d0;
+  --color-label-teal-bg: #134e4a;
+  --color-label-teal-text: #99f6e4;
+  --color-label-cyan-bg: #164e63;
+  --color-label-cyan-text: #a5f3fc;
+  --color-label-blue-bg: #1e3a8a;
+  --color-label-blue-text: #bfdbfe;
+  --color-label-indigo-bg: #312e81;
+  --color-label-indigo-text: #c7d2fe;
+  --color-label-purple-bg: #581c87;
+  --color-label-purple-text: #e9d5ff;
+  --color-label-pink-bg: #831843;
+  --color-label-pink-text: #fbcfe8;
+  --color-label-gray-bg: #374151;
+  --color-label-gray-text: #e5e7eb;
 
   /* ---- Severity ---- */
   --color-success: #57a162;

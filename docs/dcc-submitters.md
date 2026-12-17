@@ -1002,6 +1002,22 @@ several targets are submitted at once, every job gets the same note. The server
 trims it and refuses one over 1000 characters. In code it is
 `JobOptions(note="...")`.
 
+### Labels
+
+The **Labels** row under **Note** puts [labels](api.md#labels) on the job, so
+it shows in its color in the web UI's job list. The chosen product's
+[default labels](products.md#default-labels) appear as fixed chips: the server
+puts them on every job from that product, so the dialog neither sends them
+nor lets the artist remove them here (the job's labels can be changed after
+submission in the web UI). Below them, a checklist offers every other label,
+each with a swatch of its color; tick the ones to add. Only labels that exist
+on the server are offered, so a submission cannot name an unknown one. The
+row is hidden when there is nothing to show; if the labels cannot be loaded
+it says so, and the product's defaults still apply. Like **Note**, it sits
+outside the Advanced group, and when several targets are submitted at once
+every job gets the same labels. In code it is `JobOptions(labels=["lighting"])`,
+the names of the labels added on top of the defaults.
+
 ### Owner field and `jobs.submit_as`
 
 The Owner field appears only when the session's credential holds the
@@ -2299,7 +2315,7 @@ the same server every other client uses.
 |---|---|
 | `GET /api/v1/products` | List the product catalog (name, title, description, category). |
 | `GET /api/v1/products/{name}/parameters` | Fetch the chosen product's parsed parameter schema, including `userInterface` hints, to build a form. |
-| `POST /api/v1/products/{name}/jobs` | Submit a job: body `{ "farm_id", "queue_id", "name", "parameters": { ... }, plus optional "owner", "submitter", "priority", "project", "note", "depends_on", "max_attempts", "retry_delay_seconds", "failure_limit", "estimated_seconds", "paused" }`. |
+| `POST /api/v1/products/{name}/jobs` | Submit a job: body `{ "farm_id", "queue_id", "name", "parameters": { ... }, plus optional "owner", "submitter", "priority", "project", "note", "labels", "depends_on", "max_attempts", "retry_delay_seconds", "failure_limit", "estimated_seconds", "paused" }`. The product's default labels come back on each product from `GET /api/v1/products` as `default_labels`, and `GET /api/v1/labels` lists the labels a UI may offer. |
 
 `internal/api/openapi.yaml` is the authoritative wire contract for all three;
 where it and this doc disagree, it wins. The [parameter convention

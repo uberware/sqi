@@ -34,6 +34,7 @@ contract is the OpenAPI spec described in [`api.md`](./api.md).
 - [Workers](#workers)
 - [Farm, queue, and resource CRUD](#farm-queue-and-resource-crud)
 - [Products](#products)
+- [Labels](#labels)
 - [Live events (WebSocket, `ws` extra)](#live-events-websocket-ws-extra)
 - [Conveniences](#conveniences)
 - [Command line (`sqi`)](#command-line-sqi)
@@ -163,7 +164,7 @@ are equivalent. `None` filters are omitted from the request entirely.
 
 ## Submitting jobs
 
-`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False) -> Job`
+`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False, labels=None) -> Job`
 
 The template may be a `str` (sent verbatim), a `pathlib.Path` (read from disk),
 or a `dict` (serialized to JSON). The `Content-Type` is chosen automatically —
@@ -180,6 +181,12 @@ upstream completes (or canceled if one fails, is canceled, or is deleted).
 `estimated_seconds` (1 to 2147483647) is an optional estimate of the job's total task run time; `submit_product_job` accepts it too.
 
 `note` is an optional note kept on the job, for keeping track of a submission; `submit_product_job` and `submit_and_wait` accept it too, and `set_job_note` changes it later. The server trims it and allows at most 1000 characters with no control characters other than newline and tab, raising `BadRequestError` (400) otherwise. `submit_job` sends it as a query parameter, so a reverse proxy with a small URL limit can refuse a long note; `submit_product_job` sends it in the body.
+
+`labels` is an optional list of [label](#labels) names to put on the job,
+matched ignoring case; `submit_product_job` accepts it too, where the job also
+gets the product's default labels. A name that matches no label, or more than
+16 labels in all, raises `BadRequestError` (400) and creates nothing.
+`submit_job` sends the names as repeated `label` query parameters.
 
 `paused=True` creates the job `paused`, so nothing runs until `resume_job` is
 called. With `depends_on`, a paused job that is still waiting on an upstream
@@ -236,13 +243,14 @@ can show it to the artist.
 
 | Method | Description |
 |---|---|
-| `list_jobs(*, status, farm_id, queue_id, owner, project, sort_by, sort_dir, limit, offset, include_timing=False) -> Page[Job]` | One page of jobs. `include_timing=True` adds each job's `remaining_seconds`, `remaining_basis` and `as_of`; otherwise they are `None`. |
+| `list_jobs(*, status, farm_id, queue_id, owner, project, sort_by, sort_dir, limit, offset, include_timing=False, labels=None) -> Page[Job]` | One page of jobs. `include_timing=True` adds each job's `remaining_seconds`, `remaining_basis` and `as_of`; otherwise they are `None`. `labels` keeps only the jobs carrying every named label (at most 16; an unknown name gives an empty page). |
 | `iter_jobs(...) -> Iterator[Job]` | Same filters, auto-paged. |
 | `get_job(job_id) -> Job` | Detailed job with `steps` and `task_counts`; 404 → `NotFoundError`. Each `Step` also carries its own `task_counts` and `progress_percent` (0-100, counting running tasks by their reported progress; `None` for a step with no non-canceled tasks, or when the server could not read them). |
 | `pause_job(job_id) -> Job` / `resume_job(job_id) -> Job` | Pause (a pending, running or blocked job) / resume; returns the updated job. A resumed job still waiting on `depends_on` comes back `blocked`, or already `pending`/`canceled` if its upstreams finished while it was paused. |
 | `set_job_priority(job_id, priority) -> Job` | Validates `priority >= 1` client-side before sending. |
 | `set_job_estimate(job_id, seconds) -> Job` | Sets the run-time estimate in seconds (1 to 2147483647); `None` clears it. Validated client-side. |
 | `set_job_note(job_id, note) -> Job` | Sets the job's note, in any job status (finished jobs included); `""` clears it. Validated by the server (400 → `BadRequestError`). |
+| `set_job_labels(job_id, labels) -> Job` | Replaces the job's labels with exactly the names given, in any job status, product defaults included; `[]` clears them. An unknown name or more than 16 → `BadRequestError`, with nothing changed. |
 | `cancel_job(job_id) -> None` | POST `/jobs/{id}/cancel`; returns `None` on `204`. |
 | `retry_job(job_id) -> RetryJobResult` | POST `/jobs/{id}/retry`; revives all `failed`/`canceled` tasks; returns `RetryJobResult(job_id, retried)`. |
 | `delete_job(job_id) -> None` | DELETE; permanently deletes the job and all data (cancels active tasks first); returns `None` on `204`. |
@@ -368,7 +376,7 @@ also carries read-only, server-computed `in_use` (active claims) and
 ## Products
 
 Products are named, versioned wrappers around OpenJD templates stored in the
-server's catalog. Eight methods cover them:
+server's catalog. Nine methods cover them:
 
 | Method | Description |
 |---|---|
@@ -379,7 +387,8 @@ server's catalog. Eight methods cover them:
 | `update_product(name, *, template, format, title=None, description=None, category=None, version=None) -> Product` | Full PUT replacement of a custom product. |
 | `delete_product(name) -> None` | Delete a custom product; a built-in raises `SqiAuthError` (403). |
 | `get_product_parameters(name) -> list[ProductParameter]` | The parsed job parameters — type, default, allowed values, and `user_interface` hints. 404 → `NotFoundError`; an unparseable stored template → `ValidationError` (422). |
-| `submit_product_job(name, *, farm_id, queue_id, job_name=None, owner=None, submitter=None, priority=None, project=None, note=None, parameters=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False) -> Job` | Submit a job from a product. |
+| `submit_product_job(name, *, farm_id, queue_id, job_name=None, owner=None, submitter=None, priority=None, project=None, note=None, parameters=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False, labels=None) -> Job` | Submit a job from a product. `labels` are added to the product's default labels. |
+| `set_product_labels(name, labels) -> Product` | Replace a product's default labels (built-ins too); needs `products.manage`. An unknown name or more than 16 → `BadRequestError`. |
 
 ```python
 products = sqi.list_products()
@@ -398,6 +407,44 @@ job = sqi.submit_product_job(
 `submit_product_job` uses the keyword `job_name=` (not `name=`) so it does not
 shadow the positional product `name`; the wire field sent to the server is
 `"name"`.
+
+`Product.default_labels` lists the labels every job submitted from the product
+carries ([default labels](products.md#default-labels)); it is empty when there
+are none.
+
+## Labels
+
+[Labels](api.md#labels) are named, colored tags an admin defines and jobs
+carry. Each is a `Label` with `id`, `name`, `color` (a palette key: `red`,
+`orange`, `amber`, `yellow`, `lime`, `green`, `teal`, `cyan`, `blue`, `indigo`,
+`purple`, `pink`, `gray`) and `description`. `Job.labels` holds the labels a
+job carries, ordered by name ignoring case, and is empty when it carries none
+(or the server predates labels).
+
+| Method | Description |
+|---|---|
+| `list_labels() -> list[Label]` | Every label, ordered by name ignoring case. |
+| `get_label(label_id) -> Label` | One label by ID; 404 → `NotFoundError`. |
+| `create_label(name, color, *, description="") -> Label` | Needs `labels.manage`. A name another label has, ignoring case, raises `ConflictError` (409); a bad name, color or description raises `BadRequestError`. |
+| `update_label(label_id, *, name=None, color=None, description=None) -> Label` | Needs `labels.manage`. Sends only the fields given; `description=""` clears the description. |
+| `delete_label(label_id) -> None` | Needs `labels.manage`. Removes the label from every job and product. |
+
+`Label.job_count` and `Label.product_count` are how many jobs carry the label
+and how many products apply it by default. The server returns them from
+`list_labels` and `get_label` only to a caller holding `labels.manage` (always,
+with auth off); otherwise they are `None`.
+
+```python
+sqi.create_label("maya", "teal", description="Maya renders")
+sqi.set_product_labels("maya-layer-render", ["maya"])
+job = sqi.submit_product_job(
+    "maya-layer-render", farm_id=farm_id, queue_id=queue_id,
+    parameters={...}, labels=["lighting"],
+)
+print([label.name for label in job.labels])   # ['lighting', 'maya']
+for job in sqi.iter_jobs(labels=["maya", "lighting"]):
+    print(job.id, job.name)
+```
 
 ## Live events (WebSocket, `ws` extra)
 
@@ -570,7 +617,10 @@ WebSocket event stream and never poll, so they need the `ws` extra:
 pip install "sqi-sdk[ws]"
 ```
 
-Without it, both exit 6 with the install hint.
+Without it, both exit 6 with the install hint. The `sqi` command also manages
+[labels](#labels): `sqi label`, `sqi job set-labels` and
+`sqi product set-labels` (see [Labels](#labels-sqi-label-and-set-labels)),
+which need no extra.
 
 ### Server and credential
 
@@ -730,3 +780,44 @@ line it already printed, and task changes made while it was disconnected or
 dropped are not recovered. A refused credential (exit 6), an `error` frame from the server
 (exit 6) or a job that has disappeared (exit 4) ends the wait at any time, and
 a wrong `--server` exits 6 rather than retrying.
+
+### Labels: `sqi label` and `set-labels`
+
+```
+sqi label list [--server URL] [--json]
+sqi label show <label> [--server URL] [--json]
+sqi label create <name> --color COLOR [--description TEXT] [--server URL] [--json]
+sqi label update <label> [--name NAME] [--color COLOR] [--description TEXT] [--server URL] [--json]
+sqi label delete <label> [--server URL]
+sqi job set-labels <job-id> [NAME ...] [--server URL] [--json]
+sqi product set-labels <product> [NAME ...] [--server URL] [--json]
+```
+
+`show`, `update` and `delete` take the label's ID or its name. A name matches
+ignoring case, as the server matches label names; an argument that is some
+label's ID picks that label even when another label has it as its name.
+
+`list` and `show` print one line per label, `<id>  <name>  <color>
+<description>`, followed by `jobs=N products=N` when the server returns the
+usage counts (to a credential holding `labels.manage`, or with auth off).
+`--json` prints the label, or the list, as JSON instead. `create` and `update`
+print the label as stored; `update` needs at least one of `--name`, `--color`
+and `--description`, and `--description ""` clears the description. `--color`
+is checked against the palette before anything is sent.
+
+`set-labels` replaces a job's labels, or a product's default labels, with
+exactly the names given, and prints the result, such as
+`job <id> labels: lighting, maya`, or with `--json` the labels as a JSON list;
+with no names it removes them all. Creating,
+changing and deleting labels needs `labels.manage`, a product's defaults
+`products.manage`, and a job's labels `jobs.write` on that job.
+
+These commands exit with:
+
+| Code | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | The server refused or failed the request, for example an unknown label name or a missing permission; its detail is printed on stderr. |
+| 2 | Usage error. |
+| 4 | The label, job or product was not found, or no label has the ID or name given. |
+| 6 | Cannot start: the server refused the credential or could not be reached. |

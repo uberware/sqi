@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { ReactNode } from 'react'
 import DebouncedSearchInput from './DebouncedSearchInput'
 import styles from './FilterToolbar.module.css'
 
@@ -19,6 +20,8 @@ export interface FilterToolbarProps {
   searchLabel: string
   /** `bar` (default): a full-width page bar. `inline`: no bar chrome, for use inside a section. */
   variant?: 'bar' | 'inline'
+  /** Further filter controls, after the search box. */
+  children?: ReactNode
 }
 
 export default function FilterToolbar({
@@ -30,6 +33,7 @@ export default function FilterToolbar({
   searchPlaceholder,
   searchLabel,
   variant = 'bar',
+  children,
 }: FilterToolbarProps) {
   return (
     <div
@@ -65,6 +69,7 @@ export default function FilterToolbar({
         placeholder={searchPlaceholder}
         aria-label={searchLabel}
       />
+      {children}
     </div>
   )
 }

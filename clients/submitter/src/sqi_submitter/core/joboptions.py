@@ -18,6 +18,9 @@ class JobOptions:
     max_attempts: int | None = None
     retry_delay_seconds: int | None = None
     failure_limit: int | None = None
+    #: Names of labels to put on the job on top of the product's default
+    #: labels, which the server adds itself.
+    labels: list[str] | None = None
     #: Create the job paused, so nothing runs until it is resumed. Unlike the
     #: fields above it has no "inherit" state: ``False`` sends nothing.
     paused: bool = False
@@ -34,5 +37,6 @@ class JobOptions:
                 self.max_attempts,
                 self.retry_delay_seconds,
                 self.failure_limit,
+                self.labels,
             )
         )
