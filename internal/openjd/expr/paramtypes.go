@@ -58,10 +58,10 @@ func JobParamTypes(declared string) (paramType, rawType Type) {
 // TaskParamTypes maps a declared OpenJD task-parameter type to the
 // expression types of Task.Param.<name> and Task.RawParam.<name>, per section
 // 1.2.2's task table. The two share one type for every declared type except
-// PATH, where Task.RawParam is a string holding the unmapped value, since it
-// may be a path for another operating system, exactly as RawParam.<name> of
-// a PATH job parameter is. CHUNK[INT] is range_expr, not list[int], so that
-// a frame range need not be expanded.
+// PATH, where Task.RawParam is a string holding the unmapped value, which may
+// be a path for another operating system, as RawParam.<name> of a PATH job
+// parameter is. CHUNK[INT] is range_expr, so a frame range need not be
+// expanded.
 //
 // Every other type maps as it does for a job parameter, so this defers to
 // JobParamTypes; see its doc comment for why the mapping is shared rather

@@ -229,10 +229,10 @@ func EnvSymbols(
 // expr.JobParamTypes, the mapping internal/openjd's phase-2 symbolsFor uses,
 // so a declared type cannot type differently between the two phases. A name
 // missing from JobParameterTypes falls to expr.TAny via expr.JobParamTypes'
-// rule for an unrecognized spelling. That case is defensive: JobParameterTypes and
-// JobParameters share a key set (buildJobParameterTypes/buildJobParameters in
-// internal/scheduler/assign.go both walk the template's parameter
-// definitions).
+// rule for an unrecognized spelling. That case is defensive: JobParameterTypes
+// and JobParameters share a key set (buildJobParameterTypes and
+// buildJobParameters in internal/scheduler/assign.go both walk the template's
+// parameter definitions).
 //
 // Param.<name> goes through [paramValueForBinding], which applies
 // msg.PathMap for a PATH-declared parameter (section 1.2.2: "path mapping

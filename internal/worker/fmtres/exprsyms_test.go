@@ -246,7 +246,7 @@ func TestTaskSymbols_TaskPathParamIsMappedAtBindTime(t *testing.T) {
 		t.Fatalf("Task.RawParam.Scene = %+v, want string (section 1.2.2)", raw)
 	}
 	if raw.AsStr() != "/mnt/shared/project/shot.ma" {
-		t.Errorf("Task.RawParam.Scene = %q, want the ORIGINAL unmapped text %q",
+		t.Errorf("Task.RawParam.Scene = %q, want the unmapped text %q",
 			raw.AsStr(), "/mnt/shared/project/shot.ma")
 	}
 }

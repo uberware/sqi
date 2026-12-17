@@ -405,9 +405,9 @@ Each entry of a host-requirement attribute's `anyOf` or `allOf` is a list item
 (section 1.3.2). An entry that is exactly `{{<expr>}}` targets
 `string? | list[string]`: a `null` result drops the entry and a list result is
 flattened into one value per member. Any other entry resolves to one string.
-An entry resolves exactly as a range-list element of a `STRING` task
-parameter does, and the checker types it with the same target, so a template
-the checker accepts resolves without a type error.
+An entry resolves as a range-list element of a `STRING` task parameter does,
+and the checker types it with the same target, so a template the checker
+accepts resolves without a type error.
 
 The constraints on the values apply after resolution, when the job is
 created: the value grammar (Template Schemas §3.3.2.2), the allowed values of
