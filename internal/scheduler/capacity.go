@@ -255,7 +255,7 @@ func (s *Scheduler) removeVanishedEphemerals(
 		members[g.ID] = kept
 	}
 	if removed > 0 {
-		s.refreshWorkerGauge(ctx)
+		s.markWorkerGaugeStale()
 	}
 	return false
 }

@@ -7,8 +7,8 @@ package scheduler
 // handleWorkerDeregister. These are white-box tests in package scheduler.
 //
 // fakeJSMsg (from logingest_test.go) supplies a jetstream.Msg with a settable
-// Subject so handleWorkerMessage routes by subject. A real metrics registry is
-// used because every handler refreshes the WorkersTotal gauge.
+// Subject so handleWorkerMessage routes by subject. The handlers write to a
+// real metrics registry.
 
 import (
 	"bytes"

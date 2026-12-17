@@ -573,6 +573,12 @@ type Scheduler struct {
 	// failure alert reason; see quarantine.go.
 	farmAlertRefresh time.Duration
 
+	// workerGaugeStale holds a mark when the WorkersTotal gauge may be out of
+	// date; workerGaugeEvery is the least time between two refreshes. See
+	// workergauge.go.
+	workerGaugeStale chan struct{}
+	workerGaugeEvery time.Duration
+
 	// now is the clock of the marker loop, the heartbeat sweep, the
 	// stuck-assigned reap, attempt reconciliation, the ingest gauges and the
 	// reregister rate limit. Overridable in tests.
@@ -700,6 +706,8 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		ingestWorker:             newIngestTracker(bus.WorkerStreamMaxAge, bus.WorkerConsumerMaxDeliver),
 		ingestTask:               newIngestTracker(bus.TaskStreamMaxAge, bus.TaskStatusConsumerMaxDeliver),
 		farmAlertRefresh:         farmAlertRefreshInterval,
+		workerGaugeStale:         make(chan struct{}, 1),
+		workerGaugeEvery:         workerGaugeRefreshEvery,
 		now:                      time.Now,
 		// ctx is replaced with the derived cancellable context in Run. The
 		// background fallback keeps NATS callbacks from dereferencing a nil
@@ -817,9 +825,13 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		s.runIngestMarkers(ctx)
 	})
 
-	// Seed WorkersTotal gauge with current DB state so it is non-zero on
-	// startup even if no NATS registration messages have been seen yet.
-	s.refreshWorkerGauge(ctx)
+	// ── WorkersTotal gauge ────────────────────────────────────────
+	// Seeded from the store at once, so it is current before any worker
+	// message arrives.
+	s.markWorkerGaugeStale()
+	s.wg.Go(func() {
+		s.runWorkerGaugeRefresh(ctx)
+	})
 
 	// Block until canceled, then wait for goroutines.
 	<-ctx.Done()
@@ -1259,7 +1271,7 @@ func (s *Scheduler) discardOnIdentityMismatch(ctx context.Context, msg jetstream
 // handleWorkerRegister processes a worker.register message:
 // decodes the payload, upserts the worker in the store, reports any tasks the
 // store reclaimed because the worker restarted (a new instance ID),
-// and refreshes the WorkersTotal Prometheus gauge.
+// and marks the WorkersTotal Prometheus gauge stale.
 //
 // subjectWorkerID is the worker the message's subject attributes it to.
 func (s *Scheduler) handleWorkerRegister(ctx context.Context, msg jetstream.Msg, subjectWorkerID string) {
@@ -1397,7 +1409,7 @@ func (s *Scheduler) handleWorkerRegister(ctx context.Context, msg jetstream.Msg,
 		// this registration asked for (a disabled worker stays disabled).
 		Status: string(stored.EffectiveStatus()),
 	})
-	s.refreshWorkerGauge(ctx)
+	s.markWorkerGaugeStale()
 	s.ackMsg(ctx, msg)
 }
 
@@ -1699,7 +1711,7 @@ func (s *Scheduler) handleWorkerDeregister(ctx context.Context, msg jetstream.Ms
 		return
 	}
 	if removed {
-		s.refreshWorkerGauge(ctx)
+		s.markWorkerGaugeStale()
 		s.ackMsg(ctx, msg)
 		return
 	}
@@ -1709,7 +1721,7 @@ func (s *Scheduler) handleWorkerDeregister(ctx context.Context, msg jetstream.Ms
 		return
 	}
 	if removed {
-		s.refreshWorkerGauge(ctx)
+		s.markWorkerGaugeStale()
 		s.ackMsg(ctx, msg)
 		return
 	}
@@ -1717,7 +1729,7 @@ func (s *Scheduler) handleWorkerDeregister(ctx context.Context, msg jetstream.Ms
 		WorkerID: m.WorkerID,
 		Status:   string(status),
 	})
-	s.refreshWorkerGauge(ctx)
+	s.markWorkerGaugeStale()
 	s.ackMsg(ctx, msg)
 }
 
@@ -2156,8 +2168,8 @@ func (s *Scheduler) notifyTaskReady(task store.Task, now time.Time) {
 }
 
 // sweepStaleWorkers finds workers whose heartbeat has expired, marks them
-// offline, reclaims their assigned/running tasks, and refreshes the
-// WorkersTotal gauge. A disabled worker is swept like any other and stays
+// offline, reclaims their assigned/running tasks, and marks the
+// WorkersTotal gauge stale. A disabled worker is swept like any other and stays
 // disabled, so its event carries its effective status, disabled,
 // not offline: the event still tells clients it changed (it is now
 // removable).
@@ -2250,7 +2262,7 @@ func (s *Scheduler) sweepStaleWorkers(ctx context.Context) {
 		s.reclaimOfflineWorkerTasks(ctx, w.ID, w.Hostname, reclaimOffline, reclaimed)
 	}
 
-	s.refreshWorkerGauge(ctx)
+	s.markWorkerGaugeStale()
 }
 
 // livenessDeferred reports whether, at now, the sweeps that judge a worker by
@@ -2354,7 +2366,7 @@ func (s *Scheduler) sweepRetiredWorkers(ctx context.Context) {
 		s.announceRemovedWorker(w)
 	}
 
-	s.refreshWorkerGauge(ctx)
+	s.markWorkerGaugeStale()
 }
 
 // sweepRetiredJobs hard-deletes terminal jobs older than JobRetention along with
@@ -2582,35 +2594,6 @@ func (s *Scheduler) handOffForJob(ctx context.Context, jobID, workerID string) {
 		return
 	}
 	s.handOffQueue(job.QueueID, job.FarmID, workerID, handoffTerminal)
-}
-
-// refreshWorkerGauge reads current worker counts from the store and sets the
-// WorkersTotal Prometheus gauge accordingly. Called after any event that can
-// change worker status (registration, sweep).
-func (s *Scheduler) refreshWorkerGauge(ctx context.Context) {
-	for _, status := range []store.WorkerStatus{
-		store.WorkerStatusOnline,
-		store.WorkerStatusOffline,
-		store.WorkerStatusDisabled,
-	} {
-		opts := store.ListWorkersOptions{
-			Status:     status,
-			Pagination: store.Pagination{Limit: 1, Offset: 0},
-		}
-		opts.Pagination.Validate() //nolint:errcheck // Validate only clamps values; it never returns a non-nil error
-
-		// Total from a one-row page gives the count without fetching all rows.
-		page, err := s.store.ListWorkers(ctx, opts)
-		if err != nil {
-			s.logger.WarnContext(
-				ctx, "scheduler: refresh worker gauge failed",
-				slog.String("status", string(status)),
-				slog.Any("error", err),
-			)
-			continue
-		}
-		s.metrics.WorkersTotal.WithLabelValues(string(status)).Set(float64(page.Total))
-	}
 }
 
 // ── Instrumentation helpers ─────────────────────────────────────────
