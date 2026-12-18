@@ -439,7 +439,7 @@ These fields carry what EXPR phase-3 evaluation needs; all nine are
 | Field | Purpose |
 | --- | --- |
 | `AssignMsg.EXPR` | Whether the template that produced this task declared the EXPR extension. Selects the worker's resolution path; see below. |
-| `AssignMsg.JobName` / `StepName` | The template's own declared `Job.Name`/`Step.Name` (section 1.2.2 symbols), not derivable from any other field on the message. |
+| `AssignMsg.JobName` / `StepName` | The values of `Job.Name` and `Step.Name` (section 1.2.2 symbols): the job's stored name, which is the submitter's `name` or the template's name resolved with the job parameters, and the step's declared name. Neither is derivable from another field on the message. |
 | `AssignMsg.ParameterTypes` / `JobParameterTypes` | Each task/job parameter's declared OpenJD type (`STRING`, `PATH`, `INT`, `FLOAT`, sqi's `CHUNK[INT]`), so `Task.Param.Count + 1` adds rather than concatenates. The type cannot be inferred from the value text, since `"1"` is a valid `STRING` parameter. |
 | `AssignMsg.StepTemplateLet` / `StepScriptLet` | The step template's and step script's `let:` blocks (Template Schemas §3.6), as raw, unparsed `"name = expression"` source in declaration order, re-evaluated on the worker rather than shipped as resolved values; see below. |
 | `AssignEnvironment.Let` / `StepEnvironment` | The same `let:` transport and scope tagging, per environment. |

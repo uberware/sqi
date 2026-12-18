@@ -97,9 +97,10 @@ type SubmitOptions struct {
 	// Note is the job's note, already normalized by the caller; empty means
 	// none.
 	Note string
-	// Name overrides the job name. When empty, the template's own name
-	// (tmpl.Name) is used. Lets callers (e.g. product submissions) give each
-	// job a distinct, human-meaningful name without editing the template.
+	// Name overrides the job name, verbatim. When empty, the template's own
+	// name is used, resolved with the bound parameters. Lets callers (e.g.
+	// product submissions) give each job a distinct, human-meaningful name
+	// without editing the template. Either way it is what Job.Name reads.
 	Name string
 	// Parameters holds the caller-supplied values for job-level parameters
 	// declared in the template's parameterDefinitions.  Keys are parameter
@@ -289,23 +290,26 @@ func (s *Submitter) prepareTemplate(
 		return nil, nil, nil, nil, err
 	}
 
-	if s.enforceLimits {
-		if err := checkResolvedJobName(tmpl, boundParams, phase2Limits); err != nil {
-			return nil, nil, nil, nil, err
-		}
+	// The job is named by its resolved name (§1.1.1), which is also what
+	// Job.Name reads from here on: in the fields Job creation resolves below,
+	// and on the worker, which reads the stored name.
+	name, err := resolveJobName(tmpl, boundParams, phase2Limits, s.enforceLimits)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
+	tmpl.jobName = &name
 
 	resolverBudget = newTemplateBudget(phase2Limits)
 	return tmpl, boundParams, resolverBudget, locCache, nil
 }
 
-// checkResolvedJobName enforces maxJobNameLen on the job name once its format
-// string is resolved with the bound parameters (§1.1.1 measures the name after
-// resolution). validateLimits checks a name with no reference; a name with a
-// reference is checked only here.
-func checkResolvedJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits) error {
+// resolveJobName returns the job name with its format string resolved with
+// the bound parameters, and with enforce it also enforces maxJobNameLen on it
+// (§1.1.1 measures the name after resolution). validateLimits checks a name
+// with no reference; a name with a reference is checked only here.
+func resolveJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits, enforce bool) (string, error) {
 	if !strings.Contains(tmpl.Name, "{{") {
-		return nil
+		return tmpl.Name, nil
 	}
 	exprEnabled := tmpl.hasExtension("EXPR")
 	var syms expr.MapSymbols
@@ -318,14 +322,14 @@ func checkResolvedJobName(tmpl *JobTemplate, params map[string]string, lim ExprL
 	if err != nil {
 		// Phase 2 has already evaluated the name, so this is a wall-clock
 		// deadline or a defect, not a template error.
-		return fmt.Errorf("openjd: submit: resolve job name: %w", err)
+		return "", fmt.Errorf("openjd: submit: resolve job name: %w", err)
 	}
-	if n := utf8.RuneCountInString(name); n > maxJobNameLen {
-		return &SubmitValidationError{Cause: fmt.Errorf(
+	if n := utf8.RuneCountInString(name); enforce && n > maxJobNameLen {
+		return "", &SubmitValidationError{Cause: fmt.Errorf(
 			"openjd: submit: /name: name must be at most %d characters once resolved (got %d)", maxJobNameLen, n,
 		)}
 	}
-	return nil
+	return name, nil
 }
 
 // ── Submit ────────────────────────────────────────────────────────────────────
@@ -365,6 +369,11 @@ func (s *Submitter) Submit(
 	if err != nil {
 		return nil, err
 	}
+	// A submitter's name replaces the template's, and Job.Name is the job's
+	// name, so the override is what the fields resolved below read too.
+	if opts.Name != "" {
+		tmpl.jobName = &opts.Name
+	}
 
 	// ── 2e. Validate cross-job dependencies ────────────────────────────────
 	blocked, err := s.resolveDependencies(ctx, opts.DependsOn, opts.FarmID)
@@ -380,10 +389,7 @@ func (s *Submitter) Submit(
 
 	// ── 4. Build the Job row (verbatim template stored as-is) ─────────────
 	now := time.Now().UTC()
-	jobName := tmpl.Name
-	if opts.Name != "" {
-		jobName = opts.Name
-	}
+	jobName := *tmpl.jobName
 	// A job with an unsatisfied cross-job dependency is created blocked, in the
 	// same write as the dependency edges that justify it — see step 6.
 	jobStatus := store.JobStatusPending

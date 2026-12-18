@@ -158,7 +158,7 @@ func newStepScope(
 		b.chargePositions(letPositions(letCount), "/let")
 		b.chargeRetainedBytes(templateExprRetainedBytes(stepLet), "/let")
 
-		sc.syms = rangeScopeSymbols(tmpl, stepLet, jobParams)
+		sc.syms = rangeScopeSymbols(tmpl, step, stepLet, jobParams)
 	}
 
 	// Built unconditionally: every RangeList entry, and every RangeExpr that

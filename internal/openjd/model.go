@@ -15,6 +15,12 @@ type JobTemplate struct {
 	// Name is the human-readable job name.  Required; may contain format-string
 	// references such as "Render {{Param.SceneName}}".
 	Name string
+	// jobName is the job's name once Job creation knows it: the submitter's
+	// override, or Name resolved with the bound parameters. Submit sets it
+	// after the phase-2 check, so the fields Job creation resolves (a step's
+	// let:, parameterSpace and hostRequirements) read Job.Name and Step.Name
+	// as values; see symbolsFor. Nil until then.
+	jobName *string
 
 	// Description is an optional free-form description (no functional effect).
 	Description string

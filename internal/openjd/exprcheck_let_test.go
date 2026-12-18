@@ -467,13 +467,13 @@ steps:
 // For a step's stepEnvironments, outerLet is stepLet, the same map
 // checkStepExpressions later merges into jobSyms for hostRequirements and
 // parameterSpace. Without the clone, a step environment's own symbolsFor
-// output (here ScopeStepEnvironment's Step.Name/Session.*/Env.File.) would be
+// output (here ScopeStepEnvironment's Session.*/Env.File.) would be
 // written into that shared map, and because checkStepExpressions runs
 // checkEnvironmentExpressions for stepEnvironments before it builds jobSyms,
 // those symbols would become legal in hostRequirements, where section 3.6.2
-// row 1 and section 7.3.1 forbid them. A bare Step.Name in a host requirement
-// value is rejected whether or not the step declares a stepEnvironments
-// entry.
+// row 1 and section 7.3.1 forbid them. A bare Session.WorkingDirectory in a
+// host requirement value is rejected whether or not the step declares a
+// stepEnvironments entry.
 func TestCheckTemplateExpressions_StepEnvironmentSymbolsDoNotLeakIntoHostRequirements(t *testing.T) {
 	tmpl := mustParseEXPR(t, `specificationVersion: jobtemplate-2023-09
 extensions: [EXPR]
@@ -490,7 +490,7 @@ steps:
   hostRequirements:
     attributes:
     - name: attr.custom.dir
-      anyOf: ["{{ Step.Name }}"]
+      anyOf: ["{{ Session.WorkingDirectory }}"]
   script:
     actions:
       onRun:
@@ -501,12 +501,12 @@ steps:
 	const wantPtr = "/steps/0/hostRequirements/attributes/0/anyOf/0"
 	found := false
 	for _, e := range errs {
-		if e.Pointer == wantPtr && strings.Contains(e.Message, "Step.Name") {
+		if e.Pointer == wantPtr && strings.Contains(e.Message, "Session.WorkingDirectory") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("want an out-of-scope error at %s mentioning Step.Name (a step environment's "+
+		t.Fatalf("want an out-of-scope error at %s mentioning Session.WorkingDirectory (a step environment's "+
 			"own symbols must not leak into hostRequirements via the shared stepLet map); got: %v",
 			wantPtr, errs)
 	}

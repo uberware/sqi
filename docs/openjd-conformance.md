@@ -80,31 +80,8 @@ as throttled snapshots, at most one per 2 s per attempt.
 
 ## What `sqi` does not implement
 
-Standalone `environment-2023-09` templates are out of scope. The other entry
-is a known gap:
-
-- **`Job.Name` / `Step.Name` in `hostRequirements` and `parameterSpace`** — a
-  known gap against section 7.3.1. `checkStepExpressions` evaluates both of
-  those positions at `ScopeJob`, whose fixed-symbol set (`scopeFixed`,
-  `internal/openjd/scope.go`) is empty, so a bare `Job.Name` or `Step.Name`
-  there is rejected as an unknown symbol:
-
-  ```
-  /steps/0/hostRequirements/attributes/0/anyOf/0: col 1: unknown symbol "Step.Name"
-  /steps/0/hostRequirements/attributes/0/anyOf/0: col 1: unknown symbol "Job.Name"
-  /steps/0/parameterSpace/taskParameterDefinitions/0/range/0: col 1: unknown symbol "Step.Name"
-  ```
-
-  Section 7.3.1's symbol table grants both: `Step.Name` is "Available within
-  the Step Template scope: `stepEnvironments`, `hostRequirements`,
-  `parameterSpace`, and `script`", and `Job.Name` is "Available in every Format
-  String in the Job Template, except the `name` field of the Job Template
-  itself". Section 3.6.2 does not authorize the rejection: it governs where
-  *`let` names* are visible and is silent on the fixed symbols. No fixture
-  covers this, so it does not show in the scores below. A submitted `EXPR`
-  template that hits this gap gets a `422`.
-- **Standalone `environment-2023-09` templates** — see [Spec version](#spec-version)
-  above.
+Standalone `environment-2023-09` templates are out of scope; see
+[Spec version](#spec-version) above.
 
 The job-execution fixtures show more gaps, listed under
 [Job-execution fixtures](#job-execution-fixtures).
@@ -358,7 +335,7 @@ results:
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 235 / 240 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 200 / 240 pass, 40 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 201 / 240 pass, 39 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
@@ -471,7 +448,6 @@ cause. The main gaps:
   A FLOAT number in the template itself (a default, an `allowedValues` entry,
   a `LIST[FLOAT]` item, a task range element) prints as `repr`, as does a
   number item of a submitted `LIST[FLOAT]` value, which is JSON.
-- Negative range steps are refused.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
 - Path-mapping rules with a URI source (`s3://`, `https://`) are untested:

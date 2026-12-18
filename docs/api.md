@@ -331,7 +331,8 @@ curl -s -X POST http://localhost:8080/api/v1/products/python/jobs \
 ```
 
 The `name` field overrides the template's job name; when omitted the template's
-own name is used. The optional integer `estimated_seconds` (1 to 2147483647,
+own name is used, with its `{{Param.*}}` references resolved. Either way it is
+what `Job.Name` reads in an `EXPR` template. The optional integer `estimated_seconds` (1 to 2147483647,
 total task run time summed over all tasks, not wall-clock) is accepted here too. `farm_id` and `queue_id` are required. `parameters` is a flat
 string→string map matching the template's `parameterDefinitions`. `depends_on`
 is an optional array of upstream job IDs, same semantics as the raw-submit
