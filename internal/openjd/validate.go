@@ -702,7 +702,7 @@ func ValidateWithBudget(t *JobTemplate, opts ValidateOptions) (ValidationErrors,
 		errs = append(errs, validateLimits(t)...)
 	}
 
-	return errs, walkBudget.deadline()
+	return withoutRefusedRepeats(errs, t.unknownKeys), walkBudget.deadline()
 }
 
 // taskParamNames is the set of a step's task parameter names; empty, not nil,
@@ -997,7 +997,7 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 	// Job name length (in characters/runes, not bytes — the spec limits and the
 	// error message are expressed in characters). §1.1.1 measures the name
 	// after its format string is resolved, so a name with a reference is
-	// checked at submit instead (checkResolvedJobName).
+	// checked at submit instead (Submitter.jobName).
 	if n := utf8.RuneCountInString(t.Name); n > maxJobNameLen && !strings.Contains(t.Name, "{{") {
 		errs = append(errs, ValidationError{
 			Pointer: "/name",
@@ -1799,7 +1799,9 @@ func validateUserInterfaceControl(ui *ParameterUserInterface, p JobParameter, ct
 // parameter is unusable without an explicit value. Structural — always runs.
 //
 // Covers, per the parameter definitions in §2.1-2.4:
-//   - default must be one of allowedValues when that list is given
+//   - default must be one of allowedValues when that list is given, by value
+//     for INT and FLOAT (a FLOAT number is rewritten as repr while a string
+//     keeps its text, so `default: 2` must match '2')
 //   - default and every allowedValues entry must satisfy minLength/maxLength
 //     (STRING, PATH) or minValue/maxValue (INT, FLOAT)
 //   - an INT value must be an integer, and an INT/FLOAT value a number
@@ -1808,7 +1810,7 @@ func validateParamValueConstraints(p JobParameter, ptr string) ValidationErrors 
 
 	if p.Default != nil && len(p.AllowedValues) > 0 &&
 		!strings.Contains(*p.Default, "{{") &&
-		!slices.Contains(p.AllowedValues, *p.Default) {
+		!elemInAllowed(*p.Default, p.Type, p.AllowedValues) {
 		errs = append(errs, ValidationError{
 			Pointer: ptr + "/default",
 			Message: fmt.Sprintf("default %q is not one of allowedValues", *p.Default),
@@ -3179,10 +3181,17 @@ func validateRangeListValues(tp TaskParamDefinition, base string, exprDeclared b
 				})
 			}
 		case TaskParamTypeFloat:
-			if _, err := expr.ParseFloatString(v); err != nil {
+			if f, err := expr.ParseFloatString(v); err != nil {
 				errs = append(errs, ValidationError{
 					Pointer: vptr,
 					Message: fmt.Sprintf("value %q is not a valid number", v),
+				})
+			} else if math.IsNaN(f) || math.IsInf(f, 0) {
+				// A FLOAT value must be finite, as a default and a submitted
+				// value must (validateFloatParamValue).
+				errs = append(errs, ValidationError{
+					Pointer: vptr,
+					Message: fmt.Sprintf("value %q must be a finite number", v),
 				})
 			}
 		case TaskParamTypePath:

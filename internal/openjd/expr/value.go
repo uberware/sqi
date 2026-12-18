@@ -291,6 +291,11 @@ func (v Value) String() string {
 	return "<" + v.Type.String() + ">"
 }
 
+// FormatFloat renders a float the way Python's repr does: the form of a FLOAT
+// value that has no source text of its own, such as one a template gives as a
+// number (Template Schemas §2.4). See formatFloat.
+func FormatFloat(f float64) string { return formatFloat(f) }
+
 // formatFloat renders a float the way Python's repr does, which is the form
 // the spec's own examples use: 1e10 is "10000000000.0", not "1e+10".
 //

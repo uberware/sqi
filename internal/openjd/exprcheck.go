@@ -66,7 +66,7 @@ func symbolsFor(
 	syms := expr.MapSymbols{}
 
 	for _, sym := range scopeFixed(scope) {
-		syms[sym.Name] = expr.Unresolved(sym.Type)
+		syms[sym.Name] = fixedSymbolValue(tmpl, step, sym)
 	}
 
 	var boundJobParams, boundTaskParams bool
@@ -94,6 +94,21 @@ func symbolsFor(
 	}
 
 	return syms
+}
+
+// fixedSymbolValue is a fixed symbol's entry in a table: Job.Name and
+// Step.Name are values once Job creation knows the job's name (tmpl.jobName),
+// and every other fixed symbol, or either before then, is a placeholder.
+func fixedSymbolValue(tmpl *JobTemplate, step *StepTemplate, sym fixedSymbol) expr.Value {
+	if tmpl != nil && tmpl.jobName != nil {
+		switch {
+		case sym.Name == "Job.Name":
+			return expr.String(*tmpl.jobName)
+		case sym.Name == "Step.Name" && step != nil:
+			return expr.String(step.Name)
+		}
+	}
+	return expr.Unresolved(sym.Type)
 }
 
 // SymbolsFor is the exported counterpart of symbolsFor, for
@@ -957,9 +972,9 @@ func templateExprRetainedBytes(syms expr.MapSymbols) int64 {
 // for position:
 //
 //	job name                          ScopeJob                TargetString
-//	host requirement values           ScopeJob + step let     TargetString
-//	task-parameter range entries      ScopeJob + step let     §1.3.12 per-type
-//	task-parameter chunk sizing       ScopeJob + step let     expr.TInt (checkChunkExpressions)
+//	host requirement values           step template + let     TargetString
+//	task-parameter range entries      step template + let     §1.3.12 per-type
+//	task-parameter chunk sizing       step template + let     expr.TInt (checkChunkExpressions)
 //	environment variable values       job/step env            TargetString
 //	env + step embedded-file data     job/step env / step     TargetString
 //	action command                    matching env / step     TargetString
@@ -968,10 +983,11 @@ func templateExprRetainedBytes(syms expr.MapSymbols) int64 {
 //
 // Two rows need explanation:
 //
-//   - "ScopeJob + step let" is the scope ScopeJob with the enclosing step
-//     template's let-bound names merged into its symbol table, which is what
-//     section 3.6.2 row 1 grants (rangeScopeSymbols). The scope is
-//     unchanged: a task-level symbol is still out of reach at both positions.
+//   - "step template + let" is ScopeStepTemplate's symbol table (Job.Name,
+//     Step.Name, Param.*, RawParam.*, as section 7.3.1 grants) with the
+//     enclosing step template's let-bound names merged in, as section 3.6.2
+//     row 1 grants (rangeScopeSymbols). The positions are evaluated as
+//     ScopeJob, not a host context, and a task-level symbol is out of reach.
 //   - A task-parameter range position targets section 1.3.12's per-type type
 //     (rangeExprElemType for a range-list entry, rangeExprFieldType for the
 //     whole field), and resolve.go targets the same types at the same
@@ -1022,10 +1038,8 @@ func checkTemplateExpressions(tmpl *JobTemplate, params map[string]string, budge
 // ScopeStepTemplate, and its bound names become visible in stepEnvironments,
 // hostRequirements, parameterSpace and script, the other positions of this
 // function. stepLet holds exactly those bound names (see stepLetSymbols), not
-// the whole post-let table, which also carries Job.Name, Step.Name, Param.*
-// and RawParam.* entries that ScopeStepTemplate exposes but ScopeJob (below)
-// does not. Propagating the whole table would make a bare Step.Name legal in
-// a host requirement or task-parameter range; see jobSyms' comment below.
+// the whole post-let table, so each of those positions merges them into its
+// own scope's table and sees only what that scope exposes.
 func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, idx int, params map[string]string) ValidationErrors {
 	var errs ValidationErrors
 	base := fmt.Sprintf("/steps/%d", idx)
@@ -1081,37 +1095,15 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 		)...)
 	}
 
-	// Host requirements and the task-parameter range both sit at ScopeJob: a
-	// step's own task-level symbols (Task.Param./Task.RawParam./Task.File.)
-	// do not exist while its host is being selected or its task-parameter
-	// space is being defined, so step is not passed to symbolsFor here;
-	// ScopeJob's symbol families never include them (scope.go's
-	// scopeFamilies).
-	//
-	// Section 3.6.2 row 1 changes the table, not the scope: jobSyms gains the
-	// step's let-bound names (stepLet, merged in below) while keeping
-	// ScopeJob's fixed/family set as symbolsFor(..., ScopeJob, ...) built it,
-	// so a let name bound by the step template is visible here and a
-	// task-level symbol is not.
-	//
-	// Known gap: ScopeJob's fixed symbols (scopeFixed) are nil, so a bare
-	// Job.Name or Step.Name is rejected at both positions, which section
-	// 7.3.1 does not permit. 7.3.1's symbol table says Step.Name is
-	// "Available within the Step Template scope: stepEnvironments,
-	// hostRequirements, parameterSpace, and script", and Job.Name is
-	// "Available in every Format String in the Job Template, except the name
-	// field of the Job Template itself". The rejections:
-	//
-	//	/steps/0/hostRequirements/attributes/0/anyOf/0: col 1: unknown symbol "Step.Name"
-	//	/steps/0/hostRequirements/attributes/0/anyOf/0: col 1: unknown symbol "Job.Name"
-	//	/steps/0/parameterSpace/taskParameterDefinitions/0/range/0: col 1: unknown symbol "Step.Name"
-	//
-	// Section 3.6.2 governs where let names are visible and is silent on the
-	// fixed symbols, so it does not justify the rejection. Correcting it
-	// means splitting scopeFixed(ScopeJob) or adding a distinct scope for
-	// these two positions, which can change conformance scoring; see
-	// docs/openjd-conformance.md. No fixture covers it.
-	jobSyms := rangeScopeSymbols(tmpl, stepLet, params)
+	// Host requirements and the task-parameter range are submission-time
+	// positions, checked against ScopeStepTemplate's table (rangeScopeSymbols):
+	// section 7.3.1 makes Job.Name and Step.Name available there, and a step's
+	// task-level symbols (Task.Param./Task.RawParam./Task.File.) do not exist
+	// while its host is being selected or its task-parameter space is being
+	// defined. Section 3.6.2 row 1 adds the step template's let-bound names
+	// (stepLet, merged in below). The positions are still evaluated as
+	// ScopeJob, which is not a host context.
+	jobSyms := rangeScopeSymbols(tmpl, &s, stepLet, params)
 
 	if b.ok() && s.ParameterSpace != nil {
 		errs = append(errs, checkParameterSpaceExpressions(b, *s.ParameterSpace, base+"/parameterSpace", jobSyms)...)
@@ -1126,10 +1118,9 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 // stepLetSymbols evaluates a step template's own let: block (section 3.6.2
 // row 1) at ScopeStepTemplate and returns exactly the names it bound: the
 // set difference between the ScopeStepTemplate table before and after
-// checkLetBindings runs. The whole post-let table also carries Job.Name,
-// Step.Name, Param.* and RawParam.* entries that ScopeStepTemplate exposes
-// and the narrower positions below it do not; propagating it would make a
-// bare Step.Name legal in a host requirement or a task-parameter range.
+// checkLetBindings runs. The whole post-let table also carries
+// ScopeStepTemplate's own symbols; returning only the bound names lets each
+// position that sees them merge them into its own scope's table.
 //
 // base is the step's JSON pointer prefix; each binding's errors are reported
 // at base + "/let/<i>". Pass "" for a caller whose pointers are already
@@ -1170,20 +1161,22 @@ func stepLetSymbols(
 	return stepLet, errs
 }
 
-// rangeScopeSymbols builds the symbol table the two ScopeJob-scoped positions
+// rangeScopeSymbols builds the symbol table the two submission-time positions
 // inside a step (its parameterSpace range fields and its hostRequirements
-// values) are checked and resolved against: ScopeJob's fixed and family
-// symbols plus the enclosing step template's let-bound names (stepLet).
+// values) are checked and resolved against: ScopeStepTemplate's fixed and
+// family symbols (Job.Name, Step.Name, Param.*, RawParam.*) plus the
+// enclosing step template's let-bound names (stepLet).
 //
 // Section 3.6.2 row 1 changes the table, not the scope: a name the step
 // template's let: bound is visible here, and a task-level symbol
-// (Task.Param./Task.RawParam./Task.File.) is not, because ScopeJob's
-// families never include them. See checkStepExpressions for the
-// Job.Name/Step.Name gap.
+// (Task.Param./Task.RawParam./Task.File.) is not, because ScopeStepTemplate's
+// families never include them. Section 7.3.1 grants Step.Name in
+// hostRequirements and parameterSpace, and Job.Name everywhere but the job's
+// own name, which is why these positions do not use ScopeJob's table.
 //
 // Shared with resolve.go for the same reason as stepLetSymbols.
-func rangeScopeSymbols(tmpl *JobTemplate, stepLet expr.MapSymbols, params map[string]string) expr.MapSymbols {
-	jobSyms := symbolsFor(tmpl, nil, nil, ScopeJob, params)
+func rangeScopeSymbols(tmpl *JobTemplate, step *StepTemplate, stepLet expr.MapSymbols, params map[string]string) expr.MapSymbols {
+	jobSyms := symbolsFor(tmpl, step, nil, ScopeStepTemplate, params)
 	maps.Copy(jobSyms, stepLet)
 	return jobSyms
 }

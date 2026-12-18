@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/uberware/sqi/internal/openjd/expr"
 )
 
 // Format identifies the wire format of a raw template submission.
@@ -242,13 +244,16 @@ func decodeJobParamDefault(raw map[string]any, p *JobParameter, exprDeclared boo
 		return nil
 	}
 
-	s, ok, err := scalarFieldStrict(raw, "default", "default")
-	if err != nil {
-		return err
+	v, ok := raw["default"]
+	if !ok || v == nil {
+		return nil
 	}
-	if ok {
-		p.Default = &s
+	read, want := scalarReader(p.Type)
+	s, ok := read(v)
+	if !ok {
+		return fmt.Errorf("openjd: default must be %s", want)
 	}
+	p.Default = &s
 	return nil
 }
 
@@ -291,19 +296,34 @@ func decodePathFileFilter(v any, ctx string) (PathFileFilter, error) {
 	return f, nil
 }
 
+// decodeJobParamAllowedValues reads allowedValues. Presence is tracked
+// separately from content: a declared list must hold at least one value, but
+// omitting it entirely is legal. Each value is read as the parameter's type
+// reads it (scalarReader), so a FLOAT number is written as its repr.
+func decodeJobParamAllowedValues(raw map[string]any, p *JobParameter) error {
+	v, ok := raw["allowedValues"]
+	if !ok {
+		return nil
+	}
+	p.AllowedValuesSet = true
+	items, isList := toAnySlice(v)
+	if !isList {
+		return nil
+	}
+	read, want := scalarReader(p.Type)
+	values, err := strictScalarSlice(items, "allowedValues", want, read)
+	if err != nil {
+		return err
+	}
+	p.AllowedValues = values
+	return nil
+}
+
 // decodeJobParamConstraints populates the allowedValues, minValue/maxValue, and
 // minLength/maxLength fields of p from the raw decoded map.
 func decodeJobParamConstraints(raw map[string]any, p *JobParameter) error {
-	// allowedValues. Presence is tracked separately from content: a declared
-	// list must hold at least one value, but omitting it entirely is legal.
-	if v, ok := raw["allowedValues"]; ok {
-		p.AllowedValuesSet = true
-		if v != nil {
-			items, _ := toAnySlice(v)
-			for _, item := range items {
-				p.AllowedValues = append(p.AllowedValues, anyToString(item))
-			}
-		}
+	if err := decodeJobParamAllowedValues(raw, p); err != nil {
+		return err
 	}
 
 	// minValue / maxValue (INT, FLOAT) — left lenient: validate.go re-checks these
@@ -336,7 +356,7 @@ func decodeJobParamConstraints(raw map[string]any, p *JobParameter) error {
 	// unreachable from validation. Gating here too would add a conditional
 	// with nothing behind it.
 	if v, ok := raw["item"]; ok && v != nil {
-		it, err := decodeItemConstraint(v, "item", 0)
+		it, err := decodeItemConstraint(v, "item", listElemType(p.Type), 0)
 		if err != nil {
 			return err
 		}
@@ -357,35 +377,41 @@ const maxItemDepth = 1
 // describes a list that cannot exist, so it is an error rather than a silently
 // ignored key: a constraint nothing ever applies is worse than no constraint,
 // because the template author believes it is in force.
-func decodeItemConstraint(v any, field string, depth int) (*ItemConstraint, error) {
+func decodeItemConstraint(v any, field string, elem JobParamType, depth int) (*ItemConstraint, error) {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("openjd: %s must be a mapping", field)
 	}
 
 	it := &ItemConstraint{}
-	decodeItemValueConstraints(m, it)
+	if err := decodeItemValueConstraints(m, field, elem, it); err != nil {
+		return nil, err
+	}
 	if err := decodeItemLengthConstraints(m, field, it); err != nil {
 		return nil, err
 	}
-	if err := decodeNestedItemConstraint(m, field, depth, it); err != nil {
+	if err := decodeNestedItemConstraint(m, field, elem, depth, it); err != nil {
 		return nil, err
 	}
 	return it, nil
 }
 
 // decodeItemValueConstraints reads the value-shaped keys of an item: block --
-// allowedValues, minValue, maxValue. None can fail here: each is stored as
-// written and type-checked later against the declared element type, which the
-// decoder does not know.
-func decodeItemValueConstraints(m map[string]any, it *ItemConstraint) {
+// allowedValues, minValue, maxValue. Each scalar is stored as written and
+// type-checked later against the element type elem; an allowedValues element
+// that is a mapping or list is refused here, and each one is read as elem reads
+// it (scalarReader), so a LIST[FLOAT] item's number is written as its repr.
+// field names the block for error messages.
+func decodeItemValueConstraints(m map[string]any, field string, elem JobParamType, it *ItemConstraint) error {
 	if av, ok := m["allowedValues"]; ok {
 		it.AllowedValuesSet = true
-		if av != nil {
-			items, _ := toAnySlice(av)
-			for _, item := range items {
-				it.AllowedValues = append(it.AllowedValues, anyToString(item))
+		if items, isList := toAnySlice(av); isList {
+			read, want := scalarReader(elem)
+			values, err := strictScalarSlice(items, field+".allowedValues", want, read)
+			if err != nil {
+				return err
 			}
+			it.AllowedValues = values
 		}
 	}
 	if mv, ok := m["minValue"]; ok && mv != nil {
@@ -396,6 +422,7 @@ func decodeItemValueConstraints(m map[string]any, it *ItemConstraint) {
 		s := anyToString(mv)
 		it.MaxValue = &s
 	}
+	return nil
 }
 
 // decodeItemLengthConstraints reads minLength and maxLength, which -- unlike
@@ -417,7 +444,7 @@ func decodeItemLengthConstraints(m map[string]any, field string, it *ItemConstra
 // decodeNestedItemConstraint reads an inner item: block, enforcing the depth
 // cap that keeps a constraint from describing a list the type system cannot
 // express.
-func decodeNestedItemConstraint(m map[string]any, field string, depth int, it *ItemConstraint) error {
+func decodeNestedItemConstraint(m map[string]any, field string, elem JobParamType, depth int, it *ItemConstraint) error {
 	inner, ok := m["item"]
 	if !ok || inner == nil {
 		return nil
@@ -425,7 +452,7 @@ func decodeNestedItemConstraint(m map[string]any, field string, depth int, it *I
 	if depth >= maxItemDepth {
 		return fmt.Errorf("openjd: %s.item nests deeper than list[list[T]] allows", field)
 	}
-	nested, err := decodeItemConstraint(inner, field+".item", depth+1)
+	nested, err := decodeItemConstraint(inner, field+".item", listElemType(elem), depth+1)
 	if err != nil {
 		return err
 	}
@@ -512,7 +539,7 @@ func decodeEnvVars(v any, envName string) (map[string]string, error) {
 		s, ok := scalarToString(val)
 		if !ok {
 			return nil, fmt.Errorf(
-				"openjd: environment %q variable %q must be a string, number, or boolean", envName, k,
+				"openjd: environment %q variable %q must be %s", envName, k, wantString,
 			)
 		}
 		out[k] = s
@@ -540,7 +567,7 @@ func decodeEnvironmentScript(raw map[string]any) (EnvironmentScript, error) {
 		if v == nil {
 			v = []any{}
 		}
-		lets, err := strictStringSlice(v, "let")
+		lets, err := strictStringSlice(v, "let", wantString)
 		if err != nil {
 			return s, err
 		}
@@ -700,7 +727,7 @@ func decodeStepLet(raw map[string]any) (lets []string, set bool, err error) {
 	if v == nil {
 		return nil, true, nil
 	}
-	lets, err = strictStringSlice(v, "let")
+	lets, err = strictStringSlice(v, "let", wantString)
 	if err != nil {
 		return nil, true, err
 	}
@@ -769,7 +796,7 @@ func decodeStepScript(raw map[string]any) (StepScript, error) {
 		if v == nil {
 			v = []any{}
 		}
-		lets, err := strictStringSlice(v, "let")
+		lets, err := strictStringSlice(v, "let", wantString)
 		if err != nil {
 			return s, err
 		}
@@ -841,10 +868,10 @@ func decodeHostRequirements(raw map[string]any) (HostRequirements, error) {
 			a := AttributeRequirement{Name: getString(item, "name")}
 			field := fmt.Sprintf("hostRequirements.attributes[%d]", i)
 			var err error
-			if a.AnyOf, err = getStringSliceStrict(item, "anyOf", field+".anyOf"); err != nil {
+			if a.AnyOf, err = getStringSliceStrict(item, "anyOf", field+".anyOf", wantString); err != nil {
 				return hr, err
 			}
-			if a.AllOf, err = getStringSliceStrict(item, "allOf", field+".allOf"); err != nil {
+			if a.AllOf, err = getStringSliceStrict(item, "allOf", field+".allOf", wantString); err != nil {
 				return hr, err
 			}
 			hr.Attributes = append(hr.Attributes, a)
@@ -893,7 +920,11 @@ func decodeTaskParamDefinition(raw map[string]any, exprDeclared bool) (TaskParam
 		case string:
 			tp.RangeExpr = &rv
 		default:
-			list, err := strictStringSlice(v, "range")
+			read := scalarToString
+			if tp.Type == TaskParamTypeFloat {
+				read = floatScalarText
+			}
+			list, err := strictScalarSlice(v, "range", wantStringOrNumber, read)
 			if err != nil {
 				return tp, err
 			}
@@ -955,7 +986,7 @@ func decodeTaskChunks(v any) (*TaskChunks, error) {
 // decodes to n. A string carrying a format-string reference is returned as
 // expr, to be resolved against job parameters at submission. Anything else
 // -- "ten", a mapping, a sequence -- is rejected rather than coerced to 0.
-func chunkIntField(m map[string]any, key string) (n int, expr *string, present bool, err error) {
+func chunkIntField(m map[string]any, key string) (n int, format *string, present bool, err error) {
 	v, ok := m[key]
 	if !ok || v == nil {
 		return 0, nil, false, nil
@@ -992,7 +1023,7 @@ func decodeEmbeddedFiles(v any) ([]EmbeddedFile, error) {
 func decodeEmbeddedFile(raw map[string]any, idx int) (EmbeddedFile, error) {
 	// data is the file's content, which becomes the script the task executes;
 	// reject a non-scalar rather than coercing it to a "map[...]" body.
-	data, _, err := scalarFieldStrict(raw, "data", fmt.Sprintf("embeddedFiles[%d].data", idx))
+	data, _, err := scalarFieldStrict(raw, "data", fmt.Sprintf("embeddedFiles[%d].data", idx), wantString)
 	if err != nil {
 		return EmbeddedFile{}, err
 	}
@@ -1024,7 +1055,7 @@ func decodeAction(raw map[string]any) (Action, error) {
 		if v == nil {
 			v = []any{}
 		}
-		args, err := strictStringSlice(v, "args")
+		args, err := strictStringSlice(v, "args", wantString)
 		if err != nil {
 			return a, err
 		}
@@ -1134,55 +1165,73 @@ func scalarToInt(v any) (int, bool) {
 // Absent or nil values yield (nil, nil); a numeric or template-reference string
 // bound is returned as-is.
 func decodeAmountBound(item map[string]any, key, field string) (*string, error) {
-	s, ok, err := scalarFieldStrict(item, key, field)
+	s, ok, err := scalarFieldStrict(item, key, field, wantStringOrNumber)
 	if err != nil || !ok {
 		return nil, err
 	}
 	return &s, nil
 }
 
-// scalarFieldStrict reads a scalar string field key from m, rejecting a
-// non-scalar value (a mapping or sequence) instead of stringifying it via fmt.
+// scalarFieldStrict reads a scalar field key from m, rejecting a non-scalar
+// value (a mapping or sequence) instead of stringifying it via fmt.
 // Such a coerced value (e.g. a "map[...]" default, env value, or embedded-file
 // data) would otherwise be substituted verbatim into a running task's command,
 // script, or environment. Absent or nil values yield ("", false, nil); a scalar
-// is returned in string form. field names the document path for error messages.
-func scalarFieldStrict(m map[string]any, key, field string) (value string, present bool, err error) {
+// is returned in string form. field names the document path for error messages,
+// and want what the field accepts (wantString and its siblings).
+func scalarFieldStrict(m map[string]any, key, field, want string) (value string, present bool, err error) {
 	v, ok := m[key]
 	if !ok || v == nil {
 		return "", false, nil
 	}
 	s, ok := scalarToString(v)
 	if !ok {
-		return "", false, fmt.Errorf("openjd: %s must be a string, number, or boolean", field)
+		return "", false, fmt.Errorf("openjd: %s must be %s", field, want)
 	}
 	return s, true, nil
 }
 
+// What a scalar field accepts, as a decoder error names it when the field
+// holds a mapping or list instead. A number or boolean in a string field is
+// refused by the key walk (fieldvalues.go), which knows every field's pointer,
+// so a decoder that reads one only names the kinds it can read.
+const (
+	wantString         = "a string"
+	wantStringOrNumber = "a string or a number"
+	wantScalar         = "a string, number, or boolean"
+)
+
 // getStringSliceStrict returns a []string for key in m, rejecting a non-scalar
 // element instead of stringifying it. Absent or nil values yield (nil, nil).
-func getStringSliceStrict(m map[string]any, key, field string) ([]string, error) {
+func getStringSliceStrict(m map[string]any, key, field, want string) ([]string, error) {
 	v, ok := m[key]
 	if !ok || v == nil {
 		return nil, nil
 	}
-	return strictStringSlice(v, field)
+	return strictStringSlice(v, field, want)
 }
 
 // strictStringSlice converts a sequence value into a []string, rejecting a
 // non-scalar element rather than coercing it via fmt — a silent coercion that
 // turns e.g. anyOf: [{min: 1}] into the meaningless value "map[min:1]". A value
-// that is not a sequence is itself an error. field names the document path.
-func strictStringSlice(v any, field string) ([]string, error) {
+// that is not a sequence is itself an error. field names the document path,
+// and want what each element accepts (wantString and its siblings).
+func strictStringSlice(v any, field, want string) ([]string, error) {
+	return strictScalarSlice(v, field, want, scalarToString)
+}
+
+// strictScalarSlice is strictStringSlice reading each element with read,
+// which reports ok=false for an element it refuses.
+func strictScalarSlice(v any, field, want string, read func(any) (string, bool)) ([]string, error) {
 	items, ok := toAnySlice(v)
 	if !ok {
 		return nil, fmt.Errorf("openjd: %s must be a sequence", field)
 	}
 	out := make([]string, 0, len(items))
 	for i, item := range items {
-		s, ok := scalarToString(item)
+		s, ok := read(item)
 		if !ok {
-			return nil, fmt.Errorf("openjd: %s[%d] must be a string, number, or boolean", field, i)
+			return nil, fmt.Errorf("openjd: %s[%d] must be %s", field, i, want)
 		}
 		out = append(out, s)
 	}
@@ -1200,6 +1249,8 @@ func scalarToString(v any) (string, bool) {
 		return strconv.Itoa(s), true
 	case int64:
 		return strconv.FormatInt(s, 10), true
+	case uint64:
+		return strconv.FormatUint(s, 10), true
 	case float64:
 		return strconv.FormatFloat(s, 'g', -1, 64), true
 	case bool:
@@ -1210,6 +1261,43 @@ func scalarToString(v any) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// scalarReader gives how a scalar value of parameter type t is read, and what
+// a decoder error names when the value is a mapping or list instead. A type
+// the decoder does not recognize reads any scalar, for validation to judge.
+func scalarReader(t JobParamType) (read func(any) (string, bool), want string) {
+	switch t {
+	case JobParamTypeFloat:
+		return floatScalarText, wantStringOrNumber
+	case JobParamTypeInt:
+		return scalarToString, wantStringOrNumber
+	case JobParamTypeString, JobParamTypePath, JobParamTypeRangeExpr:
+		return scalarToString, wantString
+	}
+	return scalarToString, wantScalar
+}
+
+// floatScalarText is scalarToString for a FLOAT value. A value given as a
+// number has no text of its own, so it is written as Python's repr(float)
+// writes it (Template Schemas §2.4 as revised by openjd-specifications#214):
+// `default: 2` is "2.0" and 1e20 is "1e+20". A string keeps its text, and any
+// other scalar, an infinite or NaN number included, is read as scalarToString
+// reads it, for validation to refuse.
+func floatScalarText(v any) (string, bool) {
+	switch n := v.(type) {
+	case int:
+		return expr.FormatFloat(float64(n)), true
+	case int64:
+		return expr.FormatFloat(float64(n)), true
+	case uint64:
+		return expr.FormatFloat(float64(n)), true
+	case float64:
+		if !math.IsInf(n, 0) && !math.IsNaN(n) {
+			return expr.FormatFloat(n), true
+		}
+	}
+	return scalarToString(v)
 }
 
 // toSliceOfMaps converts v to []map[string]any, returning an error

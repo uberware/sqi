@@ -375,18 +375,17 @@ other two differ:
 All three are pinned by
 `TestRangeCheckerResolverAgreement_KnownNonLoneDivergences`.
 
-**A computed FLOAT's rendered text is not always what a task receives.**
+**A computed FLOAT's rendered text is what a task receives.**
 Section 1.3.4 ("Float Value Pass-Through",
 `wiki/2026-02-Expression-Language.md:981`) gives computed floats their
 shortest round-tripping decimal string; `evalRangeExprField` and
 `resolveRangeListEntry` follow that rule via `Value.String()`, so
 `Param.Scale * 2` with `Scale = 2.5` renders `"5.0"`. For a FLOAT task
-parameter that text is not the final value: `internal/openjd/expand.go`'s
-`validateFloatList` re-canonicalizes every FLOAT `RangeList` entry with
-`strconv.FormatFloat(f, 'g', -1, 64)` before a task row is built, which drops
-the trailing `.0`, so a task receives `"5"`. This re-canonicalization is not
-part of section 1.3.12 (it applies to a literal, non-EXPR FLOAT range entry
-too).
+parameter, `internal/openjd/expand.go`'s `validateFloatList` keeps each
+`RangeList` entry's text, removing only a leading `+` and leading zeros
+(`expr.RenderFloatString`), and refuses an infinite or NaN entry, so a task
+receives `"5.0"`. A literal FLOAT range entry written as a YAML number, which
+has no text of its own, is written as Python's `repr` (`1` is `"1.0"`).
 
 **Conformance does not cover range resolution.** The `EXPR/job_templates`
 conformance suite (`make test-conformance`) parses and validates a template
@@ -440,7 +439,7 @@ These fields carry what EXPR phase-3 evaluation needs; all nine are
 | Field | Purpose |
 | --- | --- |
 | `AssignMsg.EXPR` | Whether the template that produced this task declared the EXPR extension. Selects the worker's resolution path; see below. |
-| `AssignMsg.JobName` / `StepName` | The template's own declared `Job.Name`/`Step.Name` (section 1.2.2 symbols), not derivable from any other field on the message. |
+| `AssignMsg.JobName` / `StepName` | The values of `Job.Name` and `Step.Name` (section 1.2.2 symbols): the job's stored name, which is the submitter's `name` or the template's name resolved with the job parameters, and the step's declared name. Neither is derivable from another field on the message. |
 | `AssignMsg.ParameterTypes` / `JobParameterTypes` | Each task/job parameter's declared OpenJD type (`STRING`, `PATH`, `INT`, `FLOAT`, sqi's `CHUNK[INT]`), so `Task.Param.Count + 1` adds rather than concatenates. The type cannot be inferred from the value text, since `"1"` is a valid `STRING` parameter. |
 | `AssignMsg.StepTemplateLet` / `StepScriptLet` | The step template's and step script's `let:` blocks (Template Schemas §3.6), as raw, unparsed `"name = expression"` source in declaration order, re-evaluated on the worker rather than shipped as resolved values; see below. |
 | `AssignEnvironment.Let` / `StepEnvironment` | The same `let:` transport and scope tagging, per environment. |
