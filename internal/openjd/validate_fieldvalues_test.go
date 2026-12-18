@@ -68,6 +68,38 @@ steps:
 	})
 }
 
+// TestValidate_DescriptionText pins Template Schemas §7.2's rules for every
+// description, environments included: at most 2048 characters, and no control
+// characters other than newline, carriage return and tab.
+func TestValidate_DescriptionText(t *testing.T) {
+	long := strings.Repeat("d", 2049)
+	stepEnv := func(desc string) string {
+		return `specificationVersion: jobtemplate-2023-09
+name: J
+steps:
+- name: S
+  stepEnvironments:
+  - {name: E, description: ` + desc + `, variables: {V: v}}
+  script:
+    actions:
+      onRun:
+        command: c
+`
+	}
+	jobEnv := func(desc string) string {
+		return oneStep("jobEnvironments:\n- {name: E, description: "+desc+", variables: {V: v}}\n", "")
+	}
+	runFieldValueCases(t, []fieldValueCase{
+		{"job too long", oneStep("description: "+long+"\n", ""), "/description: must be at most 2048 characters (got 2049)"},
+		{"job environment too long", jobEnv(long), "/jobEnvironments/0/description: must be at most 2048 characters (got 2049)"},
+		{"step environment too long", stepEnv(long), "/steps/0/stepEnvironments/0/description: must be at most 2048 characters (got 2049)"},
+		{"job environment control character", jobEnv(`"a\ab"`), "/jobEnvironments/0/description: must not contain control characters other than newline, carriage return, or tab (found U+0007)"},
+		{"step environment control character", stepEnv(`"a\x1bb"`), "/steps/0/stepEnvironments/0/description: must not contain control characters other than newline, carriage return, or tab (found U+001B)"},
+		{"job environment at the limit", jobEnv(strings.Repeat("d", 2048)), ""},
+		{"step environment with line breaks and a tab", stepEnv(`"one\ntwo\r\n\tthree"`), ""},
+	})
+}
+
 // TestValidate_CancelationMode pins Template Schemas §5.3: a cancelation is
 // one of two forms, each identified by its mode, and the TERMINATE form has no
 // other key.

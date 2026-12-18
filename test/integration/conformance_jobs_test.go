@@ -155,7 +155,11 @@ func (f conformanceFarm) run(t *testing.T, fx conformance.JobFixture) conformanc
 		if job.TaskCounts.Unschedulable > 0 {
 			for _, task := range capacityJobTasks(t, f.ts, jobID) {
 				if task.UnschedulableReason != "" {
-					return conformance.JobRun{Outcome: conformance.RunUnschedulable, Detail: task.UnschedulableReason}
+					run := conformance.JobRun{Outcome: conformance.RunUnschedulable, Detail: task.UnschedulableReason}
+					if !fx.Case.Invalid {
+						run.NotApplicable = f.hostOSExcluded(t, jobID, task.StepID)
+					}
+					return run
 				}
 			}
 		}
@@ -192,6 +196,30 @@ func (f conformanceFarm) run(t *testing.T, fx conformance.JobFixture) conformanc
 	}
 	t.Logf("job %s: %s (%s)", jobID, run.Outcome, run.Detail)
 	return run
+}
+
+// hostOSExcluded returns why no worker on this host can take the job's step
+// stepID, when that step's attr.worker.os.family, as resolved at job
+// creation, names another OS; otherwise "". The REST API does not return
+// resolved host requirements, so it reads the store.
+func (f conformanceFarm) hostOSExcluded(t *testing.T, jobID, stepID string) string {
+	t.Helper()
+	steps, err := openTestStore(t, f.ts.Store).ListSteps(context.Background(), jobID)
+	if err != nil {
+		t.Fatalf("list steps of job %s: %v", jobID, err)
+	}
+	for _, step := range steps {
+		if step.ID != stepID || step.HostRequirements == nil {
+			continue
+		}
+		for _, attr := range step.HostRequirements.Attributes {
+			if strings.EqualFold(attr.Name, "attr.worker.os.family") &&
+				conformance.OSFamilyExcludes(attr.AnyOf, attr.AllOf, runtime.GOOS) {
+				return "host requirements exclude " + conformance.HostOSFamily(runtime.GOOS)
+			}
+		}
+	}
+	return ""
 }
 
 // submit posts fx's template with its parameters. It returns the job ID, or

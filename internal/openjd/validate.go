@@ -2844,6 +2844,7 @@ func validateEnvironments(envs []Environment, base string, scope Scope, exprDecl
 		} else {
 			seen[e.Name] = struct{}{}
 		}
+		errs = append(errs, validateDescriptionText(e.Description, ptr+"/description")...)
 		if e.Script == nil && len(e.Variables) == 0 {
 			errs = append(errs, ValidationError{
 				Pointer: ptr,

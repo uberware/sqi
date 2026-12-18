@@ -142,3 +142,51 @@ func TestJobFixture_OutputComplete(t *testing.T) {
 		})
 	}
 }
+
+// TestScoreJob_HostOSExcluded pins that a valid fixture whose job no worker on
+// this host can take, because its resolved attr.worker.os.family names
+// another OS, is not scored here.
+func TestScoreJob_HostOSExcluded(t *testing.T) {
+	const reason = "host requirements exclude macos"
+	valid := jobFixture("EXPR/jobs/3.3.2.1--ok.test.yaml")
+	valid.Output = []conformance.ExpectedLine{{Text: "RAN"}}
+	invalid := jobFixture("EXPR/jobs/3.3.2.1--bad.invalid.test.yaml")
+
+	r := conformance.ScoreJob(valid, conformance.JobRun{Outcome: conformance.RunUnschedulable, NotApplicable: reason})
+	if r.State != conformance.StateNotApplicable || r.Passed || r.Reason != reason {
+		t.Errorf("valid fixture: ScoreJob = %+v, want not applicable for %q", r, reason)
+	}
+	r = conformance.ScoreJob(invalid, conformance.JobRun{Outcome: conformance.RunUnschedulable, NotApplicable: reason})
+	if r.State != conformance.StateLive || !r.Passed {
+		t.Errorf(".invalid fixture: ScoreJob = %+v, want a live pass", r)
+	}
+	r = conformance.ScoreJob(valid, conformance.JobRun{Outcome: conformance.RunSucceeded, Output: "RAN", NotApplicable: reason})
+	if r.State != conformance.StateLive || !r.Passed {
+		t.Errorf("a run that ran: ScoreJob = %+v, want a live pass", r)
+	}
+}
+
+func TestOSFamilyExcludes(t *testing.T) {
+	tests := []struct {
+		name         string
+		anyOf, allOf []string
+		goos         string
+		want         bool
+	}{
+		{"allOf linux on darwin", nil, []string{"linux"}, "darwin", true},
+		{"allOf linux on linux", nil, []string{"linux"}, "linux", false},
+		{"allOf macos on darwin", nil, []string{"macos"}, "darwin", false},
+		{"allOf case-insensitive", nil, []string{"MacOS"}, "darwin", false},
+		{"anyOf without this OS", []string{"linux", "windows"}, nil, "darwin", true},
+		{"anyOf with this OS", []string{"linux", "macos"}, nil, "darwin", false},
+		{"anyOf windows on windows", []string{"windows"}, nil, "windows", false},
+		{"no values", nil, nil, "darwin", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := conformance.OSFamilyExcludes(tt.anyOf, tt.allOf, tt.goos); got != tt.want {
+				t.Errorf("OSFamilyExcludes(%q, %q, %q) = %v, want %v", tt.anyOf, tt.allOf, tt.goos, got, tt.want)
+			}
+		})
+	}
+}

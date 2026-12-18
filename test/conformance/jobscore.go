@@ -4,6 +4,7 @@ package conformance
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -48,6 +49,10 @@ type JobRun struct {
 	Output string
 	// ExitCode is the failing attempt's exit code, when there is one.
 	ExitCode *int
+	// NotApplicable, on an unschedulable run, says why no worker on this host
+	// could take the job (its resolved attr.worker.os.family names another
+	// OS), so the run says nothing about the fixture here.
+	NotApplicable string
 }
 
 // outputExcerpt bounds how much of a run's output a failure reason quotes.
@@ -62,10 +67,17 @@ const outputExcerpt = 2000
 //   - every expected output line must appear in the output (one alternative
 //     of an anyOf entry is enough), and no forbidden line may.
 //
+// A valid fixture whose run is unschedulable with NotApplicable set is not
+// scored: the spec's runner runs a job on the local host whatever its host
+// requirements say, while sqi's workers match them.
+//
 // Like the runner, a valid fixture is otherwise scored on its output alone:
 // a job that failed but printed what the fixture expects passes. A valid
 // fixture that expects nothing at all fails, so nothing passes unchecked.
 func ScoreJob(fx JobFixture, run JobRun) Result {
+	if !fx.Case.Invalid && run.Outcome == RunUnschedulable && run.NotApplicable != "" {
+		return NotApplicableResult(fx, run.NotApplicable)
+	}
 	r := Result{Case: fx.Case, State: StateLive, Accepted: run.Outcome != RunRefused}
 	if fx.Case.Invalid {
 		if run.Outcome == RunSucceeded {
@@ -166,4 +178,26 @@ func withOutput(r Result, run JobRun) Result {
 // NotApplicableResult records fx as not scored, for reason.
 func NotApplicableResult(fx JobFixture, reason string) Result {
 	return Result{Case: fx.Case, State: StateNotApplicable, Reason: reason}
+}
+
+// HostOSFamily is the attr.worker.os.family value a worker on goos matches:
+// the GOOS name, except "macos" for "darwin".
+func HostOSFamily(goos string) string {
+	if goos == "darwin" {
+		return "macos"
+	}
+	return goos
+}
+
+// OSFamilyExcludes reports whether an attr.worker.os.family requirement with
+// the given anyOf and allOf values rules out a worker on goos. It must match
+// the scheduler's rule (checkAttributes and osFamily in
+// internal/scheduler/matcher.go): values compare ignoring case, a non-empty
+// anyOf must hold the family, and every allOf value must equal it.
+func OSFamilyExcludes(anyOf, allOf []string, goos string) bool {
+	family := HostOSFamily(goos)
+	if len(anyOf) > 0 && !slices.ContainsFunc(anyOf, func(v string) bool { return strings.EqualFold(v, family) }) {
+		return true
+	}
+	return slices.ContainsFunc(allOf, func(v string) bool { return !strings.EqualFold(v, family) })
 }
