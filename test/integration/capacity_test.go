@@ -92,6 +92,7 @@ type capacityGroupWire struct {
 // capacityTask is the subset of a task these tests read.
 type capacityTask struct {
 	ID                  string `json:"id"`
+	StepID              string `json:"step_id"`
 	Status              string `json:"status"`
 	AssignedWorkerID    string `json:"assigned_worker_id"`
 	FailureReason       string `json:"failure_reason"`

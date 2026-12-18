@@ -425,7 +425,8 @@ runner (`conformance-tests/run_openjd_cli_tests.py`):
   `output_windows` line for the worker's OS) appears in the logs, no
   `forbidden` line does, and a `taskFailure` exit code matches when the
   fixture gives one, whatever the job's final status, as in the spec's runner.
-  A job refused at submission or flagged unschedulable fails;
+  A job refused at submission or flagged unschedulable fails, except in the
+  not-applicable case below;
 - an `.invalid` fixture passes when the run fails for any reason: a `422` at
   submission, a task flagged unschedulable, or a job that ends in any status
   other than `completed`.
@@ -444,9 +445,13 @@ Not applicable:
 
 - fixtures with top-level `environments:`, which are standalone environment
   templates;
-- fixtures whose `runOn` excludes the worker's OS.
+- fixtures whose `runOn` excludes the worker's OS;
+- valid fixtures whose job is flagged unschedulable because a step's
+  `attr.worker.os.family`, as resolved at job creation, names another OS. The
+  spec's runner runs a job on the local host whatever its host requirements
+  say, while `sqi`'s workers match them.
 
-Every other fixture is scored. A job `sqi` will never run counts as a
+Every other fixture is scored. Any other job `sqi` will never run counts as a
 failure, for example one whose host requirements name a capability no worker
 can advertise.
 
