@@ -625,7 +625,7 @@ steps:
 	want := time.Now().Add(time.Hour)
 	sub := NewSubmitter(fake.New())
 	_, _, resolverBudget, _, err := sub.prepareTemplate(
-		t.Context(), plainTemplate, store.TemplateFormatYAML, nil, want,
+		t.Context(), plainTemplate, store.TemplateFormatYAML, nil, nil, want,
 	)
 	if err != nil {
 		t.Fatalf("prepareTemplate: %v", err)

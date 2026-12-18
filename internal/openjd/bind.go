@@ -39,6 +39,13 @@ import (
 // On success, returns the resolved map and nil errors.
 // On failure, returns (nil, errors).
 func BindJobParameters(params []JobParameter, provided map[string]string) (map[string]string, ValidationErrors) {
+	return bindJobParameters(params, provided, nil)
+}
+
+// bindJobParameters is [BindJobParameters] where numbers names the provided
+// values that were submitted as JSON numbers (see
+// [SubmitOptions.NumberParameters]).
+func bindJobParameters(params []JobParameter, provided map[string]string, numbers map[string]bool) (map[string]string, ValidationErrors) {
 	var errs ValidationErrors
 
 	// Build a set of declared names for fast lookup.
@@ -61,6 +68,9 @@ func BindJobParameters(params []JobParameter, provided map[string]string) (map[s
 	resolved := make(map[string]string, len(params))
 	for _, p := range params {
 		value, hasValue := provided[p.Name]
+		if hasValue && numbers[p.Name] && p.Type == JobParamTypeFloat {
+			value = floatNumberText(value)
+		}
 		if !hasValue && p.Default != nil {
 			value = *p.Default
 			hasValue = true
@@ -93,6 +103,17 @@ func BindJobParameters(params []JobParameter, provided map[string]string) (map[s
 		return nil, errs
 	}
 	return resolved, nil
+}
+
+// floatNumberText gives a FLOAT value submitted as a JSON number as Python's
+// repr(float) writes it. A number that does not parse as a finite float (one
+// past float64's range) is returned unchanged, for validation to refuse.
+func floatNumberText(value string) string {
+	f, err := expr.ParseFloatString(value)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return value
+	}
+	return expr.FormatFloat(f)
 }
 
 // renderBoundValue gives a validated value as it renders into a format string,

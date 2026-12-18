@@ -423,15 +423,17 @@ func (h *productHandler) deleteProduct(w http.ResponseWriter, r *http.Request) {
 type submitProductRequest struct {
 	retryOverridesJSON
 
-	FarmID     string            `json:"farm_id"`
-	QueueID    string            `json:"queue_id"`
-	Owner      string            `json:"owner"`
-	Submitter  string            `json:"submitter"`
-	Priority   int               `json:"priority"`
-	Project    string            `json:"project"`
-	Note       string            `json:"note"`
-	Name       string            `json:"name"`
-	Parameters map[string]string `json:"parameters"`
+	FarmID    string `json:"farm_id"`
+	QueueID   string `json:"queue_id"`
+	Owner     string `json:"owner"`
+	Submitter string `json:"submitter"`
+	Priority  int    `json:"priority"`
+	Project   string `json:"project"`
+	Note      string `json:"note"`
+	Name      string `json:"name"`
+	// Parameters maps a job parameter's name to its value: a JSON string,
+	// number or array (see decodeParameterObject).
+	Parameters map[string]json.RawMessage `json:"parameters"`
 
 	EstimatedSeconds *int     `json:"estimated_seconds"`
 	DependsOn        []string `json:"depends_on"`
@@ -481,6 +483,12 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	params, numbers, problem := decodeParameterObject(req.Parameters)
+	if problem != "" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, problem)
+		return
+	}
+
 	owner, submitter, identityProblem, identityStatus := bindSubmitIdentity(ctx, h.ownerLookup, req.Owner, req.Submitter)
 	if identityStatus != 0 {
 		writeProblem(w, r, identityStatus, identityProblem)
@@ -496,7 +504,8 @@ func (h *productHandler) submitProductJob(w http.ResponseWriter, r *http.Request
 		Project:           req.Project,
 		Note:              note,
 		Name:              req.Name,
-		Parameters:        req.Parameters,
+		Parameters:        params,
+		NumberParameters:  numbers,
 		MaxAttempts:       req.MaxAttempts,
 		RetryDelaySeconds: req.RetryDelaySeconds,
 		FailureLimit:      req.FailureLimit,

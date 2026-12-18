@@ -108,6 +108,13 @@ type SubmitOptions struct {
 	// parameter's Default; parameters with neither a supplied value nor a
 	// default produce a [SubmitValidationError].
 	Parameters map[string]string
+
+	// NumberParameters names the entries of Parameters whose value was
+	// submitted as a JSON number; their text is the number's JSON text. A FLOAT
+	// value submitted as a number has no text of its own, so it binds as
+	// Python's repr(float) writes it (Template Schemas §2.4): 3 binds as 3.0. A
+	// number for any other type binds as its text.
+	NumberParameters map[string]bool
 	// MaxAttempts, RetryDelaySeconds, and FailureLimit are optional per-job
 	// retry overrides. Nil means inherit (queue -> farm -> server default).
 	MaxAttempts       *int
@@ -222,6 +229,7 @@ func declaredExtensions(tmpl *JobTemplate) []string {
 // returned resolverBudget.
 func (s *Submitter) prepareTemplate(
 	ctx context.Context, rawTemplate string, format store.TemplateFormat, params map[string]string,
+	numbers map[string]bool,
 	deadline time.Time,
 ) (tmpl *JobTemplate, boundParams map[string]string, resolverBudget *templateBudget, locCache locRootCache, err error) {
 	// ── 1. Parse ──────────────────────────────────────────────────────────
@@ -264,7 +272,7 @@ func (s *Submitter) prepareTemplate(
 	}
 
 	// ── 2c. Bind job parameters ────────────────────────────────────────────
-	boundParams, bindErrs := BindJobParameters(tmpl.ParameterDefinitions, params)
+	boundParams, bindErrs := bindJobParameters(tmpl.ParameterDefinitions, params, numbers)
 	if len(bindErrs) > 0 {
 		return nil, nil, nil, nil, &SubmitValidationError{Cause: fmt.Errorf("openjd: submit: parameter binding: %w", bindErrs)}
 	}
@@ -383,7 +391,7 @@ func (s *Submitter) Submit(
 ) (*SubmitResult, error) {
 	// ── 1-2d. Parse, validate, bind parameters, re-check expressions ──────
 	tmpl, boundParams, resolverBudget, locCache, err := s.prepareTemplate(
-		ctx, rawTemplate, format, opts.Parameters, opts.Deadline,
+		ctx, rawTemplate, format, opts.Parameters, opts.NumberParameters, opts.Deadline,
 	)
 	if err != nil {
 		return nil, err

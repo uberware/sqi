@@ -696,7 +696,7 @@ steps:
 		}
 		sub := NewSubmitterWithOptions(fake.New(), SubmitterOptions{EnforceLimits: true, ExprLimits: want})
 		_, _, resolverBudget, _, err := sub.prepareTemplate(
-			context.Background(), tmplYAML, store.TemplateFormatYAML, map[string]string{"S": "small"}, time.Time{},
+			context.Background(), tmplYAML, store.TemplateFormatYAML, map[string]string{"S": "small"}, nil, time.Time{},
 		)
 		if err != nil {
 			t.Fatalf("prepareTemplate: %v", err)
@@ -709,7 +709,7 @@ steps:
 	t.Run("NewSubmitter defaults", func(t *testing.T) {
 		sub := NewSubmitter(fake.New())
 		_, _, resolverBudget, _, err := sub.prepareTemplate(
-			context.Background(), tmplYAML, store.TemplateFormatYAML, map[string]string{"S": "small"}, time.Time{},
+			context.Background(), tmplYAML, store.TemplateFormatYAML, map[string]string{"S": "small"}, nil, time.Time{},
 		)
 		if err != nil {
 			t.Fatalf("prepareTemplate: %v", err)

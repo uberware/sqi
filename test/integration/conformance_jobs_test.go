@@ -231,8 +231,22 @@ func (f conformanceFarm) submit(t *testing.T, fx conformance.JobFixture) (jobID,
 	q.Set("farm_id", f.farmID)
 	q.Set("queue_id", f.queueID)
 	q.Set("owner", "conformance")
-	for name, value := range fx.Parameters {
-		q.Set("param."+name, value)
+	if len(fx.Parameters) > 0 {
+		// One parameters object, so a fixture's numbers reach sqi as JSON
+		// numbers and everything else as its text.
+		obj := make(map[string]any, len(fx.Parameters))
+		for name, value := range fx.Parameters {
+			if fx.NumberParameters[name] {
+				obj[name] = json.Number(value)
+			} else {
+				obj[name] = value
+			}
+		}
+		b, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatalf("marshal parameters: %v", err)
+		}
+		q.Set("parameters", string(b))
 	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
 		apiURL(f.ts, "/api/v1/jobs")+"?"+q.Encode(), bytes.NewReader([]byte(fx.Template)))

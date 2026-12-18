@@ -153,7 +153,9 @@ func chunkingJobOutput(t *testing.T, fx chunkingJob) ([]string, error) {
 	if err != nil {
 		t.Fatalf("re-serialize template: %v", err)
 	}
-	params, err := conformance.SubmittedParameters(&fx.Parameters)
+	// presettest binds every value as text; the chunking fixtures' values
+	// are integers, which bind the same either way.
+	params, _, err := conformance.SubmittedParameters(&fx.Parameters)
 	if err != nil {
 		t.Fatalf("parameters: %v", err)
 	}

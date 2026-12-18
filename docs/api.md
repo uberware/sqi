@@ -268,6 +268,25 @@ curl -s -X POST "$BASE/jobs?farm_id=FARM_ID&queue_id=QUEUE_ID&owner=alice&param.
   --data-binary @job.yaml | jq .
 ```
 
+Values may also be given in one `parameters` query parameter holding a
+URL-encoded JSON object, alongside `param.*` keys or instead of them. A value in
+it is a JSON string, a number, or an array for a `LIST[*]` parameter:
+
+```sh
+# parameters={"Scale":3,"Shots":["main"]}, URL-encoded
+curl -s -X POST "$BASE/jobs?farm_id=FARM_ID&queue_id=QUEUE_ID&parameters=%7B%22Scale%22%3A3%2C%22Shots%22%3A%5B%22main%22%5D%7D" \
+  -H "Content-Type: application/x-yaml" \
+  --data-binary @job.yaml | jq .
+```
+
+A `FLOAT` value given as a JSON number has no text of its own and binds as
+Python's `repr(float)` writes it (`3` binds as `3.0`, `0.00001` as `1e-05`),
+while a value given as text keeps its text (`param.Scale=3` and `"Scale":"3"`
+bind as `3`). A number for any other type binds as its text, and an array as
+its JSON text. A name given both as `param.<Name>` and in `parameters`, a
+repeated `parameters` key, or a value that is not a JSON object is a 400; a
+boolean, null or object as a value is a 422.
+
 Successful response — `201 Created`:
 
 ```json
@@ -336,7 +355,9 @@ parameters. Either way the name must be 1 to 128 characters with no control
 characters (a 422 otherwise), and it is what `Job.Name` reads in an `EXPR`
 template. The optional integer `estimated_seconds` (1 to 2147483647,
 total task run time summed over all tasks, not wall-clock) is accepted here too. `farm_id` and `queue_id` are required. `parameters` is a flat
-string→string map matching the template's `parameterDefinitions`. `depends_on`
+object matching the template's `parameterDefinitions`, whose values are JSON
+strings, numbers or arrays, bound as described for `parameters` on raw submit
+(a FLOAT number binds as Python's `repr`). `depends_on`
 is an optional array of upstream job IDs, same semantics as the raw-submit
 query parameter above, `"paused": true` creates the job paused, as
 `paused=true` does there, and `note` sets the job's note under the same rules

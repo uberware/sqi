@@ -380,12 +380,7 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 
 	format, storeFormat := detectFormat(r.Header.Get("Content-Type"))
 
-	var priority int
-	if p := r.URL.Query().Get("priority"); p != "" {
-		if n, convErr := strconv.Atoi(p); convErr == nil {
-			priority = n
-		}
-	}
+	priority := queryPriority(r.URL.Query())
 
 	ov, problem := parseSubmitOverrides(r.URL.Query())
 	if problem != "" {
@@ -396,6 +391,12 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 	note, problem := normalizeJobNote(r.URL.Query().Get("note"))
 	if problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
+		return
+	}
+
+	params, numbers, status, problem := submitParameters(r.URL.Query())
+	if problem != "" {
+		writeProblem(w, r, status, problem)
 		return
 	}
 
@@ -415,7 +416,8 @@ func (h *jobHandler) submitJob(w http.ResponseWriter, r *http.Request) {
 		Priority:          priority,
 		Project:           r.URL.Query().Get("project"),
 		Note:              note,
-		Parameters:        parseParamQueryParams(r.URL.Query()),
+		Parameters:        params,
+		NumberParameters:  numbers,
 		MaxAttempts:       ov.maxAttempts,
 		RetryDelaySeconds: ov.retryDelaySeconds,
 		FailureLimit:      ov.failureLimit,
@@ -1678,6 +1680,35 @@ func parseParamQueryParams(query map[string][]string) map[string]string {
 		result[name] = vals[0] // first value wins; duplicates are ignored
 	}
 	return result
+}
+
+// queryPriority reads raw submit's priority query value. A missing or
+// non-integer value is 0, which means the queue's priority.
+func queryPriority(query url.Values) int {
+	n, err := strconv.Atoi(query.Get("priority"))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// submitParameters reads raw submit's job-parameter values from its param.*
+// keys and its parameters object, and on a problem the status to answer it
+// with.
+func submitParameters(query url.Values) (params map[string]string, numbers map[string]bool, status int, problem string) {
+	raw, problem := parseParameterQuery(query)
+	if problem != "" {
+		return nil, nil, http.StatusBadRequest, problem
+	}
+	values, numbers, problem := decodeParameterObject(raw)
+	if problem != "" {
+		return nil, nil, http.StatusUnprocessableEntity, problem
+	}
+	params, problem = mergeParameters(parseParamQueryParams(query), values)
+	if problem != "" {
+		return nil, nil, http.StatusBadRequest, problem
+	}
+	return params, numbers, 0, ""
 }
 
 // writeProblem and writeJSON are defined in errors.go.

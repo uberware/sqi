@@ -164,7 +164,7 @@ are equivalent. `None` filters are omitted from the request entirely.
 
 ## Submitting jobs
 
-`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False, labels=None) -> Job`
+`submit_job(template, *, farm_id, queue_id, owner=None, priority=None, project=None, note=None, max_attempts=None, retry_delay_seconds=None, failure_limit=None, worker_failure_limit=None, worker_failure_cooldown_seconds=None, depends_on=None, estimated_seconds=None, paused=False, labels=None, parameters=None) -> Job`
 
 The template may be a `str` (sent verbatim), a `pathlib.Path` (read from disk),
 or a `dict` (serialized to JSON). The `Content-Type` is chosen automatically —
@@ -187,6 +187,17 @@ matched ignoring case; `submit_product_job` accepts it too, where the job also
 gets the product's default labels. A name that matches no label, or more than
 16 labels in all, raises `BadRequestError` (400) and creates nothing.
 `submit_job` sends the names as repeated `label` query parameters.
+
+`parameters` maps job-parameter names to values; `submit_product_job` and
+`submit_and_wait` accept it too. A value is a `str`, which binds as its text,
+an `int` or `float`, sent as a JSON number, or a list for a `LIST[*]`
+parameter. A FLOAT parameter given a number binds as Python's `repr` writes
+it (`3` binds as `3.0`), while a string keeps its text (`"3"` binds as `3`).
+A list's items may also be booleans (`LIST[BOOL]`) or lists
+(`LIST[LIST[INT]]`). A `bool` given as a whole value, `None` anywhere, or any
+other type raises `TypeError`, and a NaN or infinite `float` raises
+`ValueError`, before any request is sent. `submit_job` sends
+the values as one JSON-object `parameters` query parameter.
 
 `paused=True` creates the job `paused`, so nothing runs until `resume_job` is
 called. With `depends_on`, a paused job that is still waiting on an upstream

@@ -3,6 +3,9 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 
@@ -20,4 +23,78 @@ func nameParam(r *http.Request) string {
 		return decoded
 	}
 	return raw
+}
+
+// parseParameterQuery reads raw submit's parameters query value: a JSON object
+// of job-parameter values. It returns nil when the request has none, and a
+// problem for a 400 when the value is repeated, is not JSON or is not an
+// object.
+func parseParameterQuery(query url.Values) (raw map[string]json.RawMessage, problem string) {
+	vals, ok := query["parameters"]
+	if !ok {
+		return nil, ""
+	}
+	if len(vals) > 1 {
+		return nil, "parameters may be given once"
+	}
+	if err := json.Unmarshal([]byte(vals[0]), &raw); err != nil || raw == nil {
+		return nil, "parameters must be a JSON object"
+	}
+	return raw, ""
+}
+
+// decodeParameterObject turns a JSON object of job-parameter values into the
+// text the binder takes and the set of names given as numbers. A string is its
+// text, a number its JSON text, and an array its compact JSON text, the form a
+// LIST value takes as text. Any other value is a problem for a 422.
+func decodeParameterObject(raw map[string]json.RawMessage) (values map[string]string, numbers map[string]bool, problem string) {
+	if len(raw) == 0 {
+		return nil, nil, ""
+	}
+	values = make(map[string]string, len(raw))
+	for name, msg := range raw {
+		dec := json.NewDecoder(bytes.NewReader(msg))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, nil, fmt.Sprintf("parameter %q must be a string, number or array", name)
+		}
+		switch v := v.(type) {
+		case string:
+			values[name] = v
+		case json.Number:
+			values[name] = v.String()
+			if numbers == nil {
+				numbers = make(map[string]bool)
+			}
+			numbers[name] = true
+		case []any:
+			var b bytes.Buffer
+			if err := json.Compact(&b, msg); err != nil {
+				return nil, nil, fmt.Sprintf("parameter %q must be a string, number or array", name)
+			}
+			values[name] = b.String()
+		default:
+			return nil, nil, fmt.Sprintf("parameter %q must be a string, number or array", name)
+		}
+	}
+	return values, numbers, ""
+}
+
+// mergeParameters adds the values of a parameters object to the param.* text
+// values. A name given both ways is a problem for a 400.
+func mergeParameters(text, values map[string]string) (merged map[string]string, problem string) {
+	if len(values) == 0 {
+		return text, ""
+	}
+	if text == nil {
+		text = make(map[string]string, len(values))
+	}
+	for name, v := range values {
+		if _, dup := text[name]; dup {
+			return nil, fmt.Sprintf("parameter %q is given both as param.%s and in parameters", name, name)
+		}
+		text[name] = v
+	}
+	return text, ""
 }
