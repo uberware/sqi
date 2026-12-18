@@ -194,9 +194,9 @@ func TestSubmit_JobAndStepNameResolveInStepPositions(t *testing.T) {
 	}
 }
 
-// TestValidate_JobAndStepNameStillRefusedInJobName pins the exception: the
+// TestValidate_JobAndStepNameRefusedInJobName pins the exception: the
 // job's own name may reference neither.
-func TestValidate_JobAndStepNameStillRefusedInJobName(t *testing.T) {
+func TestValidate_JobAndStepNameRefusedInJobName(t *testing.T) {
 	for _, sym := range []string{"Job.Name", "Step.Name"} {
 		t.Run(sym, func(t *testing.T) {
 			src := strings.Replace(stepNameTemplate, `name: "{{Param.Shot}}-render"`, `name: "{{ `+sym+` }}"`, 1)

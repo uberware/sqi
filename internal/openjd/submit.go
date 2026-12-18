@@ -300,8 +300,8 @@ func (s *Submitter) prepareTemplate(
 // verbatim, or else the template's name resolved with the bound parameters.
 // Either way it is checked against §1.1.1 here: at least one character, no Cc
 // character, and with enforce at most maxJobNameLen characters (§1.1.1
-// measures the name after resolution). validateLimits checks a template name
-// with no reference; a name with a reference is checked only here.
+// measures the name after resolution). validateLimits also checks the length
+// of a template name with no reference, at validation.
 func (s *Submitter) jobName(tmpl *JobTemplate, override string, params map[string]string, deadline time.Time) (string, error) {
 	name, ptr := override, "name"
 	if name == "" {

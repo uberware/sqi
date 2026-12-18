@@ -22,7 +22,7 @@
 EXPR/jobs/3.6--let-in-host-requirements.test.yaml  # the template declares FEATURE_BUNDLE_1, which sqi does not register
 EXPR/jobs/3.6--let-simple-action-binding.test.yaml  # the template declares FEATURE_BUNDLE_1, which sqi does not register
 
-# D30: a FLOAT value SUBMITTED as a number prints as its text, not as Python's repr (openjd-specifications#214): sqi takes submitted parameter values as text, so 3 arrives as "3". A template's own FLOAT numbers (defaults, LIST[FLOAT] items, task ranges) render as repr.
+# D30: a FLOAT value submitted as a number prints as its text, not as Python's repr (openjd-specifications#214): sqi takes submitted parameter values as text, so 3 arrives as "3". A template's own FLOAT numbers (defaults, LIST[FLOAT] items, task ranges) render as repr.
 EXPR/jobs/expr1.3.4--float-number-supplied-value.test.yaml  # a FLOAT value submitted as a number prints as its text (3 for 3.0)
 base/jobs/2.4--float-number-default.test.yaml  # a FLOAT value submitted as a number prints as its text (3 for 3.0)
 
