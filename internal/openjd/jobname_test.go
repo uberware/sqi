@@ -3,6 +3,7 @@
 package openjd_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +62,63 @@ steps:
 				t.Errorf("job name = %q, want %q", res.Job.Name, tc.want)
 			}
 		})
+	}
+}
+
+// TestSubmit_JobNameIsChecked pins §1.1.1's rules on the name a job is stored
+// under: at least one character and no Cc character, whether it is the
+// template's resolved name or the submitter's override. An override replaces
+// the template's name, so only the override is measured.
+func TestSubmit_JobNameIsChecked(t *testing.T) {
+	const tmpl = `
+specificationVersion: jobtemplate-2023-09
+%s
+name: "%s{{Param.Shot}}"
+parameterDefinitions:
+- {name: Shot, type: STRING, default: sh010}
+steps:
+- name: S
+  script:
+    actions:
+      onRun:
+        command: echo
+`
+	long := strings.Repeat("x", 200)
+	tests := []struct {
+		name, prefix, shot, override string
+		wantErr                      string
+	}{
+		{"resolves empty", "", "", "", "/name: name must not be empty once resolved"},
+		{"resolves to a line feed", "", "a\nb", "", "/name: must not contain control characters (found U+000A)"},
+		{"resolves to U+0001", "", "a\x01b", "", "/name: must not contain control characters (found U+0001)"},
+		{"override with a control character", "", "sh010", "a\x01b", "name: must not contain control characters (found U+0001)"},
+		{"override too long", "", "sh010", strings.Repeat("é", 129), "name must be at most 128 characters (got 129)"},
+		{"override replaces a long template name", long, "sh010", "short", ""},
+		{"override replaces an empty template name", "", "", "short", ""},
+	}
+	for _, ext := range []string{"", "extensions: [EXPR]"} {
+		for _, tc := range tests {
+			label := map[string]string{"": "base", "extensions: [EXPR]": "EXPR"}[ext]
+			t.Run(tc.name+" "+label, func(t *testing.T) {
+				src := strings.Replace(strings.Replace(tmpl, "%s", ext, 1), "%s", tc.prefix, 1)
+				res, err := submitNamed(t, src, tc.override, map[string]string{"Shot": tc.shot})
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatalf("Submit() error = %v", err)
+					}
+					if res.Job.Name != tc.override {
+						t.Errorf("job name = %q, want %q", res.Job.Name, tc.override)
+					}
+					return
+				}
+				if _, ok := errors.AsType[*openjd.SubmitValidationError](err); !ok {
+					t.Fatalf("Submit() error = %v, want a SubmitValidationError", err)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("Submit() error = %v, want it to contain %q", err, tc.wantErr)
+				}
+			})
+		}
 	}
 }
 

@@ -132,10 +132,10 @@ type stepScope struct {
 //
 // The symbol table is built only when EXPR is declared, and built by the
 // checker's own two helpers so the two layers cannot disagree about what is in
-// scope: ScopeJob's fixed and family symbols (section 1.3.12's range field sits
-// at the same ScopeJob position host requirements do; see exprcheck.go's
-// checkStepExpressions) plus, per section 3.6.2 row 1, the names the step's own
-// let: block binds. It is left nil, and never read, when EXPR is not declared;
+// scope: rangeScopeSymbols, ScopeStepTemplate's fixed and family symbols
+// (section 7.3.1 gives the parameterSpace and hostRequirements Job.Name and
+// Step.Name; see exprcheck.go's checkStepExpressions) plus, per section 3.6.2
+// row 1, the names the step's own let: block binds. It is left nil, and never read, when EXPR is not declared;
 // see resolveRangeExprField.
 func newStepScope(
 	b *templateBudget, tmpl *JobTemplate, step *StepTemplate, jobParams map[string]string,

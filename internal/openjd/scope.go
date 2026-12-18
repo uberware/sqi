@@ -32,6 +32,8 @@ const (
 	ScopeStepScript
 	// ScopeStepTemplate is a step template's own let: block (Template Schemas
 	// section 3.6.2 row 1), evaluated at submission before any host exists.
+	// Its table is also the one the step's parameterSpace and hostRequirements
+	// read (section 7.3.1), merged with the names the let: block binds.
 	// It is not derivable from any other scope: ScopeJob is the closest
 	// (also submission-time) but exposes neither Job.Name nor Step.Name,
 	// while this scope needs both, and unlike every host-context scope it

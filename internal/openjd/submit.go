@@ -290,24 +290,47 @@ func (s *Submitter) prepareTemplate(
 		return nil, nil, nil, nil, err
 	}
 
-	// The job is named by its resolved name (§1.1.1), which is also what
-	// Job.Name reads from here on: in the fields Job creation resolves below,
-	// and on the worker, which reads the stored name.
-	name, err := resolveJobName(tmpl, boundParams, phase2Limits, s.enforceLimits)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	tmpl.jobName = &name
-
 	resolverBudget = newTemplateBudget(phase2Limits)
 	return tmpl, boundParams, resolverBudget, locCache, nil
 }
 
-// resolveJobName returns the job name with its format string resolved with
-// the bound parameters, and with enforce it also enforces maxJobNameLen on it
-// (§1.1.1 measures the name after resolution). validateLimits checks a name
+// jobName returns the name the job is stored under, which is also what
+// Job.Name reads from then on: in the fields Job creation resolves, and on the
+// worker, which reads the stored name. It is the submitter's override,
+// verbatim, or else the template's name resolved with the bound parameters.
+// Either way it is checked against §1.1.1 here: at least one character, no Cc
+// character, and with enforce at most maxJobNameLen characters (§1.1.1
+// measures the name after resolution). validateLimits checks a template name
 // with no reference; a name with a reference is checked only here.
-func resolveJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits, enforce bool) (string, error) {
+func (s *Submitter) jobName(tmpl *JobTemplate, override string, params map[string]string, deadline time.Time) (string, error) {
+	name, ptr := override, "name"
+	if name == "" {
+		var err error
+		if name, err = resolveTemplateJobName(tmpl, params, s.exprLimits, deadline); err != nil {
+			return "", err
+		}
+		ptr = "/name"
+	}
+	var cause error
+	switch n := utf8.RuneCountInString(name); {
+	case n == 0:
+		cause = fmt.Errorf("openjd: submit: %s: name must not be empty once resolved", ptr)
+	case s.enforceLimits && n > maxJobNameLen:
+		cause = fmt.Errorf("openjd: submit: %s: name must be at most %d characters (got %d)", ptr, maxJobNameLen, n)
+	default:
+		if errs := validateNoControlChars(name, ptr); len(errs) != 0 {
+			cause = fmt.Errorf("openjd: submit: %w", errs)
+		}
+	}
+	if cause != nil {
+		return "", &SubmitValidationError{Cause: cause}
+	}
+	return name, nil
+}
+
+// resolveTemplateJobName returns the template's name with its format string
+// resolved with the bound parameters.
+func resolveTemplateJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits, deadline time.Time) (string, error) {
 	if !strings.Contains(tmpl.Name, "{{") {
 		return tmpl.Name, nil
 	}
@@ -316,6 +339,7 @@ func resolveJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits,
 	if exprEnabled {
 		syms = symbolsFor(tmpl, nil, nil, ScopeJob, params)
 	}
+	lim.Deadline = deadline
 	// The name resolves the way a STRING range-list entry does, as a
 	// string-valued format string.
 	name, err := resolveRangeListEntry(exprEnabled, tmpl.Name, TaskParamTypeString, syms, paramScope(params), lim.orDefaults())
@@ -323,11 +347,6 @@ func resolveJobName(tmpl *JobTemplate, params map[string]string, lim ExprLimits,
 		// Phase 2 has already evaluated the name, so this is a wall-clock
 		// deadline or a defect, not a template error.
 		return "", fmt.Errorf("openjd: submit: resolve job name: %w", err)
-	}
-	if n := utf8.RuneCountInString(name); enforce && n > maxJobNameLen {
-		return "", &SubmitValidationError{Cause: fmt.Errorf(
-			"openjd: submit: /name: name must be at most %d characters once resolved (got %d)", maxJobNameLen, n,
-		)}
 	}
 	return name, nil
 }
@@ -369,11 +388,11 @@ func (s *Submitter) Submit(
 	if err != nil {
 		return nil, err
 	}
-	// A submitter's name replaces the template's, and Job.Name is the job's
-	// name, so the override is what the fields resolved below read too.
-	if opts.Name != "" {
-		tmpl.jobName = &opts.Name
+	name, err := s.jobName(tmpl, opts.Name, boundParams, opts.Deadline)
+	if err != nil {
+		return nil, err
 	}
+	tmpl.jobName = &name
 
 	// ── 2e. Validate cross-job dependencies ────────────────────────────────
 	blocked, err := s.resolveDependencies(ctx, opts.DependsOn, opts.FarmID)

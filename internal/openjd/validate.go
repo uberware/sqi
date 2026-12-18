@@ -997,7 +997,7 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 	// Job name length (in characters/runes, not bytes — the spec limits and the
 	// error message are expressed in characters). §1.1.1 measures the name
 	// after its format string is resolved, so a name with a reference is
-	// checked at submit instead (resolveJobName).
+	// checked at submit instead (Submitter.jobName).
 	if n := utf8.RuneCountInString(t.Name); n > maxJobNameLen && !strings.Contains(t.Name, "{{") {
 		errs = append(errs, ValidationError{
 			Pointer: "/name",
