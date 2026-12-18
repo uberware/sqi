@@ -462,3 +462,94 @@ def test_submit_job_sends_worker_failure_policy(make_client: ClientFactory) -> N
     assert params["worker_failure_limit"] == "0"
     assert params["worker_failure_cooldown_seconds"] == "120"
     assert job.worker_failure_limit == 0
+
+
+# ── Job parameters ──────────────────────────────────────────────────
+
+
+@respx.mock
+def test_submit_job_sends_parameters_object(make_client: ClientFactory) -> None:
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    client.submit_job(
+        _DICT_TEMPLATE,
+        farm_id="farm-1",
+        queue_id="queue-1",
+        parameters={"F": 3.0, "I": 4, "S": "x", "L": [2, 1e20]},
+    )
+
+    params = route.calls.last.request.url.params
+    assert json.loads(params["parameters"]) == {"F": 3.0, "I": 4, "S": "x", "L": [2, 1e20]}
+    assert not [key for key in params if key.startswith("param.")]
+
+
+@respx.mock
+def test_submit_job_omits_parameters_when_none(make_client: ClientFactory) -> None:
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    client.submit_job(_DICT_TEMPLATE, farm_id="farm-1", queue_id="queue-1")
+
+    assert "parameters" not in route.calls.last.request.url.params
+
+
+@pytest.mark.parametrize("parameters", [{"F": True}, {"F": None}, {"L": [None]}, {"L": [{}]}])
+@respx.mock
+def test_submit_job_refuses_parameter_kinds(
+    make_client: ClientFactory, parameters: dict[str, Any]
+) -> None:
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    with pytest.raises(TypeError):
+        client.submit_job(
+            _DICT_TEMPLATE, farm_id="farm-1", queue_id="queue-1", parameters=parameters
+        )
+    assert not route.called
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), [float("-inf")]])
+@respx.mock
+def test_submit_job_refuses_non_finite_parameter(make_client: ClientFactory, value: Any) -> None:
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    with pytest.raises(ValueError):
+        client.submit_job(
+            _DICT_TEMPLATE, farm_id="farm-1", queue_id="queue-1", parameters={"F": value}
+        )
+    assert not route.called
+
+
+@respx.mock
+def test_submit_job_sends_bool_and_nested_list_items(make_client: ClientFactory) -> None:
+    # LIST[BOOL] takes JSON booleans and LIST[LIST[INT]] nested arrays, so a
+    # bool or a list is a valid item even though a bool is refused on its own.
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    client.submit_job(
+        _DICT_TEMPLATE,
+        farm_id="farm-1",
+        queue_id="queue-1",
+        parameters={"Flags": [True, False], "Tiles": [[1, 2], (3,)], "R": range(2)},
+    )
+
+    sent = json.loads(route.calls.last.request.url.params["parameters"])
+    assert sent == {"Flags": [True, False], "Tiles": [[1, 2], [3]], "R": [0, 1]}
+
+
+@respx.mock
+def test_submit_job_refuses_non_finite_nested_item(make_client: ClientFactory) -> None:
+    route = respx.post(_JOBS_URL).mock(return_value=_created())
+    client = make_client()
+
+    with pytest.raises(ValueError):
+        client.submit_job(
+            _DICT_TEMPLATE,
+            farm_id="farm-1",
+            queue_id="queue-1",
+            parameters={"Tiles": [[1.0, float("nan")]]},
+        )
+    assert not route.called

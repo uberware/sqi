@@ -55,9 +55,12 @@ L: [2, 1.0e+20, "x"]
 	if err := yaml.Unmarshal([]byte(src), &node); err != nil {
 		t.Fatal(err)
 	}
-	got, err := conformance.SubmittedParameters(&node)
+	got, numbers, err := conformance.SubmittedParameters(&node)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if wantNumbers := map[string]bool{"A": true, "B": true, "C": true, "E": true}; !reflect.DeepEqual(numbers, wantNumbers) {
+		t.Errorf("SubmittedParameters numbers = %#v, want %#v", numbers, wantNumbers)
 	}
 	want := map[string]string{
 		"A": "1.0",
@@ -72,6 +75,26 @@ L: [2, 1.0e+20, "x"]
 	}
 }
 
+// TestSubmittedParameters_NonJSONNumbersAreText pins that a top-level YAML
+// number with no JSON spelling, a boolean or a null is submitted as its YAML
+// text, not as a number.
+func TestSubmittedParameters_NonJSONNumbersAreText(t *testing.T) {
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte("X: 0x1F\nY: .inf\nZ: 1_000\nT: true\nN: null\n"), &node); err != nil {
+		t.Fatal(err)
+	}
+	got, numbers, err := conformance.SubmittedParameters(&node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"X": "0x1F", "Y": ".inf", "Z": "1_000", "T": "true", "N": "null"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SubmittedParameters = %#v, want %#v", got, want)
+	}
+	if len(numbers) != 0 {
+		t.Errorf("SubmittedParameters numbers = %#v, want none", numbers)
+	}
+}
+
 func TestSubmittedParameters_ListItemNotJSONIsError(t *testing.T) {
 	// yaml.v3 resolves each of these to !!int, !!float or !!bool, but none is
 	// JSON: submitting the text would make sqi refuse the list for the
@@ -82,7 +105,7 @@ func TestSubmittedParameters_ListItemNotJSONIsError(t *testing.T) {
 			if err := yaml.Unmarshal([]byte("L: [1, "+item+"]\n"), &node); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := conformance.SubmittedParameters(&node); err == nil {
+			if got, _, err := conformance.SubmittedParameters(&node); err == nil {
 				t.Errorf("SubmittedParameters = %#v, want an error for list item %s", got, item)
 			}
 		})

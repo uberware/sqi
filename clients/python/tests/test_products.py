@@ -285,3 +285,25 @@ def test_submit_product_job_includes_worker_failure_policy(make_client: ClientFa
     sent = json.loads(route.calls.last.request.content)
     assert sent["worker_failure_limit"] == 0
     assert sent["worker_failure_cooldown_seconds"] == 120
+
+
+@respx.mock
+def test_submit_product_job_sends_number_parameters(make_client: ClientFactory) -> None:
+    route = respx.post(f"{API}/products/blender/jobs").mock(
+        return_value=httpx.Response(201, json={"id": "job-1", "name": "x"})
+    )
+    client = make_client()
+    client.submit_product_job("blender", farm_id="f1", queue_id="q1", parameters={"F": 3, "S": "x"})
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["parameters"] == {"F": 3, "S": "x"}
+
+
+@respx.mock
+def test_submit_product_job_refuses_bool_parameter(make_client: ClientFactory) -> None:
+    route = respx.post(f"{API}/products/blender/jobs").mock(
+        return_value=httpx.Response(201, json={"id": "job-1", "name": "x"})
+    )
+    client = make_client()
+    with pytest.raises(TypeError):
+        client.submit_product_job("blender", farm_id="f1", queue_id="q1", parameters={"F": True})
+    assert not route.called

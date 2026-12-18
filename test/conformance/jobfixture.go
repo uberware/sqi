@@ -48,6 +48,8 @@ type JobFixture struct {
 	// Parameters are the fixture's job parameter values as a client submits
 	// them; see [SubmittedParameters].
 	Parameters map[string]string
+	// NumberParameters names the Parameters a client submits as JSON numbers.
+	NumberParameters map[string]bool
 
 	// Output is expected.output followed by expected.output_<os>.
 	Output []ExpectedLine
@@ -138,17 +140,18 @@ func LoadJobFixture(suiteRoot, rel, goos string) (JobFixture, error) {
 	if err != nil {
 		return JobFixture{}, fmt.Errorf("%s: re-serialize template: %w", rel, err)
 	}
-	params, err := SubmittedParameters(&raw.Parameters)
+	params, numbers, err := SubmittedParameters(&raw.Parameters)
 	if err != nil {
 		return JobFixture{}, fmt.Errorf("%s: parameters: %w", rel, err)
 	}
 	fx := JobFixture{
-		Case:            ParseTestCase(rel),
-		Template:        tmpl,
-		Parameters:      params,
-		RunOn:           raw.RunOn,
-		HasEnvironments: raw.Environments.Kind != 0,
-		PathMapping:     raw.PathMapping,
+		Case:             ParseTestCase(rel),
+		Template:         tmpl,
+		Parameters:       params,
+		NumberParameters: numbers,
+		RunOn:            raw.RunOn,
+		HasEnvironments:  raw.Environments.Kind != 0,
+		PathMapping:      raw.PathMapping,
 	}
 	if err := decodeExpected(&raw.Expected, goos, &fx); err != nil {
 		return JobFixture{}, fmt.Errorf("%s: expected: %w", rel, err)
@@ -209,39 +212,59 @@ func decodeExpectedLine(n *yaml.Node) (ExpectedLine, error) {
 }
 
 // SubmittedParameters writes a fixture's parameters: mapping the way a client
-// submits job parameters: a scalar as its YAML text, a list as JSON.
+// submits job parameters: a scalar as its YAML text, a list as JSON. numbers
+// names the scalars a client submits as JSON numbers: a YAML integer or float
+// whose text is also a JSON number. Any other scalar (0x1F, .inf, a boolean)
+// is submitted as text.
 //
 // The text is taken from the YAML node, never from a decoded Go value, so the
 // value sqi receives is the one the fixture wrote: decoding 1.0 into an
 // interface and printing it gives "1". A list's numbers keep their YAML text
 // too, and its strings are JSON-quoted. A zero node yields an empty map.
-func SubmittedParameters(node *yaml.Node) (map[string]string, error) {
-	out := map[string]string{}
+func SubmittedParameters(node *yaml.Node) (values map[string]string, numbers map[string]bool, err error) {
+	values = map[string]string{}
 	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
 	}
 	if node.Kind == 0 {
-		return out, nil
+		return values, nil, nil
 	}
 	if node.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("line %d: want a mapping", node.Line)
+		return nil, nil, fmt.Errorf("line %d: want a mapping", node.Line)
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		name, value := node.Content[i].Value, node.Content[i+1]
 		switch value.Kind {
 		case yaml.ScalarNode:
-			out[name] = value.Value
+			values[name] = value.Value
+			if isJSONNumber(value) {
+				if numbers == nil {
+					numbers = map[string]bool{}
+				}
+				numbers[name] = true
+			}
 		case yaml.SequenceNode:
 			var b strings.Builder
 			if err := writeJSON(&b, value); err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
 			}
-			out[name] = b.String()
+			values[name] = b.String()
 		default:
-			return nil, fmt.Errorf("%s: line %d: want a scalar or a list", name, value.Line)
+			return nil, nil, fmt.Errorf("%s: line %d: want a scalar or a list", name, value.Line)
 		}
 	}
-	return out, nil
+	return values, numbers, nil
+}
+
+// isJSONNumber reports whether n is a YAML integer or float whose text is also
+// a JSON number.
+func isJSONNumber(n *yaml.Node) bool {
+	switch n.ShortTag() {
+	case "!!int", "!!float":
+		var num json.Number
+		return json.Unmarshal([]byte(n.Value), &num) == nil
+	}
+	return false
 }
 
 // writeJSON writes n as JSON, keeping every number's YAML text.

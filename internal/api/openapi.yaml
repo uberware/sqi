@@ -2441,13 +2441,19 @@ components:
         parameters:
           type: object
           additionalProperties:
-            type: string
+            oneOf:
+              - type: string
+              - type: number
+              - type: array
+                items: {}
           description: >-
             Key/value pairs matching the product template's parameterDefinitions.
             Missing keys with defaults are filled automatically; missing required
-            keys return 422. A value for a LIST[*] parameter is the JSON encoding
-            of the list, as a string — for example "[\"main\",\"closeup\"]" — because
-            job-parameter values travel as strings on every submission surface.
+            keys return 422. A value is a JSON string, number or array; any
+            other kind is a 422. A FLOAT value given as a number binds as
+            Python's repr(float) writes it (3 binds as 3.0), while a string keeps
+            its text. A LIST[*] value is a JSON array, or its JSON encoding as a
+            string, for example "[\"main\",\"closeup\"]".
 
     ProductParameter:
       type: object
@@ -3350,8 +3356,18 @@ paths:
         - A value for a `LIST[*]` parameter is the JSON encoding of the list,
           URL-encoded into the query string — for example
           `param.Shots=%5B%22main%22%2C%22closeup%22%5D` decodes to
-          `param.Shots=["main","closeup"]` — because job-parameter values
-          travel as strings on every submission surface, including this one.
+          `param.Shots=["main","closeup"]`.
+        - Values may also be given in one `parameters` query value, a
+          URL-encoded JSON object mapping each name to a JSON string, number
+          or array (for example `parameters={"Scale":3,"Shots":["main"]}`).
+          It may be combined with `param.*` keys; a name given both ways, a
+          repeated `parameters` key, or a value that is not a JSON object is
+          a **400**, and any other kind of value (boolean, null, object) is a
+          **422**.
+        - A `FLOAT` value given as a JSON number has no text of its own and
+          binds as Python's `repr(float)` writes it (`3` binds as `3.0`,
+          `0.00001` as `1e-05`); a value given as text keeps its text. A number
+          for any other type binds as its text, and an array as its JSON text.
       parameters:
         - name: farm_id
           in: query
@@ -3359,6 +3375,14 @@ paths:
           schema:
             type: string
           description: Farm to submit the job into.
+        - name: parameters
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            A JSON object of job-parameter values, each a JSON string, number or
+            array; see "Job parameters" above.
         - name: queue_id
           in: query
           required: true
@@ -5355,8 +5379,9 @@ paths:
         catalog entry rather than a raw template body.
 
         `farm_id` and `queue_id` are required fields in the request body.
-        `parameters` is a flat string→string map whose keys must match the
-        parameter names declared in the product's template.
+        `parameters` is a flat object whose keys must match the parameter
+        names declared in the product's template; each value is a JSON
+        string, number or array (see `SubmitProductJobRequest`).
       requestBody:
         required: true
         content:

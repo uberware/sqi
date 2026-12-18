@@ -557,10 +557,12 @@ Request body:
 `farm_id` and `queue_id` are required. `name` is optional and overrides the
 template's job name; when omitted, the template's own name is used. The web
 submission form defaults it to `"<product title> <timestamp>"`. `parameters` is
-a flat `string→string` map whose keys must match the parameter names declared
-in the product's template. `labels` is an optional array of label names the job
-carries on top of the product's [default labels](#default-labels). A `LIST[*]` parameter's value is the JSON encoding
-of the list, as a string, for example `"[\"main\",\"closeup\"]"`. Missing keys with defaults are filled
+a flat object whose keys must match the parameter names declared in the
+product's template and whose values are JSON strings, numbers or arrays (a
+boolean, null or object is a 422). A `FLOAT` value given as a number binds as
+Python's `repr` writes it (`3` binds as `3.0`), while a string keeps its text. `labels` is an optional array of label names the job
+carries on top of the product's [default labels](#default-labels). A `LIST[*]` parameter's value is a JSON array, or
+its JSON encoding as a string, for example `"[\"main\",\"closeup\"]"`. Missing keys with defaults are filled
 automatically; a missing required key returns 422.
 
 Responses: `201 Created` (`Job` object, same shape as `POST /api/v1/jobs`),

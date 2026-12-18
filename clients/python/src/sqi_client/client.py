@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -81,6 +82,12 @@ __all__ = ["JobTemplate", "SqiClient"]
 # (sent verbatim), a filesystem path (read and sent), or a dict (serialized to
 # JSON). See :meth:`SqiClient.submit_job`.
 JobTemplate = Union[str, Path, "dict[str, Any]"]
+
+#: A job-parameter value: a string, which binds as its text; a number, of
+#: which a ``float`` given for a FLOAT parameter binds as Python's ``repr``
+#: (``3.0``); or a sequence, for a ``LIST[*]`` parameter, whose items may also
+#: be booleans (``LIST[BOOL]``) or sequences (``LIST[LIST[INT]]``).
+ParameterValue = Union[str, int, float, "Sequence[Any]"]
 
 logger = logging.getLogger("sqi_client")
 
@@ -460,6 +467,7 @@ class SqiClient:
         estimated_seconds: int | None = None,
         paused: bool = False,
         labels: Sequence[str] | None = None,
+        parameters: Mapping[str, ParameterValue] | None = None,
     ) -> Job:
         """Submit a raw OpenJD job template and return the created :class:`Job`.
 
@@ -528,6 +536,11 @@ class SqiClient:
             labels: Names of existing labels to put on the job, sent as repeated
                 ``label`` query parameters. An unknown name raises
                 :class:`BadRequestError`. Omitted when ``None``.
+            parameters: Job-parameter values, sent as one ``parameters``
+                query value holding a JSON object. A value is a ``str``, which
+                binds as its text, an ``int`` or ``float``, sent as a JSON
+                number (a FLOAT parameter given ``3`` binds as ``3.0``), or a
+                list for a ``LIST[*]`` parameter. Omitted when ``None``.
 
         Returns:
             The created :class:`Job`, parsed from the ``201 Created`` body.
@@ -539,11 +552,16 @@ class SqiClient:
                 (HTTP 422); the server's ``detail`` (e.g. ``"step 'Render'
                 references undefined parameter 'Frames'"``) is preserved verbatim
                 on the exception.
-            TypeError: ``template`` is not a ``str``, ``Path``, or ``dict``.
+            TypeError: ``template`` is not a ``str``, ``Path``, or ``dict``, or
+                a ``parameters`` value is not a string, number or list (a
+                top-level ``bool`` or ``None`` included, raised before any
+                request is sent).
             ValueError: ``template`` is a ``dict`` containing values that cannot
-                be serialized to JSON.
+                be serialized to JSON, or a ``parameters`` value is a NaN or
+                infinite ``float``.
         """
         _check_estimated_seconds(estimated_seconds)
+        encoded = _encode_parameters(parameters)
         body, content_type = _prepare_template(template)
         params: dict[str, Any] = {
             "farm_id": farm_id,
@@ -561,6 +579,11 @@ class SqiClient:
             "estimated_seconds": estimated_seconds,
             "paused": "true" if paused else None,
             "label": _label_names(labels),
+            "parameters": (
+                json.dumps(encoded, separators=(",", ":"), allow_nan=False)
+                if encoded is not None
+                else None
+            ),
         }
         data = self._request_json(
             "POST",
@@ -1821,7 +1844,7 @@ class SqiClient:
         priority: int | None = None,
         project: str | None = None,
         note: str | None = None,
-        parameters: Mapping[str, str] | None = None,
+        parameters: Mapping[str, ParameterValue] | None = None,
         max_attempts: int | None = None,
         retry_delay_seconds: int | None = None,
         failure_limit: int | None = None,
@@ -1847,7 +1870,12 @@ class SqiClient:
             priority, project: Optional job metadata.
             note: Optional note kept on the job, sent in the request body;
                 see :meth:`submit_job` for the rules. Omitted when ``None``.
-            parameters: Job-parameter values (name → string).
+            parameters: Job-parameter values (name → value). A value is a
+                ``str``, which binds as its text, an ``int`` or ``float``, sent as
+                a JSON number (a FLOAT parameter given ``3`` binds as ``3.0``), or
+                a list for a ``LIST[*]`` parameter. A ``bool`` raises
+                :class:`TypeError` and a NaN or infinite ``float``
+                :class:`ValueError`, before any request is sent.
             max_attempts, retry_delay_seconds, failure_limit: Per-job retry
                 overrides; ``None`` means inherit.
             worker_failure_limit, worker_failure_cooldown_seconds: Per-job
@@ -1885,8 +1913,9 @@ class SqiClient:
             body["project"] = project
         if note is not None:
             body["note"] = note
-        if parameters is not None:
-            body["parameters"] = dict(parameters)
+        encoded = _encode_parameters(parameters)
+        if encoded is not None:
+            body["parameters"] = encoded
         _add_retry_policy(
             body,
             max_attempts,
@@ -2234,6 +2263,7 @@ class SqiClient:
         worker_failure_limit: int | None = None,
         worker_failure_cooldown_seconds: int | None = None,
         depends_on: list[str] | None = None,
+        parameters: Mapping[str, ParameterValue] | None = None,
         poll_interval: float = 2.0,
         timeout: float | None = None,
     ) -> Job:
@@ -2243,8 +2273,9 @@ class SqiClient:
         submission arguments as the former (including the ``max_attempts`` /
         ``retry_delay_seconds`` / ``failure_limit`` retry-policy overrides, the
         ``worker_failure_limit`` / ``worker_failure_cooldown_seconds`` worker
-        exclusion overrides and
-        the ``depends_on`` cross-job dependencies) plus the
+        exclusion overrides,
+        the ``depends_on`` cross-job dependencies and the ``parameters``
+        values) plus the
         ``poll_interval``/``timeout`` of the latter.
 
         Returns:
@@ -2268,6 +2299,7 @@ class SqiClient:
             worker_failure_limit=worker_failure_limit,
             worker_failure_cooldown_seconds=worker_failure_cooldown_seconds,
             depends_on=depends_on,
+            parameters=parameters,
         )
         return self.wait_for_job(job.id, poll_interval=poll_interval, timeout=timeout)
 
@@ -2342,6 +2374,43 @@ def _label_names(labels: Sequence[str] | None) -> list[str] | None:
             f"pass [{labels!r}]"
         )
     return None if labels is None else list(labels)
+
+
+def _encode_parameters(
+    parameters: Mapping[str, ParameterValue] | None,
+) -> dict[str, Any] | None:
+    """Return job-parameter values as the JSON object the server takes.
+
+    A value is a ``str``, ``int``, ``float`` or a sequence of items. A
+    top-level ``bool`` is refused: it is an ``int`` and would reach the server
+    as the number 1. A list item may also be a ``bool`` (for ``LIST[BOOL]``)
+    or a sequence (for ``LIST[LIST[INT]]``). ``None`` and a NaN or infinite
+    ``float``, which have no JSON number form, are refused at any depth.
+
+    Raises:
+        TypeError: A value or item is not one of those types.
+        ValueError: A ``float`` value or item is NaN or infinite.
+    """
+    if parameters is None:
+        return None
+    out: dict[str, Any] = {}
+    for name, value in parameters.items():
+        if isinstance(value, bool):
+            raise TypeError(f"parameter {name!r}: bool is not a string, number or list")
+        out[name] = _encode_parameter_item(name, value)
+    return out
+
+
+def _encode_parameter_item(name: str, value: Any) -> Any:
+    if isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"parameter {name!r}: {value!r} is not a finite number")
+        return value
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        return [_encode_parameter_item(name, item) for item in value]
+    raise TypeError(f"parameter {name!r}: {type(value).__name__} is not a string, number or list")
 
 
 def _check_estimated_seconds(seconds: int | None) -> None:
