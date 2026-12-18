@@ -375,18 +375,17 @@ other two differ:
 All three are pinned by
 `TestRangeCheckerResolverAgreement_KnownNonLoneDivergences`.
 
-**A computed FLOAT's rendered text is not always what a task receives.**
+**A computed FLOAT's rendered text is what a task receives.**
 Section 1.3.4 ("Float Value Pass-Through",
 `wiki/2026-02-Expression-Language.md:981`) gives computed floats their
 shortest round-tripping decimal string; `evalRangeExprField` and
 `resolveRangeListEntry` follow that rule via `Value.String()`, so
 `Param.Scale * 2` with `Scale = 2.5` renders `"5.0"`. For a FLOAT task
-parameter that text is not the final value: `internal/openjd/expand.go`'s
-`validateFloatList` re-canonicalizes every FLOAT `RangeList` entry with
-`strconv.FormatFloat(f, 'g', -1, 64)` before a task row is built, which drops
-the trailing `.0`, so a task receives `"5"`. This re-canonicalization is not
-part of section 1.3.12 (it applies to a literal, non-EXPR FLOAT range entry
-too).
+parameter, `internal/openjd/expand.go`'s `validateFloatList` keeps each
+`RangeList` entry's text, removing only a leading `+` and leading zeros
+(`expr.RenderFloatString`), and refuses an infinite or NaN entry, so a task
+receives `"5.0"`. A literal FLOAT range entry written as a YAML number, which
+has no text of its own, is written as Python's `repr` (`1` is `"1.0"`).
 
 **Conformance does not cover range resolution.** The `EXPR/job_templates`
 conformance suite (`make test-conformance`) parses and validates a template

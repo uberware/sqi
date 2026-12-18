@@ -22,6 +22,11 @@ const (
 	// ruleStringMap is a mapping whose values are strings, such as an
 	// environment's variables.
 	ruleStringMap
+	// ruleItemValues is a list parameter's item constraint. When the parameter
+	// holding it is a list of strings (LIST[STRING], LIST[PATH]), the item's
+	// allowedValues is a ruleStringList; any other list's values are checked
+	// against its element type by validation.
+	ruleItemValues
 
 	// ruleTyped, added to a rule, applies it only when the parameter
 	// definition holding the key declares a string-valued type (STRING, PATH,
@@ -78,6 +83,11 @@ func checkValue(out *unknownKeyTop, rule valueRule, m map[string]any, v any, par
 				out.add(parent+"/"+token, escapePointerToken(name), unknownKey{Message: notStringMessage(kind)})
 			}
 		}
+	case ruleItemValues:
+		item, _ := toMapOK(v)
+		if allowed, ok := item["allowedValues"]; ok && typedAsStringList(m) {
+			checkValue(out, ruleStringList, item, allowed, parent+"/"+token, "allowedValues")
+		}
 	}
 }
 
@@ -102,6 +112,42 @@ func scalarKind(v any) string {
 		return "a boolean"
 	}
 	return ""
+}
+
+// withoutRefusedRepeats drops each error at a pointer where the key walk
+// refused the value, other than the refusal itself. The decoders read a
+// refused number or boolean as its text, so a later check of the same field
+// (a cancelation mode, an attribute value) would report the one mistake again
+// in other words: `mode: 5` is not a string, and not "TERMINATE" either.
+func withoutRefusedRepeats(errs ValidationErrors, found []unknownKey) ValidationErrors {
+	refused := make(map[string]string)
+	for _, k := range found {
+		if k.Message != "" {
+			refused[k.Pointer] = k.Message
+		}
+	}
+	if len(refused) == 0 {
+		return errs
+	}
+	out := errs[:0]
+	for _, e := range errs {
+		if msg, ok := refused[e.Pointer]; ok && e.Message != msg {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// typedAsStringList reports whether the parameter definition m declares a list
+// of strings: LIST[STRING] or LIST[PATH] (RFC 0007).
+func typedAsStringList(m map[string]any) bool {
+	raw, ok := m["type"].(string)
+	if !ok {
+		return false
+	}
+	t, ok := parseJobParamType(raw)
+	return ok && (t == JobParamTypeListString || t == JobParamTypeListPath)
 }
 
 // typedAsString reports whether the parameter definition m declares a type

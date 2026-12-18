@@ -229,6 +229,12 @@ func valueFromJSONElem(elemType Type, item json.RawMessage, pathFlavor PathForma
 	if err := json.Unmarshal(item, &scalar); err != nil {
 		return Value{}, err
 	}
+	// A FLOAT item given as a JSON number has no text of its own, so it renders
+	// as Python's repr (Expression Language §1.3.4): 2 is 2.0. One given as a
+	// string keeps its text through ValueFromText.
+	if f, isNumber := scalar.(float64); isNumber && elemType.Code == CodeFloat {
+		return Float(f), nil
+	}
 	text, ok := scalarJSONText(scalar)
 	if !ok {
 		return Value{}, fmt.Errorf("element %s is not a scalar", item)

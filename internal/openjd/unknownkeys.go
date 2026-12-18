@@ -141,6 +141,7 @@ func buildKeySchemas() *keySchema {
 	stringRules(jobParam, ruleDescription, "description")
 	stringRules(jobParam, ruleString|ruleTyped, "default")
 	stringRules(jobParam, ruleStringList|ruleTyped, "allowedValues")
+	stringRules(jobParam, ruleItemValues, "item")
 	stringRules(userInterface, ruleString, "control", "label", "groupLabel")
 	stringRules(fileFilter, ruleString, "label")
 	stringRules(fileFilter, ruleStringList, "patterns")
@@ -183,12 +184,19 @@ var extensionBlockKeySchemas = map[string]*keyChild{
 	"SQI_PATH_TRANSLATION": one(&keySchema{object: "SQI_PATH_TRANSLATION block", keys: map[string]*keyChild{
 		// Each delivery is a bare name or a {name: settings} mapping.
 		"deliveries": {
-			schema:   &keySchema{object: "path delivery settings", keys: leafKeys("pattern", "variable")},
+			schema:   pathDeliverySettings,
 			list:     true,
 			dataKeys: true,
 		},
 	}}),
 }
+
+// pathDeliverySettings is one SQI_PATH_TRANSLATION delivery's settings.
+var pathDeliverySettings = func() *keySchema {
+	s := &keySchema{object: "path delivery settings", keys: leafKeys("pattern", "variable")}
+	stringRules(s, ruleString, "pattern", "variable")
+	return s
+}()
 
 // maxUnknownKeys is the most findings one template reports from each of two
 // budgets: this walk's (unknown keys, misplaced step blocks and value

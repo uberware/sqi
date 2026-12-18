@@ -19,7 +19,7 @@ var leafKeysWithoutValueRule = map[string]string{
 	"chunks/defaultTaskCount":                  "a number or format string",
 	"chunks/targetRuntimeSeconds":              "a number or format string",
 	"embedded file/runnable":                   "a boolean",
-	"item constraint/allowedValues":            "a list parameter's item values, typed by the item",
+	"item constraint/allowedValues":            "typed by the list parameter holding it: its item key's ruleItemValues",
 	"item constraint/item":                     "a nested item constraint",
 	"item constraint/minLength":                "a number",
 	"item constraint/maxLength":                "a number",
@@ -29,8 +29,6 @@ var leafKeysWithoutValueRule = map[string]string{
 	"job parameter definition/maxLength":       "a number",
 	"job parameter definition/minValue":        "a number",
 	"job parameter definition/maxValue":        "a number",
-	"path delivery settings/pattern":           "an SQI_PATH_TRANSLATION setting, decoded by its own block",
-	"path delivery settings/variable":          "an SQI_PATH_TRANSLATION setting, decoded by its own block",
 	"user interface/decimals":                  "a number",
 	"user interface/singleStepDelta":           "a number",
 }

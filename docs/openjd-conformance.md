@@ -354,11 +354,11 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (45 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 158 / 184 pass, 26 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 159 / 184 pass, 25 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 235 / 240 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 199 / 242 pass, 43 baselined, 11 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 200 / 240 pass, 40 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
@@ -466,6 +466,11 @@ cause. The main gaps:
 - `swap_in_place` path delivery rewrites `RawParam` values.
 - An `EXPR` float value computed or converted by an expression does not keep
   its source spelling; a float range element does.
+- A FLOAT parameter value submitted as a number keeps its text (`3`) rather
+  than printing as Python's `repr` (`3.0`): a submitted scalar value is text.
+  A FLOAT number in the template itself (a default, an `allowedValues` entry,
+  a `LIST[FLOAT]` item, a task range element) prints as `repr`, as does a
+  number item of a submitted `LIST[FLOAT]` value, which is JSON.
 - Negative range steps are refused.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.

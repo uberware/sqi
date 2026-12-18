@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"strconv"
 	"strings"
 
@@ -427,8 +428,12 @@ func validateFloatList(items []string) ([]string, error) {
 	}
 	out := make([]string, len(items))
 	for i, s := range items {
-		if _, err := expr.ParseFloatString(s); err != nil {
+		f, err := expr.ParseFloatString(s)
+		if err != nil {
 			return nil, fmt.Errorf("invalid float %q", s)
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("float %q is not finite", s)
 		}
 		out[i] = expr.RenderFloatString(s)
 	}
