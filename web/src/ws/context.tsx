@@ -4,6 +4,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { invalidateLabelled } from '@/api/queries'
 import { WebSocketClient } from './client'
 import type { ConnectionState, MessageHandler } from './types'
 
@@ -38,7 +39,9 @@ function useWsContext(): WsContextValue {
  * Provides a single {@link WebSocketClient} to the React tree and tracks its
  * connection state. Connects on mount and disconnects on unmount. Live queries
  * are refetched after a reconnect and after an `overflow`, since pushes missed
- * then are not replayed.
+ * then are not replayed. The provider subscribes to `labels` itself: any view
+ * may show a label, so each push there refetches the labels, jobs and
+ * products.
  *
  * @param url - Optional explicit WebSocket URL; defaults to `/api/v1/ws` on the
  *   current origin (with `ws`/`wss` chosen from the page protocol).
@@ -73,10 +76,17 @@ export function WebSocketProvider({ children, url }: { children: ReactNode; url?
         void queryClient.invalidateQueries()
       }, OVERFLOW_REFRESH_DELAY_MS)
     })
+    const onLabels: MessageHandler = () => {
+      invalidateLabelled(queryClient)
+    }
+    // Live: a reconnect already refetches everything, so a replay of the
+    // subject's buffered pushes would only repeat that refetch once per push.
+    client.subscribe('labels', onLabels, { live: true })
     client.connect()
     return () => {
       off()
       offOverflow()
+      client.unsubscribe('labels', onLabels)
       if (overflowTimer !== null) clearTimeout(overflowTimer)
       client.disconnect()
     }

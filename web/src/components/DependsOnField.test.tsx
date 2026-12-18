@@ -34,6 +34,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     priority: 50,
     status: 'running',
     template_format: 'yaml',
+    labels: [],
     failed_attempts: 0,
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',

@@ -75,6 +75,7 @@ function makeProduct(over: Partial<Product> = {}): Product {
     source: 'custom',
     template: 'name: x',
     format: 'yaml',
+    default_labels: [],
     ...over,
   }
 }

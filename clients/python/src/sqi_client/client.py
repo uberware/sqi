@@ -18,12 +18,12 @@ import random
 import re
 import time
 import warnings
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, Union, overload
 from urllib.parse import quote
 
 import httpx
@@ -49,6 +49,7 @@ from .models import (
     Farm,
     Job,
     JobStatus,
+    Label,
     LogChunk,
     LogPage,
     Page,
@@ -231,6 +232,7 @@ class SqiClient:
             self, "/usage-pools", UsagePool.from_dict
         )
         self._products: _CrudResource[Product] = _CrudResource(self, "/products", Product.from_dict)
+        self._labels: _CrudResource[Label] = _CrudResource(self, "/labels", Label.from_dict)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -457,6 +459,7 @@ class SqiClient:
         depends_on: list[str] | None = None,
         estimated_seconds: int | None = None,
         paused: bool = False,
+        labels: Sequence[str] | None = None,
     ) -> Job:
         """Submit a raw OpenJD job template and return the created :class:`Job`.
 
@@ -522,6 +525,9 @@ class SqiClient:
                 resumed with :meth:`resume_job`. A paused job still waiting on
                 ``depends_on`` resumes to ``blocked``. Sent as ``paused=true``
                 only when ``True``.
+            labels: Names of existing labels to put on the job, sent as repeated
+                ``label`` query parameters. An unknown name raises
+                :class:`BadRequestError`. Omitted when ``None``.
 
         Returns:
             The created :class:`Job`, parsed from the ``201 Created`` body.
@@ -554,6 +560,7 @@ class SqiClient:
             "depends_on": depends_on,
             "estimated_seconds": estimated_seconds,
             "paused": "true" if paused else None,
+            "label": _label_names(labels),
         }
         data = self._request_json(
             "POST",
@@ -577,6 +584,8 @@ class SqiClient:
         limit: int = 50,
         offset: int = 0,
         include_timing: bool = False,
+        labels: Sequence[str] | None = None,
+        label_match: Literal["all", "any"] | None = None,
     ) -> Page[Job]:
         """List jobs, returning one page of results.
 
@@ -600,6 +609,11 @@ class SqiClient:
                 fields (``remaining_seconds``, ``remaining_basis``,
                 ``as_of``). They cost a server-side read, so they are absent
                 (``None``) unless requested. :meth:`get_job` always has them.
+            labels: Only jobs carrying these label names: every one, or with
+                ``label_match="any"`` at least one. No job carries an unknown
+                name. At most 16.
+            label_match: ``"all"`` or ``"any"``; ``None`` leaves the server
+                default, ``"all"``.
 
         Returns:
             A :class:`Page` of :class:`Job` for the requested window. Use
@@ -619,6 +633,8 @@ class SqiClient:
                 limit=limit,
                 offset=offset,
                 include_timing=include_timing,
+                labels=labels,
+                label_match=label_match,
             ),
         )
         return parse_page(data, Job.from_dict)
@@ -635,6 +651,8 @@ class SqiClient:
         sort_dir: str | None = None,
         limit: int = 50,
         include_timing: bool = False,
+        labels: Sequence[str] | None = None,
+        label_match: Literal["all", "any"] | None = None,
     ) -> Iterator[Job]:
         """Iterate every job matching the filters, fetching pages lazily.
 
@@ -658,6 +676,8 @@ class SqiClient:
                 limit=page_limit,
                 offset=page_offset,
                 include_timing=include_timing,
+                labels=labels,
+                label_match=label_match,
             )
 
         return iter_pages(fetch, limit=limit)
@@ -800,8 +820,12 @@ class SqiClient:
         limit: int,
         offset: int,
         include_timing: bool = False,
+        labels: Sequence[str] | None = None,
+        label_match: Literal["all", "any"] | None = None,
     ) -> dict[str, Any]:
         return {
+            "label": _label_names(labels),
+            "label_match": label_match,
             "status": _enum_value(status),
             "farm_id": farm_id,
             "queue_id": queue_id,
@@ -1806,6 +1830,7 @@ class SqiClient:
         depends_on: list[str] | None = None,
         estimated_seconds: int | None = None,
         paused: bool = False,
+        labels: Sequence[str] | None = None,
     ) -> Job:
         """Submit a job from a product and return the created :class:`Job`.
 
@@ -1838,6 +1863,9 @@ class SqiClient:
                 Omitted when ``None``.
             paused: Create the job ``paused``; see :meth:`submit_job`. Sent
                 only when ``True``.
+            labels: Names of existing labels to add to the product's default
+                labels, sent as ``labels`` in the request body. An unknown name
+                raises :class:`BadRequestError`. Omitted when ``None``.
 
         Raises:
             ValueError: ``estimated_seconds`` is outside 1 to 2147483647
@@ -1873,8 +1901,87 @@ class SqiClient:
             body["estimated_seconds"] = estimated_seconds
         if paused:
             body["paused"] = True
+        if labels is not None:
+            body["labels"] = _label_names(labels)
         data = self._request_json("POST", f"/products/{name}/jobs", json=body)
         return Job.from_dict(data)
+
+    # ── Labels ────────────────────────────────────────────────────────────────
+
+    def list_labels(self) -> list[Label]:
+        """List every label, ordered by name.
+
+        ``job_count`` and ``product_count`` are filled only for a caller that
+        may manage labels.
+        """
+        return self._labels.list_all()
+
+    def get_label(self, label_id: str) -> Label:
+        """Return one label by ID."""
+        return self._labels.get(label_id)
+
+    def create_label(self, name: str, color: str, *, description: str = "") -> Label:
+        """Create a label. Needs the ``labels.manage`` permission.
+
+        Args:
+            name: 1-32 characters from letters, digits, ``.``, ``_`` and ``-``,
+                starting with a letter or digit. Unique ignoring case; a clash
+                raises :class:`ConflictError`.
+            color: A palette key such as ``"red"`` or ``"teal"``.
+            description: Optional text of at most 200 characters.
+        """
+        return self._labels.create({"name": name, "color": color, "description": description})
+
+    def update_label(
+        self,
+        label_id: str,
+        *,
+        name: str | None = None,
+        color: str | None = None,
+        description: str | None = None,
+    ) -> Label:
+        """Change a label's name, color or description. Needs ``labels.manage``.
+
+        Only the fields given are sent; the others are unchanged. Pass
+        ``description=""`` to clear the description.
+        """
+        body: dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if color is not None:
+            body["color"] = color
+        if description is not None:
+            body["description"] = description
+        data = self._request_json("PATCH", f"/labels/{quote(label_id, safe='')}", json=body)
+        return Label.from_dict(data)
+
+    def delete_label(self, label_id: str) -> None:
+        """Delete a label, removing it from every job and product. Needs ``labels.manage``."""
+        self._labels.delete(label_id)
+
+    def set_job_labels(self, job_id: str, labels: Sequence[str]) -> Job:
+        """Replace a job's labels with exactly ``labels`` (names) and return the job.
+
+        An empty sequence removes every label. An unknown name, or more than 16
+        labels, raises :class:`BadRequestError` and changes nothing. A bare
+        ``str`` raises :class:`TypeError`: pass ``["hero"]``, not ``"hero"``.
+        """
+        data = self._request_json(
+            "PUT", f"/jobs/{quote(job_id, safe='')}/labels", json={"labels": _label_names(labels)}
+        )
+        return Job.from_dict(data)
+
+    def set_product_labels(self, name: str, labels: Sequence[str]) -> Product:
+        """Replace a product's default labels with ``labels`` (names).
+
+        Needs ``products.manage``. Returns the product with ``default_labels``
+        filled. A bare ``str`` raises :class:`TypeError`: pass ``["hero"]``, not
+        ``"hero"``.
+        """
+        data = self._request_json(
+            "PUT", f"/products/{quote(name, safe='')}/labels", json={"labels": _label_names(labels)}
+        )
+        return Product.from_dict(data)
 
     # ── Live events (optional ws extra) ───────────────────────────────────────
 
@@ -2216,6 +2323,25 @@ class SqiClient:
 # `PatchJobRequest.priority`, both `minimum: 1`). There is no declared maximum.
 _MIN_JOB_PRIORITY = 1
 _MAX_ESTIMATED_SECONDS = 2_147_483_647
+
+
+@overload
+def _label_names(labels: Sequence[str]) -> list[str]: ...
+@overload
+def _label_names(labels: None) -> None: ...
+def _label_names(labels: Sequence[str] | None) -> list[str] | None:
+    """Return ``labels`` as a list of names, or ``None`` for ``None``.
+
+    Raises:
+        TypeError: ``labels`` is a ``str`` (or ``bytes``), which would otherwise
+            be sent one character at a time.
+    """
+    if isinstance(labels, (str, bytes)):
+        raise TypeError(
+            f"labels must be a sequence of label names, not {type(labels).__name__}: "
+            f"pass [{labels!r}]"
+        )
+    return None if labels is None else list(labels)
 
 
 def _check_estimated_seconds(seconds: int | None) -> None:

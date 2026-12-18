@@ -67,6 +67,8 @@ export interface Job {
   project?: string
   /** Free-text note kept on the job; omitted when it has none. */
   note?: string
+  /** The labels the job carries, ordered by name ignoring case; [] when none. */
+  labels: Label[]
   template_format: TemplateFormat
   task_counts?: TaskCounts
   created_at: string
@@ -721,6 +723,75 @@ export interface PresetDetail extends PresetListItem {
   format: string
 }
 
+// ── Label ─────────────────────────────────────────────────────────────────────
+
+/** A key of the label palette; the server's `LabelColor` enum. */
+export type LabelColor =
+  | 'red'
+  | 'orange'
+  | 'amber'
+  | 'yellow'
+  | 'lime'
+  | 'green'
+  | 'teal'
+  | 'cyan'
+  | 'blue'
+  | 'indigo'
+  | 'purple'
+  | 'pink'
+  | 'gray'
+
+/** The most labels a job carries, or a product applies by default, and the most a job list filters on. */
+export const MAX_LABELS = 16
+
+/** Every label palette key, in palette order. */
+export const LABEL_COLORS: readonly LabelColor[] = [
+  'red',
+  'orange',
+  'amber',
+  'yellow',
+  'lime',
+  'green',
+  'teal',
+  'cyan',
+  'blue',
+  'indigo',
+  'purple',
+  'pink',
+  'gray',
+]
+
+/**
+ * A label, as GET /labels and GET /labels/{id} return it and as jobs and
+ * products carry it. The name is unique ignoring case and matched ignoring
+ * case wherever a request names a label.
+ */
+export interface Label {
+  id: string
+  name: string
+  color: LabelColor
+  /** Empty when none. */
+  description: string
+  /** How many jobs carry the label; only for a caller holding `labels.manage` (or with auth off). */
+  job_count?: number
+  /** How many products apply the label by default; present when `job_count` is. */
+  product_count?: number
+}
+
+/** Body of `POST /labels`. */
+export interface CreateLabelInput {
+  name: string
+  color: LabelColor
+  description?: string
+}
+
+/** Body of `PATCH /labels/{id}`; an absent field is left unchanged, `description: ''` clears it. */
+export interface UpdateLabelInput {
+  name?: string
+  color?: LabelColor
+  description?: string
+}
+
 // ── Product ───────────────────────────────────────────────────────────────────
 
 /** Wire shape returned by GET /api/v1/products and GET /api/v1/products/{name}. */
@@ -734,6 +805,8 @@ export interface Product {
   source: ProductSource
   template: string
   format: TemplateFormat
+  /** The labels every job submitted from this product carries; [] when none. */
+  default_labels: Label[]
 }
 
 export type ControlType =
@@ -832,6 +905,8 @@ export interface SubmitProductJobInput {
   project?: string
   /** The job's note; omitted means none. */
   note?: string
+  /** Label names the job carries besides the product's default labels; omitted means none. */
+  labels?: string[]
   parameters: Record<string, string>
   /** Per-job override for the maximum attempts per task; omitted means inherit. */
   maxAttempts?: number
@@ -983,6 +1058,8 @@ export interface SubmitJobInput {
   project?: string
   /** The job's note, sent as a query parameter; omitted means none. */
   note?: string
+  /** Label names the job carries, each sent as a `label` query parameter; omitted means none. */
+  labels?: string[]
   /** Per-job override for the maximum attempts per task; omitted means inherit. */
   maxAttempts?: number
   /** Per-job override for the delay (seconds) before retrying a failed task; omitted means inherit. */

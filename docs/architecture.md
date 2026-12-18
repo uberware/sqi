@@ -964,6 +964,14 @@ receive `status: "removed"` for a job ID. The retention sweep runs on the same
 heartbeat-sweep tick that handles offline-worker cleanup, controlled by
 `scheduler.job_retention` and `scheduler.job_retention_include_failed`.
 
+The `labels` subject carries an empty push (`Hub.NotifyLabels`), sent by the
+label and product-defaults handlers after a label is created, changed or
+deleted or a product's default labels are set. It is not owner-scoped, since it
+names nothing; subscribing needs `jobs.read`, as `GET /labels` does. A job's
+own label change
+(`PUT /jobs/{id}/labels`) is a job event with `change: "labels"`; like a note
+edit it leaves the job's `updated_at` as it was.
+
 ---
 
 ## State machine: task status
@@ -1658,6 +1666,25 @@ refused before the lock is taken (`lockOrder.check` in
 `internal/store/sqlstore/anchor.go`), so an inversion fails the SQLite tests
 too. Task rows locked outside the anchors (a delete's `lockJobLoggedTasksTx`,
 the row a lease's `UPDATE` writes) are not part of this check.
+
+**Labels are not an anchor.** A transaction that names labels (a job
+submission, setting a job's labels or a product's default labels) looks them up
+by name and, on PostgreSQL, locks the rows it finds
+`FOR SHARE` (`resolveLabelNamesTx` in `internal/store/sqlstore/label.go`), so
+a label delete waits for it and it never links a label a delete has removed
+(SQLite's single writer needs no row lock).
+Nothing that holds a label row lock (that lookup, a label update or delete)
+then waits for a worker, job, queue, farm, usage-pool or user row: a label
+delete cascades only into `job_labels` and `product_labels`. So the lookup may
+run while any anchors are held, and no anchor is taken after it.
+`SetJobLabels` locks the job's anchor first. `CreateJobSubmission` checks its
+labels unlocked before its first step insert and locks them only after its
+locked upstream check, its last anchor lock, so the label locks are held just
+until the commit.
+`SetProductLabels` first takes a transaction-scoped lock on the product's
+key (`Dialect.LockKey`, a two-key advisory lock on PostgreSQL), since a
+product's defaults have no row to lock; that lock is taken before any label
+row lock, and nothing that holds a label lock takes it, so there is no cycle.
 
 **The lease takes the worker and job rows shared.** Concurrent leases of one
 job, or for one worker, do not wait on each other for those rows. Every
@@ -2934,6 +2961,9 @@ The primary tables are:
 | `capacity_groups` | Named or sized sets of machines the server publishes a scaling signal for ([Capacity groups](#capacity-groups)) |
 | `capacity_group_state` | Runtime state of a capacity group: machines requested, degraded reason, backoff |
 | `products` | Product/preset catalog above OpenJD (built-in, installed, custom) |
+| `labels` | Admin-defined job labels: `name` (unique ignoring ASCII case, kept as typed), `color` (a palette key), `description` |
+| `job_labels` | The labels each job carries, `(job_id, label_id)`; cascades from both a job and a label delete. `job_labels_label_id` serves the `?label=` filter and the per-label job count |
+| `product_labels` | Each product's default labels, `(product_key, label_id)`. The key is the product's name in lower case, with no foreign key to `products`: a built-in product has no row, and the defaults outlive a deleted product |
 | `compute_locations` | Named compute-location registry (curated catalog; auto-populated from worker registrations) |
 | `storage_locations` | Named storage locations with per-compute-location root mappings |
 | `usage_pools` | Named concurrency limits (usage pools) with `max_concurrent` cap |

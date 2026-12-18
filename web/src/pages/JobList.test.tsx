@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
@@ -9,7 +9,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import JobList from './JobList'
 import { WebSocketProvider } from '@/ws/context'
-import type { Job, ListResponse, Principal, TaskCounts } from '@/api/types'
+import type { Job, Label, ListResponse, Principal, TaskCounts } from '@/api/types'
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 // JobList reads useAuth() to gate mutating controls behind 'jobs.write'. Mock
@@ -22,6 +22,7 @@ vi.mock('@/auth/context', () => ({
 }))
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, READ_ONLY_PERMISSIONS } from '@/test/principals'
+import { labelChip } from '@/test/labelChip'
 
 const OPERATOR_PRINCIPAL: Principal = {
   subject: 'u-operator',
@@ -98,10 +99,26 @@ function wsInstance(i: number): MockWebSocket {
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
 const fetchMock = vi.fn<typeof fetch>()
+
+// The farm's labels, served for GET /labels apart from fetchMock, so the tests
+// that queue job-list and mutation responses in order never see that request.
+let farmLabels: Label[] = []
+const labelsFetches: string[] = []
+const routedFetch: typeof fetch = (input, init) => {
+  const url = String(input)
+  if (new URL(url, 'http://localhost').pathname === '/api/v1/labels') {
+    labelsFetches.push(url)
+    return Promise.resolve(okJson(farmLabels))
+  }
+  return fetchMock(input, init)
+}
+
 beforeEach(() => {
   MockWebSocket.instances = []
   fetchMock.mockReset()
-  vi.stubGlobal('fetch', fetchMock)
+  farmLabels = []
+  labelsFetches.length = 0
+  vi.stubGlobal('fetch', routedFetch)
   vi.stubGlobal('WebSocket', MockWebSocket)
   vi.useFakeTimers({ shouldAdvanceTime: true })
   // Default every test to an operator principal so the gated
@@ -128,6 +145,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     priority: 50,
     status: 'running',
     template_format: 'yaml',
+    labels: [],
     failed_attempts: 0,
     task_counts: {
       total: 10,
@@ -148,6 +166,17 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 
 function makeListResponse(jobs: Job[], total?: number): ListResponse<Job> {
   return { items: jobs, total: total ?? jobs.length, limit: 50, offset: 0 }
+}
+
+function makeLabel(name: string, overrides: Partial<Label> = {}): Label {
+  return { id: `l-${name}`, name, color: 'blue', description: '', ...overrides }
+}
+
+/** The job-list requests made so far, as parsed URLs. */
+function jobListRequests(): URL[] {
+  return fetchMock.mock.calls
+    .map(([input]) => new URL(String(input), 'http://localhost'))
+    .filter((u) => u.pathname === '/api/v1/jobs')
 }
 
 function okJson(body: unknown): Response {
@@ -215,7 +244,7 @@ describe('JobList', () => {
       render(<JobList />, { wrapper: Wrapper })
 
       await screen.findByText('Plain')
-      expect(screen.getAllByRole('columnheader')).toHaveLength(12)
+      expect(screen.getAllByRole('columnheader')).toHaveLength(13)
       const nameCell = screen.getByRole('link', { name: 'Plain' }).closest('td')
       expect(nameCell?.textContent).toBe('Plain')
     })
@@ -465,6 +494,204 @@ describe('JobList', () => {
       })
 
       expect(remainingCells()[0]).toMatch(/^8m 5[7-9]s$/)
+    })
+  })
+
+  describe('labels', () => {
+    /** The cell of the row for `jobName` in the column headed `header`. */
+    function cell(jobName: string, header: string): HTMLElement {
+      const headers = screen.getAllByRole('columnheader')
+      const col = headers.findIndex((h) => h.textContent === header)
+      expect(col).toBeGreaterThan(-1)
+      const row = screen.getByRole('link', { name: jobName }).closest('tr')
+      const td = row?.querySelectorAll('td')[col]
+      if (!td) throw new Error(`no ${header} cell for ${jobName}`)
+      return td
+    }
+
+    it('shows a Labels column right after Name, with a chip per label', async () => {
+      const job = makeJob({
+        name: 'Shot 20',
+        labels: [makeLabel('lighting', { color: 'amber' }), makeLabel('urgent', { color: 'red' })],
+      })
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      await screen.findByText('Shot 20')
+      const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+      expect(headers.indexOf('Labels')).toBe(headers.findIndex((h) => h?.includes('Name')) + 1)
+      const labels = cell('Shot 20', 'Labels')
+      expect(within(labels).getByText(labelChip('Label: lighting'))).toHaveTextContent('lighting')
+      expect(within(labels).getByText(labelChip('Label: urgent'))).toHaveTextContent('urgent')
+    })
+
+    it('shows the first three labels and counts the rest, naming them', async () => {
+      const job = makeJob({
+        name: 'Busy',
+        labels: ['a1', 'b2', 'c3', 'd4', 'e5'].map((n) => makeLabel(n)),
+      })
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([job])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      await screen.findByText('Busy')
+      const labels = cell('Busy', 'Labels')
+      expect(within(labels).getAllByText(labelChip(/^Label: /))).toHaveLength(3)
+      expect(within(labels).queryByText(labelChip('Label: d4'))).not.toBeInTheDocument()
+      const more = within(labels).getByText('+2')
+      expect(more).toHaveAttribute('title', 'd4, e5')
+      expect(labels).toHaveTextContent('2 more labels: d4, e5')
+    })
+
+    it('leaves the Labels cell empty for a job without labels', async () => {
+      fetchMock.mockResolvedValueOnce(okJson(makeListResponse([makeJob({ name: 'Bare' })])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      await screen.findByText('Bare')
+      expect(cell('Bare', 'Labels').textContent).toBe('')
+    })
+
+    it('filters by every chosen label, sending one label param each', async () => {
+      const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+      farmLabels = [makeLabel('alpha'), makeLabel('beta'), makeLabel('gamma')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      const filter = await screen.findByRole('group', { name: /has all of/i })
+      const select = within(filter).getByRole('combobox', { name: 'Add a label' })
+      await user.selectOptions(select, 'alpha')
+      await user.click(within(filter).getByRole('button', { name: 'Add label' }))
+      await user.selectOptions(select, 'beta')
+      await user.click(within(filter).getByRole('button', { name: 'Add label' }))
+
+      await waitFor(() =>
+        expect(jobListRequests().some((u) => u.searchParams.getAll('label').length === 2)).toBe(
+          true,
+        ),
+      )
+      const last = jobListRequests().at(-1)
+      expect(last?.searchParams.getAll('label')).toEqual(['alpha', 'beta'])
+      expect(last?.search).toContain('label=alpha&label=beta')
+    })
+
+    it('puts the label filter on its own row, below the status and search row', async () => {
+      farmLabels = [makeLabel('alpha')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      const filter = await screen.findByRole('group', { name: /has all of/i })
+      const statusAndSearchRow = screen.getByRole('toolbar', {
+        name: 'Filter by status',
+      }).parentElement
+      if (!statusAndSearchRow) throw new Error('status toolbar has no parent')
+      const search = screen.getByRole('searchbox', { name: 'Search jobs' })
+      expect(statusAndSearchRow.contains(search)).toBe(true)
+      expect(statusAndSearchRow.contains(filter)).toBe(false)
+      expect(
+        statusAndSearchRow.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    })
+
+    it('restores the label filter from the URL on load', async () => {
+      farmLabels = [makeLabel('alpha'), makeLabel('beta')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => (
+          <Wrapper route="/jobs?label=alpha&label=beta">{children}</Wrapper>
+        ),
+      })
+
+      await waitFor(() => expect(jobListRequests().length).toBeGreaterThan(0))
+      expect(jobListRequests()[0]?.searchParams.getAll('label')).toEqual(['alpha', 'beta'])
+      const filter = await screen.findByRole('group', { name: /has all of/i })
+      expect(within(filter).getByText(labelChip('Label: alpha'))).toBeInTheDocument()
+      expect(within(filter).getByText(labelChip('Label: beta'))).toBeInTheDocument()
+    })
+
+    it('drops a label from the filter when its chip is removed', async () => {
+      const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+      farmLabels = [makeLabel('alpha'), makeLabel('beta')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => (
+          <Wrapper route="/jobs?label=alpha&label=beta">{children}</Wrapper>
+        ),
+      })
+
+      await user.click(await screen.findByRole('button', { name: 'Remove label alpha' }))
+      await waitFor(() =>
+        expect(jobListRequests().at(-1)?.searchParams.getAll('label')).toEqual(['beta']),
+      )
+    })
+
+    it('sends no label_match while the filter matches every label', async () => {
+      farmLabels = [makeLabel('alpha')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => <Wrapper route="/jobs?label=alpha">{children}</Wrapper>,
+      })
+
+      await waitFor(() => expect(jobListRequests().length).toBeGreaterThan(0))
+      expect(jobListRequests()[0]?.searchParams.has('label_match')).toBe(false)
+      expect(screen.getByRole('combobox', { name: 'Labels: has' })).toHaveValue('all')
+    })
+
+    it('matches any chosen label once the match is set to any', async () => {
+      const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+      farmLabels = [makeLabel('alpha'), makeLabel('beta')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => (
+          <Wrapper route="/jobs?label=alpha&label=beta">{children}</Wrapper>
+        ),
+      })
+
+      const match = await screen.findByRole('combobox', { name: 'Labels: has' })
+      expect(
+        within(match)
+          .getAllByRole('option')
+          .map((o) => o.textContent),
+      ).toEqual(['all', 'any'])
+      await user.selectOptions(match, 'any')
+
+      await waitFor(() =>
+        expect(jobListRequests().at(-1)?.searchParams.get('label_match')).toBe('any'),
+      )
+      expect(jobListRequests().at(-1)?.searchParams.getAll('label')).toEqual(['alpha', 'beta'])
+      expect(screen.getByRole('group', { name: /has any of/i })).toBeInTheDocument()
+    })
+
+    it('restores the any match from the URL on load', async () => {
+      farmLabels = [makeLabel('alpha')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => (
+          <Wrapper route="/jobs?label=alpha&label_match=any">{children}</Wrapper>
+        ),
+      })
+
+      await waitFor(() => expect(jobListRequests().length).toBeGreaterThan(0))
+      expect(jobListRequests()[0]?.searchParams.get('label_match')).toBe('any')
+      expect(await screen.findByRole('combobox', { name: 'Labels: has' })).toHaveValue('any')
+    })
+
+    it('offers no label filter while the farm has no labels', async () => {
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      await screen.findByText('No jobs found.')
+      await waitFor(() => expect(labelsFetches.length).toBeGreaterThan(0))
+      expect(screen.queryByRole('group', { name: /has all of/i })).not.toBeInTheDocument()
     })
   })
 

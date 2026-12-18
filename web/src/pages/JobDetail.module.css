@@ -53,7 +53,8 @@
   margin: 0;
 }
 
-/* The job's note: its own full-width row under the name and actions. */
+/* The job's labels and note: each its own full-width row under the name and actions. */
+.jobLabels,
 .jobNote {
   flex-basis: 100%;
 }

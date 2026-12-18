@@ -23,6 +23,7 @@ import {
   fetchProductParameters,
   fetchPresets,
   fetchPreset,
+  fetchListLabels,
 } from './queries'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -526,5 +527,41 @@ describe('queryKeys.presets', () => {
   it('exposes stable all + detail keys', () => {
     expect(queryKeys.presets.all).toEqual(['presets'])
     expect(queryKeys.presets.detail('blender-render')).toEqual(['presets', 'blender-render'])
+  })
+})
+
+// ── Labels ────────────────────────────────────────────────────────────────────
+
+describe('labels', () => {
+  it('queryKeys.labels.all is the labels prefix', () => {
+    expect(queryKeys.labels.all).toEqual(['labels'])
+  })
+
+  it('fetchListLabels calls /api/v1/labels', async () => {
+    fetchMock.mockResolvedValueOnce(makeOkResponse([]))
+    await expect(fetchListLabels()).resolves.toEqual([])
+    expect(calledUrl()).toBe('/api/v1/labels')
+  })
+
+  it('fetchListJobs sends each label as its own label parameter', async () => {
+    fetchMock.mockResolvedValueOnce(listResponse([]))
+    await fetchListJobs({ labels: ['a', 'b'], status: 'running' })
+    const qs = new URLSearchParams(calledUrl().split('?')[1])
+    expect(qs.getAll('label')).toEqual(['a', 'b'])
+    expect(qs.get('status')).toBe('running')
+    expect(calledUrl()).toContain('label=a&label=b')
+  })
+
+  it('fetchListJobs sends label_match when given', async () => {
+    fetchMock.mockResolvedValueOnce(listResponse([]))
+    await fetchListJobs({ labels: ['a'], label_match: 'any' })
+    const qs = new URLSearchParams(calledUrl().split('?')[1])
+    expect(qs.get('label_match')).toBe('any')
+  })
+
+  it('fetchListJobs sends no label parameter for an empty list', async () => {
+    fetchMock.mockResolvedValueOnce(listResponse([]))
+    await fetchListJobs({ labels: [] })
+    expect(calledUrl()).toBe('/api/v1/jobs')
   })
 })

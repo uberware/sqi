@@ -22,6 +22,9 @@ type Store struct {
 	storageLocations  map[string]store.StorageLocation
 	computeLocations  map[string]store.ComputeLocation
 	products          map[string]store.Product
+	labels            map[string]store.Label
+	productLabels     map[string][]string // ProductLabelKey -> label IDs
+	jobLabels         map[string][]string // jobID -> label IDs
 	usagePools        map[string]store.UsagePool
 	capacityGroups    map[string]store.CapacityGroup
 	capacityStates    map[string]store.CapacityGroupState
@@ -54,6 +57,9 @@ func New() *Store {
 		storageLocations:  make(map[string]store.StorageLocation),
 		computeLocations:  make(map[string]store.ComputeLocation),
 		products:          make(map[string]store.Product),
+		labels:            make(map[string]store.Label),
+		productLabels:     make(map[string][]string),
+		jobLabels:         make(map[string][]string),
 		usagePools:        make(map[string]store.UsagePool),
 		capacityGroups:    make(map[string]store.CapacityGroup),
 		capacityStates:    make(map[string]store.CapacityGroupState),

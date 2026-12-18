@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query'
+import { hashKey, useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { apiFetch } from './client'
-import { queryKeys } from './queries'
+import { invalidateLabelled, queryKeys } from './queries'
 import { evictAllExceptAuthMe } from './queryEviction'
 import type { JobAction } from '@/lib/jobStatus'
 import { RETRY_FIELD_API_KEYS } from '@/lib/retryPolicy'
@@ -14,9 +14,11 @@ import type {
   MachineProfile,
   ChangePasswordInput,
   ComputeLocation,
+  CreateLabelInput,
   Farm,
   Job,
   JobDetail,
+  Label,
   LoginRequest,
   LogoutResult,
   Principal,
@@ -36,6 +38,7 @@ import type {
   WorkerActionResponse,
   Product,
   TemplateFormat,
+  UpdateLabelInput,
 } from './types'
 
 // ── Raw mutation fetch functions ──────────────────────────────────────────────
@@ -71,8 +74,9 @@ export function fetchLogout(): Promise<LogoutResult> {
  * query parameters. `owner` and `submitter` are server-derived from the
  * authenticated principal and only travel as query parameters when the
  * caller holds `jobs.submit_as` (`input.maySubmitAs`) — otherwise the server
- * would 403. `depends_on` (upstream job IDs) is sent as a repeated query
- * parameter, one per dependency, and `paused=true` only when `input.paused`.
+ * would 403. `depends_on` (upstream job IDs) and `label` (label names) are
+ * sent as repeated query parameters, one per item, and `paused=true` only
+ * when `input.paused`.
  */
 export function fetchSubmitJob(input: SubmitJobInput): Promise<Job> {
   const contentType = input.format === 'yaml' ? 'application/yaml' : 'application/json'
@@ -91,6 +95,7 @@ export function fetchSubmitJob(input: SubmitJobInput): Promise<Job> {
   if (input.dependsOn !== undefined) {
     for (const id of input.dependsOn) qs.append('depends_on', id)
   }
+  for (const name of input.labels ?? []) qs.append('label', name)
   if (input.paused === true) qs.set('paused', 'true')
 
   return apiFetch<Job>(`/jobs?${qs.toString()}`, {
@@ -157,6 +162,18 @@ export function fetchSetJobNote(id: string, note: string): Promise<Job> {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ note }),
+  })
+}
+
+/**
+ * Replace the labels a job carries via `PUT /jobs/{id}/labels`, by name
+ * (matched ignoring case); `[]` clears them. Works in any job status.
+ */
+export function fetchSetJobLabels(id: string, labels: string[]): Promise<Job> {
+  return apiFetch<Job>(`/jobs/${encodeURIComponent(id)}/labels`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ labels }),
   })
 }
 
@@ -332,6 +349,38 @@ export function useSetJobNote() {
       void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] })
     },
   })
+}
+
+/**
+ * A mutation replacing the labels of one job or product. On success it writes
+ * the saved labels into the cached detail with `merge`, so the page shows them
+ * without waiting for the refetch, then refetches the labels, whose usage
+ * counts moved, and every query under `holders`.
+ */
+function useSetLabelsOf<V, R, D>(
+  put: (vars: V) => Promise<R>,
+  detailKey: (vars: V) => QueryKey,
+  merge: (old: D, saved: R) => D,
+  holders: QueryKey,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: put,
+    onSuccess: (saved, vars) => {
+      queryClient.setQueryData<D>(detailKey(vars), (old) => (old ? merge(old, saved) : old))
+      invalidateLabelled(queryClient, [holders])
+    },
+  })
+}
+
+/** Replace the labels a job carries; see {@link useSetLabelsOf}. */
+export function useSetJobLabels() {
+  return useSetLabelsOf(
+    ({ id, labels }: { id: string; labels: string[] }) => fetchSetJobLabels(id, labels),
+    ({ id }) => queryKeys.jobs.detail(id),
+    (old: JobDetail, job: Job) => ({ ...old, labels: job.labels }),
+    queryKeys.jobs.all,
+  )
 }
 
 /** Retry a failed or canceled task. Invalidates all task and job queries. */
@@ -1020,6 +1069,86 @@ export function useDeleteProduct() {
   })
 }
 
+/**
+ * Replace a product's default labels via `PUT /products/{name}/labels`, by
+ * name (matched ignoring case); `[]` clears them. Built-in products included.
+ */
+export function fetchSetProductLabels(name: string, labels: string[]): Promise<Product> {
+  return apiFetch<Product>(`/products/${encodeURIComponent(name)}/labels`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ labels }),
+  })
+}
+
+/** Replace a product's default labels; see {@link useSetLabelsOf}. */
+export function useSetProductLabels() {
+  return useSetLabelsOf(
+    ({ name, labels }: { name: string; labels: string[] }) => fetchSetProductLabels(name, labels),
+    ({ name }) => queryKeys.products.detail(name),
+    (old: Product, product: Product) => ({ ...old, default_labels: product.default_labels }),
+    queryKeys.products.all,
+  )
+}
+
+// ── Labels ────────────────────────────────────────────────────────────────────
+//
+// A label write answers with the label without its usage counts, so the hooks
+// refetch the list rather than write the response into it.
+
+/** Create a label via `POST /labels`. */
+export function fetchCreateLabel(input: CreateLabelInput): Promise<Label> {
+  return apiFetch<Label>('/labels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+/** Change a label via `PATCH /labels/{id}`; only the fields given are sent. */
+export function fetchUpdateLabel(id: string, input: UpdateLabelInput): Promise<Label> {
+  return apiFetch<Label>(`/labels/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+/** Delete a label via `DELETE /labels/{id}`; jobs and products carrying it lose it. */
+export async function fetchDeleteLabel(id: string): Promise<void> {
+  await apiFetch(`/labels/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** Create a label. Refetches the labels; no job or product carries it yet. */
+export function useCreateLabel() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: fetchCreateLabel,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
+    },
+  })
+}
+
+/** Rename, recolor or redescribe a label. Refetches labels, jobs and products. */
+export function useUpdateLabel() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: UpdateLabelInput }) =>
+      fetchUpdateLabel(id, input),
+    onSuccess: () => invalidateLabelled(queryClient),
+  })
+}
+
+/** Delete a label. Refetches labels, jobs and products. */
+export function useDeleteLabel() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => fetchDeleteLabel(id),
+    onSuccess: () => invalidateLabelled(queryClient),
+  })
+}
+
 // ── Product job submission ─────────────────────────────────────────────────────
 
 export function fetchSubmitProductJob(input: SubmitProductJobInput): Promise<Job> {
@@ -1037,6 +1166,7 @@ export function fetchSubmitProductJob(input: SubmitProductJobInput): Promise<Job
   if (input.retryDelaySeconds !== undefined) body.retry_delay_seconds = input.retryDelaySeconds
   if (input.failureLimit !== undefined) body.failure_limit = input.failureLimit
   if (input.dependsOn !== undefined) body.depends_on = input.dependsOn
+  if (input.labels !== undefined) body.labels = input.labels
   if (input.paused === true) body.paused = true
   return apiFetch<Job>(`/products/${encodeURIComponent(input.productName)}/jobs`, {
     method: 'POST',

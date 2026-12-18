@@ -11,6 +11,13 @@ export const SORT_FIELD_PARAM = 'sort'
 export const SORT_DIR_PARAM = 'dir'
 export const PAGE_PARAM = 'page'
 export const SIZE_PARAM = 'size'
+/** Repeated, one per label name: the list shows only items carrying them. */
+export const LABEL_PARAM = 'label'
+/** `any` shows the items carrying at least one `label`; absent, all of them. */
+export const LABEL_MATCH_PARAM = 'label_match'
+
+/** Whether a label filter keeps items carrying every label or any one. */
+export type LabelMatch = 'all' | 'any'
 
 const DEFAULT_PAGE_SIZE = 50
 const DEFAULT_PAGE_SIZES = [25, 50, 100]
@@ -31,6 +38,10 @@ export interface UseListFiltersResult<S extends string, F extends string> {
   sortDir: SortDirection
   page: number
   pageSize: number
+  /** The `label` params, in URL order, blanks dropped. */
+  labels: string[]
+  /** `any` when the URL says so, otherwise `all`. */
+  labelMatch: LabelMatch
   setStatus: (status: S | '') => void
   setSearch: (search: string) => void
   setSortFieldAndDir: (field: F, dir: SortDirection) => void
@@ -38,6 +49,10 @@ export interface UseListFiltersResult<S extends string, F extends string> {
   toggleSort: (field: F) => void
   setPage: (page: number) => void
   setPageSize: (size: number) => void
+  /** Replaces the `label` params with one per name and goes back to page 1. */
+  setLabels: (labels: string[]) => void
+  /** Sets the label match (`all` drops the param) and goes back to page 1. */
+  setLabelMatch: (match: LabelMatch) => void
 }
 
 export function useListFilters<S extends string, F extends string>(
@@ -65,6 +80,11 @@ export function useListFilters<S extends string, F extends string>(
 
   const parsedSize = parseInt(searchParams.get(SIZE_PARAM) ?? '', 10)
   const pageSize = sizes.includes(parsedSize) ? parsedSize : defaultSize
+
+  const labels = searchParams.getAll(LABEL_PARAM).filter((l) => l !== '')
+  // Any other value reads as `all` here, where the server answers it with a
+  // 400: the page sends only `any` or nothing, never the raw URL value.
+  const labelMatch: LabelMatch = searchParams.get(LABEL_MATCH_PARAM) === 'any' ? 'any' : 'all'
 
   const mutate = useCallback(
     (fn: (next: URLSearchParams) => void) => {
@@ -126,6 +146,26 @@ export function useListFilters<S extends string, F extends string>(
     [mutate],
   )
 
+  const setLabels = useCallback(
+    (values: string[]) =>
+      mutate((next) => {
+        next.delete(LABEL_PARAM)
+        for (const v of values) next.append(LABEL_PARAM, v)
+        next.delete(PAGE_PARAM)
+      }),
+    [mutate],
+  )
+
+  const setLabelMatch = useCallback(
+    (value: LabelMatch) =>
+      mutate((next) => {
+        if (value === 'any') next.set(LABEL_MATCH_PARAM, value)
+        else next.delete(LABEL_MATCH_PARAM)
+        next.delete(PAGE_PARAM)
+      }),
+    [mutate],
+  )
+
   return {
     status,
     search,
@@ -133,11 +173,15 @@ export function useListFilters<S extends string, F extends string>(
     sortDir,
     page,
     pageSize,
+    labels,
+    labelMatch,
     setStatus,
     setSearch,
     setSortFieldAndDir,
     toggleSort,
     setPage,
     setPageSize,
+    setLabels,
+    setLabelMatch,
   }
 }

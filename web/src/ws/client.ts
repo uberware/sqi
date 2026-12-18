@@ -32,6 +32,8 @@ export class WebSocketClient {
   private stateListeners = new Set<(state: ConnectionState) => void>()
   private overflowListeners = new Set<(subject: string) => void>()
   private handlers = new Map<string, Set<MessageHandler>>()
+  /** Subjects subscribed with `live`, which replay nothing on (re)subscribe. */
+  private liveSubjects = new Set<string>()
   private seq = 0
   /** Subject of each subscribe awaiting its ack, by the seq it was sent with. */
   private pendingSubscribes = new Map<number, string>()
@@ -70,13 +72,20 @@ export class WebSocketClient {
 
   /**
    * Register `handler` for pushes on `subject`. The first handler for a subject
-   * sends a `subscribe` frame to the server; later handlers attach locally.
+   * sends a `subscribe` frame to the server; later handlers attach locally, and
+   * their `options` are ignored.
+   *
+   * @param options.live - Subscribe without replaying the subject's buffered
+   *   pushes, on this connection and every reconnect. For a subscriber that
+   *   refetches what it needs on connect anyway, so a replayed push would only
+   *   repeat that refetch.
    */
-  subscribe(subject: string, handler: MessageHandler): void {
+  subscribe(subject: string, handler: MessageHandler, options: { live?: boolean } = {}): void {
     let set = this.handlers.get(subject)
     if (!set) {
       set = new Set()
       this.handlers.set(subject, set)
+      if (options.live) this.liveSubjects.add(subject)
       this._sendSubscribe(subject)
     }
     set.add(handler)
@@ -92,6 +101,7 @@ export class WebSocketClient {
     set.delete(handler)
     if (set.size === 0) {
       this.handlers.delete(subject)
+      this.liveSubjects.delete(subject)
       this._sendUnsubscribe(subject)
     }
   }
@@ -228,7 +238,8 @@ export class WebSocketClient {
   private _sendSubscribe(subject: string): void {
     const seq = ++this.seq
     if (this.ws?.readyState === WebSocket.OPEN) this.pendingSubscribes.set(seq, subject)
-    this._send({ type: 'subscribe', subject, seq, payload: { since_seq: 0 } })
+    const payload = this.liveSubjects.has(subject) ? { live: true } : { since_seq: 0 }
+    this._send({ type: 'subscribe', subject, seq, payload })
   }
 
   private _sendUnsubscribe(subject: string): void {

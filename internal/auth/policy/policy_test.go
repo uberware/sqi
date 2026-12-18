@@ -4,6 +4,7 @@ package policy_test
 
 import (
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 
@@ -27,7 +28,7 @@ var want = map[string]map[policy.Permission]bool{
 		policy.JobsSubmitAs: true, policy.WorkersRead: true,
 		policy.WorkersManage: true, policy.InfraRead: true, policy.InfraManage: true,
 		policy.ProductsRead: true, policy.ProductsManage: true,
-		policy.DiagnosticsRead: true, policy.APIKeysSelf: true,
+		policy.DiagnosticsRead: true, policy.APIKeysSelf: true, policy.LabelsManage: true,
 	},
 	"admin": {
 		policy.JobsRead: true, policy.JobsReadAll: true, policy.JobsWrite: true,
@@ -36,6 +37,7 @@ var want = map[string]map[policy.Permission]bool{
 		policy.ProductsRead: true, policy.ProductsManage: true,
 		policy.DiagnosticsRead: true, policy.UsersRead: true, policy.UsersManage: true,
 		policy.APIKeysSelf: true, policy.APIKeysAdmin: true, policy.IsolationManage: true,
+		policy.WorkersEnroll: true, policy.LabelsManage: true,
 	},
 }
 
@@ -45,6 +47,7 @@ var allPerms = []policy.Permission{
 	policy.InfraRead, policy.InfraManage, policy.ProductsRead, policy.ProductsManage,
 	policy.DiagnosticsRead, policy.UsersRead, policy.UsersManage,
 	policy.APIKeysSelf, policy.APIKeysAdmin, policy.IsolationManage,
+	policy.WorkersEnroll, policy.LabelsManage,
 }
 
 func TestCan_MatrixExact(t *testing.T) {
@@ -201,5 +204,27 @@ func TestIsolationManageIsAdminOnly(t *testing.T) {
 				t.Errorf("role %q IsolationManage = %v, want %v", tt.role, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLabelsManageIsOperatorAndAdmin(t *testing.T) {
+	tests := []struct {
+		role string
+		want bool
+	}{
+		{"read-only", false},
+		{"user", false},
+		{"operator", true},
+		{"admin", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.role, func(t *testing.T) {
+			if got := policy.Can(auth.Principal{Roles: []string{tt.role}}, policy.LabelsManage); got != tt.want {
+				t.Errorf("role %q LabelsManage = %v, want %v", tt.role, got, tt.want)
+			}
+		})
+	}
+	if !slices.Contains(policy.All, policy.LabelsManage) {
+		t.Error("LabelsManage missing from All")
 	}
 }

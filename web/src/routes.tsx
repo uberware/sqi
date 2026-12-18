@@ -29,6 +29,7 @@ import UserApiKeys from '@/pages/UserApiKeys'
 import PresetLibrary from '@/pages/PresetLibrary'
 import PresetDetail from '@/pages/PresetDetail'
 import ProductList from '@/pages/ProductList'
+import LabelList from '@/pages/LabelList'
 import ProductDetail from '@/pages/ProductDetail'
 import ProductForm from '@/pages/ProductForm'
 import ProductPicker from '@/pages/ProductPicker'
@@ -245,6 +246,14 @@ export default function AppRoutes() {
         }
       />
       <Route path="/products/:name" element={<ProductDetail />} />
+      <Route
+        path="/labels"
+        element={
+          <RequireRole permission="labels.manage">
+            <LabelList />
+          </RequireRole>
+        }
+      />
       <Route
         path="/server-log"
         element={

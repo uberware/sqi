@@ -159,6 +159,7 @@ describe('helpers', () => {
       source: 'builtin',
       template: '',
       format: 'yaml',
+      default_labels: [],
     }
     expect(productLabel(product)).toBe('Command Sequence')
     expect(productLabel({ ...product, title: '' })).toBe('command-sequence')

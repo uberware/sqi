@@ -90,6 +90,7 @@ function makeProduct(over: Partial<Product> = {}): Product {
     source: 'installed',
     template: 'name: nuke-template',
     format: 'yaml',
+    default_labels: [],
     ...over,
   }
 }

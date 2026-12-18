@@ -80,4 +80,52 @@ describe('useListFilters', () => {
     expect(result.current.pageSize).toBe(100)
     expect(result.current.page).toBe(1)
   })
+  it('reads every repeated label param, in order, skipping blanks', () => {
+    const { result } = renderHook(() => useListFilters(config), {
+      wrapper: wrapper('/?label=urgent&label=&label=lighting'),
+    })
+    expect(result.current.labels).toEqual(['urgent', 'lighting'])
+  })
+
+  it('has no labels when the URL names none', () => {
+    const { result } = renderHook(() => useListFilters(config), { wrapper: wrapper() })
+    expect(result.current.labels).toEqual([])
+  })
+
+  it('setLabels writes one label param per name and clears page', () => {
+    const { result } = renderHook(() => useListFilters(config), {
+      wrapper: wrapper('/?page=3&label=old&status=running'),
+    })
+    act(() => result.current.setLabels(['a', 'b']))
+    expect(result.current.labels).toEqual(['a', 'b'])
+    expect(result.current.page).toBe(1)
+    expect(result.current.status).toBe('running')
+    act(() => result.current.setLabels([]))
+    expect(result.current.labels).toEqual([])
+  })
+
+  it.each([
+    ['/', 'all'],
+    ['/?label_match=all', 'all'],
+    ['/?label_match=any', 'any'],
+    ['/?label_match=ANY', 'all'],
+    ['/?label_match=both', 'all'],
+  ] as const)('reads the label match from %s as %s', (url, want) => {
+    const { result } = renderHook(() => useListFilters(config), { wrapper: wrapper(url) })
+    expect(result.current.labelMatch).toBe(want)
+  })
+
+  it('setLabelMatch writes any, drops the param for all, and clears page', () => {
+    const { result } = renderHook(() => useListFilters(config), {
+      wrapper: wrapper('/?page=3&label=a&label=b'),
+    })
+    act(() => result.current.setLabelMatch('any'))
+    expect(result.current.labelMatch).toBe('any')
+    expect(result.current.page).toBe(1)
+    expect(result.current.labels).toEqual(['a', 'b'])
+    act(() => result.current.setPage(2))
+    act(() => result.current.setLabelMatch('all'))
+    expect(result.current.labelMatch).toBe('all')
+    expect(result.current.page).toBe(1)
+  })
 })

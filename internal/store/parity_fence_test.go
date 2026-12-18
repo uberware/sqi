@@ -504,6 +504,7 @@ var fenceReadOnly = []string{
 	"GetCapacityGroup", "GetCapacityGroupByName", "ListCapacityGroups", "ListCapacityGroupMembers",
 	"ListCapacityGroupTokens", "ListCapacityGroupStates",
 	"GetComputeLocation", "GetComputeLocationByName", "GetFarm", "GetJob", "GetProductByName", "GetQueue",
+	"GetLabel", "ListLabels", "LabelUsage", "ListProductLabels", "ListJobLabels",
 	"GetSessionByTokenHash", "GetSessionUserByTokenHash", "GetStep", "GetStorageLocation",
 	"GetStorageLocationByName", "GetTask", "GetTaskAttempt", "GetUsagePool", "GetUser",
 	"GetUserByExternalID", "GetUserByUsername", "GetWorker", "GetWorkerJoinTokenByHash",
@@ -616,6 +617,12 @@ var fenceMutators = map[string]fenceMutator{
 		}}
 		return func(ctx context.Context) error {
 			_, err := st.CreateJobSubmission(ctx, sub)
+			return err
+		}
+	},
+	"CreateLabel": func(_ *testing.T, st store.Store) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := st.CreateLabel(ctx, store.Label{Name: fenceLabelName(), Color: "teal"})
 			return err
 		}
 	},
@@ -747,6 +754,10 @@ var fenceMutators = map[string]fenceMutator{
 			_, err := st.DeleteOfflineWorkersBefore(ctx, time.Now())
 			return err
 		}
+	},
+	"DeleteLabel": func(t *testing.T, st store.Store) func(context.Context) error {
+		l := fenceLabel(t, st)
+		return func(ctx context.Context) error { return st.DeleteLabel(ctx, l.ID) }
 	},
 	"DeleteProduct": func(t *testing.T, st store.Store) func(context.Context) error {
 		p := mustCreateProduct(t, st, uuid.NewString())
@@ -1187,6 +1198,29 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"SetJobLabels": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusReady)
+		l := fenceLabel(t, st)
+		return func(ctx context.Context) error {
+			_, err := st.SetJobLabels(ctx, g.Job.ID, []string{l.Name})
+			return err
+		}
+	},
+	"SetProductLabels": func(t *testing.T, st store.Store) func(context.Context) error {
+		l := fenceLabel(t, st)
+		return func(ctx context.Context) error {
+			_, err := st.SetProductLabels(ctx, uuid.NewString(), []string{l.Name})
+			return err
+		}
+	},
+	"UpdateLabel": func(t *testing.T, st store.Store) func(context.Context) error {
+		l := fenceLabel(t, st)
+		l.Color = "red"
+		return func(ctx context.Context) error {
+			_, err := st.UpdateLabel(ctx, l)
+			return err
+		}
+	},
 	"UpdateProduct": func(t *testing.T, st store.Store) func(context.Context) error {
 		p := mustCreateProduct(t, st, uuid.NewString())
 		p.Description = "fenced"
@@ -1356,6 +1390,19 @@ func fenceFarmQueue(t *testing.T, st store.Store) (store.Farm, store.Queue) {
 	t.Helper()
 	farm := fenceFarm(t, st)
 	return farm, mustCreateQueue(t, st, store.Queue{FarmID: farm.ID, Name: uuid.NewString()})
+}
+
+// fenceLabelName returns a valid label name of its own: a UUID's 32 hex digits.
+func fenceLabelName() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+// fenceLabel creates a label of its own.
+func fenceLabel(t *testing.T, st store.Store) store.Label {
+	t.Helper()
+	l, err := st.CreateLabel(t.Context(), store.Label{Name: fenceLabelName(), Color: "teal"})
+	if err != nil {
+		t.Fatalf("CreateLabel: %v", err)
+	}
+	return l
 }
 
 func fenceUser(t *testing.T, st store.Store, role string) store.User {

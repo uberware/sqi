@@ -98,6 +98,14 @@ type Store struct {
 	stmtUpdateProduct    *dbStmt
 	stmtDeleteProduct    *dbStmt
 
+	// ── labels ───────────────────────────────────────────────────────────────
+	stmtInsertLabel *dbStmt
+	stmtGetLabel    *dbStmt
+	stmtListLabels  *dbStmt
+	stmtUpdateLabel *dbStmt
+	stmtDeleteLabel *dbStmt
+	stmtLabelUsage  *dbStmt
+
 	// ── usage_pools ──────────────────────────────────────────────────────
 	stmtInsertPool    *dbStmt
 	stmtGetPool       *dbStmt
@@ -487,6 +495,23 @@ func (s *Store) prepareAll(ctx context.Context) error {
 	}
 	if s.stmtDeleteProduct, err = s.prepare(ctx, sqlDeleteProduct+s.d.CIEqual("name")); err != nil {
 		return err
+	}
+
+	// ── labels ────────────────────────────────────────────────────────────
+	for _, p := range []struct {
+		dst **dbStmt
+		sql string
+	}{
+		{&s.stmtInsertLabel, sqlInsertLabel},
+		{&s.stmtGetLabel, sqlGetLabel},
+		{&s.stmtListLabels, sqlListLabels},
+		{&s.stmtUpdateLabel, sqlUpdateLabel},
+		{&s.stmtDeleteLabel, sqlDeleteLabel},
+		{&s.stmtLabelUsage, sqlLabelUsage},
+	} {
+		if *p.dst, err = s.prepare(ctx, p.sql); err != nil {
+			return err
+		}
 	}
 
 	// ── usage_pools ───────────────────────────────────────────────────────

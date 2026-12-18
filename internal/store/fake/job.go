@@ -47,7 +47,8 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 		return store.JobSubmission{}, err
 	}
 
-	if err := s.validateSubmission(sub); err != nil {
+	labels, err := s.validateSubmission(sub)
+	if err != nil {
 		return store.JobSubmission{}, err
 	}
 
@@ -65,8 +66,11 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 	job.Parameters = copyMap(job.Parameters)
 	job.EstimatedSeconds = copyIntPtr(job.EstimatedSeconds)
 	job.CreatedAt, job.UpdatedAt = now, now
+	job.Labels = nil
 	s.jobs[job.ID] = job
+	s.setJobLabelsLocked(job.ID, labels)
 	out.Job = job
+	out.Job.Labels = labels
 
 	existing := s.jobDependencies[job.ID]
 	for _, up := range sub.DependsOn {
@@ -111,8 +115,9 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 // the fake reject what SQLite's schema and transaction would reject. Callers
 // must hold s.mu.
 //
-// It mirrors four constraints: the jobs primary key, the upstream check
-// (see checkUpstreamsLocked), the steps_job_name_unique UNIQUE (job_id, name)
+// It mirrors five constraints: the jobs primary key, the upstream check
+// (see checkUpstreamsLocked), the job's labels (see submissionLabelsLocked,
+// whose labels it returns), the steps_job_name_unique UNIQUE (job_id, name)
 // constraint, and the steps and tasks primary keys, each checked both within
 // the submission and against what is already stored. Without the primary-key
 // checks the fake would accept a duplicate ID, overwrite the row (the map
@@ -126,19 +131,24 @@ func (s *Store) CreateJobSubmission(ctx context.Context, sub store.JobSubmission
 // the schema: it is refused by the explicit upstream check, on both backends.)
 //
 // The checks run in the order SQLite's transaction reaches them (job row,
-// then the upstream check, then steps, then tasks), so a submission that
-// breaks more than one rule is refused with the same error on both backends.
-func (s *Store) validateSubmission(sub store.JobSubmission) error {
+// then the upstream check, then the labels, then steps, then tasks), so a
+// submission that breaks more than one rule is refused with the same error on
+// both backends.
+func (s *Store) validateSubmission(sub store.JobSubmission) ([]store.Label, error) {
 	if _, exists := s.jobs[sub.Job.ID]; exists {
-		return store.ErrConflict
+		return nil, store.ErrConflict
 	}
 	if err := s.checkUpstreamsLocked(sub); err != nil {
-		return err
+		return nil, err
+	}
+	labels, err := s.submissionLabelsLocked(sub.Labels, sub.LabelsProduct)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.validateSubmissionSteps(sub.Steps); err != nil {
-		return err
+		return nil, err
 	}
-	return s.validateSubmissionTasks(sub.Tasks)
+	return labels, s.validateSubmissionTasks(sub.Tasks)
 }
 
 // checkUpstreamsLocked is the in-memory counterpart of sqlstore's
@@ -284,10 +294,18 @@ func (s *Store) ListJobs(_ context.Context, opts store.ListJobsOptions) (store.P
 	if err := opts.Pagination.Validate(); err != nil {
 		return store.Page[store.Job]{}, err
 	}
+	labels, err := store.LabelFilterNames(opts.Labels)
+	if err != nil {
+		return store.Page[store.Job]{}, err
+	}
+	labels, ok := store.LabelFilterTerms(labels, opts.LabelMatch)
+	if !ok {
+		return store.Page[store.Job]{Items: []store.Job{}, Limit: opts.Pagination.Limit, Offset: opts.Pagination.Offset}, nil
+	}
 
 	jobs := make([]store.Job, 0, len(s.jobs))
 	for _, j := range s.jobs {
-		if filterJob(j, opts) {
+		if filterJob(j, opts) && s.jobMatchesLabelsLocked(j.ID, labels, opts.LabelMatch) {
 			jobs = append(jobs, j)
 		}
 	}
@@ -296,7 +314,11 @@ func (s *Store) ListJobs(_ context.Context, opts store.ListJobsOptions) (store.P
 		return cmpJob(a, b, opts.SortBy, opts.SortDir)
 	})
 
-	return applyPage(jobs, opts.Pagination), nil
+	page := applyPage(jobs, opts.Pagination)
+	for i := range page.Items {
+		page.Items[i].Labels = s.jobLabelsLocked(page.Items[i].ID)
+	}
+	return page, nil
 }
 
 // UpdateJob replaces only the mutable user-settable fields of an existing job.
@@ -338,6 +360,9 @@ func (s *Store) UpdateJob(ctx context.Context, job store.Job) (store.Job, error)
 	job.DependencyHold = existing.DependencyHold
 	// The note is written by SetJobNote only, not on sqlUpdateJob's SET list.
 	job.Note = existing.Note
+	// Labels are written by SetJobLabels only, and the SQL UPDATE's returned
+	// row does not carry them.
+	job.Labels = nil
 	job.UpdatedAt = jobStamp(existing, time.Now())
 	s.jobs[job.ID] = job
 	return job, nil
@@ -581,6 +606,8 @@ func (s *Store) deleteJobLocked(id string) {
 	// Outgoing job_dependencies edges only; incoming edges (other jobs
 	// depending on id) are left for the reconciler.
 	delete(s.jobDependencies, id)
+	// The job's label links, as ON DELETE CASCADE removes them.
+	delete(s.jobLabels, id)
 	// The job's exclusion rows, as ON DELETE CASCADE removes them.
 	for k := range s.exclusions {
 		if k.jobID == id {

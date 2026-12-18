@@ -498,7 +498,8 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	computeLocs := newComputeLocationHandler(deps.Store, logger)
 	usagePools := newUsagePoolHandler(deps.Store, logger)
 	capacityGroups := newCapacityGroupHandler(deps.Store, deps.CapacityStatus, deps.NATSAuthEnabled, deps.CapacityProviderNames, logger)
-	products := productHandlerFor(cfg, deps, logger)
+	products := productHandlerFor(cfg, deps, notifier, logger)
+	labels := labelHandlerFor(deps, notifier, logger)
 	presets := newPresetHandler(deps.PresetLib, deps.Products, deps.Store, logger,
 		cfg.ExprLimits, cfg.ExprSubmissionDeadline)
 	diagnostics := newDiagnosticsHandler(deps.DiagReader, logger)
@@ -655,6 +656,17 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 				g.With(az.requireJobAccessByTaskID()).Get("/tasks/{id}", tasks.getTask)
 				g.With(az.requireJobAccessByTaskID()).Get("/tasks/{id}/logs", tasks.getTaskLogs)
 				g.With(az.requireJobAccessByTaskID()).Get("/tasks/{id}/attempts", tasks.getTaskAttempts)
+				// Labels are read wherever jobs are, so anyone who sees a
+				// job can read the labels it carries.
+				g.Get("/labels", labels.listLabels)
+				g.Get("/labels/{id}", labels.getLabel)
+			})
+			// labels.manage
+			rest.Group(func(g chi.Router) {
+				g.Use(az.require(policy.LabelsManage))
+				g.Post("/labels", labels.createLabel)
+				g.Patch("/labels/{id}", labels.updateLabel)
+				g.Delete("/labels/{id}", labels.deleteLabel)
 			})
 			// jobs.write
 			rest.Group(func(g chi.Router) {
@@ -667,6 +679,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 				// or modify another owner's job.
 				g.With(az.requireJobAccessByJobID()).Patch("/jobs/{id}", jobs.patchJob)
 				g.With(az.requireJobAccessByJobID()).Put("/jobs/{id}/note", jobs.putJobNote)
+				g.With(az.requireJobAccessByJobID()).Put("/jobs/{id}/labels", jobs.putJobLabels)
 				g.With(az.requireJobAccessByJobID()).Post("/jobs/{id}/cancel", jobs.cancelJob)
 				g.With(az.requireJobAccessByJobID()).Post("/jobs/{id}/retry", jobs.retryJob)
 				g.With(az.requireJobAccessByJobID()).Delete("/jobs/{id}", jobs.deleteJob)
@@ -776,6 +789,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 				g.Post("/products", products.createProduct)
 				g.Put("/products/{name}", products.updateProduct)
 				g.Delete("/products/{name}", products.deleteProduct)
+				g.Put("/products/{name}/labels", products.putProductLabels)
 				g.Post("/presets/{name}/install", presets.installPreset)
 			})
 
@@ -806,4 +820,16 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	}
 
 	return r
+}
+
+// labelHandlerFor builds the label handler from deps, counting product usage
+// against deps.Products when it is set.
+func labelHandlerFor(deps Deps, notifier ws.Notifier, logger *slog.Logger) *labelHandler {
+	// A nil *product.Catalog stored in the interface would not compare equal
+	// to nil.
+	var catalog productLister
+	if deps.Products != nil {
+		catalog = deps.Products
+	}
+	return newLabelHandler(deps.Store, catalog, notifier, logger)
 }

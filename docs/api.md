@@ -141,15 +141,16 @@ exception of `POST /api/v1/workers/enroll` noted above (`/healthz`,
 
 | Endpoint group | Permission |
 |---|---|
-| `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/tasks`, `GET /tasks/{id}`, `GET /tasks/{id}/logs`, `GET /tasks/{id}/attempts` | `jobs.read` |
-| `POST /jobs`, `POST /products/{name}/jobs`, `PATCH/DELETE /jobs/{id}`, `POST /jobs/{id}/cancel`, `POST /jobs/{id}/retry`, `POST /tasks/{id}/retry`, `POST /tasks/{id}/cancel` | `jobs.write` |
+| `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/tasks`, `GET /tasks/{id}`, `GET /tasks/{id}/logs`, `GET /tasks/{id}/attempts`, `GET /labels`, `GET /labels/{id}` | `jobs.read` |
+| `POST /jobs`, `POST /products/{name}/jobs`, `PATCH/DELETE /jobs/{id}`, `PUT /jobs/{id}/note`, `PUT /jobs/{id}/labels`, `POST /jobs/{id}/cancel`, `POST /jobs/{id}/retry`, `POST /tasks/{id}/retry`, `POST /tasks/{id}/cancel` | `jobs.write` |
 | `GET /workers`, `GET /workers/{id}` | `workers.read` |
 | `POST /workers/{id}/disable`, `POST /workers/{id}/enable`, `POST /workers/{id}/retry-failed-tasks`, `DELETE /workers/{id}` | `workers.manage` |
 | `POST /workers/join-tokens`, `DELETE /workers/{id}/credential` | `workers.enroll` |
 | `GET` on farms, queues, storage-locations, compute-locations, usage-pools, capacity-groups (including a group's members), capacity-providers | `infra.read` |
 | `POST`/`PUT`/`DELETE` on farms, queues, storage-locations, compute-locations, usage-pools, capacity-groups; adding and removing a capacity group's members; listing, minting and revoking its tokens | `infra.manage` |
 | `GET /products`, `GET /products/{name}`, `GET /products/{name}/parameters`, `GET /presets`, `GET /presets/{name}` | `products.read` |
-| `POST /products`, `PUT /products/{name}`, `DELETE /products/{name}`, `POST /presets/{name}/install` | `products.manage` |
+| `POST /products`, `PUT /products/{name}`, `DELETE /products/{name}`, `PUT /products/{name}/labels`, `POST /presets/{name}/install` | `products.manage` |
+| `POST /labels`, `PATCH /labels/{id}`, `DELETE /labels/{id}` | `labels.manage` |
 | `GET /diagnostics/logs`, `GET /servers`, WebSocket subject `diagnostics` | `diagnostics.read` |
 | `GET /users`, `GET /users/{id}` | `users.read` |
 | `POST /users`, `PATCH /users/{id}`, `PUT /users/{id}/password`, `DELETE /users/{id}` | `users.manage` |
@@ -235,6 +236,14 @@ tab, or the submission is rejected with 400. The note travels in the URL here,
 so a reverse proxy with a small URL limit can refuse a long one; the product
 route below takes it in the JSON body.
 
+`label` (repeatable) puts [labels](#labels) on the job, by name:
+`?label=maya&label=lighting`. Names match ignoring case, and a name given twice
+counts once. A name that matches no label is rejected with 400 naming every
+such name (`unknown label(s): a, b`), and more than 16 labels is rejected with
+400 (`a job may carry at most 16 labels`); either way no job is created. The
+labels are written in the same transaction as the job, so a label deleted
+while the job is being submitted is never left attached to it.
+
 `paused=true` creates the job in status `paused`, in the same write as the rest
 of the submission, so no task is leased until someone resumes it (see
 [Pause and resume a job](#pause-and-resume-a-job)). It combines with
@@ -274,7 +283,8 @@ Successful response — `201 Created`:
   "template_format": "yaml",
   "created_at": "2026-01-15T10:00:00Z",
   "updated_at": "2026-01-15T10:00:00Z",
-  "failed_attempts": 0
+  "failed_attempts": 0,
+  "labels": []
 }
 ```
 
@@ -327,7 +337,11 @@ string→string map matching the template's `parameterDefinitions`. `depends_on`
 is an optional array of upstream job IDs, same semantics as the raw-submit
 query parameter above, `"paused": true` creates the job paused, as
 `paused=true` does there, and `note` sets the job's note under the same rules
-as the `note` query parameter. The `/parameters` endpoint returns each parameter's
+as the `note` query parameter. `labels` is an optional array of label names
+the job carries in addition to the product's
+[default labels](products.md#default-labels); the job gets the union of the
+two, each label once, under the same rules as the `label` query parameter
+above (the limit of 16 counts the defaults). The `/parameters` endpoint returns each parameter's
 type, default, allowed values, and `user_interface` hints.
 
 ---
@@ -345,6 +359,8 @@ Filter parameters (all optional):
 | `farm_id` | UUID | Filter by farm |
 | `owner` | string | Filter by owner |
 | `project` | string | Filter by project |
+| `label` | label name, repeatable (at most 16) | Keep the jobs carrying every named label (`?label=maya&label=lighting`), or with `label_match=any` at least one of them. Names match ignoring case. Blank values and a name given twice are ignored. No job carries a name no label has, so such a name gives an empty page under `all` and is passed over under `any`, not an error, and a saved URL keeps working after a label is deleted. More than 16 names is a `400` |
+| `label_match` | `all`, `any` | Whether a job must carry every `label` or at least one (default: `all`). Any other value is a `400` |
 | `search` | string | Case-insensitive substring over name, id, owner, project, note. Whitespace-separated words are matched as independent terms, ANDed and order-independent (e.g. `night alice` matches a job named "Nightly" owned by "alice") |
 | `sort_by` | `created_at`, `priority`, `status`, `updated_at`, `name` | Sort field (default: `created_at`) |
 | `sort_dir` | `asc`, `desc` | Sort direction (default: `asc`) |
@@ -385,6 +401,10 @@ Each entry in `steps` also carries `task_counts` (the same counts, without
 `unschedulable`) and `progress_percent` (0-100, counting running tasks by their
 reported progress; `null` when the step has no non-canceled tasks). Both are
 omitted if the server could not read them.
+
+Every job response, in the list and in detail, carries `labels`: the
+[labels](#labels) the job carries, each `{id, name, color, description}`,
+ordered by name ignoring case, and `[]` when it carries none.
 
 ```sh
 JOB_ID=018f1a2b-3c4d-7e5f-a6b7-c8d9e0f12345
@@ -538,6 +558,104 @@ The response is the job, with `note` omitted once it is cleared. Clients
 subscribed to the `jobs` or `jobs/{job-id}` WebSocket subject receive an event with
 `change: "note"`, carrying the job's `status` and `updated_at` from one read of
 the job made after the note was saved.
+
+---
+
+### Edit a job's labels
+
+`PUT /api/v1/jobs/{id}/labels`
+
+Replaces the [labels](#labels) a job carries with exactly the names sent, in
+any job status, finished jobs included. Like a note edit, it changes nothing
+else about the job, `updated_at` included. The labels a job got from its
+product's defaults are replaced like any other, so every label on a job can be
+removed. The body must carry `labels`; `[]` clears them, and a body without
+the key, or with `null`, is rejected with 400 (`missing required field:
+labels`). Names match ignoring case, and a name given twice counts once. A name
+that matches no label is rejected with 400 naming every such name
+(`unknown label(s): a, b`), and more than 16 is rejected with 400
+(`a job may carry at most 16 labels`); either way the job's labels are left as
+they were. It needs `jobs.write`, and with auth on a `user` may relabel only
+their own jobs.
+
+```sh
+curl -s -X PUT "$BASE/jobs/$JOB_ID/labels" \
+  -H "Content-Type: application/json" \
+  -d '{"labels":["maya","lighting"]}'
+```
+
+The response is the job with its new `labels`. Clients subscribed to the
+`jobs` or `jobs/{job-id}` WebSocket subject receive an event with
+`change: "labels"`, carrying the job's `status` and `updated_at` from one read
+of the job made after the labels were saved.
+
+---
+
+### Labels
+
+Labels are named, colored tags that an admin defines once and jobs then
+carry, for finding work in the job list at a glance (`maya` teal, `nuke`
+yellow, `urgent` red). A job gets its labels at submission, from the `label`
+query parameter or the product route's `labels` field plus the product's
+[default labels](products.md#default-labels), and they can be replaced later
+with [`PUT /jobs/{id}/labels`](#edit-a-jobs-labels). The job list filters by
+them with `?label=`, keeping the jobs that carry every named label or, with
+`label_match=any`, at least one.
+
+| Method and path | Permission | |
+|---|---|---|
+| `GET /api/v1/labels` | `jobs.read` | Every label, ordered by name ignoring case |
+| `GET /api/v1/labels/{id}` | `jobs.read` | One label |
+| `POST /api/v1/labels` | `labels.manage` | Create: `{name, color, description?}`; `201` |
+| `PATCH /api/v1/labels/{id}` | `labels.manage` | Change any of `name`, `color`, `description`; an absent field is left as it is |
+| `DELETE /api/v1/labels/{id}` | `labels.manage` | Delete; `204` |
+| `PUT /api/v1/products/{name}/labels` | `products.manage` | Replace a product's default labels; see [`docs/products.md`](products.md#default-labels) |
+
+A label is `{id, name, color, description}`:
+
+- **`name`** is 1 to 32 ASCII letters, digits, `.`, `_` or `-`, starting with a
+  letter or digit, so it is safe in a query string and on a command line. It is
+  unique ignoring ASCII case and keeps the case it was typed in; wherever a
+  request names a label, the name matches ignoring ASCII case. A name another
+  label has, in any case, is a `409` (`a label with that name already exists`).
+- **`color`** is a key of the palette: `red`, `orange`, `amber`, `yellow`,
+  `lime`, `green`, `teal`, `cyan`, `blue`, `indigo`, `purple`, `pink`, `gray`.
+  Anything else is a `400` whose detail lists the palette. There are no
+  arbitrary colors: each key has a light and a dark rendering that stays
+  readable in both web themes.
+- **`description`** is optional, `""` when none: at most 200 characters (code
+  points), valid UTF-8, with no control characters.
+
+The `id` is generated by the server. A renamed or recolored label shows its new
+name and color on every job and product at once, since they hold its ID.
+Deleting a label removes it from every job and every product's defaults.
+
+`GET /labels` and `GET /labels/{id}` also return `job_count` (how many jobs
+carry the label) and `product_count` (how many products, built-in or stored,
+apply it by default; defaults kept for a deleted product are not counted), but
+only to a caller holding `labels.manage`, and always with auth off. For
+anyone else the two fields are omitted, because a farm-wide count would tell a
+`user`, who sees only their own jobs, how many of other people's jobs carry a
+label.
+
+```sh
+curl -s -X POST "$BASE/labels" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"maya","color":"teal","description":"Maya renders"}'
+```
+
+```json
+{
+  "id": "6f0d2c1e-8b4a-4d7e-9c3b-2a1f0e9d8c7b",
+  "name": "maya",
+  "color": "teal",
+  "description": "Maya renders"
+}
+```
+
+Every create, change and delete, and every change to a product's defaults,
+sends a push on the `labels` WebSocket subject (see
+[Available subjects](#available-subjects)).
 
 ---
 
@@ -1174,11 +1292,12 @@ a client that cannot see the job; it carries no job data.
 | Subject | Description | `push` payload fields |
 |---|---|---|
 | `jobs` | Aggregate job summary changes | `job_id, task_id, name, owner, queue_id, status, progress, status_text, change, kind, updated_at` |
-| `jobs/{job-id}` | One job's own status, estimate and note changes, with no task updates (those are on `jobs/{job-id}/tasks`). Authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
+| `jobs/{job-id}` | One job's own status, estimate, note and label changes, with no task updates (those are on `jobs/{job-id}/tasks`). Authorized like `jobs/{job-id}/tasks`. Buffered only while watched, so read `GET /jobs/{id}` after subscribing | `job_id, name, owner, queue_id, status, change, updated_at` |
 | `jobs/{job-id}/tasks` | Task-level state transitions and progress for the given job | `job_id, task_id, name, status, worker_id, unschedulable_reason, progress, status_text, kind, updated_at` |
 | `tasks/{task-id}/logs` | Live log chunks for the given task attempt | `task_id, attempt_id, seq_num, stream, data, at` |
 | `workers` | Worker registration and heartbeat events, and farm failure alert changes (two payload shapes, below) | worker status: `kind, worker_id, name, hostname, farm_id, status`; farm alert: `kind, farm_id, reason` |
 | `diagnostics` | Diagnostic (operational) log records from the server and every worker | `component, level, msg, attrs, at` |
+| `labels` | A label created, changed or deleted, or a product's default labels set | none: the payload is `{}` |
 
 A `tasks/{task-id}/logs` push carries a `seq_num` and the chunk content but —
 unlike the REST `GET /tasks/{id}/logs` chunks — omits `id`, `nats_seq`, and
@@ -1189,6 +1308,13 @@ principal without it gets a rejected `ack` carrying
 `forbidden: diagnostics requires diagnostics.read`. `component` is `server` or
 `worker:<worker-id>`, and `attrs` is omitted when the record carries no
 structured attributes.
+
+Subscribing to `labels` requires `jobs.read`, as `GET /labels` does; a
+principal without it gets a rejected `ack` carrying
+`forbidden: labels requires jobs.read`. A push on it names no job, so every
+subscriber receives it, with auth on too: re-read the labels, and the jobs and
+products that show them. A job's own label change is a job event with
+`change: "labels"` on `jobs` and `jobs/{job-id}` instead.
 
 A `workers` push is one of two shapes, told apart by `kind`. `status` is a
 worker's status change. `farm_alert` reports that a farm's failure alert was
@@ -1202,8 +1328,8 @@ On the `jobs`, `jobs/{job-id}` and `workers` subjects a `status` of `removed` is
 synthetic value (not a persisted job/worker status) meaning the row was
 hard-deleted — drop it from your view rather than updating it in place.
 
-On `jobs` and `jobs/{job-id}`, `change` is `estimate` or `note` on an event
-sent because the job's estimate or note changed. It is omitted for a status
+On `jobs` and `jobs/{job-id}`, `change` is `estimate`, `note` or `labels` on an
+event sent because the job's estimate, note or labels changed. It is omitted for a status
 change. Every job event but `removed` takes its `status` and `updated_at`
 from one committed job row, read after the write it announces, so an event
 with a `change` still carries the job's status as of its `updated_at`.
@@ -1211,11 +1337,13 @@ with a `change` still carries the job's status as of its `updated_at`.
 A job event's `updated_at` (on `jobs/{job-id}`, and on `jobs` when it carries
 no `task_id`; not on `removed`) is the job row's `updated_at`, the same value
 `GET /jobs/{id}` returns. It moves strictly later, by at least a nanosecond, on
-every write to the job except a note edit, which leaves it unchanged. So a
-client can drop a job event without a `change: "note"` whose `updated_at` is not
-later than the newest it has seen for that job, from an event or a read,
-without reading the job. A `change: "note"` event carries the `updated_at` of
-the job's last other write, so it cannot be dropped by its stamp. Compare the
+every write to the job except a note edit and a label edit
+(`PUT /jobs/{id}/labels`), which leave it unchanged. So a client can drop a job
+event without a `change: "note"` or `change: "labels"` whose `updated_at` is
+not later than the newest it has seen for that job, from an event or a read,
+without reading the job. A `change: "note"` or `change: "labels"` event carries
+the `updated_at` of the job's last other write, so it cannot be dropped by its
+stamp. Compare the
 full nanosecond value: two writes can be less than a microsecond apart.
 
 A task event (on `jobs/{job-id}/tasks`, and on `jobs`, where it carries a

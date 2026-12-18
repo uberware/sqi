@@ -81,6 +81,7 @@ describe('permission union stays in lockstep with the server', () => {
     'apikeys.admin',
     'isolation.manage',
     'workers.enroll',
+    'labels.manage',
   ]
 
   it('ALL_PERMISSIONS matches the server-declared permission set exactly', () => {

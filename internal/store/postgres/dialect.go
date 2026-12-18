@@ -154,6 +154,22 @@ func lockRows(ctx context.Context, tx *sql.Tx, run []sqlstore.Anchor) (err error
 	return nil
 }
 
+// keyLockClass is the first key of the two-key advisory lock LockKey takes
+// (its bytes spell "sqik"); the second is the hash of the name. PostgreSQL
+// keeps the two-int4 and the single-bigint advisory key spaces apart, so these
+// locks never collide with ServerLockKey.
+const keyLockClass int32 = 0x7371696b
+
+// LockKey takes a transaction-scoped advisory lock on key, released when tx
+// commits or rolls back. Two names whose hashtext values collide serialize
+// against each other needlessly, which is harmless.
+func (pgDialect) LockKey(ctx context.Context, tx *sql.Tx, key string) error {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, keyLockClass, key); err != nil {
+		return fmt.Errorf("postgres: lock key %q: %w", key, err)
+	}
+	return nil
+}
+
 // BindTime binds the 30-character text the timestamp columns hold.
 func (pgDialect) BindTime(t time.Time) any { return sqlstore.TimeText(t) }
 

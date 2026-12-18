@@ -153,6 +153,14 @@ type SubmitOptions struct {
 	// dependency is unsatisfied, ready when not. A paused job that is still
 	// holding its dependencies resumes to blocked (store.Job.DependencyHold).
 	Paused bool
+
+	// Labels names the labels the job carries, matched ignoring case. A name
+	// that matches no label fails the submission with a
+	// [store.UnknownLabelsError].
+	Labels []string
+	// LabelsProduct names the product whose default labels the job also
+	// carries; empty for a raw-template submission.
+	LabelsProduct string
 }
 
 // ── SubmitResult ──────────────────────────────────────────────────────────────
@@ -470,6 +478,9 @@ func (s *Submitter) Submit(
 		DependsOn: opts.DependsOn,
 		Steps:     steps,
 		Tasks:     tasks,
+
+		Labels:        opts.Labels,
+		LabelsProduct: opts.LabelsProduct,
 	})
 	if err != nil {
 		if dep, ok := errors.AsType[*store.DependencyUnsatisfiableError](err); ok {

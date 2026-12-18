@@ -54,6 +54,8 @@ const (
 	SQLClearWorkerAvoidanceIn    = sqlClearWorkerAvoidanceIn
 	SQLDeleteUserKeepingAdmin    = sqlDeleteUserKeepingAdmin
 	SQLFinalizeJob               = sqlFinalizeJob
+	SQLInsertProductLabel        = sqlInsertProductLabel
+	SQLInsertJobLabel            = sqlInsertJobLabel
 	SQLReclaimTaskSet            = sqlReclaimTaskSet
 	SQLInsertTasksHead           = sqlInsertTasksHead
 	SQLBeginRetirement           = sqlBeginRetirement

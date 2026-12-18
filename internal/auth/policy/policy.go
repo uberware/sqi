@@ -68,6 +68,10 @@ const (
 	// for the same reason IsolationManage is: the privilege is different in
 	// kind, not merely in degree.
 	WorkersEnroll Permission = "workers.enroll"
+	// LabelsManage grants creating, renaming, recoloring and deleting the
+	// labels jobs carry. Setting a product's default labels is gated by
+	// ProductsManage, and reading labels by JobsRead.
+	LabelsManage Permission = "labels.manage"
 )
 
 // grants maps each built-in role to the set of permissions it holds. A role
@@ -85,7 +89,7 @@ var grants = map[string]map[Permission]bool{
 		JobsRead: true, JobsReadAll: true, JobsWrite: true, JobsSubmitAs: true,
 		WorkersRead: true, WorkersManage: true,
 		InfraRead: true, InfraManage: true, ProductsRead: true, ProductsManage: true,
-		DiagnosticsRead: true, APIKeysSelf: true,
+		DiagnosticsRead: true, APIKeysSelf: true, LabelsManage: true,
 	},
 	"admin": {
 		JobsRead: true, JobsReadAll: true, JobsWrite: true, JobsSubmitAs: true,
@@ -93,6 +97,7 @@ var grants = map[string]map[Permission]bool{
 		InfraRead: true, InfraManage: true, ProductsRead: true, ProductsManage: true,
 		DiagnosticsRead: true, UsersRead: true, UsersManage: true,
 		APIKeysSelf: true, APIKeysAdmin: true, IsolationManage: true, WorkersEnroll: true,
+		LabelsManage: true,
 	},
 }
 
@@ -103,7 +108,7 @@ var All = []Permission{
 	JobsRead, JobsReadAll, JobsWrite, JobsSubmitAs, WorkersRead, WorkersManage,
 	InfraRead, InfraManage, ProductsRead, ProductsManage,
 	DiagnosticsRead, UsersRead, UsersManage,
-	APIKeysSelf, APIKeysAdmin, IsolationManage, WorkersEnroll,
+	APIKeysSelf, APIKeysAdmin, IsolationManage, WorkersEnroll, LabelsManage,
 }
 
 // Roles returns a read-only snapshot of the role → permission grants matrix,

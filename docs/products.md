@@ -411,7 +411,9 @@ All endpoints are under `/api/v1/products`.
 
 Returns all products, built-ins and stored products together, ordered by name.
 
-Response: `200 OK`, array of `Product` objects.
+Response: `200 OK`, array of `Product` objects. Every `Product`, here and in
+every other response, carries `default_labels`: its
+[default labels](#default-labels), `[]` when it has none.
 
 ### `POST /api/v1/products`
 
@@ -462,6 +464,26 @@ Deletes a stored product. Built-ins return `403 Forbidden`. Does not affect
 already-submitted jobs (which snapshot their template at submission).
 
 Responses: `204 No Content`, `403`, `404`.
+
+### `PUT /api/v1/products/{name}/labels`
+
+Replaces the product's [default labels](#default-labels) with exactly the names
+sent. Unlike the other writes here it works on a built-in product as well as a
+stored one. Needs `products.manage`.
+
+```json
+{ "labels": ["maya", "lighting"] }
+```
+
+The body must carry `labels`; `[]` clears the defaults, and a body without the
+key, or with `null`, is rejected with 400 (`missing required field: labels`). Names match
+ignoring case, and a name given twice counts once. A name that matches no
+label is rejected with 400 naming every such name (`unknown label(s): a, b`),
+and more than 16 is rejected with 400 (`a product may carry at most 16 default
+labels`); either way the defaults are left as they were.
+
+Responses: `200 OK` (the product with its new `default_labels`), `400`, `403`,
+`404` (no built-in or stored product has that name).
 
 ### `GET /api/v1/products/{name}/parameters`
 
@@ -536,7 +558,8 @@ Request body:
 template's job name; when omitted, the template's own name is used. The web
 submission form defaults it to `"<product title> <timestamp>"`. `parameters` is
 a flat `string→string` map whose keys must match the parameter names declared
-in the product's template. A `LIST[*]` parameter's value is the JSON encoding
+in the product's template. `labels` is an optional array of label names the job
+carries on top of the product's [default labels](#default-labels). A `LIST[*]` parameter's value is the JSON encoding
 of the list, as a string, for example `"[\"main\",\"closeup\"]"`. Missing keys with defaults are filled
 automatically; a missing required key returns 422.
 
@@ -547,6 +570,32 @@ failure), `503` (expression evaluation exceeded
 
 ---
 
+## Default labels
+
+A product can carry **default labels**: [labels](api.md#labels) that every job
+submitted from it gets, so a studio that sets up `maya`, `nuke` and `houdini`
+labels once and attaches each to its products sees every job in its color with
+no change to how anyone submits. They are set with
+[`PUT /api/v1/products/{name}/labels`](#put-apiv1productsnamelabels), or from
+the product's page in the web UI, by a principal holding `products.manage`.
+
+- **Submission.** A job submitted with `POST /api/v1/products/{name}/jobs`
+  carries the product's defaults plus any `labels` the request names, each
+  label once. Names in the request must all exist (each unknown one is named
+  in the 400), and the union may hold at most 16 labels. A default whose label
+  was deleted is gone, since deleting a label removes it from every
+  product.
+- **After submission.** The job does not record which of its labels came from
+  the product. `PUT /api/v1/jobs/{id}/labels` replaces the whole set, so any of
+  them can be removed. Changing a product's defaults does not touch jobs
+  already submitted.
+- **Built-in products have defaults too.** Defaults are kept by the product's
+  name, ignoring case, rather than on a product row, which a built-in does not
+  have. For the same reason they outlive deleting a stored product and apply
+  again to a product later created or installed under that name.
+- Presets cannot declare labels: labels belong to a studio's server, and a
+  preset naming one a studio has not created would fail every submission.
+
 ## Submitting from a product (web)
 
 The `/submit` route is the product picker: it lists every available product and
@@ -555,7 +604,10 @@ lets the user choose one. Selecting a product navigates to
 `GET /api/v1/products/{name}/parameters` and renders a form with one field per
 parameter, using its `userInterface` control hint. The form defaults the
 job name to `"<product title> <timestamp>"` and posts to
-`POST /api/v1/products/{name}/jobs` on submit.
+`POST /api/v1/products/{name}/jobs` on submit. When there are labels, a
+**Labels** field shows the product's default labels as fixed chips and lets the
+user add others; the product's page lists its default labels and lets a
+principal holding `products.manage` edit them.
 
 The raw OpenJD editor is at `/submit/raw`, for one-off submissions that do not
 use the catalog.

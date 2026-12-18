@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
+import { queryKeys } from '@/api/queries'
 import {
   OVERFLOW_REFRESH_DELAY_MS,
   WebSocketProvider,
@@ -171,10 +172,11 @@ describe('useWebSocket', () => {
       instance(0).simulateMessage({ type: 'push', subject: 'jobs', payload: {}, seq: 1 })
     })
 
-    // Only one subscribe message should have been sent (no resubscribe on rerender)
-    const subs = instance(0).sentMessages.filter(
-      (m) => (JSON.parse(m) as { type: string }).type === 'subscribe',
-    )
+    // Only one jobs subscribe message should have been sent (no resubscribe on rerender)
+    const subs = instance(0).sentMessages.filter((m) => {
+      const msg = JSON.parse(m) as { type: string; subject: string }
+      return msg.type === 'subscribe' && msg.subject === 'jobs'
+    })
     expect(subs).toHaveLength(1)
     expect(count).toBe(1)
   })
@@ -302,6 +304,78 @@ describe('overflow refresh', () => {
       vi.advanceTimersByTime(OVERFLOW_REFRESH_DELAY_MS)
     })
     expect(invalidate).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('labels subject', () => {
+  function sent(kind: string): string[] {
+    return instance(0)
+      .sentMessages.map((m) => JSON.parse(m) as { type: string; subject: string })
+      .filter((m) => m.type === kind)
+      .map((m) => m.subject)
+  }
+
+  /** Mounts the provider, connected, with a `jobs` subscriber, and spies on invalidation. */
+  function setup() {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    function Wrapper({ children }: { children: ReactNode }) {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <WebSocketProvider url="ws://test">{children}</WebSocketProvider>
+        </QueryClientProvider>
+      )
+    }
+    const handler = vi.fn()
+    const view = renderHook(
+      () => {
+        useWebSocket('jobs', handler)
+      },
+      { wrapper: Wrapper },
+    )
+    act(() => {
+      instance(0).simulateOpen()
+    })
+    const push = (subject: string, payload: unknown) => {
+      act(() => {
+        instance(0).simulateMessage({ type: 'push', subject, payload, seq: 1 })
+      })
+    }
+    return { invalidate, push, unmount: view.unmount }
+  }
+
+  const keys = (invalidate: ReturnType<typeof setup>['invalidate']) =>
+    invalidate.mock.calls.map((c) => c[0]?.queryKey)
+
+  // Any view may show a label, so the provider subscribes for as long as it
+  // is mounted.
+  it('subscribes to labels while the provider is mounted', () => {
+    const { unmount } = setup()
+    expect(sent('subscribe')).toContain('labels')
+    // Live: the provider refetches what it needs on connect, so replaying the
+    // subject's buffered pushes would only repeat that refetch once per push.
+    const labelsSubscribe = instance(0)
+      .sentMessages.map((m) => JSON.parse(m) as { type: string; subject: string; payload: unknown })
+      .find((m) => m.type === 'subscribe' && m.subject === 'labels')
+    expect(labelsSubscribe?.payload).toEqual({ live: true })
+    unmount()
+    expect(sent('unsubscribe')).toContain('labels')
+  })
+
+  it('refetches labels, jobs and products once per labels push', () => {
+    const { invalidate, push } = setup()
+    push('labels', {})
+    expect(keys(invalidate)).toEqual([
+      queryKeys.labels.all,
+      queryKeys.jobs.all,
+      queryKeys.products.all,
+    ])
+  })
+
+  it('leaves job pushes to the views', () => {
+    const { invalidate, push } = setup()
+    push('jobs', { job_id: 'j1', status: 'running', change: 'labels', updated_at: '' })
+    expect(invalidate).not.toHaveBeenCalled()
   })
 })
 

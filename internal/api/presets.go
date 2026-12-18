@@ -25,10 +25,17 @@ type PresetLibrary interface {
 	) (store.Product, error)
 }
 
+// presetStore is what the preset handlers read from the store: products, and
+// the default labels an installed product's response carries.
+type presetStore interface {
+	store.ProductStore
+	productLabelLister
+}
+
 type presetHandler struct {
 	lib     PresetLibrary
 	catalog *product.Catalog
-	store   store.ProductStore
+	store   presetStore
 	logger  *slog.Logger
 	// exprLimits is the operator's configured EXPR budget (config
 	// openjd.expr_*), and exprDeadline this route's wall-clock allowance
@@ -49,7 +56,7 @@ type presetHandler struct {
 func newPresetHandler(
 	lib PresetLibrary,
 	catalog *product.Catalog,
-	st store.ProductStore,
+	st presetStore,
 	logger *slog.Logger,
 	exprLimits openjd.ExprLimits,
 	exprDeadline time.Duration,
@@ -254,5 +261,5 @@ func (h *presetHandler) installPreset(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, toProductResponse(installed))
+	writeJSON(w, status, productResponseAfterWrite(ctx, h.store, h.logger, installed))
 }

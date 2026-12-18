@@ -12,24 +12,12 @@ import (
 )
 
 // asciiEqFold reports whether a and b are equal under ASCII-only
-// case-folding. This mirrors SQLite's `COLLATE NOCASE`, which folds only
-// ASCII letters ('A'-'Z') and leaves non-ASCII code points (e.g. Greek
-// "Δ"/"δ") untouched; strings.EqualFold is Unicode-aware and would treat
-// "Δelta" and "δelta" as the same username.
+// case-folding ([store.ASCIIToLower]). This mirrors SQLite's `COLLATE NOCASE`,
+// which folds only ASCII letters ('A'-'Z') and leaves non-ASCII code points
+// (e.g. Greek "Δ"/"δ") untouched; strings.EqualFold is Unicode-aware and would
+// treat "Δelta" and "δelta" as the same username.
 func asciiEqFold(a, b string) bool {
-	return asciiToLower(a) == asciiToLower(b)
-}
-
-// asciiToLower lowercases only ASCII letters, leaving all other bytes/runes
-// untouched — matching SQLite's ASCII-only NOCASE collation.
-func asciiToLower(s string) string {
-	b := []byte(s)
-	for i := range b {
-		if b[i] >= 'A' && b[i] <= 'Z' {
-			b[i] += 'a' - 'A'
-		}
-	}
-	return string(b)
+	return store.ASCIIToLower(a) == store.ASCIIToLower(b)
 }
 
 // CreateUser implements [store.UserStore].
@@ -120,7 +108,7 @@ func (s *Store) ListUsers(_ context.Context) ([]store.User, error) {
 	// COLLATE NOCASE column (see sqlListUsers in internal/store/sqlstore/user.go).
 	// ASCII-only fold, mirroring SQLite's NOCASE collation.
 	slices.SortStableFunc(users, func(a, b store.User) int {
-		return strings.Compare(asciiToLower(a.Username), asciiToLower(b.Username))
+		return strings.Compare(store.ASCIIToLower(a.Username), store.ASCIIToLower(b.Username))
 	})
 	return users, nil
 }

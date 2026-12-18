@@ -61,6 +61,18 @@
   box-shadow: var(--focus-ring);
 }
 
+/* The labels picker. Not a .row: .row stretches every select to full width. */
+.labelsRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.labelsHeading {
+  font-weight: var(--font-weight-semibold);
+}
+
 /* The "Submit paused" checkbox. Not a .row: .row stretches every input to full
    width, a checkbox included. */
 .pausedRow {

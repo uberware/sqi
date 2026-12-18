@@ -7,8 +7,9 @@ import Markdown from '@/components/Markdown'
 import Tabs from '@/components/Tabs'
 import { useTabParam } from '@/hooks/useTabParam'
 import { useToast } from '@/components/Toast'
+import LabelsField from '@/components/LabelsField'
 import { useProduct } from '@/api/queries'
-import { useDeleteProduct } from '@/api/mutations'
+import { useDeleteProduct, useSetProductLabels } from '@/api/mutations'
 import { useAuth } from '@/auth/context'
 import { can } from '@/auth/policy'
 import type { ProductDuplicateState } from './ProductForm'
@@ -25,6 +26,7 @@ export default function ProductDetail() {
   const canManage = can(principal, 'products.manage')
   const { data: product, isLoading, isError } = useProduct(name)
   const deleteProduct = useDeleteProduct()
+  const setProductLabels = useSetProductLabels()
   // Default to the readme when there is one, else the template. Computed from
   // the loaded product, so the hook runs unconditionally and re-derives
   // once the fetch resolves.
@@ -122,6 +124,17 @@ export default function ProductDetail() {
           <span className={styles.badge} data-source={product.source}>
             {product.source}
           </span>
+        </dd>
+        <dt>Default labels</dt>
+        <dd>
+          {/* Every product's defaults are editable, built-ins included. */}
+          <LabelsField
+            title="Default labels"
+            labels={product.default_labels}
+            editable={canManage}
+            emptyText="—"
+            onSave={(labels) => setProductLabels.mutateAsync({ name: product.name, labels })}
+          />
         </dd>
       </dl>
 

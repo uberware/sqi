@@ -12,6 +12,7 @@ export {
   Document,
   Moon,
   Pause,
+  Pencil,
   Play,
   Refresh,
   Rotate,

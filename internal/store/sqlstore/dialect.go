@@ -20,6 +20,12 @@ type Dialect interface {
 	Classify(err error) ErrClass
 	// LockAnchors locks each anchor row, in the order given, in tx.
 	LockAnchors(ctx context.Context, tx *sql.Tx, anchors ...Anchor) error
+	// LockKey serializes transactions on a name that has no row to lock (a
+	// product's default labels: a built-in product has no row): it waits for
+	// any other transaction holding key and holds key until tx ends. SQLite,
+	// whose single write connection already serializes every writer, does
+	// nothing.
+	LockKey(ctx context.Context, tx *sql.Tx, key string) error
 	// BindTime and BindBool return the value a Go time or bool is bound as.
 	BindTime(t time.Time) any
 	BindBool(b bool) any
@@ -228,6 +234,11 @@ func (t *dbTx) lockAnchors(ctx context.Context, anchors ...Anchor) error {
 	}
 	t.held = append(t.held, anchors...)
 	return nil
+}
+
+// lockKey takes the transaction-scoped lock on key ([Dialect.LockKey]).
+func (t *dbTx) lockKey(ctx context.Context, key string) error {
+	return t.d.LockKey(ctx, t.tx, key)
 }
 
 // holds reports whether this transaction locked a, in a's mode. A row locked

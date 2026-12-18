@@ -160,8 +160,8 @@ Router.
      entries in `src/components/layout/Sidebar.tsx` — add a `<NavLink>` so the
      active link highlights based on the URL.
    - **Admin / management views** (farms, queues, usage pools, storage, compute
-     locations, capacity groups, products, preset library, server log, servers,
-     users, API keys) are not in the sidebar; they live on the **Admin hub**
+     locations, capacity groups, products, preset library, labels, server log,
+     servers, users, API keys) are not in the sidebar; they live on the **Admin hub**
      (`/admin`, `src/pages/Admin.tsx`). Add an entry
      to its `ADMIN_LINKS` registry (`label`, `description`, `to`) and the card grid
      renders it. The sidebar's only management entry is **Admin** itself; the server
@@ -384,6 +384,15 @@ Subjects mirror the server's hub (e.g. `jobs`, `jobs/{jobId}/tasks`, `workers`,
 connection state in the sidebar so operators can tell whether live updates are
 flowing.
 
+One subject is handled centrally rather than in each view. `WebSocketProvider`
+subscribes to `labels` for as long as it is mounted, live (`subscribe(subject,
+handler, { live: true })` replays none of the subject's buffered pushes, since
+the provider refetches on reconnect anyway), and on each push (a label
+created, changed or deleted, or a product's default labels set) refetches the
+labels, jobs and products once, through `invalidateLabelled`, since any view
+may show a label. The Labels admin page also subscribes to `jobs`, to refetch
+the label usage counts when a job's labels change (`change: "labels"`).
+
 Pushes can be missed, and the provider covers both ways: after a reconnect, and
 after an `overflow` frame (the server dropped pushes for a subject because this
 connection fell behind), it invalidates every query, so whatever is on screen
@@ -402,8 +411,9 @@ component that appends pushes to state of its own has to catch up itself:
 - `DiagnosticsPanel` needs no callback: its query is one the provider refetches,
   and it then shows only the live records newer than the newest one returned.
 
-A resubscribe after a reconnect also replays the pushes the server still holds,
-so a component that keeps pushes must ignore one it already shows.
+A resubscribe after a reconnect also replays the pushes the server still holds
+(except on a live subscription), so a component that keeps pushes must ignore
+one it already shows.
 
 `JobList` exposes per-row and bulk retry affordances: each row for a job with
 `failed` or `canceled` tasks shows a **Retry** button (backed by `POST

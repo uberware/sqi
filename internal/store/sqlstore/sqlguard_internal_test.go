@@ -227,6 +227,23 @@ var concatAllowed = []string{
 	// timingByJobs and timingByQueues from literals and timingIn.
 	"sc.jobsWhere",
 	"sc.stepsIn",
+
+	// label.go ListProductLabels: scan.go qmarks output, only ? marks and ",".
+	"qmarks(len(keys))",
+	// label.go resolveLabelNamesTx and job.go listJobsWhere: conds holds only
+	// Dialect.CIEqual over a literal column ("name", "l.name"), once per name,
+	// joined by the literal " OR "; every name is bound.
+	`strings.Join(conds, " OR ")`,
+	// label.go resolveLabelNamesTx: Dialect.ForShare, a constant clause per
+	// dialect (" FOR SHARE" on PostgreSQL, "" on SQLite).
+	"tx.d.ForShare()",
+	// job.go listJobsWhere: Dialect method, literal column; the label name it
+	// compares is bound.
+	`s.d.CIEqual("l.name")`,
+	// job.go listJobsWhere: jobHasLabel is the constant sqlJobHasLabel, the
+	// CIEqual above and ")", repeated once per label name, each bound (the
+	// all match).
+	"strings.Repeat(jobHasLabel, len(opts.Labels))",
 }
 
 // sqlKeyword marks a string literal as SQL.

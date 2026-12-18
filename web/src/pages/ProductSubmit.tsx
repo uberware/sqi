@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import PageHeader from '@/components/PageHeader'
 import ProductParamField from '@/components/ProductParamField'
@@ -8,8 +8,9 @@ import { EMPTY_RETRY_VALUES } from '@/lib/retryPolicy'
 import type { RetryFormValues } from '@/lib/retryPolicy'
 import DependsOnField from '@/components/DependsOnField'
 import SubmitPausedField from '@/components/SubmitPausedField'
+import LabelPicker from '@/components/LabelPicker'
 import { useToast } from '@/components/Toast'
-import { useProduct, useProductParameters, useFarmsWithQueues } from '@/api/queries'
+import { useLabels, useProduct, useProductParameters, useFarmsWithQueues } from '@/api/queries'
 import { useSubmitProductJob } from '@/api/mutations'
 import { ApiError } from '@/api/client'
 import {
@@ -46,6 +47,8 @@ export default function ProductSubmit() {
   const params = useProductParameters(name)
   const farms = useFarmsWithQueues()
   const submit = useSubmitProductJob()
+  const farmLabels = useLabels()
+  const labelsId = useId()
 
   const [values, setValues] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -59,6 +62,8 @@ export default function ProductSubmit() {
   const [retry, setRetry] = useState<RetryFormValues>(EMPTY_RETRY_VALUES)
   const [dependsOn, setDependsOn] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
+  // Labels added on top of the product's defaults, which the server adds itself.
+  const [labels, setLabels] = useState<string[]>([])
 
   // Seed parameter defaults when data arrives, and re-seed fields the user has
   // not edited whenever the product's parameter payload changes (e.g. after
@@ -118,6 +123,11 @@ export default function ProductSubmit() {
     : (allQueues[0]?.id ?? '')
   const farmForQueue = farmList.find((f) => f.queues.some((q) => q.id === effectiveQueueId))
 
+  // The labels field shows when there is something to show or choose.
+  const defaultLabels = productData.default_labels
+  const showLabels =
+    defaultLabels.length > 0 || (farmLabels.data?.length ?? 0) > 0 || farmLabels.isError
+
   // Group parameters by userInterface group_label, preserving declaration order.
   const groups: { heading: string; items: ProductParameter[] }[] = []
   for (const p of paramList) {
@@ -172,6 +182,7 @@ export default function ProductSubmit() {
         ...(retryDelaySecondsNum !== undefined ? { retryDelaySeconds: retryDelaySecondsNum } : {}),
         ...(failureLimitNum !== undefined ? { failureLimit: failureLimitNum } : {}),
         ...(dependsOn.length > 0 ? { dependsOn } : {}),
+        ...(labels.length > 0 ? { labels } : {}),
         ...(paused ? { paused } : {}),
       })
       localStorage.setItem(QUEUE_STORAGE_KEY, effectiveQueueId)
@@ -202,6 +213,20 @@ export default function ProductSubmit() {
             placeholder="Optional, e.g. v3, lighting approved"
           />
         </div>
+
+        {showLabels && (
+          <div className={styles.labelsRow}>
+            <span id={labelsId} className={styles.labelsHeading}>
+              Labels
+            </span>
+            <LabelPicker
+              value={labels}
+              onChange={setLabels}
+              fixed={defaultLabels}
+              aria-labelledby={labelsId}
+            />
+          </div>
+        )}
 
         <div className={styles.row}>
           <label htmlFor="queue">Queue</label>

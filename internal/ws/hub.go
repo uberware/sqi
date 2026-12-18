@@ -57,7 +57,7 @@
 //
 // # Subjects
 //
-// Six subscription subjects are supported:
+// Seven subscription subjects are supported:
 //
 //	"jobs"              — aggregate job-summary events
 //	"jobs/{id}"         — one job's own summary events
@@ -65,6 +65,7 @@
 //	"workers"           — worker status events
 //	"tasks/{id}/logs"   — live task log chunks
 //	"diagnostics"       — diagnostic log records from the server and workers
+//	"labels"            — a label or a product's default labels changed
 
 package ws
 
@@ -167,6 +168,11 @@ type FarmAlertPush struct {
 	FarmID string `json:"farm_id"`
 	Reason string `json:"reason"`
 }
+
+// LabelsPush is the TypePush payload for [SubjectLabels] subscriptions. It is
+// empty: clients re-read the labels and whatever shows them. It names no job,
+// so it is not owner-scoped.
+type LabelsPush struct{}
 
 // TaskLogPush is the TypePush payload for "tasks/{id}/logs" subscriptions.
 type TaskLogPush struct {
@@ -937,6 +943,19 @@ func (h *Hub) NotifyJobMissed(jobID string) {
 	}
 }
 
+// NotifyLabels fans a [LabelsPush] to all SubjectLabels subscribers.
+func (h *Hub) NotifyLabels() {
+	if !h.watched(SubjectLabels) {
+		return
+	}
+	env, err := buildEnvelope(SubjectLabels, LabelsPush{})
+	if err != nil {
+		h.logger.WarnContext(context.Background(), "ws: hub: NotifyLabels envelope", slog.Any("error", err))
+		return
+	}
+	h.fanout(SubjectLabels, env)
+}
+
 // NotifyDiag fans a diagnostic log record to all SubjectDiagnostics subscribers.
 func (h *Hub) NotifyDiag(e DiagEvent) {
 	if !h.watched(SubjectDiagnostics) {
@@ -1187,7 +1206,7 @@ func buildEnvelope(subject string, payload any) (Envelope, error) {
 // only (non-empty); the store is not queried.
 func isValidSubject(subject string) bool {
 	switch subject {
-	case SubjectJobs, SubjectWorkers, SubjectDiagnostics:
+	case SubjectJobs, SubjectWorkers, SubjectDiagnostics, SubjectLabels:
 		return true
 	}
 	// "jobs/{id}" — a single non-empty id segment, e.g. "jobs/abc123"

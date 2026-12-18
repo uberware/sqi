@@ -1467,3 +1467,81 @@ func TestSubmit_Paused(t *testing.T) {
 		})
 	}
 }
+
+// ── labels ────────────────────────────────────────────────────────────────────
+
+// TestSubmit_PassesLabelsToTheStore pins that SubmitOptions.Labels and
+// LabelsProduct reach the one JobSubmission Submit writes, and that the job
+// returned carries the labels the store resolved.
+func TestSubmit_PassesLabelsToTheStore(t *testing.T) {
+	inner := fake.New()
+	farmID, queueID := seedSubmitPrereqs(t, inner)
+	for _, name := range []string{"maya", "lighting"} {
+		if _, err := inner.CreateLabel(t.Context(), store.Label{Name: name, Color: "blue"}); err != nil {
+			t.Fatalf("CreateLabel %s: %v", name, err)
+		}
+	}
+	if _, err := inner.SetProductLabels(t.Context(), "maya-render", []string{"maya"}); err != nil {
+		t.Fatalf("SetProductLabels: %v", err)
+	}
+	st := &submitSpy{Store: inner}
+
+	result, err := openjd.NewSubmitter(st).Submit(t.Context(), minimalJSON("LabeledJob"), store.TemplateFormatJSON,
+		openjd.SubmitOptions{
+			FarmID: farmID, QueueID: queueID,
+			Labels: []string{"Lighting"}, LabelsProduct: "maya-render",
+		})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if got := st.lastSubmission.Labels; !slices.Equal(got, []string{"Lighting"}) {
+		t.Errorf("JobSubmission.Labels = %v, want [Lighting]", got)
+	}
+	if got := st.lastSubmission.LabelsProduct; got != "maya-render" {
+		t.Errorf("JobSubmission.LabelsProduct = %q, want maya-render", got)
+	}
+	var names []string
+	for _, l := range result.Job.Labels {
+		names = append(names, l.Name)
+	}
+	if !slices.Equal(names, []string{"lighting", "maya"}) {
+		t.Errorf("result job labels = %v, want [lighting maya]", names)
+	}
+}
+
+// TestSubmit_LabelErrorsStayMatchable pins that the store's label refusals
+// come back from Submit matchable, so the API can answer them as a 400 rather
+// than a 500, and that neither is dressed as a template validation error.
+func TestSubmit_LabelErrorsStayMatchable(t *testing.T) {
+	inner := fake.New()
+	farmID, queueID := seedSubmitPrereqs(t, inner)
+	sub := openjd.NewSubmitter(inner)
+
+	_, err := sub.Submit(t.Context(), minimalJSON("UnknownLabelJob"), store.TemplateFormatJSON,
+		openjd.SubmitOptions{FarmID: farmID, QueueID: queueID, Labels: []string{"nope", "gone"}})
+	unknown, ok := errors.AsType[*store.UnknownLabelsError](err)
+	if !ok {
+		t.Fatalf("Submit error = %v, want an *store.UnknownLabelsError", err)
+	}
+	if !slices.Equal(unknown.Names, []string{"nope", "gone"}) {
+		t.Errorf("unknown names = %v, want [nope gone]", unknown.Names)
+	}
+	if _, isValidation := errors.AsType[*openjd.SubmitValidationError](err); isValidation {
+		t.Errorf("Submit error %v is a SubmitValidationError, want only the label error", err)
+	}
+
+	tooMany := make([]string, store.MaxLabelsPerJob+1)
+	for i := range tooMany {
+		tooMany[i] = "label-" + string(rune('a'+i))
+	}
+	_, err = sub.Submit(t.Context(), minimalJSON("TooManyLabelsJob"), store.TemplateFormatJSON,
+		openjd.SubmitOptions{FarmID: farmID, QueueID: queueID, Labels: tooMany})
+	if !errors.Is(err, store.ErrTooManyLabels) {
+		t.Fatalf("Submit error = %v, want store.ErrTooManyLabels", err)
+	}
+
+	page, err := inner.ListJobs(t.Context(), store.ListJobsOptions{Pagination: store.Pagination{Limit: 10}})
+	if err != nil || page.Total != 0 {
+		t.Fatalf("jobs after refused submissions = %d (%v), want 0", page.Total, err)
+	}
+}

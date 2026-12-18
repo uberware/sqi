@@ -48,6 +48,65 @@
   font-size: var(--font-size-xs);
 }
 
+/* ── Labels ──────────────────────────────────────────────────────────────────── */
+
+/* At most three chips and a "+N", kept on one line so a row never grows taller. */
+.labelsCell {
+  max-width: 18rem;
+}
+
+.labelList {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+}
+
+.labelItem {
+  min-width: 0;
+  max-width: 7rem;
+}
+
+/* Block display lets a long name end in an ellipsis. */
+.labelList .labelChip {
+  display: block;
+}
+
+.labelMore {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+}
+
+/* The label filter, after the search box. */
+.labelFilter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.labelFilterLabel {
+  line-height: var(--control-height);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.labelMatch {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
 /* ── Bulk action bar ─────────────────────────────────────────────────────────── */
 
 .bulkBtn {

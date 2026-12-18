@@ -42,6 +42,7 @@ export const OPERATOR_PERMISSIONS: Permission[] = [
   'infra.manage',
   'products.read',
   'products.manage',
+  'labels.manage',
   'diagnostics.read',
   'apikeys.self',
 ]

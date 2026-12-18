@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { apiFetch } from './client'
 import type {
   ApiKey,
@@ -12,6 +12,7 @@ import type {
   Farm,
   Job,
   JobDetail,
+  Label,
   PresetDetail,
   PresetListItem,
   Principal,
@@ -77,6 +78,13 @@ export type ListJobsParams = {
   farm_id?: string
   queue_id?: string
   project?: string
+  /**
+   * Only jobs carrying these labels (names, matched ignoring case): every one,
+   * or with `label_match: 'any'` at least one.
+   */
+  labels?: string[]
+  /** How `labels` matches; the server's default is `all`. */
+  label_match?: 'all' | 'any'
   sort_by?: 'created_at' | 'priority' | 'status' | 'updated_at' | 'name'
   sort_dir?: 'asc' | 'desc'
   limit?: number
@@ -172,6 +180,9 @@ export const queryKeys = {
     detail: (name: string) => ['products', 'detail', name] as const,
     parameters: (name: string) => ['products', 'detail', name, 'parameters'] as const,
   },
+  labels: {
+    all: ['labels'] as const,
+  },
   presets: {
     all: ['presets'] as const,
     detail: (name: string) => ['presets', name] as const,
@@ -196,12 +207,30 @@ export const queryKeys = {
   },
 } as const
 
+/**
+ * Refetches the labels and the queries under each of `holders` that show
+ * them. By default the holders are the jobs and products: what a label
+ * rename, recolor or delete, or the `labels` push reporting one, makes stale.
+ */
+export function invalidateLabelled(
+  queryClient: QueryClient,
+  holders: readonly QueryKey[] = [queryKeys.jobs.all, queryKeys.products.all],
+): void {
+  void queryClient.invalidateQueries({ queryKey: queryKeys.labels.all })
+  for (const queryKey of holders) void queryClient.invalidateQueries({ queryKey })
+}
+
 // ── Raw fetch functions ───────────────────────────────────────────────────────
 
-function buildQS(params: Record<string, string | number | boolean | undefined>): string {
+/** Builds a query string, dropping undefined values; an array repeats its key once per item. */
+function buildQS(
+  params: Record<string, string | number | boolean | readonly string[] | undefined>,
+): string {
   const qs = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) {
+    if (Array.isArray(value)) {
+      for (const item of value) qs.append(key, item)
+    } else if (value !== undefined) {
       qs.set(key, String(value))
     }
   }
@@ -209,7 +238,10 @@ function buildQS(params: Record<string, string | number | boolean | undefined>):
   return s ? `?${s}` : ''
 }
 
-/** Fetch a page of jobs from `GET /jobs`. Prefer {@link useListJobs} in components. */
+/**
+ * Fetch a page of jobs from `GET /jobs`. Each of `params.labels` travels as
+ * its own `label` parameter. Prefer {@link useListJobs} in components.
+ */
 export function fetchListJobs(params: ListJobsParams): Promise<ListResponse<Job>> {
   return apiFetch(
     `/jobs${buildQS({
@@ -224,6 +256,8 @@ export function fetchListJobs(params: ListJobsParams): Promise<ListResponse<Job>
       limit: params.limit,
       offset: params.offset,
       include: params.include_timing ? 'timing' : undefined,
+      label: params.labels,
+      label_match: params.label_match,
     })}`,
   )
 }
@@ -395,6 +429,11 @@ export function fetchProduct(name: string): Promise<Product> {
 /** Fetch a product's parsed parameters from GET /products/{name}/parameters. */
 export function fetchProductParameters(name: string): Promise<ProductParameter[]> {
   return apiFetch(`/products/${encodeURIComponent(name)}/parameters`)
+}
+
+/** Fetch every label from `GET /labels` (bare array, ordered by name). */
+export function fetchListLabels(): Promise<Label[]> {
+  return apiFetch('/labels')
 }
 
 /** Fetch all presets from `GET /presets` (bare array, no pagination). Pass refresh=true to force a remote check. */
@@ -710,6 +749,14 @@ export function useProductParameters(name: string) {
     queryFn: () => fetchProductParameters(name),
     enabled: name !== '',
   })
+}
+
+/**
+ * List every label (bare array, ordered by name ignoring case). The usage
+ * counts are present only for a caller holding `labels.manage`.
+ */
+export function useLabels() {
+  return useQuery({ queryKey: queryKeys.labels.all, queryFn: fetchListLabels })
 }
 
 /** List all presets in the catalog (bare array, no pagination). Pass refresh=true to force a remote check. */

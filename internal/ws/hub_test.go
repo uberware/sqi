@@ -1394,6 +1394,7 @@ func TestHub_JoinReportsGapForPushesSkippedWithoutSubscribers(t *testing.T) {
 		{SubjectDiagnostics, func(h *Hub) { h.NotifyDiag(DiagEvent{Component: "server", Level: "INFO", Msg: "m"}) }},
 		{"jobs/j1/tasks", func(h *Hub) { h.NotifyTask(TaskEvent{JobID: "j1", TaskID: "t1", Status: "running"}) }},
 		{SubjectJobs, func(h *Hub) { h.NotifyJob(JobEvent{JobID: "j1", Status: "running"}) }},
+		{SubjectLabels, func(h *Hub) { h.NotifyLabels() }},
 	}
 	for _, s := range subjects {
 		for _, skipped := range []bool{true, false} {
@@ -1815,6 +1816,8 @@ func TestIsValidSubject_JobSubject(t *testing.T) {
 		{"jobs/a/b", false},
 		{"jobs/a/tasks", true},
 		{"jobs", true},
+		{"labels", true},
+		{"labels/x", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.subject, func(t *testing.T) {
@@ -2205,5 +2208,53 @@ func TestHub_NotifyFarmAlert(t *testing.T) {
 	const want = `{"kind":"farm_alert","farm_id":"f1","reason":"r"}`
 	if string(env.Payload) != want {
 		t.Errorf("payload = %s, want %s", env.Payload, want)
+	}
+}
+
+// TestHub_NotifyLabels: a labels push is empty and reaches every labels
+// subscriber, an owner-scoped one included, because it names no job.
+func TestHub_NotifyLabels(t *testing.T) {
+	h := newTestHub()
+	all := h.Register("all", Scope{All: true})
+	scoped := h.Register("bob", Scope{Owner: "bob"})
+	jobs := h.Register("jobs", Scope{All: true})
+	if err := h.Subscribe("jobs", SubjectJobs, 0); err != nil {
+		t.Fatalf("subscribe jobs: %v", err)
+	}
+	for _, id := range []string{"all", "bob"} {
+		if err := h.Subscribe(id, SubjectLabels, 0); err != nil {
+			t.Fatalf("subscribe %s: %v", id, err)
+		}
+	}
+
+	h.NotifyLabels()
+
+	for name, ch := range map[string]chan Envelope{"all": all, "scoped": scoped} {
+		env, ok := drainOrTimeout(ch, 200*time.Millisecond)
+		if !ok {
+			t.Fatalf("%s: did not receive labels push", name)
+		}
+		if env.Subject != SubjectLabels {
+			t.Errorf("%s: subject = %q, want %q", name, env.Subject, SubjectLabels)
+		}
+		const want = `{}`
+		if string(env.Payload) != want {
+			t.Errorf("%s: payload = %s, want %s", name, env.Payload, want)
+		}
+	}
+	if env, ok := drainOrTimeout(jobs, 50*time.Millisecond); ok {
+		t.Errorf("jobs subscriber received %+v, want nothing", env)
+	}
+}
+
+// TestHub_NotifyLabels_Unwatched: with no labels subscriber nothing is built
+// or buffered.
+func TestHub_NotifyLabels_Unwatched(t *testing.T) {
+	h := newTestHub()
+	h.NotifyLabels()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if ring := h.rings[SubjectLabels]; ring != nil {
+		t.Errorf("labels ring exists after an unwatched NotifyLabels")
 	}
 }
