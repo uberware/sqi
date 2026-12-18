@@ -107,6 +107,38 @@ func LabelFilterNames(names []string) ([]string, error) {
 	}))
 }
 
+// LabelMatch says which jobs a job list's label filter keeps
+// ([ListJobsOptions.LabelMatch]).
+type LabelMatch string
+
+const (
+	// LabelMatchAll keeps the jobs that carry every named label. An empty
+	// LabelMatch means the same.
+	LabelMatchAll LabelMatch = "all"
+	// LabelMatchAny keeps the jobs that carry at least one named label.
+	LabelMatchAny LabelMatch = "any"
+)
+
+// LabelFilterTerms returns the names a job list's label filter compares
+// against job labels, from names as [LabelFilterNames] returns them. A name
+// that is not a valid label name ([ValidLabelName]) matches no label, so
+// under [LabelMatchAny] it is left out, and under any other match it means no
+// job matches. ok is false when no job can match: then terms is nil and the
+// list is empty without a query.
+func LabelFilterTerms(names []string, match LabelMatch) (terms []string, ok bool) {
+	if match != LabelMatchAny {
+		if slices.ContainsFunc(names, func(n string) bool { return !ValidLabelName(n) }) {
+			return nil, false
+		}
+		return names, true
+	}
+	terms = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !ValidLabelName(n) })
+	if len(terms) == 0 && len(names) > 0 {
+		return nil, false
+	}
+	return terms, true
+}
+
 // ErrUnknownLabel is matched by [UnknownLabelsError] with errors.Is.
 var ErrUnknownLabel = errors.New("store: unknown label")
 

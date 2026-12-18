@@ -72,7 +72,8 @@ WHERE jl.job_id IN (`
 	sqlListJobLabelsTail = `) ORDER BY jl.job_id, lower(l.name), l.id`
 
 	// sqlJobHasLabel is one ListJobs label filter, completed with
-	// Dialect.CIEqual("l.name") and ")".
+	// Dialect.CIEqual("l.name") and ")", or for an any match with those
+	// conditions ORed in parentheses and ")".
 	sqlJobHasLabel = ` AND EXISTS (SELECT 1 FROM job_labels jl JOIN labels l ON l.id = jl.label_id WHERE jl.job_id = jobs.id AND `
 
 	// sqlResolveLabels is completed with Dialect.CIEqual("name") once per

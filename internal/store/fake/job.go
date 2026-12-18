@@ -298,10 +298,14 @@ func (s *Store) ListJobs(_ context.Context, opts store.ListJobsOptions) (store.P
 	if err != nil {
 		return store.Page[store.Job]{}, err
 	}
+	labels, ok := store.LabelFilterTerms(labels, opts.LabelMatch)
+	if !ok {
+		return store.Page[store.Job]{Items: []store.Job{}, Limit: opts.Pagination.Limit, Offset: opts.Pagination.Offset}, nil
+	}
 
 	jobs := make([]store.Job, 0, len(s.jobs))
 	for _, j := range s.jobs {
-		if filterJob(j, opts) && s.jobCarriesLabelsLocked(j.ID, labels) {
+		if filterJob(j, opts) && s.jobMatchesLabelsLocked(j.ID, labels, opts.LabelMatch) {
 			jobs = append(jobs, j)
 		}
 	}

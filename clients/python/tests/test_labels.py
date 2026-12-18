@@ -211,6 +211,35 @@ def test_iter_jobs_passes_labels_on_every_page(make_client: ClientFactory) -> No
 
 
 @respx.mock
+def test_list_jobs_sends_label_match(make_client: ClientFactory) -> None:
+    route = respx.get(f"{_API}/jobs").mock(
+        return_value=httpx.Response(200, json={"items": [], "total": 0, "limit": 50, "offset": 0})
+    )
+    make_client().list_jobs(labels=["a", "b"], label_match="any")
+    params = route.calls.last.request.url.params
+    assert params.get_list("label") == ["a", "b"]
+    assert params.get("label_match") == "any"
+
+
+@respx.mock
+def test_list_jobs_without_label_match_sends_none(make_client: ClientFactory) -> None:
+    route = respx.get(f"{_API}/jobs").mock(
+        return_value=httpx.Response(200, json={"items": [], "total": 0, "limit": 50, "offset": 0})
+    )
+    make_client().list_jobs(labels=["a"])
+    assert "label_match" not in route.calls.last.request.url.params
+
+
+@respx.mock
+def test_iter_jobs_passes_label_match_on_every_page(make_client: ClientFactory) -> None:
+    route = respx.get(f"{_API}/jobs").mock(
+        return_value=httpx.Response(200, json={"items": [], "total": 0, "limit": 50, "offset": 0})
+    )
+    list(make_client().iter_jobs(labels=["a"], label_match="all"))
+    assert route.calls.last.request.url.params.get("label_match") == "all"
+
+
+@respx.mock
 def test_submit_job_sends_label_params(make_client: ClientFactory) -> None:
     route = respx.post(f"{_API}/jobs").mock(return_value=httpx.Response(201, json=_JOB))
     make_client().submit_job(

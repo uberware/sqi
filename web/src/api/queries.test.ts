@@ -552,6 +552,13 @@ describe('labels', () => {
     expect(calledUrl()).toContain('label=a&label=b')
   })
 
+  it('fetchListJobs sends label_match when given', async () => {
+    fetchMock.mockResolvedValueOnce(listResponse([]))
+    await fetchListJobs({ labels: ['a'], label_match: 'any' })
+    const qs = new URLSearchParams(calledUrl().split('?')[1])
+    expect(qs.get('label_match')).toBe('any')
+  })
+
   it('fetchListJobs sends no label parameter for an empty list', async () => {
     fetchMock.mockResolvedValueOnce(listResponse([]))
     await fetchListJobs({ labels: [] })

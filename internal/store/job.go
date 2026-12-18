@@ -425,11 +425,15 @@ type ListJobsOptions struct {
 	// Search is a case-insensitive substring matched against name, id, owner,
 	// and project. Empty = no search filter.
 	Search string
-	// Labels keeps only the jobs that carry every named label, names matched
-	// ignoring case. Blank names and repeats are ignored ([LabelFilterNames]);
-	// more than [MaxLabelsPerJob] names left is [ErrTooManyLabels]. A name
-	// that matches no label matches no job. Empty = no label filter.
+	// Labels keeps only the jobs that carry the named labels, every one or
+	// any one as LabelMatch says, names matched ignoring case. Blank names and
+	// repeats are ignored ([LabelFilterNames]); more than [MaxLabelsPerJob]
+	// names left is [ErrTooManyLabels]. A name that matches no label is
+	// carried by no job. Empty = no label filter.
 	Labels []string
+	// LabelMatch is [LabelMatchAll] or [LabelMatchAny]; empty means
+	// LabelMatchAll.
+	LabelMatch LabelMatch
 
 	// Ordering — zero values use JobSortByCreatedAt / SortAsc.
 	SortBy  JobSortField

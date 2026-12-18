@@ -230,9 +230,9 @@ var concatAllowed = []string{
 
 	// label.go ListProductLabels: scan.go qmarks output, only ? marks and ",".
 	"qmarks(len(keys))",
-	// label.go resolveLabelNamesTx: conds holds only Dialect.CIEqual over the
-	// literal column "name", once per name, joined by the literal " OR "; every
-	// name is bound.
+	// label.go resolveLabelNamesTx and job.go listJobsWhere: conds holds only
+	// Dialect.CIEqual over a literal column ("name", "l.name"), once per name,
+	// joined by the literal " OR "; every name is bound.
 	`strings.Join(conds, " OR ")`,
 	// label.go resolveLabelNamesTx: Dialect.ForShare, a constant clause per
 	// dialect (" FOR SHARE" on PostgreSQL, "" on SQLite).
@@ -241,7 +241,8 @@ var concatAllowed = []string{
 	// compares is bound.
 	`s.d.CIEqual("l.name")`,
 	// job.go listJobsWhere: jobHasLabel is the constant sqlJobHasLabel, the
-	// CIEqual above and ")", repeated once per label name, each bound.
+	// CIEqual above and ")", repeated once per label name, each bound (the
+	// all match).
 	"strings.Repeat(jobHasLabel, len(opts.Labels))",
 }
 

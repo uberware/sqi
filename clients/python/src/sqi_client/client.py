@@ -23,7 +23,7 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, Union, overload
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, Union, overload
 from urllib.parse import quote
 
 import httpx
@@ -585,6 +585,7 @@ class SqiClient:
         offset: int = 0,
         include_timing: bool = False,
         labels: Sequence[str] | None = None,
+        label_match: Literal["all", "any"] | None = None,
     ) -> Page[Job]:
         """List jobs, returning one page of results.
 
@@ -608,8 +609,11 @@ class SqiClient:
                 fields (``remaining_seconds``, ``remaining_basis``,
                 ``as_of``). They cost a server-side read, so they are absent
                 (``None``) unless requested. :meth:`get_job` always has them.
-            labels: Only jobs carrying every one of these label names. An unknown
-                name matches nothing. At most 16.
+            labels: Only jobs carrying these label names: every one, or with
+                ``label_match="any"`` at least one. No job carries an unknown
+                name. At most 16.
+            label_match: ``"all"`` or ``"any"``; ``None`` leaves the server
+                default, ``"all"``.
 
         Returns:
             A :class:`Page` of :class:`Job` for the requested window. Use
@@ -630,6 +634,7 @@ class SqiClient:
                 offset=offset,
                 include_timing=include_timing,
                 labels=labels,
+                label_match=label_match,
             ),
         )
         return parse_page(data, Job.from_dict)
@@ -647,6 +652,7 @@ class SqiClient:
         limit: int = 50,
         include_timing: bool = False,
         labels: Sequence[str] | None = None,
+        label_match: Literal["all", "any"] | None = None,
     ) -> Iterator[Job]:
         """Iterate every job matching the filters, fetching pages lazily.
 
@@ -671,6 +677,7 @@ class SqiClient:
                 offset=page_offset,
                 include_timing=include_timing,
                 labels=labels,
+                label_match=label_match,
             )
 
         return iter_pages(fetch, limit=limit)
@@ -814,9 +821,11 @@ class SqiClient:
         offset: int,
         include_timing: bool = False,
         labels: Sequence[str] | None = None,
+        label_match: Literal["all", "any"] | None = None,
     ) -> dict[str, Any]:
         return {
             "label": _label_names(labels),
+            "label_match": label_match,
             "status": _enum_value(status),
             "farm_id": farm_id,
             "queue_id": queue_id,

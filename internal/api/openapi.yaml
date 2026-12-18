@@ -3599,10 +3599,21 @@ paths:
             items:
               type: string
           description: >-
-            Keep only the jobs carrying every named label; repeat for several.
-            Names match ignoring case. Blank values and a name given twice
-            are ignored. A name no label has gives an empty page, not an
-            error. More than 16 names is a 400.
+            Keep only the jobs carrying every named label, or with
+            `label_match=any` at least one of them; repeat for several. Names
+            match ignoring case. Blank values and a name given twice are
+            ignored. No job carries a name no label has, so under `all` it
+            gives an empty page and under `any` it is passed over; it is
+            never an error. More than 16 names is a 400.
+        - name: label_match
+          in: query
+          schema:
+            type: string
+            enum: [all, any]
+            default: all
+          description: >-
+            Whether a job must carry every `label` (`all`) or at least one
+            (`any`). Any other value is a 400.
         - name: sort_by
           in: query
           schema:

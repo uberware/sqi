@@ -567,10 +567,12 @@ func refetchDependsOn(
 //   - queue_id  — filter by queue ID
 //   - project   — filter by project label
 //   - search    — case-insensitive substring over name, id, owner, project
-//   - label     — repeatable; keeps the jobs carrying every named label,
+//   - label     — repeatable; keeps the jobs carrying the named labels,
 //     matched ignoring case. Blank values and repeated names are ignored; at
-//     most [store.MaxLabelsPerJob] names remain. A name no label has gives an
-//     empty page.
+//     most [store.MaxLabelsPerJob] names remain. No job carries a name no
+//     label has.
+//   - label_match — all | any  (default: all); whether a job must carry every
+//     named label or at least one
 //   - sort_by   — created_at | priority | status | updated_at | name  (default: created_at)
 //   - sort_dir  — asc | desc  (default: asc)
 //   - limit     — page size, 1–1000  (default: 50)
@@ -580,32 +582,11 @@ func refetchDependsOn(
 //     jobs' succeeded tasks, so callers that do not show the figures omit it.
 func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	q := r.URL.Query()
 
-	withTiming, problem := parseInclude(r)
+	opts, withTiming, problem := listJobsOptions(r)
 	if problem != "" {
 		writeProblem(w, r, http.StatusBadRequest, problem)
 		return
-	}
-
-	pg := store.Pagination{
-		Limit:  parseIntQuery(q.Get("limit"), store.DefaultLimit),
-		Offset: parseIntQuery(q.Get("offset"), 0),
-	}
-	pg.Validate() //nolint:errcheck // Validate only clamps; never errors
-
-	opts := store.ListJobsOptions{
-		FarmID:  q.Get("farm_id"),
-		QueueID: q.Get("queue_id"),
-		Status:  store.JobStatus(q.Get("status")),
-		Owner:   q.Get("owner"),
-		Project: q.Get("project"),
-		Search:  q.Get("search"),
-		Labels:  q["label"],
-		SortBy:  toJobSortField(q.Get("sort_by")),
-		SortDir: toSortDir(q.Get("sort_dir")),
-
-		Pagination: pg,
 	}
 
 	// Owner scoping: a principal without jobs.read.all may only see its own
@@ -695,9 +676,59 @@ func (h *jobHandler) listJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// listJobsOptions reads a job list's filter, sort and page parameters, and
+// whether include asks for timing. problem is the 400 detail for a parameter
+// that is not valid, or empty.
+func listJobsOptions(r *http.Request) (opts store.ListJobsOptions, withTiming bool, problem string) {
+	withTiming, problem = parseInclude(r)
+	if problem != "" {
+		return store.ListJobsOptions{}, false, problem
+	}
+	q := r.URL.Query()
+	labelMatch, ok := parseLabelMatch(q.Get("label_match"))
+	if !ok {
+		return store.ListJobsOptions{}, false, labelMatchProblem
+	}
+	pg := store.Pagination{
+		Limit:  parseIntQuery(q.Get("limit"), store.DefaultLimit),
+		Offset: parseIntQuery(q.Get("offset"), 0),
+	}
+	pg.Validate() //nolint:errcheck // Validate only clamps; never errors
+
+	return store.ListJobsOptions{
+		FarmID:     q.Get("farm_id"),
+		QueueID:    q.Get("queue_id"),
+		Status:     store.JobStatus(q.Get("status")),
+		Owner:      q.Get("owner"),
+		Project:    q.Get("project"),
+		Search:     q.Get("search"),
+		Labels:     q["label"],
+		LabelMatch: labelMatch,
+		SortBy:     toJobSortField(q.Get("sort_by")),
+		SortDir:    toSortDir(q.Get("sort_dir")),
+		Pagination: pg,
+	}, withTiming, ""
+}
+
 // labelFilterLimitProblem is the 400 detail for a job list naming more label
 // filters than a job can carry.
 var labelFilterLimitProblem = fmt.Sprintf("at most %d label filters are allowed", store.MaxLabelsPerJob)
+
+// labelMatchProblem is the 400 detail for a job list whose label_match is
+// neither "all" nor "any".
+const labelMatchProblem = `label_match must be "all" or "any"`
+
+// parseLabelMatch reads a job list's label_match parameter: "all" or "any",
+// or empty for the default. ok is false for any other value.
+func parseLabelMatch(v string) (match store.LabelMatch, ok bool) {
+	switch m := store.LabelMatch(v); m {
+	case "", store.LabelMatchAll:
+		return store.LabelMatchAll, true
+	case store.LabelMatchAny:
+		return m, true
+	}
+	return "", false
+}
 
 // runningProgressBatch sums each listed job's running tasks' progress in one query.
 // A failure degrades every job to zero running progress (absent from the map)

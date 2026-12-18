@@ -687,6 +687,38 @@ func TestLabelStore_SetJobLabels(t *testing.T) {
 	}
 }
 
+func TestLabelFilterTerms(t *testing.T) {
+	tests := []struct {
+		names []string
+		match store.LabelMatch
+		terms []string
+		ok    bool
+	}{
+		{nil, "", nil, true},
+		{nil, store.LabelMatchAny, nil, true},
+		{[]string{}, store.LabelMatchAny, []string{}, true},
+		{[]string{"maya", "Lighting"}, "", []string{"maya", "Lighting"}, true},
+		{[]string{"maya", "Lighting"}, store.LabelMatchAll, []string{"maya", "Lighting"}, true},
+		{[]string{"maya", "Lighting"}, store.LabelMatchAny, []string{"maya", "Lighting"}, true},
+		{[]string{"maya", "café"}, store.LabelMatchAll, nil, false},
+		{[]string{"maya", "café"}, "", nil, false},
+		{[]string{"maya", "café"}, "bogus", nil, false},
+		{[]string{"café", "maya", "-x"}, store.LabelMatchAny, []string{"maya"}, true},
+		{[]string{"café", "-x"}, store.LabelMatchAny, nil, false},
+		{[]string{"maya"}, "bogus", []string{"maya"}, true},
+	}
+	for _, tt := range tests {
+		in := slices.Clone(tt.names)
+		terms, ok := store.LabelFilterTerms(tt.names, tt.match)
+		if ok != tt.ok || !slices.Equal(terms, tt.terms) {
+			t.Errorf("LabelFilterTerms(%q, %q) = %q, %v; want %q, %v", tt.names, tt.match, terms, ok, tt.terms, tt.ok)
+		}
+		if !slices.Equal(tt.names, in) {
+			t.Errorf("LabelFilterTerms(%q, %q) changed its input to %q", in, tt.match, tt.names)
+		}
+	}
+}
+
 func TestLabelStore_ListJobsLabelFilter(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -699,25 +731,39 @@ func TestLabelStore_ListJobsLabelFilter(t *testing.T) {
 			submitLabelled(t, st, base, "job-c")
 
 			want := map[string][]string{"job-a": {"lighting", "maya"}, "job-b": {"maya"}, "job-c": {}}
+			all, anyOf := store.LabelMatchAll, store.LabelMatchAny
 			tests := []struct {
 				filter []string
+				match  store.LabelMatch
 				ids    []string
 			}{
-				{nil, []string{"job-a", "job-b", "job-c"}},
-				{[]string{"MAYA"}, []string{"job-a", "job-b"}},
-				{[]string{"maya", "lighting"}, []string{"job-a"}},
-				{[]string{"maya", "Maya"}, []string{"job-a", "job-b"}},
-				{[]string{"nope"}, nil},
-				{[]string{"maya", "nope"}, nil},
-				{[]string{"café"}, nil},
-				{[]string{"", " "}, []string{"job-a", "job-b", "job-c"}},
-				{[]string{"", "maya", " "}, []string{"job-a", "job-b"}},
-				{slices.Repeat([]string{"maya", "MAYA"}, store.MaxLabelsPerJob), []string{"job-a", "job-b"}},
+				{nil, "", []string{"job-a", "job-b", "job-c"}},
+				{[]string{"MAYA"}, "", []string{"job-a", "job-b"}},
+				{[]string{"maya", "lighting"}, "", []string{"job-a"}},
+				{[]string{"maya", "lighting"}, all, []string{"job-a"}},
+				{[]string{"maya", "Maya"}, "", []string{"job-a", "job-b"}},
+				{[]string{"nope"}, "", nil},
+				{[]string{"maya", "nope"}, "", nil},
+				{[]string{"café"}, "", nil},
+				{[]string{"maya", "café"}, all, nil},
+				{[]string{"", " "}, "", []string{"job-a", "job-b", "job-c"}},
+				{[]string{"", "maya", " "}, "", []string{"job-a", "job-b"}},
+				{slices.Repeat([]string{"maya", "MAYA"}, store.MaxLabelsPerJob), "", []string{"job-a", "job-b"}},
+
+				{nil, anyOf, []string{"job-a", "job-b", "job-c"}},
+				{[]string{"", " "}, anyOf, []string{"job-a", "job-b", "job-c"}},
+				{[]string{"LIGHTING"}, anyOf, []string{"job-a"}},
+				{[]string{"lighting", "maya"}, anyOf, []string{"job-a", "job-b"}},
+				{[]string{"maya", "nope"}, anyOf, []string{"job-a", "job-b"}},
+				{[]string{"café", "Lighting"}, anyOf, []string{"job-a"}},
+				{[]string{"nope"}, anyOf, nil},
+				{[]string{"café"}, anyOf, nil},
+				{[]string{"café", "-x"}, anyOf, nil},
 			}
 			for _, tt := range tests {
-				page, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tt.filter, SortBy: store.JobSortByName})
+				page, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tt.filter, LabelMatch: tt.match, SortBy: store.JobSortByName})
 				if err != nil {
-					t.Fatalf("ListJobs(labels %v): %v", tt.filter, err)
+					t.Fatalf("ListJobs(labels %v, match %q): %v", tt.filter, tt.match, err)
 				}
 				var ids []string
 				for _, j := range page.Items {
@@ -730,7 +776,7 @@ func TestLabelStore_ListJobsLabelFilter(t *testing.T) {
 					}
 				}
 				if !slices.Equal(ids, tt.ids) || page.Total != len(tt.ids) {
-					t.Errorf("ListJobs(labels %v) = %v (total %d), want %v", tt.filter, ids, page.Total, tt.ids)
+					t.Errorf("ListJobs(labels %v, match %q) = %v (total %d), want %v", tt.filter, tt.match, ids, page.Total, tt.ids)
 				}
 			}
 
@@ -740,6 +786,9 @@ func TestLabelStore_ListJobsLabelFilter(t *testing.T) {
 			}
 			if _, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tooMany}); !errors.Is(err, store.ErrTooManyLabels) {
 				t.Fatalf("ListJobs(%d label names) error = %v, want ErrTooManyLabels", len(tooMany)-1, err)
+			}
+			if _, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tooMany, LabelMatch: store.LabelMatchAny}); !errors.Is(err, store.ErrTooManyLabels) {
+				t.Fatalf("ListJobs(%d label names, any) error = %v, want ErrTooManyLabels", len(tooMany)-1, err)
 			}
 			if _, err := st.ListJobs(ctx, store.ListJobsOptions{Labels: tooMany[:store.MaxLabelsPerJob+1]}); err != nil {
 				t.Fatalf("ListJobs(%d label names and a blank): %v", store.MaxLabelsPerJob, err)

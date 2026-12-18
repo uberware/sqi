@@ -697,12 +697,13 @@ func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store
 	if err != nil {
 		return store.Page[store.Job]{}, err
 	}
-	opts.Labels = labels
-
-	where, args, ok := s.listJobsWhere(opts)
+	labels, ok := store.LabelFilterTerms(labels, opts.LabelMatch)
 	if !ok {
 		return store.Page[store.Job]{Items: []store.Job{}, Limit: opts.Pagination.Limit, Offset: opts.Pagination.Offset}, nil
 	}
+	opts.Labels = labels
+
+	where, args := s.listJobsWhere(opts)
 
 	// COUNT total matching rows (same WHERE, no ORDER/LIMIT).
 	var total int
@@ -752,14 +753,12 @@ func (s *Store) ListJobs(ctx context.Context, opts store.ListJobsOptions) (store
 }
 
 // listJobsWhere returns the WHERE clause of a ListJobs query, from " WHERE",
-// and its arguments; opts.Labels is as [store.LabelFilterNames] returns it. ok
-// is false when opts filters on a name that is not a valid label name
-// ([store.ValidLabelName]): no label has one, so no job matches and the query
-// is not run. Running it would not be safe either:
-// PostgreSQL's lower() of the bound name folds by the database's default
-// collation, which may fold beyond ASCII, so "\u212Aaya" (KELVIN SIGN) could
-// match the label "kaya" there and not on SQLite.
-func (s *Store) listJobsWhere(opts store.ListJobsOptions) (where string, args []any, ok bool) {
+// and its arguments. opts.Labels is as [store.LabelFilterTerms] returns it, so
+// every name is a valid label name ([store.ValidLabelName]). Only those may be
+// bound: PostgreSQL's lower() of the bound name folds by the database's
+// default collation, which may fold beyond ASCII, so "\u212Aaya" (KELVIN SIGN)
+// could match the label "kaya" there and not on SQLite.
+func (s *Store) listJobsWhere(opts store.ListJobsOptions) (where string, args []any) {
 	where = ` WHERE 1=1`
 	args = make([]any, 0, 5)
 
@@ -787,16 +786,20 @@ func (s *Store) listJobsWhere(opts store.ListJobsOptions) (where string, args []
 		where += frag
 		args = append(args, sargs...)
 	}
+	if len(opts.Labels) == 0 {
+		return where, args
+	}
 	for _, n := range opts.Labels {
-		if !store.ValidLabelName(n) {
-			return "", nil, false
-		}
 		args = append(args, n)
 	}
-	// One EXISTS per name, each the same text; the names are bound in order.
+	// The names are bound in order. Any: one EXISTS whose names are ORed. All:
+	// one EXISTS per name, each the same text.
+	if opts.LabelMatch == store.LabelMatchAny {
+		conds := slices.Repeat([]string{s.d.CIEqual("l.name")}, len(opts.Labels))
+		return where + sqlJobHasLabel + "(" + strings.Join(conds, " OR ") + "))", args
+	}
 	jobHasLabel := sqlJobHasLabel + s.d.CIEqual("l.name") + ")"
-	where += strings.Repeat(jobHasLabel, len(opts.Labels))
-	return where, args, true
+	return where + strings.Repeat(jobHasLabel, len(opts.Labels)), args
 }
 
 // UpdateJob implements [store.JobStore].

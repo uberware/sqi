@@ -86,7 +86,7 @@
 /* The label filter, after the search box. */
 .labelFilter {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
 }
 
@@ -96,6 +96,15 @@
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
+}
+
+.labelMatch {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
 }
 
 /* ── Bulk action bar ─────────────────────────────────────────────────────────── */

@@ -243,7 +243,7 @@ can show it to the artist.
 
 | Method | Description |
 |---|---|
-| `list_jobs(*, status, farm_id, queue_id, owner, project, sort_by, sort_dir, limit, offset, include_timing=False, labels=None) -> Page[Job]` | One page of jobs. `include_timing=True` adds each job's `remaining_seconds`, `remaining_basis` and `as_of`; otherwise they are `None`. `labels` keeps only the jobs carrying every named label (at most 16; an unknown name gives an empty page). |
+| `list_jobs(*, status, farm_id, queue_id, owner, project, sort_by, sort_dir, limit, offset, include_timing=False, labels=None, label_match=None) -> Page[Job]` | One page of jobs. `include_timing=True` adds each job's `remaining_seconds`, `remaining_basis` and `as_of`; otherwise they are `None`. `labels` keeps only the jobs carrying every named label, or with `label_match="any"` at least one (at most 16; no job carries an unknown name). |
 | `iter_jobs(...) -> Iterator[Job]` | Same filters, auto-paged. |
 | `get_job(job_id) -> Job` | Detailed job with `steps` and `task_counts`; 404 → `NotFoundError`. Each `Step` also carries its own `task_counts` and `progress_percent` (0-100, counting running tasks by their reported progress; `None` for a step with no non-canceled tasks, or when the server could not read them). |
 | `pause_job(job_id) -> Job` / `resume_job(job_id) -> Job` | Pause (a pending, running or blocked job) / resume; returns the updated job. A resumed job still waiting on `depends_on` comes back `blocked`, or already `pending`/`canceled` if its upstreams finished while it was paused. |

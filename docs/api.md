@@ -359,7 +359,8 @@ Filter parameters (all optional):
 | `farm_id` | UUID | Filter by farm |
 | `owner` | string | Filter by owner |
 | `project` | string | Filter by project |
-| `label` | label name, repeatable (at most 16) | Keep the jobs carrying every named label (`?label=maya&label=lighting`). Names match ignoring case. Blank values and a name given twice are ignored. A name no label has gives an empty page, not an error, so a saved URL keeps working after a label is deleted. More than 16 names is a `400` |
+| `label` | label name, repeatable (at most 16) | Keep the jobs carrying every named label (`?label=maya&label=lighting`), or with `label_match=any` at least one of them. Names match ignoring case. Blank values and a name given twice are ignored. No job carries a name no label has, so such a name gives an empty page under `all` and is passed over under `any`, not an error, and a saved URL keeps working after a label is deleted. More than 16 names is a `400` |
+| `label_match` | `all`, `any` | Whether a job must carry every `label` or at least one (default: `all`). Any other value is a `400` |
 | `search` | string | Case-insensitive substring over name, id, owner, project, note. Whitespace-separated words are matched as independent terms, ANDed and order-independent (e.g. `night alice` matches a job named "Nightly" owned by "alice") |
 | `sort_by` | `created_at`, `priority`, `status`, `updated_at`, `name` | Sort field (default: `created_at`) |
 | `sort_dir` | `asc`, `desc` | Sort direction (default: `asc`) |
@@ -598,7 +599,8 @@ yellow, `urgent` red). A job gets its labels at submission, from the `label`
 query parameter or the product route's `labels` field plus the product's
 [default labels](products.md#default-labels), and they can be replaced later
 with [`PUT /jobs/{id}/labels`](#edit-a-jobs-labels). The job list filters by
-them with `?label=`.
+them with `?label=`, keeping the jobs that carry every named label or, with
+`label_match=any`, at least one.
 
 | Method and path | Permission | |
 |---|---|---|

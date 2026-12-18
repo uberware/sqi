@@ -577,6 +577,25 @@ describe('JobList', () => {
       expect(last?.search).toContain('label=alpha&label=beta')
     })
 
+    it('puts the label filter on its own row, below the status and search row', async () => {
+      farmLabels = [makeLabel('alpha')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, { wrapper: Wrapper })
+
+      const filter = await screen.findByRole('group', { name: /has all of/i })
+      const statusAndSearchRow = screen.getByRole('toolbar', {
+        name: 'Filter by status',
+      }).parentElement
+      if (!statusAndSearchRow) throw new Error('status toolbar has no parent')
+      const search = screen.getByRole('searchbox', { name: 'Search jobs' })
+      expect(statusAndSearchRow.contains(search)).toBe(true)
+      expect(statusAndSearchRow.contains(filter)).toBe(false)
+      expect(
+        statusAndSearchRow.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    })
+
     it('restores the label filter from the URL on load', async () => {
       farmLabels = [makeLabel('alpha'), makeLabel('beta')]
       fetchMock.mockResolvedValue(okJson(makeListResponse([])))
@@ -609,6 +628,60 @@ describe('JobList', () => {
       await waitFor(() =>
         expect(jobListRequests().at(-1)?.searchParams.getAll('label')).toEqual(['beta']),
       )
+    })
+
+    it('sends no label_match while the filter matches every label', async () => {
+      farmLabels = [makeLabel('alpha')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => <Wrapper route="/jobs?label=alpha">{children}</Wrapper>,
+      })
+
+      await waitFor(() => expect(jobListRequests().length).toBeGreaterThan(0))
+      expect(jobListRequests()[0]?.searchParams.has('label_match')).toBe(false)
+      expect(screen.getByRole('combobox', { name: 'Labels: has' })).toHaveValue('all')
+    })
+
+    it('matches any chosen label once the match is set to any', async () => {
+      const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+      farmLabels = [makeLabel('alpha'), makeLabel('beta')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => (
+          <Wrapper route="/jobs?label=alpha&label=beta">{children}</Wrapper>
+        ),
+      })
+
+      const match = await screen.findByRole('combobox', { name: 'Labels: has' })
+      expect(
+        within(match)
+          .getAllByRole('option')
+          .map((o) => o.textContent),
+      ).toEqual(['all', 'any'])
+      await user.selectOptions(match, 'any')
+
+      await waitFor(() =>
+        expect(jobListRequests().at(-1)?.searchParams.get('label_match')).toBe('any'),
+      )
+      expect(jobListRequests().at(-1)?.searchParams.getAll('label')).toEqual(['alpha', 'beta'])
+      expect(screen.getByRole('group', { name: /has any of/i })).toBeInTheDocument()
+    })
+
+    it('restores the any match from the URL on load', async () => {
+      farmLabels = [makeLabel('alpha')]
+      fetchMock.mockResolvedValue(okJson(makeListResponse([])))
+
+      render(<JobList />, {
+        wrapper: ({ children }) => (
+          <Wrapper route="/jobs?label=alpha&label_match=any">{children}</Wrapper>
+        ),
+      })
+
+      await waitFor(() => expect(jobListRequests().length).toBeGreaterThan(0))
+      expect(jobListRequests()[0]?.searchParams.get('label_match')).toBe('any')
+      expect(await screen.findByRole('combobox', { name: 'Labels: has' })).toHaveValue('any')
     })
 
     it('offers no label filter while the farm has no labels', async () => {

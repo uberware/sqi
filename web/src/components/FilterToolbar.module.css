@@ -7,6 +7,13 @@
   flex-wrap: wrap;
 }
 
+/* The status and search row, with a second row under it. */
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .bar {
   padding: var(--space-3) var(--space-8);
   background: var(--color-surface);

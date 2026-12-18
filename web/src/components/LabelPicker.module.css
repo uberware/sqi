@@ -7,6 +7,19 @@
   gap: var(--space-2);
 }
 
+/* One row: chips at the start, the select and Add button pushed to the end. */
+.inline {
+  flex: 1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+}
+
+.inline .addRow {
+  margin-left: auto;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

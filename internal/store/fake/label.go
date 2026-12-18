@@ -246,26 +246,23 @@ func (s *Store) jobLabelsLocked(id string) []store.Label {
 	return s.labelsByIDLocked(s.jobLabels[id])
 }
 
-// jobCarriesLabelsLocked reports whether job id carries every label in names,
-// matched ignoring ASCII case, as sqlstore's ListJobs filter matches. A name
-// that is not a valid label name matches no job. The caller holds s.mu.
-func (s *Store) jobCarriesLabelsLocked(id string, names []string) bool {
-	for _, n := range names {
-		if !store.ValidLabelName(n) {
-			return false
-		}
-		carried := false
-		for _, lid := range s.jobLabels[id] {
-			if asciiEqFold(s.labels[lid].Name, n) {
-				carried = true
-				break
-			}
-		}
-		if !carried {
-			return false
-		}
+// jobMatchesLabelsLocked reports whether job id carries every label in names,
+// or with [store.LabelMatchAny] at least one, matched ignoring ASCII case as
+// sqlstore's ListJobs filter matches. names is as [store.LabelFilterTerms]
+// returns it; none matches every job. The caller holds s.mu.
+func (s *Store) jobMatchesLabelsLocked(id string, names []string, match store.LabelMatch) bool {
+	if len(names) == 0 {
+		return true
 	}
-	return true
+	carries := func(n string) bool {
+		return slices.ContainsFunc(s.jobLabels[id], func(lid string) bool {
+			return asciiEqFold(s.labels[lid].Name, n)
+		})
+	}
+	if match == store.LabelMatchAny {
+		return slices.ContainsFunc(names, carries)
+	}
+	return !slices.ContainsFunc(names, func(n string) bool { return !carries(n) })
 }
 
 // submissionLabelsLocked is the in-memory counterpart of sqlstore's

@@ -14,6 +14,10 @@
  * Add is disabled and a note says why; the select stays enabled, so focus
  * stays on it and the note is read as its description. Names compare
  * ignoring case, as the server matches them.
+ *
+ * The `stacked` layout puts the select under the chips. The `inline` layout
+ * puts them on one row, the chips at the start and the select and Add button
+ * at the end, for a filter bar.
  */
 
 import { useEffect, useId, useRef, useState } from 'react'
@@ -33,6 +37,8 @@ export interface LabelPickerProps {
   disabled?: boolean
   /** Id of a visible label naming the picker; without it the group is named "Labels". */
   'aria-labelledby'?: string
+  /** `stacked` (the default) or `inline`; see the component comment. */
+  layout?: 'stacked' | 'inline'
 }
 
 const fold = (name: string) => name.toLowerCase()
@@ -43,6 +49,7 @@ export default function LabelPicker({
   fixed = [],
   disabled = false,
   'aria-labelledby': labelledBy,
+  layout = 'stacked',
 }: LabelPickerProps) {
   const { data: labels, isLoading, isError } = useLabels()
   const byName = new Map((labels ?? []).map((l) => [fold(l.name), l]))
@@ -80,7 +87,13 @@ export default function LabelPicker({
   const group = labelledBy ? { 'aria-labelledby': labelledBy } : { 'aria-label': 'Labels' }
 
   return (
-    <div role="group" {...group} className={styles.picker}>
+    <div
+      role="group"
+      {...group}
+      className={[styles.picker, layout === 'inline' ? styles.inline : '']
+        .filter(Boolean)
+        .join(' ')}
+    >
       {(fixed.length > 0 || chosen.length > 0) && (
         <ul className={styles.chips}>
           {fixed.map((l) => (

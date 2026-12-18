@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -514,10 +515,11 @@ func TestPutJobLabels_Refusals(t *testing.T) {
 
 func TestListJobs_LabelFilter(t *testing.T) {
 	cases := []struct {
-		name     string
-		query    string
-		wantCode int
-		wantJobs []string // owners of the jobs listed, sorted
+		name       string
+		query      string
+		wantCode   int
+		wantJobs   []string // owners of the jobs listed, sorted
+		wantDetail string   // the 400 detail; empty means the label limit's
 	}{
 		{name: "one label", query: "?label=maya", wantCode: http.StatusOK, wantJobs: []string{"both", "maya-only"}},
 		{name: "every label", query: "?label=maya&label=LIGHTING", wantCode: http.StatusOK, wantJobs: []string{"both"}},
@@ -529,6 +531,15 @@ func TestListJobs_LabelFilter(t *testing.T) {
 		{name: "16 names and blanks", query: "?label=maya" + distinctLabelQuery(15) + "&label=&label=%20", wantCode: http.StatusOK, wantJobs: []string{}},
 		{name: "bare label", query: "?label=", wantCode: http.StatusOK, wantJobs: []string{"both", "maya-only", "none"}},
 		{name: "blank and a name", query: "?label=&label=maya", wantCode: http.StatusOK, wantJobs: []string{"both", "maya-only"}},
+		{name: "match all", query: "?label=maya&label=lighting&label_match=all", wantCode: http.StatusOK, wantJobs: []string{"both"}},
+		{name: "match any", query: "?label=lighting&label=MAYA&label_match=any", wantCode: http.StatusOK, wantJobs: []string{"both", "maya-only"}},
+		{name: "match any of one", query: "?label=lighting&label_match=any", wantCode: http.StatusOK, wantJobs: []string{"both"}},
+		{name: "match any with an unknown name", query: "?label=nope&label=lighting&label_match=any", wantCode: http.StatusOK, wantJobs: []string{"both"}},
+		{name: "match any with an invalid name", query: "?label=-x&label=lighting&label_match=any", wantCode: http.StatusOK, wantJobs: []string{"both"}},
+		{name: "match any of no names", query: "?label_match=any", wantCode: http.StatusOK, wantJobs: []string{"both", "maya-only", "none"}},
+		{name: "match any of 17 names", query: "?label_match=any&label=maya" + distinctLabelQuery(16), wantCode: http.StatusBadRequest},
+		{name: "empty match", query: "?label=maya&label=lighting&label_match=", wantCode: http.StatusOK, wantJobs: []string{"both"}},
+		{name: "unknown match", query: "?label=maya&label_match=ANY", wantCode: http.StatusBadRequest, wantDetail: `label_match must be "all" or "any"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -544,8 +555,9 @@ func TestListJobs_LabelFilter(t *testing.T) {
 				t.Fatalf("code = %d, want %d — body: %s", rec.Code, tc.wantCode, rec.Body)
 			}
 			if tc.wantCode != http.StatusOK {
-				if got := problemDetail(t, rec); got != "at most 16 label filters are allowed" {
-					t.Errorf("detail = %q", got)
+				want := cmp.Or(tc.wantDetail, "at most 16 label filters are allowed")
+				if got := problemDetail(t, rec); got != want {
+					t.Errorf("detail = %q, want %q", got, want)
 				}
 				return
 			}

@@ -200,11 +200,13 @@ export default function JobList() {
   const { data: farmLabels } = useLabels()
   const showLabelFilter = (farmLabels?.length ?? 0) > 0 || filters.labels.length > 0
   const labelFilterId = useId()
+  const labelMatchId = useId()
 
   const queryParams: Parameters<typeof useListJobs>[0] = {
     ...(filters.status ? { status: filters.status } : {}),
     ...(filters.search ? { search: filters.search } : {}),
     ...(filters.labels.length > 0 ? { labels: filters.labels } : {}),
+    ...(filters.labels.length > 0 && filters.labelMatch === 'any' ? { label_match: 'any' } : {}),
     sort_by: filters.sortField,
     sort_dir: filters.sortDir,
     limit: filters.pageSize,
@@ -411,20 +413,37 @@ export default function JobList() {
         onSearchChange={filters.setSearch}
         searchPlaceholder="Search by name, ID, owner, or note…"
         searchLabel="Search jobs"
-      >
-        {showLabelFilter && (
-          <div className={styles.labelFilter}>
-            <span id={labelFilterId} className={styles.labelFilterLabel}>
-              Labels (has all of)
-            </span>
-            <LabelPicker
-              value={filters.labels}
-              onChange={filters.setLabels}
-              aria-labelledby={labelFilterId}
-            />
-          </div>
-        )}
-      </FilterToolbar>
+        below={
+          showLabelFilter ? (
+            <div className={styles.labelFilter}>
+              <label htmlFor={labelMatchId} className={styles.labelFilterLabel}>
+                Labels: has
+              </label>
+              <select
+                id={labelMatchId}
+                className={styles.labelMatch}
+                value={filters.labelMatch}
+                onChange={(e) => filters.setLabelMatch(e.target.value === 'any' ? 'any' : 'all')}
+              >
+                <option value="all">all</option>
+                <option value="any">any</option>
+              </select>
+              <span className={styles.labelFilterLabel} aria-hidden="true">
+                of
+              </span>
+              <span id={labelFilterId} className="visuallyHidden">
+                Labels, has {filters.labelMatch} of
+              </span>
+              <LabelPicker
+                value={filters.labels}
+                onChange={filters.setLabels}
+                aria-labelledby={labelFilterId}
+                layout="inline"
+              />
+            </div>
+          ) : undefined
+        }
+      />
 
       {isError && (
         <ErrorBanner>

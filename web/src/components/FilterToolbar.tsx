@@ -22,6 +22,8 @@ export interface FilterToolbarProps {
   variant?: 'bar' | 'inline'
   /** Further filter controls, after the search box. */
   children?: ReactNode
+  /** A second row of controls under the status and search row, in the same bar. */
+  below?: ReactNode
 }
 
 export default function FilterToolbar({
@@ -34,11 +36,11 @@ export default function FilterToolbar({
   searchLabel,
   variant = 'bar',
   children,
+  below,
 }: FilterToolbarProps) {
-  return (
-    <div
-      className={[styles.toolbar, variant === 'bar' ? styles.bar : ''].filter(Boolean).join(' ')}
-    >
+  const bar = variant === 'bar' ? styles.bar : ''
+  const row = (
+    <div className={styles.toolbar}>
       <div className={styles.filterBar} role="toolbar" aria-label="Filter by status">
         {statuses.map(({ label, value, count }) => (
           <button
@@ -70,6 +72,14 @@ export default function FilterToolbar({
         aria-label={searchLabel}
       />
       {children}
+    </div>
+  )
+  // One shape whether or not there is a second row, so its arrival does not
+  // remount the search box and drop what is typed in it.
+  return (
+    <div className={[styles.rows, bar].filter(Boolean).join(' ')}>
+      {row}
+      {below}
     </div>
   )
 }

@@ -78,8 +78,13 @@ export type ListJobsParams = {
   farm_id?: string
   queue_id?: string
   project?: string
-  /** Only jobs carrying every one of these labels (names, matched ignoring case). */
+  /**
+   * Only jobs carrying these labels (names, matched ignoring case): every one,
+   * or with `label_match: 'any'` at least one.
+   */
   labels?: string[]
+  /** How `labels` matches; the server's default is `all`. */
+  label_match?: 'all' | 'any'
   sort_by?: 'created_at' | 'priority' | 'status' | 'updated_at' | 'name'
   sort_dir?: 'asc' | 'desc'
   limit?: number
@@ -252,6 +257,7 @@ export function fetchListJobs(params: ListJobsParams): Promise<ListResponse<Job>
       offset: params.offset,
       include: params.include_timing ? 'timing' : undefined,
       label: params.labels,
+      label_match: params.label_match,
     })}`,
   )
 }
