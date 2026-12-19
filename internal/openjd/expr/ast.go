@@ -91,10 +91,8 @@ type IntLit struct {
 type FloatLit struct {
 	Offset int
 	Val    float64
-	// Text is the literal as written, which the value renders as while it is
-	// copied unchanged (Expression Language §1.3.4). It is empty for a literal
-	// written with an underscore separator or a point with no digit on one
-	// side, which renders as Python's repr (floatLiteralText).
+	// Text is what the value renders as while it is copied unchanged
+	// (Expression Language §1.3.4), or empty for repr; see floatLiteralText.
 	Text string
 }
 

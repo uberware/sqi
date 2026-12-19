@@ -449,10 +449,7 @@ func evalLiteral(n Node) (v Value, ok bool) {
 	case *IntLit:
 		return Int(lit.Val), true
 	case *FloatLit:
-		if lit.Text != "" {
-			return floatRendered(lit.Val, lit.Text), true
-		}
-		return Float(lit.Val), true
+		return floatRendered(lit.Val, lit.Text), true
 	case *StringLit:
 		return String(lit.Val), true
 	case *BoolLit:

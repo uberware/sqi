@@ -520,14 +520,13 @@ func extremumFloat(vals []Value, wantMin bool) (Value, error) {
 	if len(vals) == 0 {
 		return Value{}, emptyListError(extremumName(wantMin))
 	}
-	best := 0
-	for i, v := range vals[1:] {
-		f, b := v.AsFloat(), vals[best].AsFloat()
-		if (wantMin && f < b) || (!wantMin && f > b) {
-			best = i + 1
+	best, bestF := vals[0], vals[0].AsFloat()
+	for _, v := range vals[1:] {
+		if f := v.AsFloat(); (wantMin && f < bestF) || (!wantMin && f > bestF) {
+			best, bestF = v, f
 		}
 	}
-	return vals[best], nil
+	return best, nil
 }
 
 // extremumName names the caller for the empty-list message.

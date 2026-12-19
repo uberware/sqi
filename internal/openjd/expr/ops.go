@@ -41,7 +41,7 @@ func identity(v Value) (Value, error) { return v, nil }
 // so its result renders as Python's repr rather than the operand's source
 // text (Expression Language §1.3.4; the expr1.1.6--numeric-literals fixture
 // expects "+1.5e3" to print 1500.0).
-func posFloat(v Value) (Value, error) { return Float(v.f), nil }
+func posFloat(v Value) (Value, error) { return floatValue(v.AsFloat()) }
 
 // shapeBinary adapts a two-operand implementation to a Shape's argument slice.
 func shapeBinary(f func(l, r Value) (Value, error)) func(args []Value) (Value, error) {

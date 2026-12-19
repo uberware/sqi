@@ -8,12 +8,14 @@ import (
 	"github.com/uberware/sqi/internal/openjd/expr"
 )
 
-// TestFloatLiteral_KeepsSourceSpelling pins Expression Language §1.3.4 for a
-// float literal: a float copied without modification renders as written, and
-// any operation on it renders Python's repr. The expectations are the
+// TestFloat_KeepsSourceSpelling pins Expression Language §1.3.4: a float
+// copied without modification renders as written, and any operation on it
+// renders Python's repr. Param.V is a FLOAT parameter submitted as "3.500"
+// (the expr1.3.4--float-passthrough fixture). The expectations are the
 // reference implementation's (openjd-model 0.15.0) except where a case's
 // comment says otherwise.
-func TestFloatLiteral_KeepsSourceSpelling(t *testing.T) {
+func TestFloat_KeepsSourceSpelling(t *testing.T) {
+	syms := expr.MapSymbols{"Param.V": expr.ValueFromText(expr.TFloat, "3.500", expr.PathPOSIX)}
 	for _, tc := range []struct {
 		src  string
 		want string
@@ -50,6 +52,10 @@ func TestFloatLiteral_KeepsSourceSpelling(t *testing.T) {
 		{"[x for x in [1.50]]", "[1.50]"},
 		{"string(1.50)", "1.50"},
 		{"repr_json([1.50])", "[1.50]"},
+		{"Param.V", "3.500"},
+		{"Param.V if true else 0.0", "3.500"},
+		{"0.0 if false else Param.V", "3.500"},
+		{"[Param.V][0]", "3.500"},
 
 		// An operation: Python's repr.
 		{"+1.50", "1.5"},
@@ -63,6 +69,8 @@ func TestFloatLiteral_KeepsSourceSpelling(t *testing.T) {
 		{"abs(1.50)", "1.5"},
 		{"sum([1.50])", "1.5"},
 		{"1.50.round(1)", "1.5"},
+		{"Param.V + 1", "4.5"},
+		{"+Param.V", "3.5"},
 
 		// An underscore is a reading aid, not part of a float's spelling, so a
 		// literal written with one renders as repr.
@@ -80,7 +88,7 @@ func TestFloatLiteral_KeepsSourceSpelling(t *testing.T) {
 		{"[1.]", "[1.0]"},
 	} {
 		t.Run(tc.src, func(t *testing.T) {
-			v, err := expr.Eval(tc.src, nil, expr.TAny)
+			v, err := expr.Eval(tc.src, syms, expr.TAny)
 			if err != nil {
 				t.Fatalf("Eval(%q): %v", tc.src, err)
 			}
@@ -107,31 +115,6 @@ func TestFloatLiteral_SpellingIsNotData(t *testing.T) {
 		}
 		if v.String() != "true" {
 			t.Errorf("Eval(%q) = %s, want true", src, v)
-		}
-	}
-}
-
-// TestFloatParam_KeepsSpellingThroughCopies pins §1.3.4's fixture
-// expr1.3.4--float-passthrough on a FLOAT parameter submitted as "3.500".
-func TestFloatParam_KeepsSpellingThroughCopies(t *testing.T) {
-	syms := expr.MapSymbols{"Param.V": expr.ValueFromText(expr.TFloat, "3.500", expr.PathPOSIX)}
-	for _, tc := range []struct {
-		src  string
-		want string
-	}{
-		{"Param.V", "3.500"},
-		{"Param.V + 1", "4.5"},
-		{"+Param.V", "3.5"},
-		{"Param.V if true else 0.0", "3.500"},
-		{"0.0 if false else Param.V", "3.500"},
-		{"[Param.V][0]", "3.500"},
-	} {
-		v, err := expr.Eval(tc.src, syms, expr.TAny)
-		if err != nil {
-			t.Fatalf("Eval(%q): %v", tc.src, err)
-		}
-		if got := v.String(); got != tc.want {
-			t.Errorf("Eval(%q) renders %q, want %q", tc.src, got, tc.want)
 		}
 	}
 }
