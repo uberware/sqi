@@ -111,8 +111,13 @@ func TestServerConfig_CarriesTheRestOfTheConfig(t *testing.T) {
 	cfg.Store.Postgres.DSN = "postgres://u@db.example/sqi"
 	cfg.Store.Postgres.MaxConns = 23
 	cfg.HTTP.WebSocket.MaxSubscriptions = 5
+	cfg.Store.WALSizeLimit = config.WALSizeLimitConfig{Enabled: true, MaxMB: 24}
 
 	got := serverConfig(cfg, scheduler.Config{FarmID: "farm-42"})
+
+	if got.SQLiteWALSizeLimit != 24<<20 {
+		t.Errorf("SQLiteWALSizeLimit = %d, want %d", got.SQLiteWALSizeLimit, 24<<20)
+	}
 
 	if got.HTTPAddr != ":9999" {
 		t.Errorf("HTTPAddr = %q, want %q", got.HTTPAddr, ":9999")
@@ -260,6 +265,11 @@ func TestIgnoredStoreKeys(t *testing.T) {
 			"postgres, both set", "postgres",
 			config.Sources{StoreSQLitePath: true, StoreCheckpointInterval: true},
 			[]string{"store.sqlite_path", "store.checkpoint_interval"},
+		},
+		{
+			"postgres, wal_size_limit set", "postgres",
+			config.Sources{StoreWALSizeLimit: true},
+			[]string{"store.wal_size_limit"},
 		},
 	}
 	for _, tc := range tests {

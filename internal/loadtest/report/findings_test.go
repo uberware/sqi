@@ -115,34 +115,60 @@ func TestFindings(t *testing.T) {
 			},
 		},
 		{
-			name: "wal grows and never shrinks", rule: RuleWALNeverShrank, severity: SeverityWarn, fire: true,
+			name: "wal checkpoints fall behind", rule: RuleWALCheckpointsBehind, severity: SeverityWarn, fire: true,
+			build: func() *Record {
+				r := baseRecord()
+				r.Series = []measure.Series{
+					values("store.wal_checkpoint_partial_streak", "checkpoints", time.Minute, 0, 1, 2, 3, 0),
+					values("store.wal_checkpoint_pages", "pages", time.Minute, 0, 400, 1200, 2600, 2600),
+					values("store.wal_checkpoint_remaining_pages", "pages", time.Minute, 0, 40, 900, 2500, 0),
+				}
+				return r
+			},
+		},
+		{
+			// The WAL's page count fell between the second and third partial
+			// checkpoint: SQLite's automatic checkpoint caught up and restarted
+			// the WAL in between, so no three in a row left the same WAL behind.
+			name: "wal restarts between partial checkpoints", rule: RuleWALCheckpointsBehind,
+			build: func() *Record {
+				r := baseRecord()
+				r.Series = []measure.Series{
+					values("store.wal_checkpoint_partial_streak", "checkpoints", time.Minute, 0, 1, 2, 3, 4, 0),
+					values("store.wal_checkpoint_pages", "pages", time.Minute, 0, 400, 900, 300, 700, 700),
+					values("store.wal_checkpoint_remaining_pages", "pages", time.Minute, 0, 40, 90, 30, 70, 0),
+				}
+				return r
+			},
+		},
+		{
+			name: "wal checkpoints partial twice in a row", rule: RuleWALCheckpointsBehind,
+			build: func() *Record {
+				r := baseRecord()
+				r.Series = []measure.Series{
+					values("store.wal_checkpoint_partial_streak", "checkpoints", time.Minute, 0, 1, 2, 0, 1, 2, 0),
+				}
+				return r
+			},
+		},
+		{
+			// B37: SQLite never shrinks the WAL file, so a file that only grows
+			// while every checkpoint completes is healthy.
+			name: "wal file grows while every checkpoint completes", rule: RuleWALCheckpointsBehind,
+			build: func() *Record {
+				r := baseRecord()
+				r.Series = []measure.Series{
+					ramp("disk.sqlite_wal_bytes", "bytes", 10, time.Minute, 4<<20, 1<<20),
+					ramp("store.wal_checkpoint_partial_streak", "checkpoints", 10, time.Minute, 0, 0),
+				}
+				return r
+			},
+		},
+		{
+			name: "wal on a server with no checkpoint metrics", rule: RuleWALCheckpointsBehind,
 			build: func() *Record {
 				r := baseRecord()
 				r.Series = []measure.Series{ramp("disk.sqlite_wal_bytes", "bytes", 10, time.Minute, 1<<20, 1<<20)}
-				return r
-			},
-		},
-		{
-			name: "wal checkpoints", rule: RuleWALNeverShrank,
-			build: func() *Record {
-				r := baseRecord()
-				r.Series = []measure.Series{values("disk.sqlite_wal_bytes", "bytes", time.Minute, 1<<20, 4<<20, 8<<20, 100, 2<<20, 3<<20)}
-				return r
-			},
-		},
-		{
-			name: "wal on a run shorter than five minutes", rule: RuleWALNeverShrank,
-			build: func() *Record {
-				r := baseRecord()
-				r.Series = []measure.Series{ramp("disk.sqlite_wal_bytes", "bytes", 5, time.Minute, 1<<20, 1<<20)}
-				return r
-			},
-		},
-		{
-			name: "wal never grew", rule: RuleWALNeverShrank,
-			build: func() *Record {
-				r := baseRecord()
-				r.Series = []measure.Series{ramp("disk.sqlite_wal_bytes", "bytes", 10, time.Minute, 0, 0)}
 				return r
 			},
 		},
@@ -486,4 +512,30 @@ func TestFindings_FellBehindMessage(t *testing.T) {
 		return
 	}
 	t.Fatal("server-fell-behind did not fire")
+}
+
+func TestFindings_WALCheckpointsBehindMessage(t *testing.T) {
+	r := baseRecord()
+	r.Series = []measure.Series{
+		values("store.wal_checkpoint_partial_streak", "checkpoints", time.Minute, 0, 3, 6, 0, 4, 0, 1),
+		values("store.wal_checkpoint_pages", "pages", time.Minute, 0, 900, 6000, 6000, 6200, 6200, 9999),
+		// The 9998 belongs to a single partial checkpoint, not a run that
+		// fell behind, so the message does not report it.
+		values("store.wal_checkpoint_remaining_pages", "pages", time.Minute, 0, 120, 5926, 0, 300, 0, 9998),
+	}
+	for _, f := range Findings(r, t0) {
+		if f.Rule != RuleWALCheckpointsBehind {
+			continue
+		}
+		for _, want := range []string{"6 periodic WAL checkpoints in a row", "up to 5926 pages"} {
+			if !strings.Contains(f.Message, want) {
+				t.Errorf("message %q lacks %q", f.Message, want)
+			}
+		}
+		if strings.Contains(f.Message, "9998") {
+			t.Errorf("message %q reports pages from outside a run that fell behind", f.Message)
+		}
+		return
+	}
+	t.Fatal("wal-checkpoints-behind did not fire")
 }

@@ -73,6 +73,7 @@ func (s *scrapeState) apply(rec *measure.Recorder, t time.Time, body []byte) err
 
 	s.recordProcess(rec, t, fams)
 	s.recordScheduler(rec, t, fams)
+	recordStore(rec, t, fams)
 	s.recordHTTP(rec, t, fams)
 	return nil
 }
@@ -231,6 +232,23 @@ func (s *scrapeState) recordScheduler(rec *measure.Recorder, t time.Time, fams m
 	})
 	if v, ok := gauge(fams, "sqi_scheduler_lease_mark_wait_seconds_total"); ok {
 		rec.Add("sched.lease_mark_wait_s", "s", t, v)
+	}
+}
+
+// recordStore records the SQLite store's checkpoint families. A server on
+// PostgreSQL serves none of them, so it gets no store.wal_* series.
+func recordStore(rec *measure.Recorder, t time.Time, fams map[string]*dto.MetricFamily) {
+	forEach(fams, "sqi_store_wal_checkpoints_total", func(m *dto.Metric, v float64) {
+		rec.Add(labeled("store.wal_checkpoints", labelValue(m, "result")), "checkpoints", t, v)
+	})
+	for _, g := range []struct{ family, series, unit string }{
+		{"sqi_store_wal_checkpoint_pages", "store.wal_checkpoint_pages", "pages"},
+		{"sqi_store_wal_checkpoint_remaining_pages", "store.wal_checkpoint_remaining_pages", "pages"},
+		{"sqi_store_wal_checkpoint_partial_streak", "store.wal_checkpoint_partial_streak", "checkpoints"},
+	} {
+		if v, ok := gauge(fams, g.family); ok {
+			rec.Add(g.series, g.unit, t, v)
+		}
 	}
 }
 

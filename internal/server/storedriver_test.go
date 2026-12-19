@@ -101,6 +101,11 @@ func TestServer_ReadyzNamesTheStoreDriver(t *testing.T) {
 			if !strings.Contains(string(mbody), `sqi_store_pool_max_connections{pool="write"}`) {
 				t.Errorf("/metrics has no sqi_store_pool_max_connections for the write pool on the %s driver", tc.name)
 			}
+			// Only SQLite runs WAL checkpoints, so only it serves their families.
+			hasCheckpoints := strings.Contains(string(mbody), `sqi_store_wal_checkpoints_total{result="complete"}`)
+			if hasCheckpoints != (tc.name == "sqlite") {
+				t.Errorf("/metrics serves sqi_store_wal_checkpoints_total = %v on the %s driver", hasCheckpoints, tc.name)
+			}
 		})
 	}
 }
@@ -130,5 +135,25 @@ func TestServer_OpenStoreResolvesTheSQLitePath(t *testing.T) {
 	}
 	if want := filepath.Join(dir, "sqi.db"); got != want {
 		t.Errorf("opened %q, want %q", got, want)
+	}
+}
+
+// TestServer_OpenStorePassesTheWALSizeLimit verifies the configured WAL size
+// limit reaches the SQLite backend.
+func TestServer_OpenStorePassesTheWALSizeLimit(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SQLitePath = filepath.Join(t.TempDir(), "sqi.db")
+	cfg.SQLiteWALSizeLimit = 32 << 20
+	s := New(cfg, slog.New(slog.DiscardHandler), nil)
+	var got int64
+	s.openBackend = func(_ context.Context, o backend.Options) (backend.Backend, error) {
+		got = o.SQLiteWALSizeLimit
+		return nil, errors.New("stop after the options are captured")
+	}
+	if err := s.openStore(t.Context()); err == nil {
+		t.Fatal("openStore succeeded with a failing backend")
+	}
+	if got != 32<<20 {
+		t.Errorf("backend.Options.SQLiteWALSizeLimit = %d, want %d", got, 32<<20)
 	}
 }

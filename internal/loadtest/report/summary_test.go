@@ -48,6 +48,7 @@ func goldenRecord() *Record {
 		ramp("server.cpu_cores", "cores", 12, time.Minute, 1.0, 0.1),
 		values("server.gc_pause_p99_s", "s", time.Minute, 0.001, 0.0035, 0.002),
 		values("disk.sqlite_wal_bytes", "bytes", time.Minute, 1000, 5000, 2000, 6000),
+		values("store.wal_checkpoint_partial_streak", "checkpoints", time.Minute, 0, 4, 1),
 		values("sched.queue_depth{default}", "tasks", time.Minute, 10, 500, 0),
 		values("gen.cpu_cores", "cores", time.Minute, 0.5, 1.5, 0.75),
 		values("gen.sched_lag_p99_s", "s", time.Minute, 0.01, 0.2, 0.05),
@@ -57,7 +58,7 @@ func goldenRecord() *Record {
 		{Name: "logs", OK: false, Evidence: []string{"task t1: sent 10 lines, server returned 9"}},
 	}
 	r.Unavailable = []string{"pg.db_bytes: not a PostgreSQL run"}
-	r.Findings = []Finding{{Rule: "wal-never-shrank", Severity: SeverityWarn, Message: "WAL grew to 5.9 KiB and never shrank"}}
+	r.Findings = []Finding{{Rule: RuleWALCheckpointsBehind, Severity: SeverityWarn, Message: "4 periodic WAL checkpoints in a row could not move every page"}}
 	return r
 }
 

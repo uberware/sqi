@@ -926,10 +926,10 @@ store:
     dsn: "postgres://sqi@db.example.com:5432/sqi?sslmode=verify-full"
 ```
 
-On `postgres`, `store.sqlite_path` and `store.checkpoint_interval` are
-ignored, and the server logs a start-up warning for each one set explicitly
-in the config file or the environment (`store.sqlite_path is ignored when
-store.driver is postgres`).
+On `postgres`, `store.sqlite_path`, `store.checkpoint_interval` and
+`store.wal_size_limit` are ignored, and the server logs a start-up warning
+for each one set explicitly in the config file or the environment
+(`store.sqlite_path is ignored when store.driver is postgres`).
 
 > The `migrate`, `backup`, `restore` and `worker` subcommands choose their
 > store from the same configuration, and take flags that override it. Highest
@@ -1019,6 +1019,60 @@ keeping the shutdown checkpoint. Must be `> 0`. Ignored when `store.driver` is
 store:
   checkpoint_interval: "10m"
 ```
+
+The WAL file itself does not shrink after a checkpoint: SQLite reuses it from
+its start, so the file stays at the largest size the WAL has reached until the
+shutdown checkpoint truncates it. Whether checkpoints keep up is what the
+[checkpoint metrics](observability.md#sqlite-checkpoint-metrics) show; to cap
+the file's size as well, enable [`store.wal_size_limit`](#storewal_size_limitenabled).
+
+---
+
+### `store.wal_size_limit.enabled`
+
+| | |
+|---|---|
+| **Type** | `bool` |
+| **Default** | `false` |
+| **Env var** | `SQI_STORE_WAL_SIZE_LIMIT_ENABLED` |
+
+Trims the SQLite WAL file back to
+[`store.wal_size_limit.max_mb`](#storewal_size_limitmax_mb) at the first commit
+after each complete checkpoint (SQLite's `PRAGMA journal_size_limit`). Off by
+default, which is SQLite's own default: no limit.
+
+Without it the WAL file keeps the largest size it has reached while the server
+runs. It grows past its usual few megabytes when writes arrive while a reader
+still holds an older snapshot, because SQLite cannot restart the WAL under
+that reader and appends instead. The space is reused, so this is disk use, not
+a backlog; enable the limit if that disk use matters. Trimming has a small cost:
+the next burst grows the file again. The server logs the limit in effect as
+`wal_size_limit_bytes` on its `store: sqlite open` line (`0` is no limit).
+
+Ignored when `store.driver` is `postgres`.
+
+```yaml
+store:
+  wal_size_limit:
+    enabled: true
+    max_mb: 16
+```
+
+---
+
+### `store.wal_size_limit.max_mb`
+
+| | |
+|---|---|
+| **Type** | `int` |
+| **Default** | `16` |
+| **Env var** | `SQI_STORE_WAL_SIZE_LIMIT_MAX_MB` |
+
+The size, in megabytes (MiB), the WAL file is trimmed back to when
+[`store.wal_size_limit.enabled`](#storewal_size_limitenabled) is on. The
+default is about four times the WAL's usual size between checkpoints (SQLite
+checkpoints automatically at 1,000 pages, 4 MiB), so routine use is not trimmed
+and regrown. 1–1048576, checked whether or not the limit is enabled.
 
 ---
 
@@ -3009,6 +3063,8 @@ for the detector schema reference.
 | `store.driver` | string | `sqlite` | `SQI_STORE_DRIVER` | — |
 | `store.sqlite_path` | string | `sqi.db` | `SQI_STORE_SQLITE_PATH` | — |
 | `store.checkpoint_interval` | duration | `5m` | `SQI_STORE_CHECKPOINT_INTERVAL` | — |
+| `store.wal_size_limit.enabled` | bool | `false` | `SQI_STORE_WAL_SIZE_LIMIT_ENABLED` | — |
+| `store.wal_size_limit.max_mb` | int | `16` | `SQI_STORE_WAL_SIZE_LIMIT_MAX_MB` | — |
 | `store.postgres.dsn` | string | `""` | `SQI_STORE_POSTGRES_DSN` | — |
 | `store.postgres.max_conns` | int | `16` | `SQI_STORE_POSTGRES_MAX_CONNS` | — |
 | `store.postgres.read_max_conns` | int | `16` | `SQI_STORE_POSTGRES_READ_MAX_CONNS` | — |

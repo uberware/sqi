@@ -6,12 +6,10 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
-	"github.com/uberware/sqi/internal/store/sqlstore"
 )
 
 // TestCheckpoint_DoesNotBlockOnAReader pins that [Store.Checkpoint] returns at
@@ -24,7 +22,7 @@ func TestCheckpoint_DoesNotBlockOnAReader(t *testing.T) {
 	st := openFilePoolStore(t)
 
 	// Put frames in the WAL so the checkpoint has real work to do.
-	seedCheckpointRows(t, ctx, st)
+	insertFarms(t, ctx, st, "farm", 50, 0)
 
 	// Hold a read snapshot open on the read pool for the whole checkpoint. This
 	// is what a concurrent ListJobs looks like to SQLite.
@@ -64,7 +62,7 @@ func TestCheckpoint_DoesNotBlockOnAReader(t *testing.T) {
 func TestCheckpointTruncate_IsStillAvailableForShutdown(t *testing.T) {
 	ctx := context.Background()
 	st := openFilePoolStore(t)
-	seedCheckpointRows(t, ctx, st)
+	insertFarms(t, ctx, st, "farm", 50, 0)
 
 	wal, done, err := st.CheckpointTruncate(ctx)
 	if err != nil {
@@ -75,20 +73,6 @@ func TestCheckpointTruncate_IsStillAvailableForShutdown(t *testing.T) {
 	if wal != done {
 		t.Errorf("checkpointed %d of %d WAL pages with no reader holding a "+
 			"snapshot; a quiescent TRUNCATE should transfer all of them", done, wal)
-	}
-}
-
-// seedCheckpointRows writes enough rows to put frames in the WAL.
-func seedCheckpointRows(t *testing.T, ctx context.Context, st *Store) {
-	t.Helper()
-	for i := range 50 {
-		if _, err := st.db.ExecContext(
-			ctx,
-			`INSERT INTO farms (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-			"farm-"+strconv.Itoa(i), "f"+strconv.Itoa(i), sqlstore.TimeText(time.Now().UTC()), sqlstore.TimeText(time.Now().UTC()),
-		); err != nil {
-			t.Fatalf("seed farm %d: %v", i, err)
-		}
 	}
 }
 

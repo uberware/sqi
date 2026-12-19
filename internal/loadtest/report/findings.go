@@ -28,15 +28,15 @@ const (
 
 // Finding rule names.
 const (
-	RuleGoroutineGrowth = "goroutine-growth"
-	RuleRSSGrowth       = "rss-growth"
-	RuleWALNeverShrank  = "wal-never-shrank"
-	RuleWSDrops         = "ws-drops"
-	RuleRateLimited     = "rate-limited"
-	RuleStreamAtCap     = "stream-at-cap"
-	RuleWorkersOffline  = "workers-offline-under-load"
-	RuleRejected        = "submissions-rejected"
-	RuleFellBehind      = "server-fell-behind"
+	RuleGoroutineGrowth      = "goroutine-growth"
+	RuleRSSGrowth            = "rss-growth"
+	RuleWALCheckpointsBehind = "wal-checkpoints-behind"
+	RuleWSDrops              = "ws-drops"
+	RuleRateLimited          = "rate-limited"
+	RuleStreamAtCap          = "stream-at-cap"
+	RuleWorkersOffline       = "workers-offline-under-load"
+	RuleRejected             = "submissions-rejected"
+	RuleFellBehind           = "server-fell-behind"
 
 	// The runner's own rules, which read what only a live run knows (the
 	// fleet's churn, the --allow-saturated flag) and so cannot be recomputed
@@ -66,8 +66,10 @@ const (
 	rssProjectionHours = 7 * 24
 	// rssBudgetBytes is the projected 7-day RSS growth that is flagged.
 	rssBudgetBytes = 1 << 30
-	// walWindow is the span in which a WAL must be seen to shrink.
-	walWindow = 5 * time.Minute
+	// walBehindStreak is the run of partial WAL checkpoints in a row that is
+	// flagged: one or two mean a reader was mid-snapshot, and the next
+	// checkpoint takes what they left.
+	walBehindStreak = 3
 	// capFraction is the share of its byte cap at which a stream is "at cap".
 	capFraction = 0.95
 	// rejectedErrorPct is the share of submission attempts, in percent, above
@@ -91,7 +93,7 @@ func Findings(r *Record, steadyFrom time.Time) []Finding {
 	}
 	var out []Finding
 	for _, rule := range []func(*Record, time.Time) *Finding{
-		goroutineGrowth, rssGrowth, walNeverShrank, wsDrops, rateLimited, submissionsRejected, streamAtCap, workersOffline, fellBehind,
+		goroutineGrowth, rssGrowth, walCheckpointsBehind, wsDrops, rateLimited, submissionsRejected, streamAtCap, workersOffline, fellBehind,
 	} {
 		if f := rule(r, steadyFrom); f != nil {
 			out = append(out, *f)
@@ -176,30 +178,82 @@ func rssGrowth(r *Record, from time.Time) *Finding {
 	}
 }
 
-func walNeverShrank(r *Record, _ time.Time) *Finding {
-	s := findSeries(r, "disk.sqlite_wal_bytes")
-	if s == nil || len(s.Points) < 2 {
+// walCheckpointsBehind flags a SQLite server whose periodic WAL checkpoints
+// left pages behind several times in a row while the WAL kept growing:
+// readers held snapshots long enough that checkpoints did not catch up, so
+// the WAL carried pages not yet in the database. It reads the server's
+// checkpoint metrics, not the WAL file's size: SQLite never shrinks that file
+// after a checkpoint (it reuses it from the start), so a file that only grows
+// says nothing about whether checkpoints keep up.
+func walCheckpointsBehind(r *Record, _ time.Time) *Finding {
+	streak := findSeries(r, "store.wal_checkpoint_partial_streak")
+	if streak == nil {
 		return nil
 	}
-	first, last := s.Points[0], s.Points[len(s.Points)-1]
-	if last.T.Sub(first.T) < walWindow {
+	remaining := findSeries(r, "store.wal_checkpoint_remaining_pages")
+	longest, behind := longestBehindRun(streak, findSeries(r, "store.wal_checkpoint_pages"), remaining)
+	if longest < walBehindStreak {
 		return nil
 	}
-	peak := first.V
-	for i := 1; i < len(s.Points); i++ {
-		if s.Points[i].V < s.Points[i-1].V {
-			return nil
-		}
-		peak = math.Max(peak, s.Points[i].V)
-	}
-	if peak <= first.V {
-		return nil // it never grew, so there was nothing to checkpoint
+	pages := ""
+	if remaining != nil {
+		pages = fmt.Sprintf(" (up to %.0f pages left behind)", behind)
 	}
 	return &Finding{
-		Rule: RuleWALNeverShrank, Severity: SeverityWarn,
-		Message: fmt.Sprintf("the SQLite WAL grew from %s to %s over %s without shrinking once; checkpoints are not reclaiming it",
-			fmtBytes(first.V), fmtBytes(peak), fmtDur(last.T.Sub(first.T).Round(time.Second))),
+		Rule: RuleWALCheckpointsBehind, Severity: SeverityWarn,
+		Message: fmt.Sprintf("%.0f periodic WAL checkpoints in a row could not move every page into the database%s: "+
+			"readers held snapshots long enough that checkpoints did not catch up", longest, pages),
 	}
+}
+
+// longestBehindRun walks the partial-streak series and returns the longest
+// run of partial checkpoints over one WAL, and the most pages any run of at
+// least walBehindStreak left behind.
+//
+// The streak alone over-counts: between two periodic checkpoints, the write
+// connection's automatic checkpoint can catch up and SQLite restart the WAL
+// from its start. The WAL's page count only grows until it restarts, so a
+// partial checkpoint that saw fewer pages than the one before starts a new
+// run. Without the pages series, the streak is taken as it is.
+func longestBehindRun(streak, pages, remaining *measure.Series) (longest, behind float64) {
+	pagesAt, remainingAt := valuesByTime(pages), valuesByTime(remaining)
+	var run, runBehind, prev, prevPages float64
+	havePrevPages := false
+	for _, p := range streak.Points {
+		pg, hasPages := pagesAt[p.T.UnixNano()]
+		switch {
+		case p.V < prev: // a complete checkpoint ended the run
+			run, runBehind = p.V, 0
+		case p.V > prev && hasPages && havePrevPages && pg < prevPages: // the WAL restarted
+			run, runBehind = 1, 0
+		case p.V > prev:
+			run += p.V - prev
+		}
+		prev = p.V
+		if hasPages {
+			prevPages, havePrevPages = pg, true
+		}
+		if run > 0 {
+			runBehind = max(runBehind, remainingAt[p.T.UnixNano()])
+		}
+		if run >= walBehindStreak {
+			longest, behind = max(longest, run), max(behind, runBehind)
+		}
+	}
+	return longest, behind
+}
+
+// valuesByTime indexes a series' values by their sample time, in Unix
+// nanoseconds. Series scraped together share their sample times.
+func valuesByTime(s *measure.Series) map[int64]float64 {
+	if s == nil {
+		return nil
+	}
+	m := make(map[int64]float64, len(s.Points))
+	for _, p := range s.Points {
+		m[p.T.UnixNano()] = p.V
+	}
+	return m
 }
 
 func wsDrops(r *Record, _ time.Time) *Finding {

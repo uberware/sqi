@@ -229,3 +229,49 @@ func TestQuantileFromBuckets(t *testing.T) {
 		})
 	}
 }
+
+// TestScrape_StoreCheckpoints pins the series read from the SQLite store's
+// checkpoint families, which the wal-checkpoints-behind finding judges.
+func TestScrape_StoreCheckpoints(t *testing.T) {
+	body := `# TYPE sqi_store_wal_checkpoints_total counter
+sqi_store_wal_checkpoints_total{result="complete"} 40
+sqi_store_wal_checkpoints_total{result="partial"} 9
+sqi_store_wal_checkpoints_total{result="failed"} 1
+# TYPE sqi_store_wal_checkpoint_pages gauge
+sqi_store_wal_checkpoint_pages 1895
+# TYPE sqi_store_wal_checkpoint_remaining_pages gauge
+sqi_store_wal_checkpoint_remaining_pages 312
+# TYPE sqi_store_wal_checkpoint_partial_streak gauge
+sqi_store_wal_checkpoint_partial_streak 3
+`
+	rec := measure.NewRecorder()
+	if err := newScrapeState(nil).apply(rec, time.Now(), []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []struct {
+		series string
+		want   float64
+	}{
+		{"store.wal_checkpoints{complete}", 40},
+		{"store.wal_checkpoints{partial}", 9},
+		{"store.wal_checkpoints{failed}", 1},
+		{"store.wal_checkpoint_pages", 1895},
+		{"store.wal_checkpoint_remaining_pages", 312},
+		{"store.wal_checkpoint_partial_streak", 3},
+	} {
+		if got := lastValue(t, rec, g.series); got != g.want {
+			t.Errorf("%s = %v, want %v", g.series, got, g.want)
+		}
+	}
+
+	// A server on PostgreSQL serves none of the families and gets no series.
+	rec = measure.NewRecorder()
+	if err := newScrapeState(nil).apply(rec, time.Now(), []byte(loadCapture(t))); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range rec.Series() {
+		if strings.HasPrefix(s.Name, "store.wal_") {
+			t.Errorf("a scrape with no checkpoint families recorded %q", s.Name)
+		}
+	}
+}
