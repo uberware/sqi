@@ -710,9 +710,30 @@ down still lands. Queueing never waits on the broker, so a slow or broken
 broker does not hold up a task's output. The queue holds at most 32 MiB of
 encoded chunks per worker; past that the oldest are dropped with a Warn
 (`logstreamer: dropped log chunks the broker has not stored`) at most once a
-minute. Before an attempt's terminal status the executor's `FlushLogs` waits up
-to 5 s for that attempt's chunks to be stored; what is still pending after the
-wait lands after the terminal status, which ingest accepts.
+minute. An attempt's log also carries its environments' `onEnter` and
+`onExit` output: the session hands each line to the log publisher
+(`session.WithOutput`, `executor.Config.EnvironmentOutput`), bypassing the
+OpenJD interceptor. Before an attempt's terminal status the executor exits the
+session's environments, then calls `FlushLogs` once (`Executor.endSession`,
+run first by every terminal publish), which waits up to 5 s for that attempt's
+chunks to be stored; what is still pending after the wait lands after the
+terminal status, which ingest accepts. The flush closes the attempt in the
+publisher: a line handed over for it later is dropped (debug-logged), since
+its chunks would reuse sequence numbers already sent and be discarded as
+duplicates. The publisher remembers the last 1,024 attempts it flushed. A
+hand-back (the shutdown drain giving an attempt back) is not held up by the
+environments: the executor flushes, publishes the hand-back, and exits the
+environments afterwards in cleanup, where the publisher drops their output.
+Nor is an outcome the run has already reached held up for long by an `onExit`
+that is slow or hung: the drain cancelling execution, or
+`worker.environment_exit_wait` running out, ends the wait
+(`Executor.exitEnvironments`), and the executor flushes and publishes at once.
+A cancel does not end it: the server closed the attempt and released its
+claims before it sent the cancel, so an early status would gain nothing and
+lose `onExit` output. The `onExit` keeps running to its own timeout, its later
+output dropped by the publisher (a line racing the flush is either in its final
+drain or dropped), and the session's cleanup, and the drain, wait for it. The
+run's cores are freed on the worker once the status is out.
 
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation

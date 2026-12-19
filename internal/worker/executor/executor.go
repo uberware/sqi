@@ -76,10 +76,15 @@ type OutputHandler interface {
 // the terminal status message is published.
 //
 // If the configured OutputHandler also implements LogFlusher, the executor
-// calls FlushLogs immediately after the task process exits and before
-// publishing the terminal "succeeded", "failed", or "canceled" status.
+// calls FlushLogs once per attempt, after the task process has exited and the
+// session's environments have been exited (their onExit output included), and
+// before publishing the terminal "succeeded", "failed", or "canceled" status.
 // The server therefore has the complete log before the task reaches a terminal
-// state.
+// state. There are two exceptions: a hand-back, and a run whose wait for its
+// onExit actions is cut short ([Config.EnvironmentExitWait], or the shutdown
+// drain). The executor then flushes and publishes first, and onExit output can
+// reach the handler afterwards, or while the flush runs, so a handler should
+// drop lines for an attempt it has flushed (the worker's log publisher does).
 type LogFlusher interface {
 	// FlushLogs drains all remaining buffered lines for the given
 	// (taskID, attemptID) pair and blocks until the drain is complete.
@@ -215,6 +220,25 @@ type Config struct {
 	// ([protocol.Action.StallTimeoutSeconds]) has its process tree's CPU time
 	// and output sampled. Zero means [stall.DefaultInterval].
 	StallSampleInterval time.Duration
+
+	// EnvironmentOutput receives every line an assignment's environment
+	// actions (onEnter, onExit) print, for the attempt's task log. The worker
+	// sets it to the log publisher itself, not to the [OutputHandler] that
+	// wraps it, so the task directives that handler acts on (openjd_progress,
+	// openjd_status, openjd_fail) do not apply to environment output. Nil sends
+	// environment output only to the worker's debug log.
+	//
+	// The attempt's single flush goes through the [OutputHandler]'s
+	// [LogFlusher], so that flush must also flush this handler's lines for
+	// the attempt, as the interceptor's does by passing it to the publisher
+	// it wraps. A handler it does not reach is never flushed.
+	EnvironmentOutput OutputHandler
+
+	// EnvironmentExitWait is the longest a run that has reached its outcome
+	// waits for its environments' onExit actions before its terminal status
+	// is published; the onExit actions run on after it. Zero waits for as
+	// long as they run.
+	EnvironmentExitWait time.Duration
 }
 
 // HealthGate reports why the worker should take no work, "" when it may (the
@@ -239,9 +263,6 @@ type FaultObserver interface {
 type taskRun struct {
 	taskID    string
 	attemptID string
-	// sessionID is empty until the session is created. Protected by
-	// Executor.mu.
-	sessionID string
 	jobID     string
 
 	// pid is set after the OS process has been started successfully.
@@ -264,6 +285,18 @@ type taskRun struct {
 	// bounds that resolution and the process together. Set and read only by
 	// the run's own goroutine.
 	actionDeadline time.Time
+
+	// sess is the run's session, nil until Dispatch has created it (and for
+	// good when creating it failed). Protected by Executor.mu.
+	sess *session.Session
+
+	// ended makes [Executor.endSession] run once per run.
+	ended sync.Once
+
+	// exited is closed when the onExit actions endSession started have
+	// finished, nil if it started none. The session is cleaned up only after
+	// it is closed. Protected by Executor.mu.
+	exited chan struct{}
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -432,13 +465,13 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 	runCtx, runCancel := context.WithCancel(e.execCtx)
 	e.applyCancelFunc(run, runCancel)
 
-	sess, err := e.sessionMgr.Create(runCtx, msg)
+	sess, err := e.sessionMgr.Create(runCtx, msg, session.WithOutput(e.envSink(msg)))
 	if err != nil {
 		return e.failSetup(ctx, msg, run, runCtx, runCancel, err)
 	}
 
 	e.mu.Lock()
-	run.sessionID = sess.ID
+	run.sess = sess
 	e.mu.Unlock()
 
 	// Launch the task goroutine. ctx is used only for log call context; task
@@ -657,7 +690,9 @@ func (e *Executor) finishProgress(attemptID string) *int {
 // assignment's OpenJD Action.cancelation method (TERMINATE by default →
 // immediate SIGKILL; NOTIFY_THEN_TERMINATE → SIGTERM then SIGKILL after the
 // notify period). If the run is known but its context does not exist yet, the
-// cancel is noted and takes effect as soon as Dispatch makes it.
+// cancel is noted and takes effect as soon as Dispatch makes it. A run that
+// is exiting its environments is left to finish: its onExit actions run on and
+// its status still waits for them (see [Executor.exitEnvironments]).
 //
 // A non-empty attemptID limits the cancel to that attempt
 // ([protocol.TaskCancelMsg.AttemptID]); a run of another attempt is left
@@ -706,6 +741,8 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 //
 // A run counts from the moment Dispatch registers it, before its session is
 // created, so a run still entering its environments is waited for and counted.
+// A run that has published its status but whose onExit actions are still
+// running is not counted, but is still waited for.
 //
 // Returns (completed, killed): the number of tasks that finished naturally
 // during the grace period vs the number that were force-terminated.
@@ -717,6 +754,9 @@ func (e *Executor) DrainAndShutdown(gracePeriod time.Duration) (completed, kille
 	e.mu.Unlock()
 
 	if initial == 0 {
+		// A run that has published its status can still be exiting its
+		// environments (see [Executor.exitEnvironments]); wait for it.
+		e.wg.Wait()
 		return 0, 0
 	}
 

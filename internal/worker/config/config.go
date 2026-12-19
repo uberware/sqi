@@ -618,6 +618,13 @@ type WorkerSettings struct {
 	// Env: SQI_WORKER_SHUTDOWN_GRACE_PERIOD
 	ShutdownGracePeriod time.Duration `yaml:"shutdown_grace_period"`
 
+	// EnvironmentExitWait is the longest a finished task's status waits for
+	// its environments' onExit actions. When it runs out the status is
+	// published and the onExit actions run on, their further output not in
+	// the task log. 0 waits for as long as they run.
+	// Env: SQI_WORKER_ENVIRONMENT_EXIT_WAIT
+	EnvironmentExitWait time.Duration `yaml:"environment_exit_wait"`
+
 	// AllowRoot permits the worker to run as the root user on Linux/macOS.
 	// Disabled by default because executing render processes as root is a
 	// security risk (see docs/worker-configuration.md, "worker.allow_root").
@@ -790,6 +797,7 @@ func Default() WorkerConfig {
 			DataDir:             defaultDataDir(),
 			HeartbeatInterval:   protocol.DefaultHeartbeatInterval,
 			ShutdownGracePeriod: 30 * time.Second,
+			EnvironmentExitWait: 10 * time.Minute,
 			PullIdleBackoff:     2 * time.Second,
 			PullNackDelay:       5 * time.Second,
 			Preemption: PreemptionConfig{
@@ -1093,6 +1101,7 @@ func applyWorkerEnv(c *WorkerSettings, collect func(error)) {
 	envvar.StringSlice(&c.CapabilityTags, "SQI_WORKER_CAPABILITY_TAGS")
 	collect(envvar.Duration(&c.HeartbeatInterval, "SQI_WORKER_HEARTBEAT_INTERVAL"))
 	collect(envvar.Duration(&c.ShutdownGracePeriod, "SQI_WORKER_SHUTDOWN_GRACE_PERIOD"))
+	collect(envvar.Duration(&c.EnvironmentExitWait, "SQI_WORKER_ENVIRONMENT_EXIT_WAIT"))
 	collect(envvar.Bool(&c.AllowRoot, "SQI_WORKER_ALLOW_ROOT"))
 	collect(envvar.Bool(&c.KeepFailedSessions, "SQI_WORKER_KEEP_FAILED_SESSIONS"))
 	envvar.String(&c.CapacityGroup, "SQI_WORKER_CAPACITY_GROUP")
@@ -1188,6 +1197,12 @@ func Validate(cfg WorkerConfig) []ValidationError {
 		errs = append(errs, ValidationError{
 			Field:   "worker.shutdown_grace_period",
 			Message: "must be a positive duration",
+		})
+	}
+	if cfg.Worker.EnvironmentExitWait < 0 {
+		errs = append(errs, ValidationError{
+			Field:   "worker.environment_exit_wait",
+			Message: "must be 0 (no limit) or a positive duration",
 		})
 	}
 

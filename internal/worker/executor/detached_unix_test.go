@@ -55,7 +55,7 @@ func newDirectRun(t *testing.T, logger *slog.Logger, opts ...session.ManagerOpti
 	}
 	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
 	e := New(status.New(discardNATS{}, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
-	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sessionID: sess.ID, jobID: msg.JobID}
+	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sess: sess, jobID: msg.JobID}
 	return directRun{e: e, sess: sess, msg: msg, run: run}
 }
 
