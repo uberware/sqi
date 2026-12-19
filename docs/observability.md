@@ -32,7 +32,13 @@ The task log also holds the output of the OpenJD environments the task runs
 in, the job's and the step's: what each `onEnter` and `onExit` action prints
 reaches the log in session order (every `onEnter`, the task, then every
 `onExit` in reverse), on the stream it was printed on, with
-`openjd_redacted_env` values replaced as in the task's own output. The worker
+`openjd_redacted_env` values replaced as in the task's own output: in an
+`openjd_redacted_env` directive itself, and in every later line, an
+`openjd_env` directive included. A value is known only once its directive has
+been read, so a line printed on stderr just after it can reach the log before
+the value is. An `openjd_redacted_env` line the worker cannot apply (a
+malformed one, or one printed on stderr) is shown as
+`openjd_redacted_env: <redacted>`. The worker
 adds no header lines of its own. When a task ends on the worker (it succeeds
 or fails), the environments are exited before its final status is reported,
 so the task shows done only once its `onExit` actions have finished, with
@@ -42,6 +48,18 @@ the log. When the worker hands a task back as it shuts down, the task is
 returned at once and its `onExit` output stays in the worker's own debug log,
 since the task runs again elsewhere. An `onExit` that fails is logged by the
 worker as a warning and does not change the task's outcome.
+
+A finished task's status waits for its `onExit` actions for at most
+[`worker.environment_exit_wait`](worker-configuration.md#workerenvironment_exit_wait)
+(10 minutes by default). Canceling a task that has finished, or stopping the
+worker once its shutdown grace period has passed, also ends the wait. When the
+wait ends early, the worker reports the outcome the task already reached at
+once, logs a warning (`executor: publishing the task's status before its
+environments' onExit finished`), and lets the `onExit` run on to its own
+`timeout`, its further output not in the task log. Give long or risky `onExit`
+actions a `timeout` of their own. A canceled task waits for its `onExit` like
+any other: the cancel already stopped it, and repeating the cancel does not end
+the wait.
 
 A task ends when its process has exited and its output has closed. A job the
 task's script started in the background stays in the task's process group (on

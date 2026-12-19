@@ -136,13 +136,16 @@ func (e *Executor) runTask(
 	//   Registered 2nd → runs next-to-last: release (the held attempt)
 	//   Registered 3rd → runs 4th:         taskCancel
 	//   Registered 4th → runs 3rd:         hook.Deregister (if hook is wired)
-	//   Registered 5th → runs 2nd:         sessionMgr.Cleanup
+	//   Registered 5th → runs 2nd:         waitForEnvironmentExit, sessionMgr.Cleanup
 	//   Registered 6th → runs 1st:         removeActiveTask
 	//
 	// stager.Cleanup, registered further down, runs before all of these.
 	// wg.Done runs last so DrainAndShutdown.wg.Wait() returns only after all
 	// cleanup is complete.
-	defer func() { e.sessionMgr.Cleanup(context.Background(), sess, failed) }()
+	defer func() {
+		e.waitForEnvironmentExit(run)
+		e.sessionMgr.Cleanup(context.Background(), sess, failed)
+	}()
 	defer e.removeActiveTask(run)
 
 	// ── Stopped before it started ─────────────────────────────────────────────

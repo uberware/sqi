@@ -132,6 +132,75 @@ func TestEnvironmentOutput_RedactedInSink(t *testing.T) {
 	}
 }
 
+// TestEnvironmentOutput_DirectiveLinesRedacted pins that no environment line
+// carries a redacted value or a redacted directive's secret in the clear: an
+// openjd_env line holding a registered value is scrubbed, and an
+// openjd_redacted_env line that is malformed, or printed on stderr (where
+// directives are not applied), is replaced whole.
+func TestEnvironmentOutput_DirectiveLinesRedacted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	const malformed = "openjd_redacted_env: " + redactedPlaceholder
+	tests := []struct {
+		name       string
+		script     string
+		wantStdout []string
+		wantStderr []string
+	}{
+		{
+			name:   "openjd_env holding a redacted value",
+			script: "echo 'openjd_redacted_env: PW=shh'; echo 'openjd_env: DB_URL=postgres://u:shh@h'",
+			wantStdout: []string{
+				"openjd_redacted_env: PW=" + redactedPlaceholder,
+				"openjd_env: DB_URL=postgres://u:" + redactedPlaceholder + "@h",
+			},
+		},
+		{
+			name:       "invalid variable name",
+			script:     "echo 'openjd_redacted_env: MY-TOKEN=shh'",
+			wantStdout: []string{malformed},
+		},
+		{
+			name:       "no equals sign",
+			script:     "echo 'openjd_redacted_env: shh'",
+			wantStdout: []string{malformed},
+		},
+		{
+			name:       "on stderr",
+			script:     "echo 'openjd_redacted_env: TOKEN=shh' >&2",
+			wantStderr: []string{malformed},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &recordingSink{}
+			mgr := newOutputTestManager(t)
+			msg := &protocol.AssignMsg{
+				JobID:        "j",
+				Environments: []protocol.AssignEnvironment{{Name: "e", OnEnter: shEnvAction(tt.script)}},
+			}
+			s, err := mgr.Create(context.Background(), msg, WithOutput(rec.sink))
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			mgr.Cleanup(context.Background(), s, false)
+
+			if got := rec.lines("stdout"); !slices.Equal(got, tt.wantStdout) {
+				t.Errorf("stdout lines = %q; want %q", got, tt.wantStdout)
+			}
+			if got := rec.lines("stderr"); !slices.Equal(got, tt.wantStderr) {
+				t.Errorf("stderr lines = %q; want %q", got, tt.wantStderr)
+			}
+			for _, r := range rec.all() {
+				if strings.Contains(r.line, "shh") {
+					t.Errorf("secret value reached the sink: %+v", r)
+				}
+			}
+		})
+	}
+}
+
 // TestEnvironmentOutput_StoppedEntrySinksEarlierExit pins that when an
 // onEnter fails, the sink has the entered environments' output, the failing
 // action's own output, and the onExit Create runs for what it had entered.

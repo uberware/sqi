@@ -5,6 +5,8 @@ package executor
 import (
 	"context"
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
@@ -13,13 +15,33 @@ import (
 // envSink returns the session output sink that sends msg's environment action
 // lines to [Config.EnvironmentOutput] as lines of msg's attempt, or nil when
 // none is configured. A line over maxOutputLine reaches the handler in
-// pieces, as task output does (see [lineSplitter]).
+// pieces, as task output does (see [lineSplitter]), and the first split on
+// each stream is logged as a warning.
 func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 	out := e.cfg.EnvironmentOutput
 	if out == nil {
 		return nil
 	}
 	taskID, attemptID := msg.TaskID, msg.AttemptID
+	warned := map[string]func(){}
+	var warnedMu sync.Mutex
+	warnSplit := func(stream string) func() {
+		warnedMu.Lock()
+		defer warnedMu.Unlock()
+		w, ok := warned[stream]
+		if !ok {
+			w = sync.OnceFunc(func() {
+				e.logger.WarnContext(
+					context.Background(), "executor: environment output line over 64 KiB delivered in pieces",
+					slog.String("task_id", taskID),
+					slog.String("attempt_id", attemptID),
+					slog.String("stream", stream),
+				)
+			})
+			warned[stream] = w
+		}
+		return w
+	}
 	return func(sessionID, stream, line string) {
 		if len(line) <= maxOutputLine {
 			out.HandleLine(context.Background(), taskID, attemptID, sessionID, stream, line)
@@ -29,7 +51,7 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 			emit: func(b []byte) {
 				out.HandleLine(context.Background(), taskID, attemptID, sessionID, stream, string(b))
 			},
-			onSplit: func() {},
+			onSplit: warnSplit(stream),
 		}
 		lines.end([]byte(line))
 	}
@@ -51,9 +73,13 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 // publisher drops their output, since the attempt is already flushed, and the
 // task runs again elsewhere.
 //
-// An onExit failure is logged and does not change the task's outcome.
-// Otherwise [session.Manager.Cleanup], which runs later, finds no environment
-// left to exit.
+// An onExit cannot hold back an outcome the run has already reached for long:
+// a first Cancel arriving while the environments are being exited, the
+// shutdown drain stopping execution, or [Config.EnvironmentExitWait] running
+// out ends the wait, and the status is published at once (see
+// [Executor.exitEnvironments]). An onExit failure is logged and does not
+// change the task's outcome. Otherwise [session.Manager.Cleanup], which runs
+// later, finds no environment left to exit.
 func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 	e.mu.Lock()
 	run := e.activeTasks[msg.AttemptID]
@@ -71,16 +97,71 @@ func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 			sessionID = sess.ID
 		}
 		if sess != nil && !handBack {
-			if err := sess.ExitEnvironments(context.Background(), e.logger); err != nil {
-				e.logger.WarnContext(
-					context.Background(), "executor: environment teardown error before terminal status",
-					slog.String("task_id", msg.TaskID),
-					slog.String("attempt_id", msg.AttemptID),
-					slog.String("session_id", sessionID),
-					slog.Any("error", err),
-				)
-			}
+			e.exitEnvironments(msg, run, sess)
 		}
 		e.flushTaskLogs(context.Background(), msg, sessionID)
 	})
+}
+
+// exitEnvironments exits sess's environments and waits until their onExit
+// actions finish, the run's first Cancel arrives, the shutdown drain cancels
+// execution, or [Config.EnvironmentExitWait] runs out. The onExit actions keep running after an interrupted wait, to
+// their own timeouts, and [Executor.waitForEnvironmentExit] holds the
+// session's cleanup until they finish; output they print after the attempt's
+// flush is dropped by the log publisher.
+func (e *Executor) exitEnvironments(msg *protocol.AssignMsg, run *taskRun, sess *session.Session) {
+	stop, exited := make(chan struct{}), make(chan struct{})
+	e.mu.Lock()
+	run.stopExitWait, run.exited = stop, exited
+	e.mu.Unlock()
+	attrs := []any{
+		slog.String("task_id", msg.TaskID),
+		slog.String("attempt_id", msg.AttemptID),
+		slog.String("session_id", sess.ID),
+	}
+	go func() {
+		defer close(exited)
+		if err := sess.ExitEnvironments(context.Background(), e.logger); err != nil {
+			e.logger.WarnContext(context.Background(), "executor: environment teardown error",
+				append(attrs, slog.Any("error", err))...)
+		}
+	}()
+
+	var waitOut <-chan time.Time
+	if d := e.cfg.EnvironmentExitWait; d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		waitOut = timer.C
+	}
+	var why string
+	select {
+	case <-exited:
+	case <-stop:
+		why = "the task was canceled"
+	case <-e.execCtx.Done():
+		why = "the worker is shutting down"
+	case <-waitOut:
+		why = "worker.environment_exit_wait (" + e.cfg.EnvironmentExitWait.String() + ") ran out"
+	}
+	e.mu.Lock()
+	run.stopExitWait = nil
+	e.mu.Unlock()
+	if why != "" {
+		e.logger.WarnContext(context.Background(),
+			"executor: publishing the task's status before its environments' onExit finished, since "+why+
+				"; output the onExit prints from now on is not in the task log",
+			attrs...)
+	}
+}
+
+// waitForEnvironmentExit waits until the onExit actions
+// [Executor.exitEnvironments] started for run have finished, so the session is
+// not cleaned up under them.
+func (e *Executor) waitForEnvironmentExit(run *taskRun) {
+	e.mu.Lock()
+	exited := run.exited
+	e.mu.Unlock()
+	if exited != nil {
+		<-exited
+	}
 }

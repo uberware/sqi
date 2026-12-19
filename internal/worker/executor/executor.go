@@ -226,7 +226,18 @@ type Config struct {
 	// wraps it, so the task directives that handler acts on (openjd_progress,
 	// openjd_status, openjd_fail) do not apply to environment output. Nil sends
 	// environment output only to the worker's debug log.
+	//
+	// The attempt's single flush goes through the [OutputHandler]'s
+	// [LogFlusher], so that flush must also flush this handler's lines for
+	// the attempt, as the interceptor's does by passing it to the publisher
+	// it wraps. A handler it does not reach is never flushed.
 	EnvironmentOutput OutputHandler
+
+	// EnvironmentExitWait is the longest a run that has reached its outcome
+	// waits for its environments' onExit actions before its terminal status
+	// is published; the onExit actions run on after it. Zero waits for as
+	// long as they run.
+	EnvironmentExitWait time.Duration
 }
 
 // HealthGate reports why the worker should take no work, "" when it may (the
@@ -280,6 +291,23 @@ type taskRun struct {
 
 	// ended makes [Executor.endSession] run once per run.
 	ended sync.Once
+
+	// stopExitWait is set while [Executor.endSession] waits for the
+	// environments' onExit actions; the run's first Cancel, arriving then,
+	// closes it (and sets it back to nil), so the terminal status is published
+	// without waiting. Protected by Executor.mu.
+	stopExitWait chan struct{}
+
+	// canceled is true once a Cancel has reached the run. A later one, such
+	// as the server repeating its cancel for an attempt it has closed while
+	// the worker still holds it, does not end the onExit wait. Protected by
+	// Executor.mu.
+	canceled bool
+
+	// exited is closed when the onExit actions endSession started have
+	// finished, nil if it started none. The session is cleaned up only after
+	// it is closed. Protected by Executor.mu.
+	exited chan struct{}
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -693,6 +721,14 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 			continue
 		}
 		found = true
+		if run.stopExitWait != nil && !run.canceled {
+			// The run reached its outcome before any cancel and is exiting
+			// its environments: publish the outcome now rather than wait for
+			// the onExit.
+			close(run.stopExitWait)
+			run.stopExitWait = nil
+		}
+		run.canceled = true
 		if run.cancelFunc != nil {
 			stop = append(stop, run.cancelFunc)
 			continue
@@ -722,6 +758,8 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 //
 // A run counts from the moment Dispatch registers it, before its session is
 // created, so a run still entering its environments is waited for and counted.
+// A run that has published its status but whose onExit actions are still
+// running is not counted, but is still waited for.
 //
 // Returns (completed, killed): the number of tasks that finished naturally
 // during the grace period vs the number that were force-terminated.
@@ -733,6 +771,9 @@ func (e *Executor) DrainAndShutdown(gracePeriod time.Duration) (completed, kille
 	e.mu.Unlock()
 
 	if initial == 0 {
+		// A run that has published its status can still be exiting its
+		// environments (see [Executor.exitEnvironments]); wait for it.
+		e.wg.Wait()
 		return 0, 0
 	}
 

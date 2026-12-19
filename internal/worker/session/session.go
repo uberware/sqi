@@ -1374,8 +1374,10 @@ func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) fu
 
 // loggedActionLine applies line's OpenJD environment directive, if it is one
 // on stdout, and returns the text to log for it: a redacted directive with
-// its value replaced, and any other line with every known redacted value
-// replaced.
+// its value replaced, any other openjd_redacted_env line (malformed, or on
+// stderr, where directives are not applied) replaced whole, since its value
+// was never registered for scrubbing, and any other line with every known
+// redacted value replaced.
 func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, stream, line string) string {
 	if stream == "stdout" {
 		if op, ok := openjd.ParseEnvDirective(line); ok {
@@ -1385,8 +1387,10 @@ func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, str
 					slog.String("session_id", s.ID), slog.String("name", op.Name))
 				return "openjd_redacted_env: " + op.Name + "=" + redactedPlaceholder
 			}
-			return line
 		}
+	}
+	if openjd.IsRedactedEnvDirective(line) {
+		return "openjd_redacted_env: " + redactedPlaceholder
 	}
 	return s.scrubRedacted(line)
 }

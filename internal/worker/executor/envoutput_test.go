@@ -278,6 +278,31 @@ func TestEnvironmentOutput_LongLineSplit(t *testing.T) {
 	}
 }
 
+// TestEnvironmentOutput_RedactedThroughExecutor pins that environment output
+// reaches the worker's handler redacted: an onEnter's openjd_redacted_env value
+// is replaced in its own directive, in a later openjd_env line and in an
+// onExit that echoes it.
+func TestEnvironmentOutput_RedactedThroughExecutor(t *testing.T) {
+	skipOnWindows(t)
+	exec, nc, rec := newEnvOutputExecutor(t)
+	msg := envOutputAssign("a-redact", shAction("echo TASK"))
+	msg.Environments[0].OnEnter = shAction("echo 'openjd_redacted_env: PW=shh'; echo 'openjd_env: URL=u:shh@h'")
+	msg.Environments[0].OnExit = shAction(`echo "exit $PW"`)
+	dispatchAndWait(t, exec, nc, msg)
+
+	assertInOrder(t, rec.all(), []string{
+		"line:stdout:openjd_redacted_env: PW=<redacted>",
+		"line:stdout:openjd_env: URL=u:<redacted>@h",
+		"line:stdout:exit <redacted>",
+		"flush",
+	})
+	for _, ev := range rec.all() {
+		if strings.Contains(ev, "shh") {
+			t.Errorf("secret value reached the handler: %q", ev)
+		}
+	}
+}
+
 // TestEnvironmentOutput_NotSentToTaskHandler pins that environment output
 // goes to Config.EnvironmentOutput, never through the task's OutputHandler,
 // whose task directives (openjd_progress, openjd_fail) do not apply to it.
@@ -310,7 +335,7 @@ func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 	exec, nc, rec := newEnvOutputExecutor(t)
 	marker := filepath.Join(t.TempDir(), "exited")
 	msg := envOutputAssign("a-handback", shAction("echo TASK; sleep 30"))
-	msg.Environments[0].OnExit = shAction("sleep 1; echo EXIT; touch '" + marker + "'")
+	msg.Environments[0].OnExit = shAction("sleep 6; echo EXIT; touch '" + marker + "'")
 	if err := exec.Dispatch(context.Background(), msg); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -339,5 +364,140 @@ func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 	assertInOrder(t, rec.all(), []string{"line:stdout:TASK", "flush", "line:stdout:EXIT"})
 	if n := rec.count("flush"); n != 1 {
 		t.Errorf("flushed %d times; want 1", n)
+	}
+}
+
+// TestEnvironmentOutput_InterruptedOnExitPublishesAtOnce pins that a task whose
+// onExit is still running when it is canceled, or when the shutdown drain
+// stops execution, publishes the outcome it already reached at once rather
+// than waiting for the onExit, so a hung onExit cannot keep a finished task
+// running. The onExit still runs to its end in the session's directory: the
+// session is cleaned up only after it.
+func TestEnvironmentOutput_InterruptedOnExitPublishesAtOnce(t *testing.T) {
+	skipOnWindows(t)
+	tests := []struct {
+		name      string
+		interrupt func(*executor.Executor, *protocol.AssignMsg) <-chan struct{}
+	}{
+		{
+			name: "cancel",
+			interrupt: func(exec *executor.Executor, msg *protocol.AssignMsg) <-chan struct{} {
+				done := make(chan struct{})
+				if !exec.Cancel(msg.TaskID, msg.AttemptID) {
+					panic("Cancel found no run")
+				}
+				go func() {
+					defer close(done)
+					exec.DrainAndShutdown(time.Minute)
+				}()
+				return done
+			},
+		},
+		{
+			name: "shutdown",
+			interrupt: func(exec *executor.Executor, _ *protocol.AssignMsg) <-chan struct{} {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					exec.DrainAndShutdown(0)
+				}()
+				return done
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exec, nc, rec := newEnvOutputExecutor(t)
+			marker := filepath.Join(t.TempDir(), "exited")
+			msg := envOutputAssign("a-interrupt-"+tt.name, shAction("echo TASK"))
+			// The onExit writes into its working directory, the session's, so
+			// the marker exists only if the session outlived the onExit.
+			msg.Environments[0].OnExit = shAction("echo EXIT-START; sleep 6; echo x > in-session && cp in-session '" + marker + "'")
+			if err := exec.Dispatch(context.Background(), msg); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			rec.waitFor(t, "line:stdout:EXIT-START", 10*time.Second)
+
+			done := tt.interrupt(exec, msg)
+			waitForTerminal(t, nc, 4*time.Second)
+			if got := nc.lastStatus().Status; got != "succeeded" {
+				t.Errorf("last status = %q; want succeeded, the outcome the task reached", got)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the onExit finished before the status was published; want the status first")
+			}
+			assertFlushedOnceLastBeforeTerminal(t, rec)
+
+			select {
+			case <-done:
+			case <-time.After(15 * time.Second):
+				t.Fatal("DrainAndShutdown did not return")
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Errorf("the onExit did not finish in the session's directory: %v", err)
+			}
+		})
+	}
+}
+
+// TestEnvironmentOutput_RepeatedCancelKeepsCanceledOnExit pins that a cancel
+// repeated while a canceled task's onExit runs, as the server's reconcile
+// sweep repeats one for an attempt it has closed, does not end the wait: the
+// whole onExit output is flushed before canceled is published.
+func TestEnvironmentOutput_RepeatedCancelKeepsCanceledOnExit(t *testing.T) {
+	skipOnWindows(t)
+	exec, nc, rec := newEnvOutputExecutor(t)
+	msg := envOutputAssign("a-recancel", shAction("echo TASK; sleep 30"))
+	msg.Environments[0].OnExit = shAction("echo EXIT-START; sleep 2; echo EXIT-END")
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	rec.waitFor(t, "line:stdout:TASK", 10*time.Second)
+	if !exec.Cancel(msg.TaskID, msg.AttemptID) {
+		t.Fatal("Cancel found no run")
+	}
+	rec.waitFor(t, "line:stdout:EXIT-START", 10*time.Second)
+	exec.Cancel(msg.TaskID, msg.AttemptID)
+	exec.Cancel("", msg.AttemptID)
+	waitForTerminal(t, nc, 15*time.Second)
+
+	assertInOrder(t, rec.all(), []string{"line:stdout:EXIT-START", "line:stdout:EXIT-END", "flush"})
+	assertFlushedOnceLastBeforeTerminal(t, rec)
+	if got := nc.lastStatus().Status; got != "canceled" {
+		t.Errorf("last status = %q; want canceled", got)
+	}
+}
+
+// TestEnvironmentOutput_ExitWaitBounded pins Config.EnvironmentExitWait: a
+// finished task whose onExit outlasts it publishes its outcome when the wait
+// runs out, and the onExit still runs to its end in the session's directory.
+func TestEnvironmentOutput_ExitWaitBounded(t *testing.T) {
+	skipOnWindows(t)
+	rec := &envRecorder{}
+	exec, nc, _ := buildTestExecutor(t, rec, fmtres.ExprLimits{}, executor.Config{
+		EnvironmentOutput:   rec,
+		EnvironmentExitWait: 500 * time.Millisecond,
+	})
+	rec.nc = nc
+	marker := filepath.Join(t.TempDir(), "exited")
+	msg := envOutputAssign("a-exitwait", shAction("echo TASK"))
+	msg.Environments[0].OnExit = shAction("echo EXIT-START; sleep 6; echo x > in-session && cp in-session '" + marker + "'")
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+
+	waitForTerminal(t, nc, 4*time.Second)
+	if got := nc.lastStatus().Status; got != "succeeded" {
+		t.Errorf("last status = %q; want succeeded", got)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the onExit finished before the status was published; want the status first")
+	}
+	assertInOrder(t, rec.all(), []string{"line:stdout:EXIT-START", "flush"})
+	assertFlushedOnceLastBeforeTerminal(t, rec)
+
+	exec.DrainAndShutdown(time.Minute)
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the onExit did not finish in the session's directory: %v", err)
 	}
 }

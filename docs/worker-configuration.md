@@ -771,6 +771,30 @@ worker:
 
 ---
 
+### `worker.environment_exit_wait`
+
+| | |
+|---|---|
+| **Type** | `duration` |
+| **Default** | `"10m"` |
+| **Env var** | `SQI_WORKER_ENVIRONMENT_EXIT_WAIT` |
+
+The longest a finished task's status waits for the `onExit` actions of the
+environments it ran in. The worker runs them before it reports the task's
+outcome, so the task log is complete when the task shows done
+([Task logs](observability.md)). When this runs out, the worker reports the
+outcome the task reached, logs a warning, and lets the `onExit` run on to its
+own `timeout:`; what it prints after that is not in the task log. A first
+cancel of the task, or a shutdown once its grace period has passed, ends the
+wait the same way. `0` waits for as long as the `onExit` runs. Must be `>= 0`.
+
+```yaml
+worker:
+  environment_exit_wait: "30m" # a cache upload in onExit can take a while
+```
+
+---
+
 ### `worker.allow_root`
 
 | | |
@@ -2202,6 +2226,7 @@ log_streamer:
 | `worker.commands` | map | `{}` | — (config file only) | — | v0.4.0 |
 | `worker.heartbeat_interval` | duration | `15s` | `SQI_WORKER_HEARTBEAT_INTERVAL` | — | |
 | `worker.shutdown_grace_period` | duration | `30s` | `SQI_WORKER_SHUTDOWN_GRACE_PERIOD` | — | |
+| `worker.environment_exit_wait` | duration | `10m` | `SQI_WORKER_ENVIRONMENT_EXIT_WAIT` | — | v0.6.0 |
 | `worker.allow_root` | bool | `false` | `SQI_WORKER_ALLOW_ROOT` | — | |
 | `worker.keep_failed_sessions` | bool | `false` | `SQI_WORKER_KEEP_FAILED_SESSIONS` | — | |
 | `worker.capacity_group` | string | `""` | `SQI_WORKER_CAPACITY_GROUP` | — | v0.4.0 |
