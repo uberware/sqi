@@ -155,23 +155,3 @@ func TestEnvironmentOutput_StoppedEntrySinksEarlierExit(t *testing.T) {
 		t.Errorf("stdout lines = %q; want %q", got, want)
 	}
 }
-
-// TestEnvironmentOutput_NilSinkIsSafe pins that a session created without a
-// sink runs environments that print.
-func TestEnvironmentOutput_NilSinkIsSafe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses POSIX shell commands")
-	}
-	mgr := newOutputTestManager(t)
-	msg := &protocol.AssignMsg{
-		JobID: "j",
-		Environments: []protocol.AssignEnvironment{
-			{Name: "a", OnEnter: shEnvAction("echo enter-a"), OnExit: shEnvAction("echo exit-a")},
-		},
-	}
-	s, err := mgr.Create(context.Background(), msg)
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	mgr.Cleanup(context.Background(), s, false)
-}

@@ -21,6 +21,10 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 	}
 	taskID, attemptID := msg.TaskID, msg.AttemptID
 	return func(sessionID, stream, line string) {
+		if len(line) <= maxOutputLine {
+			out.HandleLine(context.Background(), taskID, attemptID, sessionID, stream, line)
+			return
+		}
 		lines := &lineSplitter{
 			emit: func(b []byte) {
 				out.HandleLine(context.Background(), taskID, attemptID, sessionID, stream, string(b))
@@ -40,13 +44,12 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 // nothing.
 //
 // A hand-back (handBack: the worker is giving the attempt back, as the
-// shutdown drain does) is not held up by the environments: endSession stops
-// the session's output and only flushes, so the hand-back is published at
-// once and the server can reclaim the task even if the machine goes away
-// during a slow onExit. [session.Manager.Cleanup] exits the environments
-// afterwards; their output reaches only the debug log, since a line handed
-// to the log after the flush would be lost anyway, and the task runs again
-// elsewhere.
+// shutdown drain does) is not held up by the environments: endSession only
+// flushes, so the hand-back is published at once and the server can reclaim
+// the task even if the machine goes away during a slow onExit.
+// [session.Manager.Cleanup] exits the environments afterwards; the log
+// publisher drops their output, since the attempt is already flushed, and the
+// task runs again elsewhere.
 //
 // An onExit failure is logged and does not change the task's outcome.
 // Otherwise [session.Manager.Cleanup], which runs later, finds no environment
@@ -54,21 +57,20 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 	e.mu.Lock()
 	run := e.activeTasks[msg.AttemptID]
-	var (
-		sess      *session.Session
-		sessionID string
-	)
+	var sess *session.Session
 	if run != nil {
-		sess, sessionID = run.sess, run.sessionID
+		sess = run.sess
 	}
 	e.mu.Unlock()
 	if run == nil {
 		return
 	}
 	run.ended.Do(func() {
-		if sess != nil && handBack {
-			sess.StopOutput()
-		} else if sess != nil {
+		sessionID := ""
+		if sess != nil {
+			sessionID = sess.ID
+		}
+		if sess != nil && !handBack {
 			if err := sess.ExitEnvironments(context.Background(), e.logger); err != nil {
 				e.logger.WarnContext(
 					context.Background(), "executor: environment teardown error before terminal status",

@@ -622,20 +622,14 @@ func TestEnvironmentOutputInTaskLog(t *testing.T) {
 	farmID, queueID := seedFarmAndQueue(t, ts)
 	startRealWorker(t, ts, farmID, queueID)
 
-	url := fmt.Sprintf("http://%s/api/v1/jobs?farm_id=%s&queue_id=%s&owner=env-output-test",
-		ts.HTTPAddr, farmID, queueID)
-	var jobResp struct {
-		ID string `json:"id"`
-	}
-	mustDoJSON(t, http.MethodPost, url, []byte(envOutputJobYAML), "application/x-yaml", http.StatusCreated, &jobResp)
-
-	if got := pollJobStatus(t, ts, jobResp.ID, []string{"completed", "failed", "canceled"}, 60*time.Second); got != "completed" {
+	jobID := submitJobCustomYAML(t, ts, farmID, queueID, envOutputJobYAML)
+	if got := pollJobStatus(t, ts, jobID, []string{"completed", "failed", "canceled"}, 60*time.Second); got != "completed" {
 		t.Fatalf("job final status: got %q, want completed", got)
 	}
 
 	// The job can complete before its log chunks are stored (see
 	// pollTaskLogs), so wait for the last line, then check the order.
-	taskID := firstTaskID(t, ts, jobResp.ID)
+	taskID := firstTaskID(t, ts, jobID)
 	logs := pollTaskLogs(t, ts, taskID, "ENV_EXIT_D45", 15*time.Second)
 	enter := strings.Index(logs, "ENV_ENTER_D45")
 	task := strings.Index(logs, "TASK_D45")

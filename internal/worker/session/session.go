@@ -194,10 +194,8 @@ type Session struct {
 	// actionLineHandler has applied its directive and redaction, so the
 	// attempt's task log can show it. Nil sends the lines nowhere but the
 	// debug log. Set once by [Manager.Create] before any environment is
-	// entered and never written again; [Session.StopOutput] turns it off
-	// through outputStopped.
-	output        OutputSink
-	outputStopped atomic.Bool
+	// entered and never written again.
+	output OutputSink
 
 	// cred is the run-as-user identity every action runs under, or nil.
 	//
@@ -1367,20 +1365,11 @@ func (s *Session) buildActionEnv(staticOverrides map[string]string, unset map[st
 func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) func(stream, line string) string {
 	return func(stream, line string) string {
 		text := s.loggedActionLine(ctx, logger, stream, line)
-		if s.output != nil && !s.outputStopped.Load() {
+		if s.output != nil {
 			s.output(s.ID, stream, text)
 		}
 		return text
 	}
-}
-
-// StopOutput stops handing environment action lines to the session's
-// [OutputSink]: lines printed after it returns reach only the debug log. The
-// executor calls it before it flushes an attempt's log ahead of environments
-// it will exit later, since a line handed over after that flush would be
-// lost. Safe for concurrent use.
-func (s *Session) StopOutput() {
-	s.outputStopped.Store(true)
 }
 
 // loggedActionLine applies line's OpenJD environment directive, if it is one

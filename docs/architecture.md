@@ -717,12 +717,13 @@ OpenJD interceptor. Before an attempt's terminal status the executor exits the
 session's environments, then calls `FlushLogs` once (`Executor.endSession`,
 run first by every terminal publish), which waits up to 5 s for that attempt's
 chunks to be stored; what is still pending after the wait lands after the
-terminal status, which ingest accepts. Nothing is handed to the publisher for
-the attempt after the flush, which would restart its sequence numbers. A
+terminal status, which ingest accepts. The flush closes the attempt in the
+publisher: a line handed over for it later is dropped (debug-logged), since
+its chunks would reuse sequence numbers already sent and be discarded as
+duplicates. The publisher remembers the last 1,024 attempts it flushed. A
 hand-back (the shutdown drain giving an attempt back) is not held up by the
-environments: the executor stops the session's output (`Session.StopOutput`),
-flushes, publishes the hand-back, and exits the environments afterwards in
-cleanup, their output going only to the debug log.
+environments: the executor flushes, publishes the hand-back, and exits the
+environments afterwards in cleanup, where the publisher drops their output.
 
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation

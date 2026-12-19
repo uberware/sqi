@@ -80,7 +80,10 @@ type OutputHandler interface {
 // session's environments have been exited (their onExit output included), and
 // before publishing the terminal "succeeded", "failed", or "canceled" status.
 // The server therefore has the complete log before the task reaches a terminal
-// state. Nothing more is handled for the attempt after the flush.
+// state. The one exception is a hand-back: the executor flushes and publishes
+// it first, and the environments' onExit output reaches the handler only
+// afterwards, so a handler should drop lines for an attempt it has already
+// flushed (the worker's log publisher does).
 type LogFlusher interface {
 	// FlushLogs drains all remaining buffered lines for the given
 	// (taskID, attemptID) pair and blocks until the drain is complete.
@@ -248,9 +251,6 @@ type FaultObserver interface {
 type taskRun struct {
 	taskID    string
 	attemptID string
-	// sessionID is empty until the session is created. Protected by
-	// Executor.mu.
-	sessionID string
 	jobID     string
 
 	// pid is set after the OS process has been started successfully.
@@ -454,7 +454,6 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 	}
 
 	e.mu.Lock()
-	run.sessionID = sess.ID
 	run.sess = sess
 	e.mu.Unlock()
 

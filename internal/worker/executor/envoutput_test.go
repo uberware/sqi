@@ -55,6 +55,29 @@ func (r *envRecorder) has(event string) bool {
 	return slices.Contains(r.all(), event)
 }
 
+// count returns how many recorded events equal event.
+func (r *envRecorder) count(event string) int {
+	n := 0
+	for _, ev := range r.all() {
+		if ev == event {
+			n++
+		}
+	}
+	return n
+}
+
+// waitFor fails the test unless event is recorded within timeout.
+func (r *envRecorder) waitFor(t *testing.T, event string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !r.has(event) {
+		if time.Now().After(deadline) {
+			t.Fatalf("event %q not recorded within %s; events %q", event, timeout, r.all())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // newEnvOutputExecutor returns an executor whose task output and environment
 // output both go to one envRecorder, as the worker wires them.
 func newEnvOutputExecutor(t *testing.T) (*executor.Executor, *stubNATS, *envRecorder) {
@@ -104,7 +127,7 @@ func assertInOrder(t *testing.T, events, want []string) {
 func assertFlushedOnceLastBeforeTerminal(t *testing.T, rec *envRecorder) {
 	t.Helper()
 	events := rec.all()
-	if n := strings.Count(strings.Join(events, "\n"), "flush"); n != 1 {
+	if n := rec.count("flush"); n != 1 {
 		t.Fatalf("flushed %d times; want 1 (events %q)", n, events)
 	}
 	if events[len(events)-1] != "flush" {
@@ -129,32 +152,86 @@ func dispatchAndWait(t *testing.T, exec *executor.Executor, nc *stubNATS, msg *p
 	waitForTerminal(t, nc, 15*time.Second)
 }
 
-// TestEnvironmentOutput_OrderedBeforeSucceeded pins the task log's order for
-// a succeeded task: environment entry, task, environment exit, one flush, and
-// only then the terminal status.
-func TestEnvironmentOutput_OrderedBeforeSucceeded(t *testing.T) {
+// TestEnvironmentOutput_OrderedBeforeTerminal pins the task log's order on
+// each way a task can end on the worker: the environments' entry output, the
+// task's, the environments' exit output, one flush, and only then the
+// terminal status.
+func TestEnvironmentOutput_OrderedBeforeTerminal(t *testing.T) {
 	skipOnWindows(t)
-	exec, nc, rec := newEnvOutputExecutor(t)
-	dispatchAndWait(t, exec, nc, envOutputAssign("a-ok", shAction("echo TASK")))
-
-	assertInOrder(t, rec.all(), []string{"line:stdout:ENTER", "line:stdout:TASK", "line:stdout:EXIT", "flush"})
-	assertFlushedOnceLastBeforeTerminal(t, rec)
-	if got := nc.lastStatus().Status; got != "succeeded" {
-		t.Errorf("last status = %q; want succeeded", got)
+	tests := []struct {
+		name       string
+		onRun      string
+		edit       func(*protocol.AssignMsg)
+		wantOrder  []string
+		wantStatus string
+		// forbidden is an event the run must not record.
+		forbidden string
+	}{
+		{
+			name:       "succeeded",
+			onRun:      "echo TASK",
+			wantOrder:  []string{"line:stdout:ENTER", "line:stdout:TASK", "line:stdout:EXIT", "flush"},
+			wantStatus: "succeeded",
+		},
+		{
+			name:       "failed",
+			onRun:      "echo TASK; exit 2",
+			wantOrder:  []string{"line:stdout:ENTER", "line:stdout:TASK", "line:stdout:EXIT", "flush"},
+			wantStatus: "failed",
+		},
+		{
+			// The onRun will not resolve, so the task fails before its process
+			// starts; the environments it entered are still exited first.
+			name:       "pre-execution failure",
+			onRun:      "echo TASK {{Task.Param.Missing}}",
+			wantOrder:  []string{"line:stdout:ENTER", "line:stdout:EXIT", "flush"},
+			wantStatus: "failed",
+			forbidden:  "line:stdout:TASK",
+		},
+		{
+			// The second environment's onEnter fails: the first's entry, the
+			// failing action's own output and the first's exit are flushed
+			// before the setup failure.
+			name:  "failed onEnter",
+			onRun: "echo TASK",
+			edit: func(m *protocol.AssignMsg) {
+				m.Environments = []protocol.AssignEnvironment{
+					{Name: "one", OnEnter: shAction("echo enter-1"), OnExit: shAction("echo exit-1")},
+					{Name: "two", OnEnter: shAction("echo enter-2; exit 3")},
+				}
+			},
+			wantOrder:  []string{"line:stdout:enter-1", "line:stdout:enter-2", "line:stdout:exit-1", "flush"},
+			wantStatus: "failed",
+		},
+		{
+			// An onExit that fails is logged and leaves the task succeeded.
+			name:  "onExit failure",
+			onRun: "echo TASK",
+			edit: func(m *protocol.AssignMsg) {
+				m.Environments[0].OnExit = shAction("echo EXIT; exit 4")
+			},
+			wantOrder:  []string{"line:stdout:TASK", "line:stdout:EXIT", "flush"},
+			wantStatus: "succeeded",
+		},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exec, nc, rec := newEnvOutputExecutor(t)
+			msg := envOutputAssign("a-order", shAction(tt.onRun))
+			if tt.edit != nil {
+				tt.edit(msg)
+			}
+			dispatchAndWait(t, exec, nc, msg)
 
-// TestEnvironmentOutput_OrderedBeforeFailed pins the same order for a task
-// whose process fails.
-func TestEnvironmentOutput_OrderedBeforeFailed(t *testing.T) {
-	skipOnWindows(t)
-	exec, nc, rec := newEnvOutputExecutor(t)
-	dispatchAndWait(t, exec, nc, envOutputAssign("a-fail", shAction("echo TASK; exit 2")))
-
-	assertInOrder(t, rec.all(), []string{"line:stdout:ENTER", "line:stdout:TASK", "line:stdout:EXIT", "flush"})
-	assertFlushedOnceLastBeforeTerminal(t, rec)
-	if got := nc.lastStatus().Status; got != "failed" {
-		t.Errorf("last status = %q; want failed", got)
+			assertInOrder(t, rec.all(), tt.wantOrder)
+			assertFlushedOnceLastBeforeTerminal(t, rec)
+			if tt.forbidden != "" && rec.has(tt.forbidden) {
+				t.Errorf("recorded %q; events %q", tt.forbidden, rec.all())
+			}
+			if got := nc.lastStatus().Status; got != tt.wantStatus {
+				t.Errorf("last status = %q; want %q", got, tt.wantStatus)
+			}
+		})
 	}
 }
 
@@ -168,13 +245,7 @@ func TestEnvironmentOutput_CanceledTaskRunsOnExitFirst(t *testing.T) {
 	if err := exec.Dispatch(context.Background(), msg); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !rec.has("line:stdout:TASK") {
-		if time.Now().After(deadline) {
-			t.Fatalf("task never printed TASK; events %q", rec.all())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	rec.waitFor(t, "line:stdout:TASK", 10*time.Second)
 	if !exec.Cancel(msg.TaskID, msg.AttemptID) {
 		t.Fatal("Cancel found no run")
 	}
@@ -184,64 +255,6 @@ func TestEnvironmentOutput_CanceledTaskRunsOnExitFirst(t *testing.T) {
 	assertFlushedOnceLastBeforeTerminal(t, rec)
 	if got := nc.lastStatus().Status; got != "canceled" {
 		t.Errorf("last status = %q; want canceled", got)
-	}
-}
-
-// TestEnvironmentOutput_PreExecFailureRunsOnExitFirst pins that a task that
-// fails before its process starts (its onRun will not resolve) still exits
-// its environments and flushes their output before failed is published.
-func TestEnvironmentOutput_PreExecFailureRunsOnExitFirst(t *testing.T) {
-	skipOnWindows(t)
-	exec, nc, rec := newEnvOutputExecutor(t)
-	dispatchAndWait(t, exec, nc, envOutputAssign("a-preexec", shAction("echo TASK {{Task.Param.Missing}}")))
-
-	events := rec.all()
-	assertInOrder(t, events, []string{"line:stdout:ENTER", "line:stdout:EXIT", "flush"})
-	assertFlushedOnceLastBeforeTerminal(t, rec)
-	for _, ev := range events {
-		if strings.Contains(ev, "TASK") {
-			t.Errorf("the task's command ran: %q", ev)
-		}
-	}
-	if got := nc.lastStatus().Status; got != "failed" {
-		t.Errorf("last status = %q; want failed", got)
-	}
-}
-
-// TestEnvironmentOutput_FailedEnterFlushedBeforeFailure pins that when an
-// onEnter fails, the output of the environments entered so far, the failing
-// action's own output and the onExit run for what was entered reach the log
-// before the setup failure is published.
-func TestEnvironmentOutput_FailedEnterFlushedBeforeFailure(t *testing.T) {
-	skipOnWindows(t)
-	exec, nc, rec := newEnvOutputExecutor(t)
-	msg := envOutputAssign("a-enterfail", shAction("echo TASK"))
-	msg.Environments = []protocol.AssignEnvironment{
-		{Name: "one", OnEnter: shAction("echo enter-1"), OnExit: shAction("echo exit-1")},
-		{Name: "two", OnEnter: shAction("echo enter-2; exit 3")},
-	}
-	dispatchAndWait(t, exec, nc, msg)
-
-	assertInOrder(t, rec.all(), []string{"line:stdout:enter-1", "line:stdout:enter-2", "line:stdout:exit-1", "flush"})
-	assertFlushedOnceLastBeforeTerminal(t, rec)
-	if got := nc.lastStatus().Status; got != "failed" {
-		t.Errorf("last status = %q; want failed", got)
-	}
-}
-
-// TestEnvironmentOutput_OnExitFailureKeepsSucceeded pins that an onExit that
-// fails is logged and leaves a succeeded task succeeded.
-func TestEnvironmentOutput_OnExitFailureKeepsSucceeded(t *testing.T) {
-	skipOnWindows(t)
-	exec, nc, rec := newEnvOutputExecutor(t)
-	msg := envOutputAssign("a-exitfail", shAction("echo TASK"))
-	msg.Environments[0].OnExit = shAction("echo EXIT; exit 4")
-	dispatchAndWait(t, exec, nc, msg)
-
-	assertInOrder(t, rec.all(), []string{"line:stdout:TASK", "line:stdout:EXIT", "flush"})
-	assertFlushedOnceLastBeforeTerminal(t, rec)
-	if got := nc.lastStatus().Status; got != "succeeded" {
-		t.Errorf("last status = %q; want succeeded", got)
 	}
 }
 
@@ -289,8 +302,9 @@ func TestEnvironmentOutput_NotSentToTaskHandler(t *testing.T) {
 // TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit pins that a task
 // the shutdown drain stops is handed back before its environments are exited,
 // so the server reclaims it at once even when an onExit is slow or the machine
-// goes away during it. The onExit still runs, but its output is not added to
-// the log of an attempt already flushed and handed back.
+// goes away during it. The onExit still runs, and its output reaches the
+// handler only after the attempt's flush (the log publisher drops it there;
+// see logstreamer's TestHandleLineAfterFlush).
 func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 	skipOnWindows(t)
 	exec, nc, rec := newEnvOutputExecutor(t)
@@ -300,13 +314,7 @@ func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 	if err := exec.Dispatch(context.Background(), msg); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !rec.has("line:stdout:TASK") {
-		if time.Now().After(deadline) {
-			t.Fatalf("task never printed TASK; events %q", rec.all())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	rec.waitFor(t, "line:stdout:TASK", 10*time.Second)
 
 	drained := make(chan struct{})
 	go func() {
@@ -314,21 +322,8 @@ func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 		exec.DrainAndShutdown(0)
 	}()
 
-	handedBack := func() bool {
-		for _, st := range nc.statusMsgs() {
-			if st.AttemptID == msg.AttemptID && st.HandBack == protocol.MessageWorkerShutdown {
-				return true
-			}
-		}
-		return false
-	}
-	deadline = time.Now().Add(10 * time.Second)
-	for !handedBack() {
-		if time.Now().After(deadline) {
-			t.Fatalf("no worker_shutdown hand-back; statuses %v", nc.statusMsgs())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForTerminal(t, nc, 10*time.Second)
+	wantWorkerShutdown(t, nc)
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the onExit finished before the hand-back was published; want the hand-back first")
 	}
@@ -341,10 +336,8 @@ func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("the onExit never ran: %v", err)
 	}
-	if rec.has("line:stdout:EXIT") {
-		t.Errorf("onExit output was handed to the log after the attempt's flush: %q", rec.all())
-	}
-	if n := strings.Count(strings.Join(rec.all(), "\n"), "flush"); n != 1 {
+	assertInOrder(t, rec.all(), []string{"line:stdout:TASK", "flush", "line:stdout:EXIT"})
+	if n := rec.count("flush"); n != 1 {
 		t.Errorf("flushed %d times; want 1", n)
 	}
 }

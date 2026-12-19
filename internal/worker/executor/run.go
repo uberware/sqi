@@ -86,9 +86,8 @@ func (r processResult) duration() time.Duration {
 //  4. Publish "running" status.
 //  5. Read stdout/stderr concurrently, forwarding to the OutputHandler.
 //  6. Honor per-task timeout and context cancellation.
-//  7. Exit the session's environments, flush the attempt's log and publish
-//     the terminal status (succeeded/failed/canceled); see
-//     [Executor.endSession], which every terminal publish runs first.
+//  7. Publish terminal status (succeeded/failed/canceled), after
+//     [Executor.endSession] has exited the environments and flushed the log.
 //  8. Update metrics.
 //  9. Remove from active-tasks.
 //  10. Clean up the session.
@@ -699,10 +698,8 @@ func handBackOf(err error) string {
 func (e *Executor) sendTerminal(
 	msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, endedAt time.Time,
 ) {
-	// The attempt's environments are exited and its log flushed first, so the
-	// task log is complete, onExit output included, before the server sees the
-	// task end. A hand-back is the exception: it goes out at once and the
-	// environments are exited afterwards (see endSession).
+	// See endSession for what runs before the status, and why a hand-back
+	// does not wait for the environments.
 	hb := handBackOf(cause)
 	e.endSession(msg, hb != "")
 	if hb != "" {
