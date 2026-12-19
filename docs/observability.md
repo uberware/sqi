@@ -51,15 +51,15 @@ worker as a warning and does not change the task's outcome.
 
 A finished task's status waits for its `onExit` actions for at most
 [`worker.environment_exit_wait`](worker-configuration.md#workerenvironment_exit_wait)
-(10 minutes by default). Canceling a task that has finished, or stopping the
-worker once its shutdown grace period has passed, also ends the wait. When the
-wait ends early, the worker reports the outcome the task already reached at
-once, logs a warning (`executor: publishing the task's status before its
-environments' onExit finished`), and lets the `onExit` run on to its own
-`timeout`, its further output not in the task log. Give long or risky `onExit`
-actions a `timeout` of their own. A canceled task waits for its `onExit` like
-any other: the cancel already stopped it, and repeating the cancel does not end
-the wait.
+(10 minutes by default). Stopping the worker once its shutdown grace period
+has passed also ends the wait. When the wait ends early, the worker reports
+the outcome the task already reached at once, logs a warning (`executor:
+publishing the task's status before its environments' onExit finished`), and
+lets the `onExit` run on to its own `timeout`, its further output not in the
+task log. Give long or risky `onExit` actions a `timeout` of their own.
+Canceling a task does not cut its `onExit` short, whether the task was still
+running or had finished: the task shows canceled at once, and the worker still
+runs its `onExit` and sends its output to the log.
 
 A task ends when its process has exited and its output has closed. A job the
 task's script started in the background stays in the task's process group (on

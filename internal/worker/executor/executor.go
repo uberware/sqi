@@ -80,10 +80,11 @@ type OutputHandler interface {
 // session's environments have been exited (their onExit output included), and
 // before publishing the terminal "succeeded", "failed", or "canceled" status.
 // The server therefore has the complete log before the task reaches a terminal
-// state. The one exception is a hand-back: the executor flushes and publishes
-// it first, and the environments' onExit output reaches the handler only
-// afterwards, so a handler should drop lines for an attempt it has already
-// flushed (the worker's log publisher does).
+// state. There are two exceptions: a hand-back, and a run whose wait for its
+// onExit actions is cut short ([Config.EnvironmentExitWait], or the shutdown
+// drain). The executor then flushes and publishes first, and onExit output can
+// reach the handler afterwards, or while the flush runs, so a handler should
+// drop lines for an attempt it has flushed (the worker's log publisher does).
 type LogFlusher interface {
 	// FlushLogs drains all remaining buffered lines for the given
 	// (taskID, attemptID) pair and blocks until the drain is complete.
@@ -291,18 +292,6 @@ type taskRun struct {
 
 	// ended makes [Executor.endSession] run once per run.
 	ended sync.Once
-
-	// stopExitWait is set while [Executor.endSession] waits for the
-	// environments' onExit actions; the run's first Cancel, arriving then,
-	// closes it (and sets it back to nil), so the terminal status is published
-	// without waiting. Protected by Executor.mu.
-	stopExitWait chan struct{}
-
-	// canceled is true once a Cancel has reached the run. A later one, such
-	// as the server repeating its cancel for an attempt it has closed while
-	// the worker still holds it, does not end the onExit wait. Protected by
-	// Executor.mu.
-	canceled bool
 
 	// exited is closed when the onExit actions endSession started have
 	// finished, nil if it started none. The session is cleaned up only after
@@ -701,7 +690,9 @@ func (e *Executor) finishProgress(attemptID string) *int {
 // assignment's OpenJD Action.cancelation method (TERMINATE by default →
 // immediate SIGKILL; NOTIFY_THEN_TERMINATE → SIGTERM then SIGKILL after the
 // notify period). If the run is known but its context does not exist yet, the
-// cancel is noted and takes effect as soon as Dispatch makes it.
+// cancel is noted and takes effect as soon as Dispatch makes it. A run that
+// is exiting its environments is left to finish: its onExit actions run on and
+// its status still waits for them (see [Executor.exitEnvironments]).
 //
 // A non-empty attemptID limits the cancel to that attempt
 // ([protocol.TaskCancelMsg.AttemptID]); a run of another attempt is left
@@ -721,14 +712,6 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 			continue
 		}
 		found = true
-		if run.stopExitWait != nil && !run.canceled {
-			// The run reached its outcome before any cancel and is exiting
-			// its environments: publish the outcome now rather than wait for
-			// the onExit.
-			close(run.stopExitWait)
-			run.stopExitWait = nil
-		}
-		run.canceled = true
 		if run.cancelFunc != nil {
 			stop = append(stop, run.cancelFunc)
 			continue

@@ -175,6 +175,10 @@ type attemptBuf struct {
 	mu     sync.Mutex
 	stdout bufState
 	stderr bufState
+	// closed is set by [Publisher.FlushLogs], under mu, before its final
+	// drain: a HandleLine that found the buffer before the flush removed it
+	// re-checks it under mu, so its line is either drained or dropped.
+	closed bool
 
 	// done is closed by [Publisher.FlushLogs] to signal the background flush
 	// goroutine to stop after completing any in-progress periodic flush.
@@ -224,7 +228,11 @@ type Publisher struct {
 	closedOrder []string
 }
 
-// closedAttemptsCap is how many flushed attempts a [Publisher] remembers.
+// closedAttemptsCap is how many flushed attempts a [Publisher] remembers. A
+// line for an attempt it has forgotten opens a buffer again, whose chunks
+// restart at SeqNum 1 and are discarded as duplicates, and whose flush
+// goroutine nothing stops; that needs an onExit the executor stopped waiting
+// for to keep printing past the worker's next 1,024 flushed attempts.
 const closedAttemptsCap = 1024
 
 // New returns a ready-to-use Publisher publishing as workerID through t.
@@ -249,16 +257,21 @@ func New(t Transport, workerID string, cfg Config, logger *slog.Logger) *Publish
 // returns, without waiting on the broker. The per-attempt background goroutine
 // handles the periodic FlushInterval drain between threshold events.
 //
-// Concurrency note: threshold-triggered flushes happen synchronously inside
-// HandleLine, so when all HandleLine callers return (i.e., when the executor's
-// readWg.Wait() completes after process exit), no threshold flush is in flight.
-// This is why [FlushLogs] can safely drain the remaining buffer without a
-// concurrent write racing against it.
-//
-// A line for an attempt already flushed is dropped and debug-logged: its
-// chunks would reuse SeqNums already sent and be discarded as duplicates.
+// A line for an attempt already flushed, or being flushed, is dropped and
+// debug-logged: its chunks would reuse SeqNums already sent and be discarded
+// as duplicates. Normally every line has been handed over before the flush;
+// one can race it only from an environment onExit the executor stopped
+// waiting for (see executor.Config.EnvironmentExitWait), and that line is
+// either in the final drain or dropped, never lost silently.
 func (p *Publisher) HandleLine(ctx context.Context, taskID, attemptID, _ /* sessionID */, stream, line string) {
 	buf := p.getOrCreate(taskID, attemptID)
+	if buf != nil {
+		buf.mu.Lock()
+		if buf.closed {
+			buf.mu.Unlock()
+			buf = nil
+		}
+	}
 	if buf == nil {
 		p.logger.DebugContext(
 			ctx, "logstreamer: line after the attempt's flush dropped",
@@ -269,7 +282,6 @@ func (p *Publisher) HandleLine(ctx context.Context, taskID, attemptID, _ /* sess
 		return
 	}
 
-	buf.mu.Lock()
 	s := buf.streamBuf(stream)
 	s.lines = append(s.lines, line)
 	s.bytes += len(line) + 1 // +1 for the joining newline
@@ -297,12 +309,11 @@ func (p *Publisher) HandleLine(ctx context.Context, taskID, attemptID, _ /* sess
 // the flush wait (5 s) for the attempt's chunks to be stored, so in the normal
 // case all log output reaches the server first.
 //
-// Safety: the executor calls FlushLogs only after readWg.Wait() completes
-// (all scanOutput goroutines — and thus all HandleLine calls — have returned).
-// Because threshold-triggered flushes are synchronous inside HandleLine,
-// there are no in-flight flushes for this attempt when FlushLogs runs.
-// The only concurrent publisher is the background flushLoop goroutine, which
-// is stopped via close(buf.done) + wg.Wait() before the final drain.
+// Concurrency: the background flushLoop goroutine is stopped via
+// close(buf.done) + wg.Wait() before the final drain. A HandleLine running at
+// the same time (see [Publisher.HandleLine]) either lands its line before the
+// buffer is marked closed, so the drain takes it, or drops it; a threshold
+// chunk it cut just before may still be queued after the drain's.
 //
 // FlushLogs is idempotent: if no lines were ever received for the given
 // attempt, or if FlushLogs has already been called, it returns nil immediately.
@@ -327,6 +338,9 @@ func (p *Publisher) FlushLogs(_ context.Context, taskID, attemptID string) error
 	// periodic flush completes; it does not perform a final flush itself.
 	close(buf.done)
 	buf.wg.Wait() // wait for the goroutine to exit before the final drain
+	buf.mu.Lock()
+	buf.closed = true
+	buf.mu.Unlock()
 
 	// Final synchronous drain — consume any lines that arrived between the
 	// goroutine's last periodic flush and now.  Use context.Background() so

@@ -725,13 +725,15 @@ hand-back (the shutdown drain giving an attempt back) is not held up by the
 environments: the executor flushes, publishes the hand-back, and exits the
 environments afterwards in cleanup, where the publisher drops their output.
 Nor is an outcome the run has already reached held up for long by an `onExit`
-that is slow or hung: the run's first cancel arriving while the environments
-are being exited (a repeat, such as the server's reconcile resend for a
-canceled attempt, does not count), the drain cancelling execution, or
-`worker.environment_exit_wait` running out ends the wait
+that is slow or hung: the drain cancelling execution, or
+`worker.environment_exit_wait` running out, ends the wait
 (`Executor.exitEnvironments`), and the executor flushes and publishes at once.
-The `onExit` keeps running to its own timeout, its later output dropped by the
-publisher, and the session's cleanup, and the drain, wait for it.
+A cancel does not end it: the server closed the attempt and released its
+claims before it sent the cancel, so an early status would gain nothing and
+lose `onExit` output. The `onExit` keeps running to its own timeout, its later
+output dropped by the publisher (a line racing the flush is either in its final
+drain or dropped), and the session's cleanup, and the drain, wait for it. The
+run's cores are freed on the worker once the status is out.
 
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation

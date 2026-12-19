@@ -74,12 +74,14 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 // task runs again elsewhere.
 //
 // An onExit cannot hold back an outcome the run has already reached for long:
-// a first Cancel arriving while the environments are being exited, the
-// shutdown drain stopping execution, or [Config.EnvironmentExitWait] running
-// out ends the wait, and the status is published at once (see
-// [Executor.exitEnvironments]). An onExit failure is logged and does not
-// change the task's outcome. Otherwise [session.Manager.Cleanup], which runs
-// later, finds no environment left to exit.
+// the shutdown drain stopping execution, or [Config.EnvironmentExitWait]
+// running out, ends the wait, and the status is published at once (see
+// [Executor.exitEnvironments]). A cancel does not: the server ended the task
+// when it sent the cancel, so ending the wait would only lose onExit output.
+//
+// An onExit failure is logged and does not change the task's outcome. Once
+// endSession has run, [session.Manager.Cleanup] finds no environment left to
+// exit, except after a hand-back.
 func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 	e.mu.Lock()
 	run := e.activeTasks[msg.AttemptID]
@@ -104,15 +106,17 @@ func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 }
 
 // exitEnvironments exits sess's environments and waits until their onExit
-// actions finish, the run's first Cancel arrives, the shutdown drain cancels
-// execution, or [Config.EnvironmentExitWait] runs out. The onExit actions keep running after an interrupted wait, to
-// their own timeouts, and [Executor.waitForEnvironmentExit] holds the
-// session's cleanup until they finish; output they print after the attempt's
-// flush is dropped by the log publisher.
+// actions finish, the shutdown drain cancels execution, or
+// [Config.EnvironmentExitWait] runs out. The onExit actions keep running after
+// an interrupted wait, to their own timeouts, and
+// [Executor.waitForEnvironmentExit] holds the session's cleanup until they
+// finish; output they print after the attempt's flush is dropped by the log
+// publisher. The run's staging scratch directory is not held: it is removed
+// once the status is out, as it is on a hand-back.
 func (e *Executor) exitEnvironments(msg *protocol.AssignMsg, run *taskRun, sess *session.Session) {
-	stop, exited := make(chan struct{}), make(chan struct{})
+	exited := make(chan struct{})
 	e.mu.Lock()
-	run.stopExitWait, run.exited = stop, exited
+	run.exited = exited
 	e.mu.Unlock()
 	attrs := []any{
 		slog.String("task_id", msg.TaskID),
@@ -136,16 +140,11 @@ func (e *Executor) exitEnvironments(msg *protocol.AssignMsg, run *taskRun, sess 
 	var why string
 	select {
 	case <-exited:
-	case <-stop:
-		why = "the task was canceled"
 	case <-e.execCtx.Done():
 		why = "the worker is shutting down"
 	case <-waitOut:
 		why = "worker.environment_exit_wait (" + e.cfg.EnvironmentExitWait.String() + ") ran out"
 	}
-	e.mu.Lock()
-	run.stopExitWait = nil
-	e.mu.Unlock()
 	if why != "" {
 		e.logger.WarnContext(context.Background(),
 			"executor: publishing the task's status before its environments' onExit finished, since "+why+

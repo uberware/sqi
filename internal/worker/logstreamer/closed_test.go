@@ -3,9 +3,12 @@
 package logstreamer_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/uberware/sqi/internal/worker/logstreamer"
@@ -88,5 +91,62 @@ func TestClosedAttemptsBounded(t *testing.T) {
 	}
 	if len(data) != 1 || data[0] != "late-oldest" {
 		t.Errorf("published %q, want only the forgotten attempt's line", data)
+	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for a logger and a test to share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestHandleLineDuringFlush pins that a line handed over while its attempt is
+// being flushed, as an onExit still running after the executor stopped
+// waiting for it can, is either published or dropped and debug-logged, never
+// lost unlogged.
+func TestHandleLineDuringFlush(t *testing.T) {
+	const rounds, perRound = 200, 50
+	logs := &lockedBuffer{}
+	nc := &mockNATS{}
+	p := logstreamer.New(nc, testWorkerID, slowFlushCfg(1000, 1<<20),
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	ctx := context.Background()
+
+	for r := range rounds {
+		attempt := fmt.Sprintf("attempt-%d", r)
+		p.HandleLine(ctx, "task", attempt, "sess", "stdout", "first")
+		var wg sync.WaitGroup
+		wg.Add(perRound)
+		for i := range perRound {
+			go func() {
+				defer wg.Done()
+				p.HandleLine(ctx, "task", attempt, "sess", "stdout", fmt.Sprintf("line-%d", i))
+			}()
+		}
+		if err := p.FlushLogs(ctx, "task", attempt); err != nil {
+			t.Fatalf("FlushLogs: %v", err)
+		}
+		wg.Wait()
+	}
+
+	published := 0
+	for _, c := range decodeAll(t, nc.snapshot()) {
+		published += strings.Count(c.Data, "\n") + 1
+	}
+	dropped := strings.Count(logs.String(), "line after the attempt's flush dropped")
+	if want := rounds * (perRound + 1); published+dropped != want {
+		t.Errorf("published %d lines and dropped %d; want %d between them, none lost", published, dropped, want)
 	}
 }

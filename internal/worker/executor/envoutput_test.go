@@ -368,31 +368,17 @@ func TestEnvironmentOutput_ShutdownHandBackPublishesBeforeOnExit(t *testing.T) {
 }
 
 // TestEnvironmentOutput_InterruptedOnExitPublishesAtOnce pins that a task whose
-// onExit is still running when it is canceled, or when the shutdown drain
-// stops execution, publishes the outcome it already reached at once rather
-// than waiting for the onExit, so a hung onExit cannot keep a finished task
-// running. The onExit still runs to its end in the session's directory: the
-// session is cleaned up only after it.
+// onExit is still running when the shutdown drain stops execution publishes
+// the outcome it already reached at once rather than waiting for the onExit,
+// so the status is out before a supervisor can kill the worker. The onExit
+// still runs to its end in the session's directory: the session is cleaned up
+// only after it.
 func TestEnvironmentOutput_InterruptedOnExitPublishesAtOnce(t *testing.T) {
 	skipOnWindows(t)
 	tests := []struct {
 		name      string
 		interrupt func(*executor.Executor, *protocol.AssignMsg) <-chan struct{}
 	}{
-		{
-			name: "cancel",
-			interrupt: func(exec *executor.Executor, msg *protocol.AssignMsg) <-chan struct{} {
-				done := make(chan struct{})
-				if !exec.Cancel(msg.TaskID, msg.AttemptID) {
-					panic("Cancel found no run")
-				}
-				go func() {
-					defer close(done)
-					exec.DrainAndShutdown(time.Minute)
-				}()
-				return done
-			},
-		},
 		{
 			name: "shutdown",
 			interrupt: func(exec *executor.Executor, _ *protocol.AssignMsg) <-chan struct{} {
@@ -440,31 +426,48 @@ func TestEnvironmentOutput_InterruptedOnExitPublishesAtOnce(t *testing.T) {
 	}
 }
 
-// TestEnvironmentOutput_RepeatedCancelKeepsCanceledOnExit pins that a cancel
-// repeated while a canceled task's onExit runs, as the server's reconcile
-// sweep repeats one for an attempt it has closed, does not end the wait: the
-// whole onExit output is flushed before canceled is published.
-func TestEnvironmentOutput_RepeatedCancelKeepsCanceledOnExit(t *testing.T) {
+// TestEnvironmentOutput_CancelKeepsOnExitWait pins that a cancel never ends
+// the wait for the environments' onExit actions, whether the task was still
+// running when it came, or had finished, or the cancel is repeated (as the
+// server's reconcile sweep repeats one for an attempt it has closed): the
+// server ended the task when it sent the cancel, so the worker keeps the whole
+// onExit output, flushed before its status.
+func TestEnvironmentOutput_CancelKeepsOnExitWait(t *testing.T) {
 	skipOnWindows(t)
-	exec, nc, rec := newEnvOutputExecutor(t)
-	msg := envOutputAssign("a-recancel", shAction("echo TASK; sleep 30"))
-	msg.Environments[0].OnExit = shAction("echo EXIT-START; sleep 2; echo EXIT-END")
-	if err := exec.Dispatch(context.Background(), msg); err != nil {
-		t.Fatalf("Dispatch: %v", err)
+	tests := []struct {
+		name       string
+		onRun      string
+		cancelRun  bool
+		wantStatus string
+	}{
+		{name: "canceled while running", onRun: "echo TASK; sleep 30", cancelRun: true, wantStatus: "canceled"},
+		{name: "canceled after finishing", onRun: "echo TASK", wantStatus: "succeeded"},
 	}
-	rec.waitFor(t, "line:stdout:TASK", 10*time.Second)
-	if !exec.Cancel(msg.TaskID, msg.AttemptID) {
-		t.Fatal("Cancel found no run")
-	}
-	rec.waitFor(t, "line:stdout:EXIT-START", 10*time.Second)
-	exec.Cancel(msg.TaskID, msg.AttemptID)
-	exec.Cancel("", msg.AttemptID)
-	waitForTerminal(t, nc, 15*time.Second)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exec, nc, rec := newEnvOutputExecutor(t)
+			msg := envOutputAssign("a-cancelwait", shAction(tt.onRun))
+			msg.Environments[0].OnExit = shAction("echo EXIT-START; sleep 2; echo EXIT-END")
+			if err := exec.Dispatch(context.Background(), msg); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			if tt.cancelRun {
+				rec.waitFor(t, "line:stdout:TASK", 10*time.Second)
+				if !exec.Cancel(msg.TaskID, msg.AttemptID) {
+					t.Fatal("Cancel found no run")
+				}
+			}
+			rec.waitFor(t, "line:stdout:EXIT-START", 10*time.Second)
+			exec.Cancel(msg.TaskID, msg.AttemptID)
+			exec.Cancel("", msg.AttemptID)
+			waitForTerminal(t, nc, 15*time.Second)
 
-	assertInOrder(t, rec.all(), []string{"line:stdout:EXIT-START", "line:stdout:EXIT-END", "flush"})
-	assertFlushedOnceLastBeforeTerminal(t, rec)
-	if got := nc.lastStatus().Status; got != "canceled" {
-		t.Errorf("last status = %q; want canceled", got)
+			assertInOrder(t, rec.all(), []string{"line:stdout:EXIT-START", "line:stdout:EXIT-END", "flush"})
+			assertFlushedOnceLastBeforeTerminal(t, rec)
+			if got := nc.lastStatus().Status; got != tt.wantStatus {
+				t.Errorf("last status = %q; want %q", got, tt.wantStatus)
+			}
+		})
 	}
 }
 

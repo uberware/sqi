@@ -784,9 +784,11 @@ environments it ran in. The worker runs them before it reports the task's
 outcome, so the task log is complete when the task shows done
 ([Task logs](observability.md)). When this runs out, the worker reports the
 outcome the task reached, logs a warning, and lets the `onExit` run on to its
-own `timeout:`; what it prints after that is not in the task log. A first
-cancel of the task, or a shutdown once its grace period has passed, ends the
-wait the same way. `0` waits for as long as the `onExit` runs. Must be `>= 0`.
+own `timeout:`; what it prints after that is not in the task log. The task's
+cores are freed then too, so the worker can take new work while that `onExit`
+still runs. A shutdown once its grace period has passed ends the wait the same
+way; a cancel does not. `0` waits for as long as the `onExit` runs. Must be
+`>= 0`.
 
 ```yaml
 worker:
