@@ -1897,7 +1897,8 @@ withheld instead of failing task by task on the host. What an operator sees:
 
 - the same text on the short worker's page (Capabilities → EXPR limits) and
   as `expr_withheld_reason` in `GET /api/v1/workers/{id}`, next to the five
-  limits the worker advertised. It is there whether or not the unschedulable
+  limits the scheduler judges it by (the worker's own, or the worker
+  defaults for those it did not advertise). It is there whether or not the unschedulable
   sweep is on;
 - a `WARN` diagnostic when the short worker registers, naming the worker and
   every short dimension with both numbers and both config keys. The server

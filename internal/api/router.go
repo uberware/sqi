@@ -103,8 +103,14 @@ type Config struct {
 	// routes that validate an OpenJD template without going through the
 	// Submitter: POST/PUT /api/v1/products (a client-supplied body) and
 	// GET /api/v1/presets/{name} + POST /api/v1/presets/{name}/install (a
-	// sha256-pinned body from the operator's index). Every other production
+	// sha256-pinned body from the operator's index). Every other submission
 	// path reads these off the Submitter built at boot.
+	//
+	// The worker and capacity-group routes also judge each worker against
+	// these limits for expr_withheld_reason, with the same comparison the
+	// scheduler dispatches by ([openjd.WorkerExprShortfall]). So this must be
+	// the scheduler's limits too: a different value here would show a verdict
+	// the scheduler does not act on.
 	//
 	// The zero value means openjd's defaults.
 	//

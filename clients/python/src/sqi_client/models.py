@@ -358,6 +358,20 @@ class WorkerStatus(_OpenStrEnum):
     DISABLED = "disabled"
 
 
+class WorkerPowerState(_OpenStrEnum):
+    """Where a worker is in its capacity group's power cycle (OpenAPI ``Worker.power_state``).
+
+    Separate from its liveness (:class:`WorkerStatus`) and from the disabled
+    flag. ``AWAKE`` for every worker no capacity group has moved.
+    """
+
+    AWAKE = "awake"
+    WAKING = "waking"
+    RETIRING = "retiring"
+    ASLEEP = "asleep"
+    WAKE_FAILED = "wake_failed"
+
+
 # ── Job, Step, TaskCounts ─────────────────────────────────────────────────────
 
 
@@ -987,6 +1001,45 @@ class ExcludedJob:
 
 
 @dataclass(frozen=True)
+class WorkerExprLimits:
+    """The EXPR limits a worker is judged by (OpenAPI ``WorkerExprLimits``).
+
+    Each is the worker's own ``expr.*`` setting, or the worker default for one
+    it did not report (see :attr:`Worker.expr_limits_reported`).
+    """
+
+    operation_limit: int
+    """Operations one expression evaluation may cost (``expr.operation_limit``)."""
+    memory_limit: int
+    """Live bytes one expression evaluation may hold (``expr.memory_limit``)."""
+    assignment_positions: int
+    """Expression positions resolved for one task assignment
+    (``expr.assignment_positions``)."""
+    assignment_retained_bytes: int
+    """Bytes ``let:`` bindings may retain across one assignment
+    (``expr.assignment_retained_bytes``)."""
+    let_retained_bytes: int
+    """Bytes one task-time symbol table may hold, parameters included
+    (``expr.let_retained_bytes``)."""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WorkerExprLimits:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        return cls(
+            operation_limit=_as_int(data.get("operation_limit")),
+            memory_limit=_as_int(data.get("memory_limit")),
+            assignment_positions=_as_int(data.get("assignment_positions")),
+            assignment_retained_bytes=_as_int(data.get("assignment_retained_bytes")),
+            let_retained_bytes=_as_int(data.get("let_retained_bytes")),
+        )
+
+
+@dataclass(frozen=True)
 class Worker:
     """A registered worker node.
 
@@ -1042,6 +1095,40 @@ class Worker:
     """The jobs that have excluded this worker after its repeated failures.
     Populated only by :meth:`~sqi_client.client.SqiClient.get_worker` (the
     ``WorkerDetail`` response); empty on a list-level worker."""
+    name: str | None = None
+    """The worker's display label (its ``worker.name`` setting, by default the
+    hostname). May be empty; fall back to ``hostname``."""
+    arch: str | None = None
+    """CPU architecture as the worker reports it (Go's ``runtime.GOARCH``:
+    ``"amd64"``, ``"arm64"``). An OpenJD ``attr.worker.cpu.arch`` host
+    requirement spells it ``"x86_64"`` instead; the scheduler translates."""
+    cloud_instance_id: str | None = None
+    """The cloud provider's identifier for the worker's machine, as it reported
+    it at registration; ``None`` when it reported none."""
+    has_wake_address: bool = False
+    """Whether a wake-on-LAN packet can be addressed to the worker."""
+    power_state: WorkerPowerState = WorkerPowerState.AWAKE
+    """Where the worker is in its capacity group's power cycle. A server too
+    old to report it gives ``AWAKE``."""
+    power_reason: str | None = None
+    """Why the power state is what it is (why a wake failed, what idle period
+    retired the worker); ``None`` when there is nothing to say."""
+    power_state_at: datetime | None = None
+    """When ``power_state`` last changed; ``None`` if it has not changed since
+    the worker was created."""
+    expr_limits: WorkerExprLimits | None = None
+    """The EXPR limits the scheduler judges the worker by. ``None`` only from a
+    server too old to report them."""
+    expr_limits_reported: bool = False
+    """True when the worker reported its own EXPR limits at registration; False
+    means ``expr_limits`` holds the worker defaults the scheduler assumes."""
+    expr_withheld_reason: str | None = None
+    """Why the scheduler offers this worker no EXPR work: its EXPR limits are
+    tighter than the ones the server accepts templates under. ``None`` when it
+    is offered EXPR work."""
+    extensions: list[str] = field(default_factory=list)
+    """The worker-enforced OpenJD extensions it advertised (such as
+    ``SQI_LOG_CHECKS``). A job declaring one it lacks is not offered to it."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Worker:
@@ -1057,6 +1144,8 @@ class Worker:
             if isinstance(raw_current, list)
             else []
         )
+        power_state = data.get("power_state")
+        raw_expr = data.get("expr_limits")
         return cls(
             id=_as_str(data.get("id")),
             farm_id=_as_str(data.get("farm_id")),
@@ -1087,6 +1176,23 @@ class Worker:
                 for j in _as_list(data.get("excluded_jobs"))
                 if isinstance(j, dict)
             ],
+            name=_opt_str(data.get("name")),
+            arch=_opt_str(data.get("arch")),
+            cloud_instance_id=_opt_str(data.get("cloud_instance_id")),
+            has_wake_address=_as_bool(data.get("has_wake_address")),
+            power_state=(
+                WorkerPowerState.parse(power_state)
+                if isinstance(power_state, str) and power_state
+                else WorkerPowerState.AWAKE
+            ),
+            power_reason=_opt_str(data.get("power_reason")),
+            power_state_at=_opt_datetime(data.get("power_state_at")),
+            expr_limits=(
+                WorkerExprLimits.from_dict(raw_expr) if isinstance(raw_expr, dict) else None
+            ),
+            expr_limits_reported=_as_bool(data.get("expr_limits_reported")),
+            expr_withheld_reason=_opt_str(data.get("expr_withheld_reason")),
+            extensions=_str_list(data.get("extensions")),
         )
 
 

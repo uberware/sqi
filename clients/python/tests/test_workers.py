@@ -16,6 +16,7 @@ import httpx
 import pytest
 import respx
 
+from sqi_client import WorkerExprLimits, WorkerPowerState
 from sqi_client.errors import ConflictError, NotFoundError
 from sqi_client.models import (
     Page,
@@ -474,6 +475,98 @@ def test_worker_detail_excluded_jobs_parse() -> None:
     assert job.excluded_until == datetime(2026, 11, 28, 11, 0, tzinfo=timezone.utc)
     assert job.first_excluded_at == datetime(2026, 11, 28, 9, 0, tzinfo=timezone.utc)
     assert job.first_failed_at == datetime(2026, 11, 28, 8, 40, tzinfo=timezone.utc)
+
+
+# ── identity, power, EXPR limits and extensions ─────────────────────
+
+
+def test_worker_identity_power_and_expr_fields_parse() -> None:
+    reason = (
+        "worker EXPR limits are tighter than this server's: it allows 1000000 "
+        "operations per expression evaluation but this server accepts expressions "
+        "costing up to 2000000 (expr.operation_limit vs openjd.expr_operation_limit)"
+    )
+    worker = Worker.from_dict(
+        _worker(
+            "w1",
+            name="node-01-gpu",
+            arch="arm64",
+            cloud_instance_id="i-0abc123",
+            has_wake_address=True,
+            power_state="wake_failed",
+            power_reason="no heartbeat within 10m",
+            power_state_at="2026-12-18T09:30:00Z",
+            expr_limits={
+                "operation_limit": 1_000_000,
+                "memory_limit": 20_000_000,
+                "assignment_positions": 10_000,
+                "assignment_retained_bytes": 20_000_000,
+                "let_retained_bytes": 10_000_000,
+            },
+            expr_limits_reported=True,
+            expr_withheld_reason=reason,
+            extensions=["SQI_LOG_CHECKS"],
+        )
+    )
+    assert worker.name == "node-01-gpu"
+    assert worker.arch == "arm64"
+    assert worker.cloud_instance_id == "i-0abc123"
+    assert worker.has_wake_address is True
+    assert worker.power_state == WorkerPowerState.WAKE_FAILED
+    assert worker.power_reason == "no heartbeat within 10m"
+    assert worker.power_state_at == datetime(2026, 12, 18, 9, 30, tzinfo=timezone.utc)
+    assert worker.expr_limits == WorkerExprLimits(
+        operation_limit=1_000_000,
+        memory_limit=20_000_000,
+        assignment_positions=10_000,
+        assignment_retained_bytes=20_000_000,
+        let_retained_bytes=10_000_000,
+    )
+    assert worker.expr_limits_reported is True
+    assert worker.expr_withheld_reason == reason
+    assert worker.extensions == ["SQI_LOG_CHECKS"]
+
+
+def test_worker_older_payload_without_identity_power_or_expr_fields_parses() -> None:
+    worker = Worker.from_dict(_worker("w1"))
+    assert worker.name is None
+    assert worker.arch is None
+    assert worker.cloud_instance_id is None
+    assert worker.has_wake_address is False
+    assert worker.power_state == WorkerPowerState.AWAKE
+    assert worker.power_reason is None
+    assert worker.power_state_at is None
+    assert worker.expr_limits is None
+    assert worker.expr_limits_reported is False
+    assert worker.expr_withheld_reason is None
+    assert worker.extensions == []
+
+
+def test_worker_unknown_power_state_is_preserved() -> None:
+    worker = Worker.from_dict(_worker("w1", power_state="hibernating"))
+    assert worker.power_state == "hibernating"
+
+
+def test_worker_mistyped_expr_fields_fall_back() -> None:
+    worker = Worker.from_dict(
+        _worker("w1", expr_limits="lots", extensions="SQI_LOG_CHECKS", power_state=7)
+    )
+    assert worker.expr_limits is None
+    assert worker.extensions == []
+    assert worker.power_state == WorkerPowerState.AWAKE
+
+
+def test_worker_expr_limits_mistyped_member_falls_back_to_zero() -> None:
+    worker = Worker.from_dict(
+        _worker("w1", expr_limits={"operation_limit": "1e6", "memory_limit": True})
+    )
+    assert worker.expr_limits == WorkerExprLimits(
+        operation_limit=0,
+        memory_limit=0,
+        assignment_positions=0,
+        assignment_retained_bytes=0,
+        let_retained_bytes=0,
+    )
 
 
 @respx.mock

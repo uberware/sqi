@@ -560,7 +560,9 @@ describe('WorkerDetail', () => {
       render(<WorkerDetail />, { wrapper: Wrapper })
 
       const group = await screen.findByRole('group', { name: 'EXPR limits' })
-      expect(within(group).getByText(/Not offered EXPR work/)).toHaveTextContent(reason)
+      const note = within(group).getByText(/^EXPR work withheld:/)
+      expect(note).toHaveTextContent(`EXPR work withheld: ${reason}`)
+      expect(note.textContent).not.toMatch(/^Not offered EXPR work/)
     })
 
     it('lists advertised extensions', async () => {

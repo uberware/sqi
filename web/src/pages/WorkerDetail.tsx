@@ -262,7 +262,7 @@ function ExprLimitsGroup({ worker }: { worker: WorkerDetailType }) {
         <p className={styles.exprNote}>Worker defaults: this worker reported none</p>
       )}
       {worker.expr_withheld_reason && (
-        <p className={styles.exprWithheld}>Not offered EXPR work: {worker.expr_withheld_reason}</p>
+        <p className={styles.exprWithheld}>EXPR work withheld: {worker.expr_withheld_reason}</p>
       )}
     </div>
   )

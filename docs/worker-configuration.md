@@ -1496,8 +1496,9 @@ and `expr.let_retained_bytes` (10,000,000) matches
 withholds EXPR work from every worker still on the defaults. The other three
 defaults have headroom: 100x the server's operation limit, 20x its memory
 limit, and 2x its template retained bytes for `expr.assignment_retained_bytes`.
-Roll out the new worker value, confirm its page shows the new limits, then
-raise the server.
+Roll out the new worker value, refresh each worker's page and confirm it shows
+the new limits, then raise the server. A worker page that was already open
+does not reload a worker's limits when it restarts.
 
 **2. `operation_limit` and `assignment_positions` multiply.** Their product is
 the upper bound on operations for one assignment: 10¹⁰ at the defaults

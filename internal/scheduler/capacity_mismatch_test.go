@@ -108,7 +108,7 @@ func TestProfileMismatch(t *testing.T) {
 		}, worker: func(w *store.Worker) {
 			w.ExprLimits = store.WorkerExprLimits{OperationLimit: 20_000, MemoryLimit: 1 << 20}
 		}, want: []string{"expr.operation_limit 20000 is below the profile's 50000"}},
-		{name: "expr cap the worker does not advertise reads as legacy", profile: func(p *store.MachineProfile) {
+		{name: "expr cap the worker does not advertise reads as the worker default", profile: func(p *store.MachineProfile) {
 			p.ExprLimits = store.WorkerExprLimits{OperationLimit: openjd.WorkerExprCapsOrDefaults(store.WorkerExprLimits{}).OperationLimit + 1}
 		}, want: []string{"expr.operation_limit"}},
 		{name: "expr cap the profile does not declare is not compared", worker: func(w *store.Worker) {
