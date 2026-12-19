@@ -1394,8 +1394,9 @@ verify. The password can stay out of the file: set the whole DSN in
 through `PGPASSWORD` or a password file (`~/.pgpass`), which the driver reads
 as any libpq client does.
 
-`store.sqlite_path` and `store.checkpoint_interval` do nothing on PostgreSQL,
-and the server warns at start-up about either one set explicitly.
+`store.sqlite_path`, `store.checkpoint_interval` and `store.wal_size_limit` do
+nothing on PostgreSQL, and the server warns at start-up about each one set
+explicitly.
 
 The server creates the schema itself on its first start, as it does on SQLite.
 To create it beforehand, or to see each migration as it is applied, run:

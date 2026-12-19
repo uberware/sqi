@@ -703,6 +703,40 @@ normal while writers contend for the same rows.
 
 ---
 
+## SQLite checkpoint metrics
+
+A SQLite server folds its write-ahead log (WAL) back into the database with a
+`PASSIVE` checkpoint every
+[`store.checkpoint_interval`](configuration.md#storecheckpoint_interval) (5
+minutes). A checkpoint never waits for a reader, so a reader whose snapshot is
+older than the newest writes holds those pages back until the next one. These
+families report what each checkpoint managed; a PostgreSQL server serves none
+of them.
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `sqi_store_wal_checkpoints_total` | counter | `result` | Periodic checkpoints: `complete` (moved every page in the WAL), `partial` (a reader held some back), `failed`, or `busy` (another connection, such as a `sqlite3` shell or a replication tool, was checkpointing, so this one did not run). |
+| `sqi_store_wal_checkpoint_pages` | gauge | — | Pages in the WAL at the last checkpoint. |
+| `sqi_store_wal_checkpoint_remaining_pages` | gauge | — | Pages the last checkpoint could not move. |
+| `sqi_store_wal_checkpoint_partial_streak` | gauge | — | Partial checkpoints since the last complete one. |
+
+An occasional partial checkpoint is normal: the next one takes what it left.
+`sqi_store_wal_checkpoint_partial_streak` at 3 or more (15 minutes at the
+default interval), while `sqi_store_wal_checkpoint_pages` keeps rising, means
+reads keep the checkpointer from catching up, usually because the server is
+saturated; look at the read pool's waits
+([database pool metrics](#database-pool-metrics)) and the request latencies.
+If the page count falls during a streak, the WAL restarted in between:
+SQLite's automatic checkpoint, which runs every 1,000 pages written, caught up
+between two periodic ones, so the streak overstates how far behind they are.
+
+The WAL file's size is not this signal. SQLite never shrinks the file after a
+checkpoint, only reuses it, so the file stays at the largest size the WAL has
+reached. To cap that, see
+[`store.wal_size_limit`](configuration.md#storewal_size_limitenabled).
+
+---
+
 ## Server metrics declared but not recorded
 
 `GET /metrics` on `sqi-server` registers five metric families that nothing in

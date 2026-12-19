@@ -91,6 +91,11 @@ type Config struct {
 	// See internal/config.StoreConfig.CheckpointInterval for semantics.
 	CheckpointInterval time.Duration // default 5m
 
+	// SQLiteWALSizeLimit, when above zero, is the size in bytes the SQLite WAL
+	// file is trimmed back to after a complete checkpoint. Zero (the default)
+	// sets no limit. See internal/config.WALSizeLimitConfig.
+	SQLiteWALSizeLimit int64
+
 	// StoreDriver is "sqlite" (default) or "postgres". An empty value means
 	// sqlite.
 	StoreDriver string
@@ -669,7 +674,7 @@ func (s *Server) Run(ctx context.Context) error {
 // checkpointer.
 func (s *Server) openStore(ctx context.Context) error {
 	o := backend.Options{
-		Driver: s.cfg.StoreDriver, SQLitePath: s.cfg.SQLitePath,
+		Driver: s.cfg.StoreDriver, SQLitePath: s.cfg.SQLitePath, SQLiteWALSizeLimit: s.cfg.SQLiteWALSizeLimit,
 		PostgresDSN: s.cfg.PostgresDSN, MaxConns: s.cfg.PostgresMaxConns, ReadMaxConns: s.cfg.PostgresReadMaxConns,
 		AutoMigrate: true, ServerLock: true, Logger: s.logger,
 	}
@@ -700,7 +705,10 @@ func (s *Server) openStore(ctx context.Context) error {
 	if driver == backend.DriverPostgres {
 		s.logger.InfoContext(ctx, "store: postgres open", slog.String("dsn", pgdsn.Redact(s.cfg.PostgresDSN)))
 	} else {
-		s.logger.InfoContext(ctx, "store: sqlite open", slog.String("path", o.SQLitePath))
+		s.logger.InfoContext(
+			ctx, "store: sqlite open",
+			slog.String("path", o.SQLitePath), slog.Int64("wal_size_limit_bytes", o.SQLiteWALSizeLimit),
+		)
 	}
 
 	// Register the store as a readiness dependency under its driver's name, so
@@ -722,6 +730,9 @@ func (s *Server) openStore(ctx context.Context) error {
 	// canceled, running one final checkpoint before returning so the WAL is
 	// fully flushed before store.Close is called in shutdown.
 	if cp, ok := st.(backend.Checkpointer); ok {
+		s.metrics.RegisterStoreCheckpoints(func() metrics.CheckpointSample {
+			return metrics.CheckpointSample(cp.CheckpointStats())
+		})
 		s.checkpointDone = cp.StartCheckpointer(ctx, s.cfg.CheckpointInterval, s.logger)
 		s.logger.InfoContext(
 			ctx, "store: wal checkpointer started",

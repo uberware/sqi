@@ -32,6 +32,7 @@ var growthSeries = []string{
 var resourceSeries = []string{
 	"server.", "disk.", "pg.", "js.bytes{", "http.p95_s{",
 	"workers.online", "sched.idle_workers", "sched.queue_depth{",
+	"store.wal_checkpoint_partial_streak", "store.wal_checkpoint_remaining_pages",
 }
 
 func matchesAny(name string, patterns []string) bool {

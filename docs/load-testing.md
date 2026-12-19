@@ -695,7 +695,7 @@ Neither changes the exit status.
 | `churn-failed` | error | A churn event failed to restart or reconnect its worker, so the fleet ran short. |
 | `goroutine-growth` | warn | Server goroutines rose steadily after warmup (slope above 0, r² above 0.8). |
 | `rss-growth` | warn | Server RSS rose with r² of at least 0.5 and projects to more than 1 GiB of growth over 7 days. |
-| `wal-never-shrank` | warn | On SQLite, the WAL grew over at least 5 minutes without once shrinking. |
+| `wal-checkpoints-behind` | warn | On SQLite, 3 or more periodic WAL checkpoints in a row could not move every page into the database (the server's `sqi_store_wal_checkpoint_partial_streak`), and the WAL's page count (`sqi_store_wal_checkpoint_pages`) never fell between them, which it does when SQLite's automatic checkpoint catches up and restarts the WAL between two periodic ones: readers held snapshots long enough that checkpoints did not catch up, usually because the server is saturated. The WAL file's size is not judged, because SQLite never shrinks the file after a checkpoint. |
 | `stream-at-cap` | warn | The `SQI_LOGS` stream reached 95% of its byte cap, as the broker reported it during the run (`js.max_bytes{SQI_LOGS}`). The stream holds only chunks the server has not stored yet, so the server is falling behind, and the broker drops the oldest unstored chunks from here on. |
 | `generator-saturated` | warn | The generator saturated but the run was accepted with `--allow-saturated`. |
 | `server-fell-behind` | warn | The server did not keep up with the load offered: the drain took more than 25% of the scenario's `duration`, or more tasks were open when submissions stopped than the server finished in the last 10% of the measured window. The run's latencies and slopes then describe a backlog; size the scenario down or the server up. |
@@ -849,8 +849,8 @@ After warmup, the Growth section of `summary.md` reports the least-squares
 slope per hour, with its R², of server RSS, goroutines and open files, the
 SQLite database, WAL and NATS data sizes, the PostgreSQL database size, and
 each JetStream stream's bytes. The `rss-growth`, `goroutine-growth`,
-`wal-never-shrank` and `stream-at-cap` findings turn the ones that matter into
-flags. Of the slopes, only RSS and goroutines raise a finding; read the others
+`wal-checkpoints-behind` and `stream-at-cap` findings turn the ones that matter
+into flags. Of the slopes, only RSS and goroutines raise a finding; read the others
 from the table.
 
 Plan for the generator too: the harness's own CPU and goroutines are sampled
@@ -1030,8 +1030,9 @@ Each comes from a single run on one laptop.
   rule, which needs 30 minutes of steady samples, so no `rss-growth` finding
   is raised. Whether it plateaus is question 4 under
   [Open questions](#open-questions).
-- **The SQLite WAL never shrinks** across the 17-minute WSL `ci-medium` run
-  (3.9 to 9.6 MiB), and `wal-never-shrank` warns. See question 9.
+- **The SQLite WAL file never shrinks** across the 17-minute WSL `ci-medium`
+  run (3.9 to 9.6 MiB). That is how SQLite works, not checkpoints falling
+  behind; see question 9.
 - **The generator is cheap at small scale.** Smoke (20 simulated workers)
   costs the harness about 0.1 to 0.3 cores.
 
@@ -1297,7 +1298,7 @@ Status column gives what the baselines show.
 | 6 | WebSocket clients silently drop pushes when their 64-message buffer is full. At what fan-out does `ui-heavy` start dropping? | `ui-heavy` swept over `clients.websocket.count`; the `ws-drops` finding and `ws.drops`. | Unmeasured at fan-out. The drop counting itself is tested. |
 | 7 | SQLite serializes writes behind a large submission (1,000,000 tasks takes about 1 min 20 s). What happens to heartbeats and status ingest meanwhile? | `tasks-wide` on SQLite and on PostgreSQL; `submit_latency`, `workers-converge`, `workers.online`. | Unmeasured. |
 | 8 | How does `SQI_LOGS` growth toward `max_store_mb` (1024 by default) and eviction behave, and does log ingest keep up with `logs-heavy`? | `logs-heavy`; `stream-at-cap`, `js.bytes{SQI_LOGS}`, the `logs` invariant. | Unmeasured. A chunk leaves the stream once the server acks it, and the stream is capped at three quarters of the store, past which the broker drops its oldest chunks, so a backlog cannot fill the store; a full store refuses every write to sqi's streams (task status, heartbeats, registrations and cancels) and stops the farm. |
-| 9 | How large does the WAL grow between the 5 minute PASSIVE checkpoints under sustained writes? | Any SQLite run of 5 minutes or more; `disk.sqlite_wal_bytes`, `wal-never-shrank`. | In the baseline the WAL never shrinks across the 17-minute WSL `ci-medium` run (3.9 to 9.6 MiB) and `wal-never-shrank` warns. In the 8 hour `soak-steady` run it grows from 4.0 to 63.1 MiB without shrinking once (+3.9 MiB/h, r² 0.38) while the database grows to 4.9 GiB. |
+| 9 | How large does the WAL grow between the 5 minute PASSIVE checkpoints under sustained writes? | Any SQLite run of 5 minutes or more; `store.wal_checkpoint_pages`, `store.wal_checkpoint_partial_streak`, `wal-checkpoints-behind`, and `disk.sqlite_wal_bytes` for the file. | Answered. The WAL file's size does not answer it: SQLite never shrinks the file after a checkpoint but reuses it from the start, so the file is the largest the WAL has been. It grows past the usual 4 MiB when writes arrive while a reader holds an older snapshot. Checkpoints keep up when the server does. In an 8-hour `soak-steady` run (500 workers, SQLite, WSL) all 96 periodic checkpoints moved every page, at most 1,895 pages (7.4 MiB) at one checkpoint, while the file grew from 4.0 to 14.6 MiB. In an earlier run of the same scenario on a saturated server, 51 of 99 were partial, in runs of up to 6 in a row, with up to 5,926 pages (23 MiB) waiting, and the file reached 63.1 MiB. `wal-checkpoints-behind` flags the second case. To cap the file, enable `store.wal_size_limit`. |
 | 10 | The diagnostics buffer has a 512-component ceiling. What happens with more than 512 workers publishing diagnostics? | Not testable with the harness as built. | Not covered: simulated workers do not publish worker diagnostics (`worker.diag.<workerID>`), so this needs either a simulator addition or real workers. |
 
 Also unmeasured: the knee of each sweep.

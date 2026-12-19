@@ -380,9 +380,45 @@ type StoreConfig struct {
 	// Env: SQI_STORE_CHECKPOINT_INTERVAL
 	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
 
+	// WALSizeLimit optionally trims the SQLite WAL file. Off by default.
+	// Ignored when Driver is postgres.
+	WALSizeLimit WALSizeLimitConfig `yaml:"wal_size_limit"`
+
 	// Postgres configures the PostgreSQL store. Used only when Driver is
 	// postgres.
 	Postgres PostgresStoreConfig `yaml:"postgres"`
+}
+
+// WALSizeLimitConfig sets SQLite's journal_size_limit, the size the WAL file
+// is trimmed back to at the first commit after a complete checkpoint.
+//
+// Without it SQLite never shrinks the WAL file while the server runs: after
+// a complete checkpoint it reuses the file from its start, so the file stays
+// at the largest size the WAL has reached (a burst of writes while a reader
+// held an old snapshot) until the shutdown checkpoint truncates it. That size
+// is disk space, not lag; the checkpoint metrics
+// (sqi_store_wal_checkpoint_partial_streak) show whether checkpoints keep up.
+type WALSizeLimitConfig struct {
+	// Enabled applies the limit. Off by default.
+	// Env: SQI_STORE_WAL_SIZE_LIMIT_ENABLED
+	Enabled bool `yaml:"enabled"`
+
+	// MaxMB is the size in megabytes (MiB) the WAL file is trimmed back to.
+	// 1–1048576; checked whether or not Enabled is set.
+	// Env: SQI_STORE_WAL_SIZE_LIMIT_MAX_MB
+	MaxMB int `yaml:"max_mb"`
+}
+
+// MaxWALSizeLimitMB is the largest store.wal_size_limit.max_mb, 1 TiB.
+const MaxWALSizeLimitMB = 1 << 20
+
+// WALSizeLimitBytes returns the WAL size limit in bytes for the SQLite store,
+// or 0 when store.wal_size_limit is disabled.
+func (s StoreConfig) WALSizeLimitBytes() int64 {
+	if !s.WALSizeLimit.Enabled {
+		return 0
+	}
+	return int64(s.WALSizeLimit.MaxMB) << 20
 }
 
 // PostgresStoreConfig configures the PostgreSQL store.
@@ -1230,6 +1266,7 @@ func DefaultConfig() Config {
 			Driver:             StoreDriverSQLite,
 			SQLitePath:         "sqi.db",
 			CheckpointInterval: 5 * time.Minute,
+			WALSizeLimit:       WALSizeLimitConfig{MaxMB: 16},
 			Postgres:           PostgresStoreConfig{MaxConns: 16, ReadMaxConns: 16},
 		},
 		Log: LogConfig{

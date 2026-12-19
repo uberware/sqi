@@ -176,10 +176,11 @@ func serve(ctx context.Context, overrides config.FlagOverrides) error {
 }
 
 // ignoredStoreKeys names the SQLite-only store keys (store.sqlite_path,
-// store.checkpoint_interval) that the operator set although store.driver is
-// postgres, where they do nothing. It is empty on the SQLite driver, and for a
-// key nobody set: src records what the config file or environment decided, so
-// a value that only equals its default is not reported.
+// store.checkpoint_interval, store.wal_size_limit) that the operator set
+// although store.driver is postgres, where they do nothing. It is empty on the
+// SQLite driver, and for a key nobody set: src records what the config file or
+// environment decided, so a value that only equals its default is not
+// reported.
 func ignoredStoreKeys(cfg config.Config, src config.Sources) []string {
 	if cfg.Store.Driver != config.StoreDriverPostgres {
 		return nil
@@ -190,6 +191,9 @@ func ignoredStoreKeys(cfg config.Config, src config.Sources) []string {
 	}
 	if src.StoreCheckpointInterval {
 		keys = append(keys, "store.checkpoint_interval")
+	}
+	if src.StoreWALSizeLimit {
+		keys = append(keys, "store.wal_size_limit")
 	}
 	return keys
 }
@@ -231,6 +235,7 @@ func serverConfig(cfg config.Config, schedCfg scheduler.Config) server.Config {
 		DisableRateLimit:             !cfg.HTTP.RateLimit.Enabled,
 		WSMaxSubscriptions:           cfg.HTTP.WebSocket.MaxSubscriptions,
 		CheckpointInterval:           cfg.Store.CheckpointInterval,
+		SQLiteWALSizeLimit:           cfg.Store.WALSizeLimitBytes(),
 		StoreDriver:                  cfg.Store.Driver,
 		PostgresDSN:                  cfg.Store.Postgres.DSN,
 		PostgresMaxConns:             cfg.Store.Postgres.MaxConns,

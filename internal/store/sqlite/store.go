@@ -110,6 +110,13 @@ type Options struct {
 	// Ignored for an in-memory or temporary database, which no second process
 	// can open.
 	ServerLock bool
+
+	// WALSizeLimit, when above zero, is the size in bytes the WAL file is
+	// trimmed back to at the first commit after a complete checkpoint
+	// (PRAGMA journal_size_limit). Zero leaves SQLite's default, no limit, under
+	// which the file never shrinks while the store is open: SQLite reuses it
+	// from its start and keeps the largest size it reached.
+	WALSizeLimit int64
 }
 
 // DefaultOptions returns an [Options] with recommended defaults.
@@ -132,6 +139,11 @@ type Store struct {
 	// finalizer-closed, which would silently unlock.
 	lockMu sync.Mutex
 	lock   *fslock.Lock
+
+	// checkpoints records what the periodic checkpoints did; see
+	// [Store.CheckpointStats].
+	checkpointsMu sync.Mutex
+	checkpoints   CheckpointStats
 }
 
 // Open opens (or creates) the SQLite database at path, applies connection
@@ -181,11 +193,17 @@ func open(ctx context.Context, path string, opts Options) (*Store, error) {
 
 	// Apply pragmas before any other operations. journal_mode is persistent in
 	// the file, so the read pool inherits WAL without re-applying it.
-	for _, pragma := range []string{
+	// journal_size_limit is applied here, on the write connection, because the
+	// writer is what restarts the WAL and trims it; readers never do.
+	pragmas := []string{
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA foreign_keys=ON",
 		fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeoutMS),
-	} {
+	}
+	if opts.WALSizeLimit > 0 {
+		pragmas = append(pragmas, fmt.Sprintf("PRAGMA journal_size_limit=%d", opts.WALSizeLimit))
+	}
+	for _, pragma := range pragmas {
 		if _, err = db.ExecContext(ctx, pragma); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("sqlite: set %s: %w", pragma, err)

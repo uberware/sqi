@@ -283,6 +283,15 @@ func validateSQLiteStore(cfg StoreConfig) []ValidationError {
 			),
 		})
 	}
+	if m := cfg.WALSizeLimit.MaxMB; m < 1 || m > MaxWALSizeLimitMB {
+		errs = append(errs, ValidationError{
+			Field: "store.wal_size_limit.max_mb",
+			Message: fmt.Sprintf(
+				"must be between 1 and %d, got %d; set SQI_STORE_WAL_SIZE_LIMIT_MAX_MB or store.wal_size_limit.max_mb",
+				MaxWALSizeLimitMB, m,
+			),
+		})
+	}
 	return errs
 }
 

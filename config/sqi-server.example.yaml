@@ -229,8 +229,8 @@ nats:
 store:
   # Which store holds the server's state: "sqlite" (embedded, one file; the
   # settings below it) or "postgres" (an external PostgreSQL 16 or later; the
-  # postgres block). On postgres, sqlite_path and checkpoint_interval are
-  # ignored. See docs/operations.md, "Running on PostgreSQL".
+  # postgres block). On postgres, sqlite_path, checkpoint_interval and
+  # wal_size_limit are ignored. See docs/operations.md, "Running on PostgreSQL".
   # Accepted: sqlite | postgres
   # Type: string   Env: SQI_STORE_DRIVER
   driver: "sqlite"
@@ -250,6 +250,17 @@ store:
   # Must be > 0.
   # Type: duration   Env: SQI_STORE_CHECKPOINT_INTERVAL
   checkpoint_interval: "5m"
+
+  # Trim the WAL file back to max_mb at the first commit after each complete
+  # checkpoint (PRAGMA journal_size_limit). Off by default: SQLite then never
+  # shrinks the WAL file while the server runs, but reuses it from its start,
+  # so its size is the largest the WAL has been, not a backlog.
+  wal_size_limit:
+    # Type: bool   Env: SQI_STORE_WAL_SIZE_LIMIT_ENABLED
+    enabled: false
+    # Size in megabytes (MiB), 1–1048576.
+    # Type: int   Env: SQI_STORE_WAL_SIZE_LIMIT_MAX_MB
+    max_mb: 16
 
   # PostgreSQL, used when driver is "postgres". The database must exist; the
   # server creates the schema in it on first start. One sqi-server per database.

@@ -8,6 +8,36 @@ import (
 	"time"
 )
 
+// CheckpointStats is what the store's periodic WAL checkpoints have done since
+// it opened.
+//
+// A checkpoint is complete when it moved every page then in the WAL back into
+// the database, and partial when a reader's older snapshot held some back.
+// One partial checkpoint is harmless: the next one moves the rest. A run of
+// them means readers keep the checkpointer from catching up, and the WAL
+// holds pages that are not yet in the database.
+//
+// The WAL file's size says none of this: SQLite reuses the file from its
+// start after a complete checkpoint and never makes it smaller, so its size
+// is the largest the WAL has been.
+type CheckpointStats struct {
+	// Complete, Partial, Failed and Busy count the checkpoints of each
+	// result. A failed checkpoint returned an error and moved nothing. A busy
+	// one did not run, because another connection (an operator's sqlite3
+	// shell, a replication tool) was checkpointing the database.
+	Complete int64
+	Partial  int64
+	Failed   int64
+	Busy     int64
+	// LastPages is the number of pages in the WAL at the last checkpoint that
+	// ran, and LastRemainingPages the number it could not move.
+	LastPages          int64
+	LastRemainingPages int64
+	// PartialStreak counts the partial checkpoints since the last complete
+	// one. A failed or busy checkpoint leaves it unchanged.
+	PartialStreak int64
+}
+
 // Checkpoint runs a WAL checkpoint in PASSIVE mode, copying whatever committed
 // WAL frames it can back into the main database file without ever waiting. It
 // returns the number of WAL log pages and the number successfully
@@ -27,8 +57,48 @@ import (
 //
 // The checkpoint runs on the write pool, which is still a single connection,
 // so two checkpoints can never overlap.
+//
+// Each call's result is recorded for [Store.CheckpointStats].
 func (s *Store) Checkpoint(ctx context.Context) (walPages, checkpointed int, err error) {
-	return s.checkpoint(ctx, "PASSIVE")
+	busy, walPages, checkpointed, err := s.checkpoint(ctx, "PASSIVE")
+	s.recordCheckpoint(busy, walPages, checkpointed, err)
+	return walPages, checkpointed, err
+}
+
+// CheckpointStats returns what the PASSIVE checkpoints [Store.Checkpoint] ran
+// have done since the store opened. The shutdown TRUNCATE is not counted.
+func (s *Store) CheckpointStats() CheckpointStats {
+	s.checkpointsMu.Lock()
+	defer s.checkpointsMu.Unlock()
+	return s.checkpoints
+}
+
+// recordCheckpoint adds one checkpoint's result to the stats. A busy
+// checkpoint did not run and reports -1 pages; it is counted and changes
+// nothing else. A database not in WAL mode (an in-memory one) also reports -1
+// pages, without busy, and records nothing.
+func (s *Store) recordCheckpoint(busy bool, walPages, checkpointed int, err error) {
+	s.checkpointsMu.Lock()
+	defer s.checkpointsMu.Unlock()
+	c := &s.checkpoints
+	switch {
+	case err != nil:
+		c.Failed++
+		return
+	case busy && walPages < 0:
+		c.Busy++
+		return
+	case walPages < 0:
+		return
+	case checkpointed < walPages:
+		c.Partial++
+		c.PartialStreak++
+	default:
+		c.Complete++
+		c.PartialStreak = 0
+	}
+	c.LastPages = int64(walPages)
+	c.LastRemainingPages = int64(walPages - checkpointed)
 }
 
 // CheckpointTruncate runs a WAL checkpoint in TRUNCATE mode, which additionally
@@ -39,20 +109,22 @@ func (s *Store) Checkpoint(ctx context.Context) (walPages, checkpointed int, err
 // reader still holds a snapshot, which is acceptable once on the way down. Do
 // not call it on a timer; see [Store.Checkpoint].
 func (s *Store) CheckpointTruncate(ctx context.Context) (walPages, checkpointed int, err error) {
-	return s.checkpoint(ctx, "TRUNCATE")
+	_, walPages, checkpointed, err = s.checkpoint(ctx, "TRUNCATE")
+	return walPages, checkpointed, err
 }
 
 // checkpoint issues PRAGMA wal_checkpoint in the given mode. The busy flag is
-// not surfaced as an error: a checkpoint that could not move every frame is
-// not a failure.
-func (s *Store) checkpoint(ctx context.Context, mode string) (walPages, checkpointed int, err error) {
+// returned, not made an error: a checkpoint that could not move every frame,
+// or could not run because another connection was checkpointing, is not a
+// failure.
+func (s *Store) checkpoint(ctx context.Context, mode string) (busy bool, walPages, checkpointed int, err error) {
 	// mode is a package-internal literal, never caller-supplied.
 	row := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")")
-	var busy, wal, done int
-	if err := row.Scan(&busy, &wal, &done); err != nil {
-		return 0, 0, err
+	var b, wal, done int
+	if err := row.Scan(&b, &wal, &done); err != nil {
+		return false, 0, 0, err
 	}
-	return wal, done, nil
+	return b != 0, wal, done, nil
 }
 
 // StartCheckpointer launches a background goroutine that calls [Checkpoint]

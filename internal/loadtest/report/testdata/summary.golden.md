@@ -43,6 +43,7 @@ Histograms cover the whole run, warmup included.
 | server.gc_pause_p99_s | 3.5ms | 2ms |
 | server.goroutines | 1000 | 1000 |
 | server.rss_bytes | 244.0 MiB | 244.0 MiB |
+| store.wal_checkpoint_partial_streak | 4 | 1 |
 
 ## Growth
 
@@ -62,7 +63,7 @@ Least-squares slope per hour from 2026-11-03T10:02:00Z (the end of warmup).
 
 ## Findings
 
-- [warn] wal-never-shrank: WAL grew to 5.9 KiB and never shrank
+- [warn] wal-checkpoints-behind: 4 periodic WAL checkpoints in a row could not move every page
 
 ## Unavailable
 

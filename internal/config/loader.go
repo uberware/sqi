@@ -106,11 +106,46 @@ type Sources struct {
 	// by the config file or by SQI_STORE_CHECKPOINT_INTERVAL.
 	StoreCheckpointInterval bool
 
+	// StoreWALSizeLimit is true when any store.wal_size_limit key was set by
+	// the config file or by its SQI_STORE_WAL_SIZE_LIMIT_* variables.
+	StoreWALSizeLimit bool
+
 	// SchedulerReconcileGrace is true when scheduler.reconcile_grace was set
 	// by the config file or by SQI_SCHEDULER_RECONCILE_GRACE. When it was not,
 	// the loader resolves it to the larger of its default and
 	// scheduler.heartbeat_timeout (see [resolveReconcileGrace]).
 	SchedulerReconcileGrace bool
+}
+
+// fileSources reports which [Sources] settings the config file sets.
+func fileSources(fc fileConfig) Sources {
+	var src Sources
+	if st := fc.Store; st != nil {
+		src.StoreSQLitePath = st.SQLitePath != nil
+		src.StoreCheckpointInterval = st.CheckpointInterval != nil
+		src.StoreWALSizeLimit = st.WALSizeLimit != nil
+	}
+	src.SchedulerReconcileGrace = fc.Scheduler != nil && fc.Scheduler.ReconcileGrace != nil
+	return src
+}
+
+// addEnvSources marks the [Sources] settings the environment sets, on top of
+// those the config file set.
+func addEnvSources(src *Sources) {
+	set := func(names ...string) bool {
+		for _, n := range names {
+			if os.Getenv(n) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	src.StoreSQLitePath = src.StoreSQLitePath || set("SQI_STORE_SQLITE_PATH")
+	src.StoreCheckpointInterval = src.StoreCheckpointInterval || set("SQI_STORE_CHECKPOINT_INTERVAL")
+	src.StoreWALSizeLimit = src.StoreWALSizeLimit ||
+		set("SQI_STORE_WAL_SIZE_LIMIT_ENABLED", "SQI_STORE_WAL_SIZE_LIMIT_MAX_MB")
+	src.SchedulerReconcileGrace = src.SchedulerReconcileGrace ||
+		strings.TrimSpace(os.Getenv("SQI_SCHEDULER_RECONCILE_GRACE")) != ""
 }
 
 // LoadWithSources is [Load], additionally reporting which of a subset of
@@ -127,30 +162,14 @@ func LoadWithSources(filePath string, flags FlagOverrides) (Config, Sources, err
 	}
 	if fc != nil {
 		mergeFileConfig(&cfg, *fc)
-		if fc.Store != nil && fc.Store.SQLitePath != nil {
-			src.StoreSQLitePath = true
-		}
-		if fc.Store != nil && fc.Store.CheckpointInterval != nil {
-			src.StoreCheckpointInterval = true
-		}
-		if fc.Scheduler != nil && fc.Scheduler.ReconcileGrace != nil {
-			src.SchedulerReconcileGrace = true
-		}
+		src = fileSources(*fc)
 	}
 
 	// ── Layer 3: environment variables ───────────────────────────────────
 	if err := applyEnv(&cfg); err != nil {
 		return Config{}, Sources{}, err
 	}
-	if os.Getenv("SQI_STORE_SQLITE_PATH") != "" {
-		src.StoreSQLitePath = true
-	}
-	if os.Getenv("SQI_STORE_CHECKPOINT_INTERVAL") != "" {
-		src.StoreCheckpointInterval = true
-	}
-	if strings.TrimSpace(os.Getenv("SQI_SCHEDULER_RECONCILE_GRACE")) != "" {
-		src.SchedulerReconcileGrace = true
-	}
+	addEnvSources(&src)
 
 	// ── Layer 4: CLI flag overrides ───────────────────────────────────────
 	applyFlags(&cfg, flags)
@@ -256,7 +275,11 @@ type fileConfig struct {
 		Driver             *string       `yaml:"driver"`
 		SQLitePath         *string       `yaml:"sqlite_path"`
 		CheckpointInterval *fileDuration `yaml:"checkpoint_interval"`
-		Postgres           *struct {
+		WALSizeLimit       *struct {
+			Enabled *bool `yaml:"enabled"`
+			MaxMB   *int  `yaml:"max_mb"`
+		} `yaml:"wal_size_limit"`
+		Postgres *struct {
 			DSN          *string `yaml:"dsn"`
 			MaxConns     *int    `yaml:"max_conns"`
 			ReadMaxConns *int    `yaml:"read_max_conns"`
@@ -581,6 +604,12 @@ func mergeStoreFile(cfg *Config, fc fileConfig) {
 		cfg.Store.SQLitePath = *fc.Store.SQLitePath
 	}
 	setIfNotNilDuration(&cfg.Store.CheckpointInterval, fc.Store.CheckpointInterval)
+	if w := fc.Store.WALSizeLimit; w != nil {
+		setIfNotNilBool(&cfg.Store.WALSizeLimit.Enabled, w.Enabled)
+		if w.MaxMB != nil {
+			cfg.Store.WALSizeLimit.MaxMB = *w.MaxMB
+		}
+	}
 	if pg := fc.Store.Postgres; pg != nil {
 		setIfNotNilString(&cfg.Store.Postgres.DSN, pg.DSN)
 		if pg.MaxConns != nil {
@@ -979,6 +1008,8 @@ func applyEnv(cfg *Config) error {
 	envvar.String(&cfg.Store.Driver, "SQI_STORE_DRIVER")
 	envvar.String(&cfg.Store.SQLitePath, "SQI_STORE_SQLITE_PATH")
 	collect(envvar.Duration(&cfg.Store.CheckpointInterval, "SQI_STORE_CHECKPOINT_INTERVAL"))
+	collect(envvar.Bool(&cfg.Store.WALSizeLimit.Enabled, "SQI_STORE_WAL_SIZE_LIMIT_ENABLED"))
+	collect(envvar.Int(&cfg.Store.WALSizeLimit.MaxMB, "SQI_STORE_WAL_SIZE_LIMIT_MAX_MB"))
 	envvar.String(&cfg.Store.Postgres.DSN, "SQI_STORE_POSTGRES_DSN")
 	collect(envvar.Int(&cfg.Store.Postgres.MaxConns, "SQI_STORE_POSTGRES_MAX_CONNS"))
 	collect(envvar.Int(&cfg.Store.Postgres.ReadMaxConns, "SQI_STORE_POSTGRES_READ_MAX_CONNS"))

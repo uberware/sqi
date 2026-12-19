@@ -23,10 +23,14 @@ const (
 
 // Options says which store to open and how.
 type Options struct {
-	Driver      string // DriverSQLite (also when empty) or DriverPostgres
-	SQLitePath  string
-	PostgresDSN string
-	MaxConns    int // PostgreSQL write pool size
+	Driver     string // DriverSQLite (also when empty) or DriverPostgres
+	SQLitePath string
+	// SQLiteWALSizeLimit is sqlite.Options.WALSizeLimit: when above zero, the
+	// size in bytes the WAL file is trimmed back to after a complete
+	// checkpoint. Zero means no limit.
+	SQLiteWALSizeLimit int64
+	PostgresDSN        string
+	MaxConns           int // PostgreSQL write pool size
 	// ReadMaxConns is the PostgreSQL read pool size; zero means the default.
 	ReadMaxConns int
 	// AutoMigrate applies pending migrations before Open returns. The zero
@@ -53,16 +57,19 @@ type Backend interface {
 }
 
 // Checkpointer is implemented by a backend with a write-ahead log to fold back
-// (SQLite).
+// (SQLite): it runs the periodic checkpoints and reports what they did.
 type Checkpointer interface {
 	StartCheckpointer(ctx context.Context, interval time.Duration, logger *slog.Logger) <-chan struct{}
+	CheckpointStats() sqlite.CheckpointStats
 }
 
 // Open opens the store o names.
 func Open(ctx context.Context, o Options) (Backend, error) {
 	switch o.Driver {
 	case "", DriverSQLite:
-		st, err := sqlite.Open(ctx, o.SQLitePath, sqlite.Options{AutoMigrate: o.AutoMigrate, ServerLock: o.ServerLock})
+		st, err := sqlite.Open(ctx, o.SQLitePath, sqlite.Options{
+			AutoMigrate: o.AutoMigrate, ServerLock: o.ServerLock, WALSizeLimit: o.SQLiteWALSizeLimit,
+		})
 		if err != nil {
 			return nil, err
 		}
