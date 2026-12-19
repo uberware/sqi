@@ -232,6 +232,13 @@ worker:
   # Type: duration   Env: SQI_WORKER_SHUTDOWN_GRACE_PERIOD
   shutdown_grace_period: "30s"
 
+  # Longest a finished task's status waits for its environments' onExit
+  # actions. When it runs out the worker reports the task's outcome and lets
+  # the onExit run on; what it prints after that is not in the task log.
+  # 0 waits for as long as the onExit runs. Must be >= 0.
+  # Type: duration   Env: SQI_WORKER_ENVIRONMENT_EXIT_WAIT
+  environment_exit_wait: "10m"
+
   # Allow the worker to run as root on Linux and macOS; with false, a root
   # worker refuses to start. Running render processes as root is a security
   # risk. Enable it inside a container where root is the only user, or for

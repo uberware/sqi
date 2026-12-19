@@ -585,3 +585,56 @@ func TestWorkerBinaryEndToEnd(t *testing.T) {
 
 	t.Logf("worker %s completed job %s successfully", workerID, jobResp.ID)
 }
+
+// envOutputJobYAML runs one task inside a job environment whose onEnter and
+// onExit each print a marker.
+const envOutputJobYAML = `specificationVersion: "jobtemplate-2023-09"
+name: Environment Output Integration Test
+
+jobEnvironments:
+  - name: MarkerEnv
+    script:
+      actions:
+        onEnter:
+          command: echo
+          args:
+            - "ENV_ENTER_D45"
+        onExit:
+          command: echo
+          args:
+            - "ENV_EXIT_D45"
+
+steps:
+  - name: Run
+    script:
+      actions:
+        onRun:
+          command: echo
+          args:
+            - "TASK_D45"
+`
+
+// TestEnvironmentOutputInTaskLog runs a job with a job environment on a real
+// sqi-worker and asserts that the task log holds the environment's onEnter
+// and onExit output around the task's own, in session order.
+func TestEnvironmentOutputInTaskLog(t *testing.T) {
+	ts := startServer(t)
+	farmID, queueID := seedFarmAndQueue(t, ts)
+	startRealWorker(t, ts, farmID, queueID)
+
+	jobID := submitJobCustomYAML(t, ts, farmID, queueID, envOutputJobYAML)
+	if got := pollJobStatus(t, ts, jobID, []string{"completed", "failed", "canceled"}, 60*time.Second); got != "completed" {
+		t.Fatalf("job final status: got %q, want completed", got)
+	}
+
+	// The job can complete before its log chunks are stored (see
+	// pollTaskLogs), so wait for the last line, then check the order.
+	taskID := firstTaskID(t, ts, jobID)
+	logs := pollTaskLogs(t, ts, taskID, "ENV_EXIT_D45", 15*time.Second)
+	enter := strings.Index(logs, "ENV_ENTER_D45")
+	task := strings.Index(logs, "TASK_D45")
+	exit := strings.Index(logs, "ENV_EXIT_D45")
+	if enter < 0 || task < 0 || enter >= task || task >= exit {
+		t.Errorf("task log %q: want ENV_ENTER_D45, TASK_D45, ENV_EXIT_D45 in that order", logs)
+	}
+}

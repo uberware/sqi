@@ -31,3 +31,13 @@ func (p *Publisher) SenderIdle() <-chan struct{} {
 	defer p.out.mu.Unlock()
 	return p.out.idle
 }
+
+// ClosedAttemptsCap is how many flushed attempts the publisher remembers.
+const ClosedAttemptsCap = closedAttemptsCap
+
+// ClosedAttempts returns how many flushed attempts the publisher remembers.
+func (p *Publisher) ClosedAttempts() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.closed)
+}
