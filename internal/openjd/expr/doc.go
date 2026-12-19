@@ -1000,12 +1000,15 @@
 //     (section 1.3.4), and an operation on it renders formatFloat's repr.
 //     Value has an optional rendered form (value.go's fs field, exported
 //     construction via FloatText) with three producers. A float literal keeps
-//     its source text ("1.100" renders "1.100"), except one written with an
-//     underscore separator or a point with no digit on one side
-//     (parser.go's floatLiteralText). round(x, ndigits) sets it for a
+//     its source text ("1.100" renders "1.100") less leading zeros of its
+//     integer part, except one written with an underscore separator or a
+//     point with no digit on one side (parser.go's floatLiteralText). The
+//     text counts toward the value's section 1.3.9 size (meter.go's sizeOf),
+//     so a list repeating a long one is bounded by the memory limit.
+//     round(x, ndigits) sets it for a
 //     positive ndigits because RFC 0006 requires round(3.5, 2) to render
 //     "3.50", a form no float64 carries on its own
-//     (TestRound_CarryIsRoundOnlyAndDoesNotPropagate). ValueFromText
+//     (TestRound_CarryDoesNotPropagate). ValueFromText
 //     (paramtypes.go) sets it for a FLOAT job parameter's submitted text,
 //     which sqi has verbatim because parameters are stored as
 //     map[string]string. Subscripts, slices, conditionals, and/or, min/max,

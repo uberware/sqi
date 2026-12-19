@@ -394,7 +394,9 @@ as written, including through a subscript, a slice, `if`/`else`, `or`,
 Any operation, unary `+` and `float()` included, renders Python's `repr`
 (`1.50 + 0` is `1.5`, `+1.5e3` is `1500.0`). A literal written with an
 underscore separator or with a point that has no digit on one side (`1_0.50`,
-`1.`, `.5`) renders as `repr` too, so `[1.]` renders `[1.0]`.
+`1.`, `.5`) renders as `repr` too, so `[1.]` renders `[1.0]`. Leading zeros
+of a literal's integer part are dropped, as for a FLOAT parameter (`00.50` is
+`0.50`), so a list holding one is still JSON.
 
 **Conformance does not cover range resolution.** The `EXPR/job_templates`
 conformance suite (`make test-conformance`) parses and validates a template

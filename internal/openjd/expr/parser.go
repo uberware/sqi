@@ -740,7 +740,11 @@ func (p *parser) parseAccess(x Node) (Node, error) {
 }
 
 // floatLiteralText returns the text a float literal renders as while it is
-// copied unchanged (Expression Language §1.3.4): the literal as written.
+// copied unchanged (Expression Language §1.3.4): the literal as written, less
+// leading zeros of its integer part (00.50 is 0.50). Those are notation
+// redundant to the value, which RenderFloatString removes from a FLOAT
+// parameter's text too (Template Schemas §7.5, openjd-specifications#180), and
+// kept, [00.50] would not be JSON (§2.2.1).
 //
 // Two shorthands of the expression syntax (§1.1.1, §1.1.6) keep no text and
 // render as Python's repr instead: an underscore separator (1_000.5) and a
@@ -755,7 +759,7 @@ func floatLiteralText(text string) string {
 	if i := strings.IndexByte(text, '.'); i >= 0 && (i == 0 || i+1 == len(text) || !isDigit(text[i+1])) {
 		return ""
 	}
-	return text
+	return RenderFloatString(text)
 }
 
 // parsePrimary implements <PrimaryExpr> ::= <ValueReference> | <Literal>

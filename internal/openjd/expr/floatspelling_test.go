@@ -11,11 +11,14 @@ import (
 // TestFloat_KeepsSourceSpelling pins Expression Language §1.3.4: a float
 // copied without modification renders as written, and any operation on it
 // renders Python's repr. Param.V is a FLOAT parameter submitted as "3.500"
-// (the expr1.3.4--float-passthrough fixture). The expectations are the
+// (the expr1.3.4--float-passthrough fixture), Param.Z one submitted as "-0.0". The expectations are the
 // reference implementation's (openjd-model 0.15.0) except where a case's
 // comment says otherwise.
 func TestFloat_KeepsSourceSpelling(t *testing.T) {
-	syms := expr.MapSymbols{"Param.V": expr.ValueFromText(expr.TFloat, "3.500", expr.PathPOSIX)}
+	syms := expr.MapSymbols{
+		"Param.V": expr.ValueFromText(expr.TFloat, "3.500", expr.PathPOSIX),
+		"Param.Z": expr.ValueFromText(expr.TFloat, "-0.0", expr.PathPOSIX),
+	}
 	for _, tc := range []struct {
 		src  string
 		want string
@@ -28,7 +31,15 @@ func TestFloat_KeepsSourceSpelling(t *testing.T) {
 		{"1E+5", "1E+5"},
 		{"1e-05", "1e-05"},
 		{"1.50e0", "1.50e0"},
-		{"00.50", "00.50"},
+		// Leading zeros of the integer part are notation redundant to the
+		// value and are removed, as for a FLOAT parameter (Template Schemas
+		// §7.5, openjd-specifications#180); kept, [00.50] would not be JSON
+		// (§2.2.1). The reference keeps them (baselined).
+		{"00.50", "0.50"},
+		{"01.5e3", "1.5e3"},
+		{"00e0", "0e0"},
+		{"string([00.50])", "[0.50]"},
+		{"repr_json(00.50)", "0.50"},
 		{"0.10", "0.10"},
 		{"9223372036854775808.0", "9223372036854775808.0"},
 		{"(1.50)", "1.50"},
@@ -71,6 +82,7 @@ func TestFloat_KeepsSourceSpelling(t *testing.T) {
 		{"1.50.round(1)", "1.5"},
 		{"Param.V + 1", "4.5"},
 		{"+Param.V", "3.5"},
+		{"+Param.Z", "0.0"}, // §1.3.4: negative zero is normalized after every operation
 
 		// An underscore is a reading aid, not part of a float's spelling, so a
 		// literal written with one renders as repr.
