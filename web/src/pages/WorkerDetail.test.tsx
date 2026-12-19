@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { useState } from 'react'
@@ -22,6 +22,7 @@ vi.mock('@/auth/context', () => ({
 }))
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, READ_ONLY_PERMISSIONS } from '@/test/principals'
+import { WORKER_EXPR_DEFAULTS } from '@/test/workers'
 
 const OPERATOR_PRINCIPAL: Principal = {
   subject: 'u-operator',
@@ -151,6 +152,7 @@ function makeWorker(overrides: Partial<WorkerDetailType> = {}): WorkerDetailType
     has_wake_address: false,
     interfaces: [],
     gpu: {},
+    ...WORKER_EXPR_DEFAULTS,
     registered_at: BASE_REGISTERED_AT,
     updated_at: '2024-01-01T10:00:00Z',
     current_tasks: [],
@@ -490,13 +492,13 @@ describe('WorkerDetail', () => {
       expect(screen.getByText('8 GB')).toBeInTheDocument()
     })
 
-    it('shows "No capabilities reported" when worker has no system or tag info', async () => {
+    it('shows "No system information or tags reported" when worker has no system or tag info', async () => {
       fetchMock.mockResolvedValue(okJson(makeWorker({ gpu: {} })))
 
       render(<WorkerDetail />, { wrapper: Wrapper })
 
-      await waitFor(() => screen.getByText('No capabilities reported.'))
-      expect(screen.getByText('No capabilities reported.')).toBeInTheDocument()
+      await waitFor(() => screen.getByText('No system information or tags reported.'))
+      expect(screen.getByText('No system information or tags reported.')).toBeInTheDocument()
     })
 
     it('does not render Tags section when worker.tags is absent', async () => {
@@ -506,6 +508,86 @@ describe('WorkerDetail', () => {
 
       await waitFor(() => screen.getByText('OS'))
       expect(screen.queryByText('Tags')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('EXPR limits and extensions', () => {
+    it("shows the worker's EXPR limits", async () => {
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            expr_limits: {
+              operation_limit: 1000000,
+              memory_limit: 20000000,
+              assignment_positions: 10000,
+              assignment_retained_bytes: 1234567,
+              let_retained_bytes: 10000000,
+            },
+            expr_limits_reported: true,
+          }),
+        ),
+      )
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await screen.findByRole('group', { name: 'EXPR limits' })
+      expect(within(group).getByText('1,000,000')).toBeInTheDocument()
+      expect(within(group).getByText('20 MB')).toBeInTheDocument()
+      expect(within(group).getByText('10,000')).toBeInTheDocument()
+      expect(within(group).getByText('1,234,567 bytes')).toBeInTheDocument()
+      expect(within(group).getByText('10 MB')).toBeInTheDocument()
+      expect(screen.queryByText(/worker defaults/i)).not.toBeInTheDocument()
+      expect(screen.queryByText(/not offered EXPR work/i)).not.toBeInTheDocument()
+    })
+
+    it('marks assumed defaults', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ expr_limits_reported: false })))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      expect(
+        await screen.findByText('Worker defaults: this worker reported none'),
+      ).toBeInTheDocument()
+    })
+
+    it('shows why EXPR work is withheld', async () => {
+      const reason =
+        "worker EXPR limits are tighter than this server's: it allows 5000 operations per expression evaluation"
+      fetchMock.mockResolvedValue(
+        okJson(makeWorker({ expr_limits_reported: true, expr_withheld_reason: reason })),
+      )
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await screen.findByRole('group', { name: 'EXPR limits' })
+      expect(within(group).getByText(/Not offered EXPR work/)).toHaveTextContent(reason)
+    })
+
+    it('lists advertised extensions', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ extensions: ['SQI_LOG_CHECKS'] })))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await screen.findByRole('group', { name: 'Extensions' })
+      expect(within(group).getByText('SQI_LOG_CHECKS')).toBeInTheDocument()
+    })
+
+    it('says None when the worker advertised no extensions', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ extensions: [] })))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await screen.findByRole('group', { name: 'Extensions' })
+      expect(within(group).getByText('None')).toBeInTheDocument()
+    })
+
+    it('shows EXPR limits for a worker with no other capabilities', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ gpu: {} })))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      expect(await screen.findByText('No system information or tags reported.')).toBeInTheDocument()
+      expect(screen.getByRole('group', { name: 'EXPR limits' })).toBeInTheDocument()
     })
   })
 

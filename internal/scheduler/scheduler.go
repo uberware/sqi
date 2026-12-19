@@ -636,7 +636,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		cfg.RetryDelay = DefaultConfig().RetryDelay
 	}
 	normalizeWorkerFailure(&cfg)
-	// Normalized here so exprCapShortfall compares against the values a
+	// Normalized here so openjd.WorkerExprShortfall compares against the values a
 	// submission is metered under. An unset field left at 0 would report "no
 	// shortfall" in that dimension for every worker.
 	cfg.ExprLimits = cfg.ExprLimits.Normalized()

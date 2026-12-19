@@ -120,18 +120,13 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
 
   const customTags = worker.tags ? Object.entries(worker.tags) : []
 
-  if (!hasSystem && customTags.length === 0) {
-    return (
-      <section className={styles.capSection} aria-label="Capabilities">
-        <h2 className={styles.sectionTitle}>Capabilities</h2>
-        <p className={styles.empty}>No capabilities reported.</p>
-      </section>
-    )
-  }
-
   return (
     <section className={styles.capSection} aria-label="Capabilities">
       <h2 className={styles.sectionTitle}>Capabilities</h2>
+
+      {!hasSystem && customTags.length === 0 && (
+        <p className={styles.empty}>No system information or tags reported.</p>
+      )}
 
       {hasSystem && (
         <div className={styles.capGroup}>
@@ -210,7 +205,66 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
           </dl>
         </div>
       )}
+
+      <ExprLimitsGroup worker={worker} />
+
+      <div className={styles.capGroup} role="group" aria-labelledby="worker-extensions-title">
+        <h3 id="worker-extensions-title" className={styles.capGroupTitle}>
+          Extensions
+        </h3>
+        {worker.extensions.length > 0 ? (
+          <ul className={styles.extensionList}>
+            {worker.extensions.map((ext) => (
+              <li key={ext}>{ext}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className={styles.emptyValue}>None</p>
+        )}
+      </div>
     </section>
+  )
+}
+
+/** A byte limit: a whole number of millions as decimal MB, otherwise exact bytes. */
+function formatExprBytes(n: number): string {
+  if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000} MB`
+  return `${n.toLocaleString('en-US')} bytes`
+}
+
+/**
+ * The EXPR limits the scheduler judges the worker by, whether they are the
+ * assumed defaults, and the server's reason when it withholds EXPR work.
+ */
+function ExprLimitsGroup({ worker }: { worker: WorkerDetailType }) {
+  const limits = worker.expr_limits
+  const fields: Array<[string, string]> = [
+    ['Operations', limits.operation_limit.toLocaleString('en-US')],
+    ['Memory', formatExprBytes(limits.memory_limit)],
+    ['Positions', limits.assignment_positions.toLocaleString('en-US')],
+    ['Assignment retained', formatExprBytes(limits.assignment_retained_bytes)],
+    ['let: retained', formatExprBytes(limits.let_retained_bytes)],
+  ]
+  return (
+    <div className={styles.capGroup} role="group" aria-labelledby="worker-expr-limits-title">
+      <h3 id="worker-expr-limits-title" className={styles.capGroupTitle}>
+        EXPR limits
+      </h3>
+      <dl className={styles.capGrid}>
+        {fields.map(([label, value]) => (
+          <div key={label} className={styles.capField}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {!worker.expr_limits_reported && (
+        <p className={styles.exprNote}>Worker defaults: this worker reported none</p>
+      )}
+      {worker.expr_withheld_reason && (
+        <p className={styles.exprWithheld}>Not offered EXPR work: {worker.expr_withheld_reason}</p>
+      )}
+    </div>
   )
 }
 

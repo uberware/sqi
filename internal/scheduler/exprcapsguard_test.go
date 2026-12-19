@@ -112,11 +112,13 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 		t.Fatalf("firstEligibleWorker is called from %v; want exactly [evaluateSchedulabilityWith]", sweep)
 	}
 
-	// exprCapShortfall is the single implementation of the comparisons, reached
-	// through workerExprShortfall. newLeaseWalk computes it once per walk,
-	// firstEligibleWorker computes it per worker, warnOnExprCapShortfall
-	// computes it for a diagnostic warning only, and couldRun passes the result
-	// to workerCompatBlock. All four go through this accessor.
+	// openjd.WorkerExprShortfall is the single implementation of the
+	// comparisons (the REST API calls it too, to show the verdict on the
+	// worker), reached in this package through workerExprShortfall.
+	// newLeaseWalk computes it once per walk, firstEligibleWorker computes it
+	// per worker, warnOnExprCapShortfall computes it for a diagnostic warning
+	// only, and couldRun passes the result to workerCompatBlock. All four go
+	// through this accessor.
 	if short := productionCallersOf(t, "workerExprShortfall"); len(short) != 4 ||
 		!slices.Contains(short, "newLeaseWalk") || !slices.Contains(short, "firstEligibleWorker") ||
 		!slices.Contains(short, "warnOnExprCapShortfall") || !slices.Contains(short, "couldRun") {
@@ -124,9 +126,9 @@ func TestDispatchHasOneGatedPath(t *testing.T) {
 			"firstEligibleWorker warnOnExprCapShortfall couldRun] -- a call site that computes its own "+
 			"comparison instead is a second implementation that can drift", short)
 	}
-	if raw := productionCallersOf(t, "exprCapShortfall"); len(raw) != 1 ||
+	if raw := productionCallersOf(t, "WorkerExprShortfall"); len(raw) != 1 ||
 		!slices.Contains(raw, "workerExprShortfall") {
-		t.Fatalf("exprCapShortfall is called from %v; want exactly [workerExprShortfall] -- "+
+		t.Fatalf("openjd.WorkerExprShortfall is called from %v; want exactly [workerExprShortfall] -- "+
 			"every caller reaches the comparison through that accessor", raw)
 	}
 }

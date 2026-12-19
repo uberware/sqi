@@ -407,12 +407,14 @@ under, and it names both numbers and both config keys. Three things to know:
   variable such as `HOUDINI_EXPR_CACHE`) is withheld from every short worker and
   flagged with this reason. The fix is the same either way.
 - With the sweep disabled (`scheduler.unschedulable_grace` ≤ `0`) this
-  reason is never written. A withheld task sits `ready` with nothing on it,
-  and the only signal is the one `WARN` the server logs when the short worker
-  registers, which may predate the job. Look for it under
-  [Admin → Server log](#admin--server-log) (component `server`), not in that
-  worker's diagnostics panel: the record is the scheduler's,
-  so it never travels on `worker.diag.<id>`.
+  reason is never written, and a withheld task sits `ready` with nothing on
+  it. Look at the workers instead: a short worker's page (Capabilities → EXPR
+  limits) shows the same reason, and so does `expr_withheld_reason` in
+  `GET /api/v1/workers/{id}`, whether or not the sweep is on. The server also
+  logs one `WARN` when the short worker registers, which may predate the job.
+  Find it under [Admin → Server log](#admin--server-log) (component `server`),
+  not in that worker's diagnostics panel: the record is the scheduler's, so it
+  never travels on `worker.diag.<id>`.
 
 ### Why did my task fail?
 

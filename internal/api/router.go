@@ -491,13 +491,13 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	jobs := newJobHandler(deps.Store, deps.Submitter, hooks, notifier, logger, retryDefaults,
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
 	tasks := newTaskHandler(deps.Store, hooks, logger)
-	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, logger)
+	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, cfg.ExprLimits, logger)
 	farms := newFarmHandler(deps.Store, logger)
 	queues := newQueueHandler(deps.Store, hooks, logger)
 	storageLocs := newStorageLocationHandler(deps.Store, logger)
 	computeLocs := newComputeLocationHandler(deps.Store, logger)
 	usagePools := newUsagePoolHandler(deps.Store, logger)
-	capacityGroups := newCapacityGroupHandler(deps.Store, deps.CapacityStatus, deps.NATSAuthEnabled, deps.CapacityProviderNames, logger)
+	capacityGroups := newCapacityGroupHandler(deps.Store, deps.CapacityStatus, deps.NATSAuthEnabled, deps.CapacityProviderNames, cfg.ExprLimits, logger)
 	products := productHandlerFor(cfg, deps, notifier, logger)
 	labels := labelHandlerFor(deps, notifier, logger)
 	presets := newPresetHandler(deps.PresetLib, deps.Products, deps.Store, logger,

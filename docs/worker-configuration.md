@@ -1479,7 +1479,9 @@ the worker registers, in its own log (Admin → Server log, component
 `server`), not in this worker's diagnostics. While the server's unschedulable
 sweep is on (`scheduler.unschedulable_grace > 0`, the default), it also marks
 any task that no worker can run; with the sweep off, such a task waits in
-`ready` and the registration warning is the only signal.
+`ready`. Either way the worker's page in the web UI (Capabilities → EXPR limits)
+and `GET /api/v1/workers/{id}` show the limits it advertised and, while it is
+withheld EXPR work, the server's reason (`expr_withheld_reason`).
 
 Passing the comparison does not guarantee a job will fit. At execution time
 expressions see concrete values where the server saw placeholders, so they
@@ -1494,7 +1496,7 @@ and `expr.let_retained_bytes` (10,000,000) matches
 withholds EXPR work from every worker still on the defaults. The other three
 defaults have headroom: 100x the server's operation limit, 20x its memory
 limit, and 2x its template retained bytes for `expr.assignment_retained_bytes`.
-Roll out the new worker value, confirm the registration `WARN` is gone, then
+Roll out the new worker value, confirm its page shows the new limits, then
 raise the server.
 
 **2. `operation_limit` and `assignment_positions` multiply.** Their product is
@@ -1624,8 +1626,9 @@ been reached.
 > Before lowering it: the floor of `1000000` is a tenth of the
 > server's default `openjd.expr_template_retained_bytes`. A worker set below
 > the server's value for that key is offered no EXPR work at all until one
-> of the two changes, and the server reports this with a registration `WARN`
-> and an `unschedulable_reason` naming both keys.
+> of the two changes, and the server reports this with a registration `WARN`,
+> an `unschedulable_reason` and the worker's `expr_withheld_reason` (shown on
+> its page), each naming both keys.
 
 Even at or above the server's value, this key can reject an accepted job: it
 measures the whole table, and at execution time bindings hold concrete values

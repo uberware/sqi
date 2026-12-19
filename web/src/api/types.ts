@@ -366,6 +366,34 @@ export interface Worker {
    */
   started_at?: string
   updated_at: string
+  /**
+   * The EXPR limits the worker enforces when it runs a task, as the scheduler
+   * judges them: what it advertised, with the worker defaults for any it did not.
+   */
+  expr_limits: WorkerExprLimits
+  /** True when the worker advertised its own EXPR limits; false when they are all defaults. */
+  expr_limits_reported: boolean
+  /**
+   * Why the scheduler offers the worker no EXPR work (its limits are tighter
+   * than this server's); absent when it can take EXPR work.
+   */
+  expr_withheld_reason?: string
+  /** The worker-enforced OpenJD extensions it advertised; empty when none. */
+  extensions: string[]
+}
+
+/** The OpenJD EXPR limits a worker enforces, one per `expr.*` worker key. */
+export interface WorkerExprLimits {
+  /** Operations per expression evaluation (`expr.operation_limit`). */
+  operation_limit: number
+  /** Live bytes per expression evaluation (`expr.memory_limit`). */
+  memory_limit: number
+  /** Expression positions resolved per assignment (`expr.assignment_positions`). */
+  assignment_positions: number
+  /** Bytes `let:` bindings may retain across one assignment (`expr.assignment_retained_bytes`). */
+  assignment_retained_bytes: number
+  /** Live bytes one symbol table may hold (`expr.let_retained_bytes`). */
+  let_retained_bytes: number
 }
 
 /** A worker's position in its capacity group's power cycle. */

@@ -23,6 +23,7 @@ vi.mock('@/auth/context', () => ({
 }))
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, READ_ONLY_PERMISSIONS } from '@/test/principals'
+import { WORKER_EXPR_DEFAULTS } from '@/test/workers'
 
 const OPERATOR_PRINCIPAL: Principal = {
   subject: 'u-operator',
@@ -129,6 +130,7 @@ function makeWorker(overrides: Partial<Worker> = {}): Worker {
     removable: false,
     power_state: 'awake',
     has_wake_address: false,
+    ...WORKER_EXPR_DEFAULTS,
     gpu: {},
     registered_at: '2024-01-01T08:00:00Z',
     updated_at: '2024-01-01T10:00:00Z',

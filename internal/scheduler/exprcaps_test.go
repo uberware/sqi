@@ -368,79 +368,6 @@ func TestExprCaps_HeterogeneousFarmKeepsTheCapableWorker(t *testing.T) {
 	}
 }
 
-// TestExprCapShortfall_Table exercises the comparison itself at its boundary,
-// independently of the store and the scheduler. Equality passes: the relation
-// is worker >= server, so a worker configured to exactly the server's value can
-// run everything the server accepted.
-func TestExprCapShortfall_Table(t *testing.T) {
-	srv := openjd.ExprLimits{
-		SubmissionOperations:  5_000,
-		SubmissionMemoryBytes: 500_000,
-		TemplatePositions:     5_000,
-		TemplateRetainedBytes: 5_000_000,
-	}
-	exact := store.WorkerExprLimits{
-		OperationLimit:          5_000,
-		MemoryLimit:             500_000,
-		AssignmentPositions:     5_000,
-		AssignmentRetainedBytes: 5_000_000,
-		LetRetainedBytes:        5_000_000,
-	}
-
-	tests := []struct {
-		name  string
-		caps  store.WorkerExprLimits
-		short bool
-	}{
-		{"exactly equal in every dimension is not a shortfall", exact, false},
-		{"one operation below", withWorkerOperations(exact, 4_999), true},
-		{"one live byte below", withWorkerMemory(exact, 499_999), true},
-		{"one position below", withWorkerPositions(exact, 4_999), true},
-		{"one retained byte below", withWorkerRetained(exact, 4_999_999), true},
-		{"one let-retained byte below", withWorkerLetRetained(exact, 4_999_999), true},
-		{"above in every dimension", store.WorkerExprLimits{
-			OperationLimit:          6_000,
-			MemoryLimit:             600_000,
-			AssignmentPositions:     6_000,
-			AssignmentRetainedBytes: 6_000_000,
-			LetRetainedBytes:        6_000_000,
-		}, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := exprCapShortfall(tc.caps, srv)
-			if tc.short && got == "" {
-				t.Fatal("want a shortfall, got none")
-			}
-			if !tc.short && got != "" {
-				t.Fatalf("want no shortfall, got %q", got)
-			}
-		})
-	}
-}
-
-// TestExprCaps_UnadvertisedCapsAreTheDefaults checks the decoding convention
-// for a worker that sends no caps at all, against fmtres rather than a literal.
-//
-// A worker that advertises always sends validated non-zero values (its config
-// layer rejects 0), so a zero is read as the worker defaults;
-// fmtres's TestExprLimits_DefaultsMatchLiteralValues checks the defaults'
-// values. See legacyWorkerExprCaps.
-func TestExprCaps_UnadvertisedCapsAreTheDefaults(t *testing.T) {
-	d := fmtres.DefaultExprLimits()
-	got := workerExprCapsOrLegacy(store.WorkerExprLimits{})
-	want := store.WorkerExprLimits{
-		OperationLimit:          d.OperationLimit,
-		MemoryLimit:             d.MemoryLimit,
-		AssignmentPositions:     d.AssignmentPositions,
-		AssignmentRetainedBytes: d.AssignmentRetainedBytes,
-		LetRetainedBytes:        d.LetRetainedBytes,
-	}
-	if got != want {
-		t.Fatalf("unadvertised worker caps resolve to %+v, want the worker's own defaults %+v", got, want)
-	}
-}
-
 // TestExprCaps_RelationIsSatisfiableAtEveryLegalServerSetting is the
 // configuration-range half of the invariant. For every dimension, the worker's
 // configurable ceiling must be at least the server's, or an operator could
@@ -668,7 +595,7 @@ func TestNew_NormalizesExprLimits(t *testing.T) {
 // needed: a field added to protocol.RegisterMsg that the server should persist
 // would otherwise go unread. A dropped field decodes to the zero value on every
 // registration with no error; for expr_limits that makes every worker read as
-// "not advertised", workerExprCapsOrLegacy substitutes the worker defaults,
+// "not advertised", openjd.WorkerExprCapsOrDefaults substitutes the worker defaults,
 // and a tight worker is handed EXPR work it cannot run.
 //
 // Renaming a json tag on the shared type is covered by the protocol version
@@ -1067,7 +994,7 @@ const taskChunkingWithEXPRCacheJSON = `{
 }`
 
 // minWorkerExprCaps is a worker short in every dimension: the configuration
-// that makes exprCapShortfall non-empty, and therefore the only one under which
+// that makes openjd.WorkerExprShortfall non-empty, and therefore the only one under which
 // the EXPR/not-EXPR decision changes the outcome.
 func minWorkerExprCaps() store.WorkerExprLimits {
 	return store.WorkerExprLimits{

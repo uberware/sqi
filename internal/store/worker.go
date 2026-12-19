@@ -66,14 +66,14 @@ type GPUInfo struct {
 // A zero field means "not advertised". A worker that reports limits always
 // reports a real value (its config layer rejects 0), so a zero comes from a
 // worker binary that does not advertise them. The scheduler reads it as the
-// compiled-in defaults; see internal/scheduler's legacyWorkerExprCaps.
+// compiled-in defaults; see internal/openjd's WorkerExprCapsOrDefaults.
 //
 // All five of the worker's expr.* keys are carried. The server has no
 // per-table counterpart to LetRetainedBytes, yet a worker at that key's floor
 // rejects, on every task, a let: block the server accepted under a raised
 // openjd.expr_template_retained_bytes. The server's limit bounds the same
 // values at a wider scope, so it serves as the comparison; see
-// internal/scheduler's exprCapShortfall for the comparison and for what it
+// internal/openjd's WorkerExprShortfall for the comparison and for what it
 // cannot promise.
 type WorkerExprLimits struct {
 	// OperationLimit is the worker's §1.3.10 operation budget for one
