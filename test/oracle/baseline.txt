@@ -19,6 +19,18 @@
 # — this file is a list of open questions, and one answering itself is worth
 # knowing about.
 
+# ── sqi is right: 1.e5 is a shorthand and keeps no source text ──────────────
+#
+# Section 1.3.4 keeps a float's original text while it is copied unchanged.
+# sqi keeps a literal's text unless it is written with one of the expression
+# syntax's two shorthands: an underscore separator (1_0.50) or a point with no
+# digit on one side (1., .5, 1.e5). Kept, [1.] would render as list text no
+# JSON parser reads. The reference agrees on every such case but this one: it
+# renders 1., 100., .5 and .5e1 as repr and keeps 1.e5 as written.
+
+# 1.e5 renders as repr in sqi and as written in the reference. See the explanation above.
+float :: 1.e5
+
 # ── sqi is right: [^\Wa] asks for set subtraction RE2 cannot express ─────────
 #
 # A negated class containing \W alongside an ordinary character reads as "word

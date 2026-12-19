@@ -996,18 +996,22 @@
 //     however deep the tree is. Names returns []string with no error
 //     channel, and a tree that parsed cannot fail to be walked.
 //
-//   - A float literal in expression source does not preserve the text it was
-//     parsed from: "1.100" evaluates to a value that renders as "1.1", not
-//     "1.100". Value.String is a rendering for diagnostics and tests, not
-//     section 1.3.4's pass-through, and no producer sets the literal path's
-//     carry. Value has an optional rendered form (value.go's fs field,
-//     exported construction via FloatText), set by round(x, ndigits) for a
+//   - A float copied without modification keeps the text it was written with
+//     (section 1.3.4), and an operation on it renders formatFloat's repr.
+//     Value has an optional rendered form (value.go's fs field, exported
+//     construction via FloatText) with three producers. A float literal keeps
+//     its source text ("1.100" renders "1.100"), except one written with an
+//     underscore separator or a point with no digit on one side
+//     (parser.go's floatLiteralText). round(x, ndigits) sets it for a
 //     positive ndigits because RFC 0006 requires round(3.5, 2) to render
 //     "3.50", a form no float64 carries on its own
-//     (TestRound_CarryIsRoundOnlyAndDoesNotPropagate), and by ValueFromText
-//     (paramtypes.go) for the other half of section 1.3.4: a FLOAT job
-//     parameter's submitted text, which sqi has verbatim because parameters
-//     are stored as map[string]string. internal/openjd's phase-2
+//     (TestRound_CarryIsRoundOnlyAndDoesNotPropagate). ValueFromText
+//     (paramtypes.go) sets it for a FLOAT job parameter's submitted text,
+//     which sqi has verbatim because parameters are stored as
+//     map[string]string. Subscripts, slices, conditionals, and/or, min/max,
+//     sorted, unique, flatten and comprehensions copy a value and so keep
+//     the text; unary "+" and float() are operations and drop it
+//     (floatspelling_test.go). internal/openjd's phase-2
 //     concreteJobParamValue (exprcheck.go) and the worker both bind through
 //     it, so Param.<name> for a submitted "3.500" carries that text and
 //     Value.String reports it. internal/worker/fmtres renders phase-3 values

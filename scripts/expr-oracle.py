@@ -24,7 +24,8 @@ version.
 
 `value` is `str(ExprValue)`, the reference's own canonical rendering, compared
 against Go's `Value.String()`. Go's formatFloat reproduces Python's repr, so
-`1e10` renders "10000000000.0" on both sides.
+`1e10 * 1.0` renders "10000000000.0" on both sides (a bare `1e10` keeps its
+source text on both, per section 1.3.4).
 
 The reference is not the authority. It is on the 0.x line, where minor
 versions may make breaking changes, and the specification outranks it. A

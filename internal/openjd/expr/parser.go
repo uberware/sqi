@@ -739,6 +739,25 @@ func (p *parser) parseAccess(x Node) (Node, error) {
 	return &Access{Offset: dot.offset, X: x, Attr: attr.text}, nil
 }
 
+// floatLiteralText returns the text a float literal renders as while it is
+// copied unchanged (Expression Language §1.3.4): the literal as written.
+//
+// Two shorthands of the expression syntax (§1.1.1, §1.1.6) keep no text and
+// render as Python's repr instead: an underscore separator (1_000.5) and a
+// point with no digit on one side (1., .5, 1.e5). Neither is a spelling a
+// float is written in elsewhere: kept, [1.] and [.5] would render as list text
+// no JSON parser reads. The reference implementation renders both as repr too,
+// except that it keeps 1.e5 (baselined in test/oracle/baseline.txt).
+func floatLiteralText(text string) string {
+	if strings.ContainsRune(text, '_') {
+		return ""
+	}
+	if i := strings.IndexByte(text, '.'); i >= 0 && (i == 0 || i+1 == len(text) || !isDigit(text[i+1])) {
+		return ""
+	}
+	return text
+}
+
 // parsePrimary implements <PrimaryExpr> ::= <ValueReference> | <Literal>
 // | <ListExpr> | <ListComp> | "(" <ConditionalExpr> ")".
 func (p *parser) parsePrimary() (Node, error) {
@@ -755,7 +774,7 @@ func (p *parser) parsePrimary() (Node, error) {
 		return &IntLit{Offset: tok.offset, Val: tok.i}, nil
 	case tokFloat:
 		p.advance()
-		return &FloatLit{Offset: tok.offset, Val: tok.f}, nil
+		return &FloatLit{Offset: tok.offset, Val: tok.f, Text: floatLiteralText(tok.text)}, nil
 	case tokString:
 		p.advance()
 		return &StringLit{Offset: tok.offset, Val: tok.s}, nil
