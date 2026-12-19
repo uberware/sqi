@@ -387,6 +387,17 @@ parameter, `internal/openjd/expand.go`'s `validateFloatList` keeps each
 receives `"5.0"`. A literal FLOAT range entry written as a YAML number, which
 has no text of its own, is written as Python's `repr` (`1` is `"1.0"`).
 
+**A float copied unchanged keeps the text it was written with.** A FLOAT
+parameter submitted as `"3.500"` and a literal `1.50` in an expression render
+as written, including through a subscript, a slice, `if`/`else`, `or`,
+`min`/`max`, `sorted`, `unique` and a comprehension (`[1.50][0]` is `1.50`).
+Any operation, unary `+` and `float()` included, renders Python's `repr`
+(`1.50 + 0` is `1.5`, `+1.5e3` is `1500.0`). A literal written with an
+underscore separator or with a point that has no digit on one side (`1_0.50`,
+`1.`, `.5`) renders as `repr` too, so `[1.]` renders `[1.0]`. Leading zeros
+of a literal's integer part are dropped, as for a FLOAT parameter (`00.50` is
+`0.50`), so a list holding one is still JSON.
+
 **Conformance does not cover range resolution.** The `EXPR/job_templates`
 conformance suite (`make test-conformance`) parses and validates a template
 (`openjd.ValidateWithOptions`) and never expands a parameter space, so it

@@ -149,10 +149,11 @@ func TestRound_ExactResultOutsideInt64Overflows(t *testing.T) {
 	}
 }
 
-// TestRound_CarryIsRoundOnlyAndDoesNotPropagate pins all three invariants of
-// the rendered-form field at once. Those invariants are what make the field
-// safe on a type every other file in the package builds.
-func TestRound_CarryIsRoundOnlyAndDoesNotPropagate(t *testing.T) {
+// TestRound_CarryDoesNotPropagate pins the invariants of round()'s
+// rendered-form carry: an operation discards it and a computed float has none.
+// Those invariants are what make the field safe on a type every other file in
+// the package builds.
+func TestRound_CarryDoesNotPropagate(t *testing.T) {
 	tests := []struct {
 		name string
 		src  string
@@ -161,7 +162,7 @@ func TestRound_CarryIsRoundOnlyAndDoesNotPropagate(t *testing.T) {
 		{"string() sees the carried form", "string(round(3.5, 2))", "3.50"},
 		{"arithmetic discards it", "string(round(3.5, 2) + 0.0)", "3.5"},
 		{"multiplication discards it", "string(round(3.5, 2) * 1.0)", "3.5"},
-		{"a plain float has no carry", "string(3.5)", "3.5"},
+		{"a computed float has no carry", "string(3.50 * 1.0)", "3.5"},
 		{"round without ndigits has no carry", "string(round(3.5))", "4"},
 		{"a list element keeps its own carry", "string([round(3.5, 2)])", "[3.50]"},
 	}

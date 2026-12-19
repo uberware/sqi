@@ -162,6 +162,9 @@ bool :: 'a' == 'a'
 bool :: 1 == 1
 
 # Scalar-equality reference over-count (see section header above).
+bool :: 1.50 == 1.5
+
+# Scalar-equality reference over-count (see section header above).
 bool | path | list[string] | string :: path(path('/a/b/c').parts) == path('/a/b/c')
 
 # Scalar-equality reference over-count (see section header above).
@@ -236,8 +239,14 @@ string :: false or 'fallback'
 # and/or is evaluated directly per RFC 0005 rule 6, not as a call (see section header).
 int :: null or 7
 
+# and/or is evaluated directly per RFC 0005 rule 6, not as a call (see section header).
+float :: null or 1.50
+
 # The conditional expression is evaluated directly, not as a call (see section header).
 int :: 1 if true else 2
+
+# The conditional expression is evaluated directly, not as a call (see section header).
+float :: 1.50 if true else 2.0
 
 # The conditional expression is evaluated directly, not as a call (see section header).
 int :: 1 if false else 2
@@ -424,6 +433,15 @@ int | float :: floor(-9223372036854775808.0)
 # Unary negation of a non-literal-int operand: reference over-count (see section header).
 int | float :: ceil(-9223372036854775808.0)
 
+# Unary negation of a non-literal-int operand: reference over-count (see section header).
+float :: -9223372036854775809.0
+
+# Unary negation of a non-literal-int operand: reference over-count (see section header).
+float :: --1.50
+
+# Unary plus is charged the same way, and the reference over-counts it even on an int literal ("+5" is 2 there): rule 1's flat 1 is the whole cost.
+float :: +1.50
+
 # go=3 ref=5: the embedded "-1.5" pays the unary-negation over-count, and zfill pays the reference's second padding length term (see section header, and the padding section below).
 string | float | int :: zfill(-1.5, 7)
 
@@ -450,6 +468,9 @@ string | float | int :: zfill(-1.5, 7)
 
 # List-subscript reference over-count (see section header above).
 any :: [10, 20, 30][0]
+
+# List-subscript reference over-count (see section header above).
+float :: [1, 2.50][1]
 
 # List-subscript reference over-count (see section header above).
 any :: [10, 20, 30][2]
@@ -517,6 +538,9 @@ any :: [10, 20, 30, 40, 50][::-1]
 
 # Slice reference over-count relative to sqi's receiver-dependent charge (see section header).
 any :: [10, 20, 30, 40, 50][0:5:2]
+
+# Slice reference over-count relative to sqi's receiver-dependent charge (see section header).
+list[float] :: [1.50][0:1]
 
 # Slice reference over-count relative to sqi's receiver-dependent charge (see section header).
 any :: [10, 20, 30, 40, 50][-3:]
@@ -945,6 +969,9 @@ string | list[string] :: repr_json(['a', 'b'])
 # repr_*() on a list: sqi's per-element rule-2 charge, plus the reference's result-string unit (see section header).
 string | list[int] :: repr_json([1, 2])
 
+# repr_*() on a list: sqi's per-element rule-2 charge, plus the reference's result-string unit (see section header).
+string :: repr_json([1.50])
+
 # repr_*() on a scalar: sqi charges rule 1 alone, the reference adds a unit for the result string it builds (see section header).
 string :: repr_sh('')
 
@@ -985,6 +1012,9 @@ string | float :: repr_py(1.5)
 string | float :: repr_py(1.0)
 
 # repr_*() on a scalar: sqi charges rule 1 alone, the reference adds a unit for the result string it builds (see section header).
+string :: repr_py(1.50)
+
+# repr_*() on a scalar: sqi charges rule 1 alone, the reference adds a unit for the result string it builds (see section header).
 string | nulltype :: repr_json(null)
 
 # repr_*() on a scalar: sqi charges rule 1 alone, the reference adds a unit for the result string it builds (see section header).
@@ -1009,6 +1039,9 @@ int :: min(3, 7)
 
 # min()/max()'s fixed-arity scalar rows: reference charges as if iterating a list it wasn't given (see section header).
 float :: min(3.5, 7.5)
+
+# min()/max()'s fixed-arity scalar rows: reference charges as if iterating a list it wasn't given (see section header).
+float :: max(1.50, 0.5)
 
 # min()/max()'s fixed-arity scalar rows: reference charges as if iterating a list it wasn't given (see section header).
 float | int :: min(1, 2.0)
@@ -1102,6 +1135,9 @@ int | float :: round(1e300, 300)
 
 # unique(): sqi charges one operation per valuesEqual comparison (the real O(n^2) scan); the reference charges only the linear input length (see section header).
 list[int] :: unique([2, 1, 2, 3, 1])
+
+# unique(): sqi charges one operation per valuesEqual comparison (the real O(n^2) scan); the reference charges only the linear input length (see section header).
+list[float] :: unique([1.50, 1.5])
 
 # unique() on strings: same divergence as the entry above. sqi charges one
 # operation per valuesEqual comparison (the real O(n^2) scan); the reference's

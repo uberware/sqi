@@ -371,9 +371,15 @@ func sizeOf(v Value) int64 {
 			total += sizeOf(elem)
 		}
 		return total
+	case CodeFloat:
+		// A float's carried text (a literal's spelling, a parameter's
+		// submitted text, round()'s digits) is what it renders as, so it is
+		// charged like a string's bytes. Uncharged, a list repeating it would
+		// render far more text than the memory limit admits.
+		return valueHeaderBytes + int64(len(v.fs))
 	default:
-		// int, float, bool, nulltype and unresolved carry no payload that
-		// scales with input. An unresolved value carries no payload at all.
+		// int, bool, nulltype and unresolved carry no payload that scales
+		// with input. An unresolved value carries no payload at all.
 		return valueHeaderBytes
 	}
 }

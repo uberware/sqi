@@ -34,8 +34,14 @@ var (
 // accessors without checking.
 type binaryFunc func(l, r Value) (Value, error)
 
-// identity is OpPos's implementation: unary "+" changes nothing.
+// identity is OpPos's implementation for an int: unary "+" changes nothing.
 func identity(v Value) (Value, error) { return v, nil }
+
+// posFloat is OpPos's implementation for a float. Unary "+" is an operation,
+// so its result renders as Python's repr rather than the operand's source
+// text (Expression Language §1.3.4; the expr1.1.6--numeric-literals fixture
+// expects "+1.5e3" to print 1500.0).
+func posFloat(v Value) (Value, error) { return floatValue(v.AsFloat()) }
 
 // shapeBinary adapts a two-operand implementation to a Shape's argument slice.
 func shapeBinary(f func(l, r Value) (Value, error)) func(args []Value) (Value, error) {
@@ -475,7 +481,7 @@ var unaryShapes = map[Op][]Shape{
 	},
 	OpPos: {
 		{Params: []Type{TInt}, Ret: TInt, Fn: shapeUnary(identity)},
-		{Params: []Type{TFloat}, Ret: TFloat, Fn: shapeUnary(identity)},
+		{Params: []Type{TFloat}, Ret: TFloat, Fn: shapeUnary(posFloat)},
 	},
 	OpNot: {
 		{Params: []Type{TBool}, Ret: TBool, Fn: shapeUnary(notBool)},
