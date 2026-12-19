@@ -595,8 +595,8 @@ func TestNew_NormalizesExprLimits(t *testing.T) {
 // needed: a field added to protocol.RegisterMsg that the server should persist
 // would otherwise go unread. A dropped field decodes to the zero value on every
 // registration with no error; for expr_limits that makes every worker read as
-// "not advertised", openjd.WorkerExprCapsOrDefaults substitutes the worker defaults,
-// and a tight worker is handed EXPR work it cannot run.
+// "not advertised", openjd.WorkerExprCapsOrDefaults substitutes the worker
+// defaults, and a tight worker is handed EXPR work it cannot run.
 //
 // Renaming a json tag on the shared type is covered by the protocol version
 // rather than by this test: workers on the old tag send the old key and decode
@@ -994,8 +994,8 @@ const taskChunkingWithEXPRCacheJSON = `{
 }`
 
 // minWorkerExprCaps is a worker short in every dimension: the configuration
-// that makes openjd.WorkerExprShortfall non-empty, and therefore the only one under which
-// the EXPR/not-EXPR decision changes the outcome.
+// that makes openjd.WorkerExprShortfall non-empty, and therefore the only one
+// under which the EXPR/not-EXPR decision changes the outcome.
 func minWorkerExprCaps() store.WorkerExprLimits {
 	return store.WorkerExprLimits{
 		OperationLimit:          fmtres.MinExprOperationLimit,

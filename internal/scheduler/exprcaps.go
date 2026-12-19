@@ -103,9 +103,9 @@ const extensionsKey = "extensions"
 // exprCapsBlock returns "" when a worker whose shortfall is workerShortfall may
 // be given job, or the operator-facing reason it may not.
 //
-// workerShortfall is [openjd.WorkerExprShortfall] for that worker, taken as a parameter
-// rather than recomputed because it depends only on the worker and this
-// server's configuration, constant for a whole lease walk, while this
+// workerShortfall is [openjd.WorkerExprShortfall] for that worker, taken as a
+// parameter rather than recomputed because it depends only on the worker and
+// this server's configuration, constant for a whole lease walk, while this
 // function is called once per row the walk judges. On a misconfigured farm it
 // formats up to five sentences, so [Scheduler.newLeaseWalk] computes it
 // once before the walk. The template scan runs only when the shortfall is
@@ -122,8 +122,8 @@ func exprCapsBlock(workerShortfall string, job store.Job) string {
 	return workerShortfall
 }
 
-// workerExprShortfall is [openjd.WorkerExprShortfall] for worker, against the limits this
-// server accepts templates under.
+// workerExprShortfall is [openjd.WorkerExprShortfall] for worker, against the
+// limits this server accepts templates under.
 func (s *Scheduler) workerExprShortfall(worker store.Worker) string {
 	return openjd.WorkerExprShortfall(worker.ExprLimits, s.cfg.ExprLimits)
 }

@@ -66,7 +66,7 @@ func orDefault(v, d int64) int64 {
 // scheduler normalizes once, in its New, and the REST API once per handler.
 //
 // The comparison is >=, so a worker configured to exactly the server's value
-// passes: the relation is "not tighter", not "strictly wider".
+// passes.
 //
 // Each dimension pairs a server-side budget with the worker-side budget that
 // meters the same quantity one phase later:
