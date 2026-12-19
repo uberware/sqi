@@ -997,7 +997,7 @@ components:
 
     Worker:
       type: object
-      required: [id, farm_id, queue_ids, hostname, gpu, status, removable, power_state, has_wake_address, registered_at, updated_at]
+      required: [id, farm_id, queue_ids, hostname, gpu, status, removable, power_state, has_wake_address, registered_at, updated_at, expr_limits, expr_limits_reported, extensions]
       properties:
         id:
           type: string
@@ -1145,6 +1145,59 @@ components:
         updated_at:
           type: string
           format: date-time
+        expr_limits:
+          $ref: "#/components/schemas/WorkerExprLimits"
+        expr_limits_reported:
+          type: boolean
+          description: >-
+            True when the worker reported its own EXPR limits at registration.
+            False means `expr_limits` holds the worker defaults the scheduler
+            assumes for it.
+        expr_withheld_reason:
+          type: string
+          description: >-
+            Why the scheduler offers this worker no EXPR work: its EXPR limits
+            are tighter than the ones this server accepts templates under, so
+            an accepted job would fail on it once per task. The same text the
+            unschedulable sweep writes on a task. Left out when the worker can
+            take EXPR work.
+        extensions:
+          type: array
+          items:
+            type: string
+          description: >-
+            The worker-enforced OpenJD extensions the worker advertised (such
+            as `SQI_LOG_CHECKS`). A job that declares one the worker lacks is
+            not offered to it. Empty when it advertised none.
+
+    WorkerExprLimits:
+      type: object
+      required: [operation_limit, memory_limit, assignment_positions, assignment_retained_bytes, let_retained_bytes]
+      description: >-
+        The OpenJD EXPR limits a worker enforces when it runs a task, as the
+        scheduler judges them: what the worker advertised, with the worker
+        defaults for any it did not.
+      properties:
+        operation_limit:
+          type: integer
+          format: int64
+          description: Operations per expression evaluation (the worker's `expr.operation_limit`).
+        memory_limit:
+          type: integer
+          format: int64
+          description: Live bytes per expression evaluation (`expr.memory_limit`).
+        assignment_positions:
+          type: integer
+          format: int64
+          description: Expression positions resolved per assignment (`expr.assignment_positions`).
+        assignment_retained_bytes:
+          type: integer
+          format: int64
+          description: Bytes `let:` bindings may retain across one assignment (`expr.assignment_retained_bytes`).
+        let_retained_bytes:
+          type: integer
+          format: int64
+          description: Live bytes one symbol table may hold (`expr.let_retained_bytes`).
 
     NetInterface:
       type: object

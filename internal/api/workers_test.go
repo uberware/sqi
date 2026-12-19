@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/fake"
@@ -61,7 +62,7 @@ type recordingWaker struct{ woken []string }
 func (w *recordingWaker) WakeWorker(id string) { w.woken = append(w.woken, id) }
 
 func newWorkerRouterWith(st store.Store, notifier ws.Notifier, revoker WorkerRevoker, waker workerWaker) chi.Router {
-	h := newWorkerHandler(st, notifier, revoker, waker, nil, newTestLogger())
+	h := newWorkerHandler(st, notifier, revoker, waker, nil, openjd.ExprLimits{}, newTestLogger())
 	r := chi.NewRouter()
 	r.Get("/api/v1/workers", h.listWorkers)
 	r.Get("/api/v1/workers/{id}", h.getWorker)
@@ -1041,7 +1042,7 @@ func TestWorkerResponse_PowerAndInterfaces(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(toWorkerResponse(tc.worker))
+			raw, err := json.Marshal(toWorkerResponse(tc.worker, openjd.ExprLimits{}.Normalized()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1073,7 +1074,7 @@ func TestWorkerResponse_QueueIDs(t *testing.T) {
 		{[]string{"q1", "q2"}, `["q1","q2"]`},
 		{nil, `[]`},
 	} {
-		raw, err := json.Marshal(toWorkerResponse(store.Worker{ID: "w1", QueueIDs: tc.queues}))
+		raw, err := json.Marshal(toWorkerResponse(store.Worker{ID: "w1", QueueIDs: tc.queues}, openjd.ExprLimits{}.Normalized()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1138,7 +1139,7 @@ func TestWorkerDetailResponse_Interfaces(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(toWorkerDetailResponse(tc.worker))
+			raw, err := json.Marshal(toWorkerDetailResponse(tc.worker, openjd.ExprLimits{}.Normalized()))
 			if err != nil {
 				t.Fatal(err)
 			}

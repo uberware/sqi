@@ -132,9 +132,9 @@ type ExprLimits struct {
 	// with, but a template-wide sum is an upper bound on any one of that
 	// template's tables, and comparing against it keeps a worker at this
 	// field's floor from rejecting, once per task, a let: block the server
-	// accepted. internal/scheduler/exprcaps.go gives the full argument,
-	// including why comparing against the server's per-evaluation memory
-	// limit would be unsound.
+	// accepted. internal/openjd/workerexprcaps.go (WorkerExprShortfall) gives
+	// the full argument, including why comparing against the server's
+	// per-evaluation memory limit would be unsound.
 	//
 	// Two properties of the default to know before changing it:
 	//

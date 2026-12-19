@@ -91,6 +91,9 @@ type IntLit struct {
 type FloatLit struct {
 	Offset int
 	Val    float64
+	// Text is what the value renders as while it is copied unchanged
+	// (Expression Language §1.3.4), or empty for repr; see floatLiteralText.
+	Text string
 }
 
 // StringLit is a string literal, with escape sequences already expanded.

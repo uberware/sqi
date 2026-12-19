@@ -28,6 +28,39 @@ through a `logstreamer` and publishes them in chunks to the JetStream subject
 fans it out over WebSocket so the task log page updates live. Because JetStream
 retains messages, you can reload the log page and still see all output.
 
+The task log also holds the output of the OpenJD environments the task runs
+in, the job's and the step's: what each `onEnter` and `onExit` action prints
+reaches the log in session order (every `onEnter`, the task, then every
+`onExit` in reverse), on the stream it was printed on, with
+`openjd_redacted_env` values replaced as in the task's own output: in an
+`openjd_redacted_env` directive itself, and in every later line, an
+`openjd_env` directive included. A value is known only once its directive has
+been read, so a line printed on stderr just after it can reach the log before
+the value is. An `openjd_redacted_env` line the worker cannot apply (a
+malformed one, or one printed on stderr) is shown as
+`openjd_redacted_env: <redacted>`. The worker
+adds no header lines of its own. When a task ends on the worker (it succeeds
+or fails), the environments are exited before its final status is reported,
+so the task shows done only once its `onExit` actions have finished, with
+their output sent to the log first. A canceled task shows canceled at once,
+and the output of the `onExit` actions the worker then runs follows it into
+the log. When the worker hands a task back as it shuts down, the task is
+returned at once and its `onExit` output stays in the worker's own debug log,
+since the task runs again elsewhere. An `onExit` that fails is logged by the
+worker as a warning and does not change the task's outcome.
+
+A finished task's status waits for its `onExit` actions for at most
+[`worker.environment_exit_wait`](worker-configuration.md#workerenvironment_exit_wait)
+(10 minutes by default). Stopping the worker once its shutdown grace period
+has passed also ends the wait. When the wait ends early, the worker reports
+the outcome the task already reached at once, logs a warning (`executor:
+publishing the task's status before its environments' onExit finished`), and
+lets the `onExit` run on to its own `timeout`, its further output not in the
+task log. Give long or risky `onExit` actions a `timeout` of their own.
+Canceling a task does not cut its `onExit` short, whether the task was still
+running or had finished: the task shows canceled at once, and the worker still
+runs its `onExit` and sends its output to the log.
+
 A task ends when its process has exited and its output has closed. A job the
 task's script started in the background stays in the task's process group (on
 Windows, its job object), so the task waits for it and its output is
@@ -407,12 +440,14 @@ under, and it names both numbers and both config keys. Three things to know:
   variable such as `HOUDINI_EXPR_CACHE`) is withheld from every short worker and
   flagged with this reason. The fix is the same either way.
 - With the sweep disabled (`scheduler.unschedulable_grace` ≤ `0`) this
-  reason is never written. A withheld task sits `ready` with nothing on it,
-  and the only signal is the one `WARN` the server logs when the short worker
-  registers, which may predate the job. Look for it under
-  [Admin → Server log](#admin--server-log) (component `server`), not in that
-  worker's diagnostics panel: the record is the scheduler's,
-  so it never travels on `worker.diag.<id>`.
+  reason is never written, and a withheld task sits `ready` with nothing on
+  it. Look at the workers instead: a short worker's page (Capabilities → EXPR
+  limits) shows the same reason, and so does `expr_withheld_reason` in
+  `GET /api/v1/workers/{id}`, whether or not the sweep is on. The server also
+  logs one `WARN` when the short worker registers, which may predate the job.
+  Find it under [Admin → Server log](#admin--server-log) (component `server`),
+  not in that worker's diagnostics panel: the record is the scheduler's, so it
+  never travels on `worker.diag.<id>`.
 
 ### Why did my task fail?
 

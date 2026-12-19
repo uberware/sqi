@@ -29,17 +29,6 @@ base/jobs/2.2--path-uri-without-expr.test.yaml  # multi-line onRun argument with
 base/jobs/2.2--path-value-relative-joined-with-cwd.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/2.2--path-value-walkup-allowed.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 
-# D45: environment onEnter/onExit output never reaches the task log (the worker writes it only to its debug log), so output a fixture expects from an environment action is missing.
-EXPR/jobs/3.6--let-step-bindings-in-step-env.test.yaml  # environment action output is not in the task log
-EXPR/jobs/7.3--env-file-expr-properties.test.yaml  # environment action output is not in the task log
-EXPR/jobs/7.3.1--job-name-in-job-environment.test.yaml  # environment action output is not in the task log
-EXPR/jobs/7.3.1--step-name-in-step-environment.test.yaml  # environment action output is not in the task log
-EXPR/jobs/expr2.2.1--bool-from-path.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
-EXPR/jobs/expr2.2.6--relative-to-not-relative.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
-EXPR/jobs/expr2.3.2--with-number-padding-too-wide.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
-base/jobs/6--env-file-reference-in-data.test.yaml  # environment action output is not in the task log
-base/jobs/7.3--env-file-reference.test.yaml  # environment action output is not in the task log
-
 # D46: PATH values (§2.2, §2.12): a relative default is joined with the template's directory, which a template submitted over the API does not have, and a relative submitted value with the submitter's working directory; an absolute or escaping default is an error, and maxLength/allowedValues apply after the join. sqi does none of this.
 EXPR/jobs/2.12--list-path-default-absolute-posix.invalid.test.yaml  # PATH default/value not joined with the template directory or working directory (§2.2)
 EXPR/jobs/2.12--list-path-default-escapes-interior-walkup.invalid.test.yaml  # PATH default/value not joined with the template directory or working directory (§2.2)
@@ -73,12 +62,6 @@ EXPR/jobs/expr2.3.2--uri-path-ops.test.yaml  # the worker's unstaged-S3 guard fa
 # D48: the worker's default swap_in_place path delivery rewrites mapped paths anywhere in the command line, so RawParam and other unmapped values print mapped (§7.3).
 EXPR/jobs/2.12--list-path-param-mapping-posix.test.yaml  # swap_in_place rewrites a RawParam value that must stay unmapped
 base/jobs/7.3--rawparam-no-mapping-posix.test.yaml  # swap_in_place rewrites a RawParam value that must stay unmapped
-
-# D50: an EXPR float value copied unchanged keeps its source spelling (§1.3.4): sqi prints its own float form (1.3 for 1.30, 1500.0 for 1.5e3), and a list member converted to float prints without .0.
-EXPR/jobs/expr1.1.6--numeric-literals.test.yaml  # EXPR float value loses its source spelling
-EXPR/jobs/expr1.3.2--scalar-string-coercion.test.yaml  # EXPR float value loses its source spelling
-EXPR/jobs/expr1.3.4--float-passthrough.test.yaml  # EXPR float value loses its source spelling
-EXPR/jobs/expr2.1.1--int64-float-large.test.yaml  # EXPR float value loses its source spelling
 
 # D57: a value set with openjd_redacted_env prints as <redacted>. The specification asks only that the value "shall be redacted with a fixed length string", which <redacted> is; the fixture expects the reference runtime's ********.
 base/jobs/4--openjd-redacted-env.test.yaml  # conforms: <redacted> is a fixed-length string; the fixture expects the reference runtime's ********

@@ -40,8 +40,9 @@ type Value struct {
 	// that form until something computes on it. That needs the original
 	// submitted string, which sqi has at phase 2 (job parameters are stored as
 	// map[string]string): FloatText, below, binds it in
-	// internal/openjd/exprcheck.go's concreteJobParamValue. round() and a
-	// phase-2 float job parameter are the two producers. internal/worker/fmtres
+	// internal/openjd/exprcheck.go's concreteJobParamValue. A float literal is
+	// the third producer: evalLiteral binds the text it was written in
+	// (FloatLit.Text). internal/worker/fmtres
 	// substitutes the carried text when it renders phase-3 values onto a real
 	// command line, so the carry is observable end to end and is pinned there
 	// (a FLOAT parameter submitted "3.500" reaches the command line as 3.500,

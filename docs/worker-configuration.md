@@ -771,6 +771,32 @@ worker:
 
 ---
 
+### `worker.environment_exit_wait`
+
+| | |
+|---|---|
+| **Type** | `duration` |
+| **Default** | `"10m"` |
+| **Env var** | `SQI_WORKER_ENVIRONMENT_EXIT_WAIT` |
+
+The longest a finished task's status waits for the `onExit` actions of the
+environments it ran in. The worker runs them before it reports the task's
+outcome, so the task log is complete when the task shows done
+([Task logs](observability.md)). When this runs out, the worker reports the
+outcome the task reached, logs a warning, and lets the `onExit` run on to its
+own `timeout:`; what it prints after that is not in the task log. The task's
+cores are freed then too, so the worker can take new work while that `onExit`
+still runs. A shutdown once its grace period has passed ends the wait the same
+way; a cancel does not. `0` waits for as long as the `onExit` runs. Must be
+`>= 0`.
+
+```yaml
+worker:
+  environment_exit_wait: "30m" # a cache upload in onExit can take a while
+```
+
+---
+
 ### `worker.allow_root`
 
 | | |
@@ -1479,7 +1505,9 @@ the worker registers, in its own log (Admin → Server log, component
 `server`), not in this worker's diagnostics. While the server's unschedulable
 sweep is on (`scheduler.unschedulable_grace > 0`, the default), it also marks
 any task that no worker can run; with the sweep off, such a task waits in
-`ready` and the registration warning is the only signal.
+`ready`. Either way the worker's page in the web UI (Capabilities → EXPR limits)
+and `GET /api/v1/workers/{id}` show the limits it advertised and, while it is
+withheld EXPR work, the server's reason (`expr_withheld_reason`).
 
 Passing the comparison does not guarantee a job will fit. At execution time
 expressions see concrete values where the server saw placeholders, so they
@@ -1494,8 +1522,9 @@ and `expr.let_retained_bytes` (10,000,000) matches
 withholds EXPR work from every worker still on the defaults. The other three
 defaults have headroom: 100x the server's operation limit, 20x its memory
 limit, and 2x its template retained bytes for `expr.assignment_retained_bytes`.
-Roll out the new worker value, confirm the registration `WARN` is gone, then
-raise the server.
+Roll out the new worker value, refresh each worker's page and confirm it shows
+the new limits, then raise the server. A worker page that was already open
+does not reload a worker's limits when it restarts.
 
 **2. `operation_limit` and `assignment_positions` multiply.** Their product is
 the upper bound on operations for one assignment: 10¹⁰ at the defaults
@@ -1624,8 +1653,9 @@ been reached.
 > Before lowering it: the floor of `1000000` is a tenth of the
 > server's default `openjd.expr_template_retained_bytes`. A worker set below
 > the server's value for that key is offered no EXPR work at all until one
-> of the two changes, and the server reports this with a registration `WARN`
-> and an `unschedulable_reason` naming both keys.
+> of the two changes, and the server reports this with a registration `WARN`,
+> an `unschedulable_reason` and the worker's `expr_withheld_reason` (shown on
+> its page), each naming both keys.
 
 Even at or above the server's value, this key can reject an accepted job: it
 measures the whole table, and at execution time bindings hold concrete values
@@ -2198,6 +2228,7 @@ log_streamer:
 | `worker.commands` | map | `{}` | — (config file only) | — | v0.4.0 |
 | `worker.heartbeat_interval` | duration | `15s` | `SQI_WORKER_HEARTBEAT_INTERVAL` | — | |
 | `worker.shutdown_grace_period` | duration | `30s` | `SQI_WORKER_SHUTDOWN_GRACE_PERIOD` | — | |
+| `worker.environment_exit_wait` | duration | `10m` | `SQI_WORKER_ENVIRONMENT_EXIT_WAIT` | — | v0.6.0 |
 | `worker.allow_root` | bool | `false` | `SQI_WORKER_ALLOW_ROOT` | — | |
 | `worker.keep_failed_sessions` | bool | `false` | `SQI_WORKER_KEEP_FAILED_SESSIONS` | — | |
 | `worker.capacity_group` | string | `""` | `SQI_WORKER_CAPACITY_GROUP` | — | v0.4.0 |

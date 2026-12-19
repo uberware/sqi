@@ -387,6 +387,17 @@ parameter, `internal/openjd/expand.go`'s `validateFloatList` keeps each
 receives `"5.0"`. A literal FLOAT range entry written as a YAML number, which
 has no text of its own, is written as Python's `repr` (`1` is `"1.0"`).
 
+**A float copied unchanged keeps the text it was written with.** A FLOAT
+parameter submitted as `"3.500"` and a literal `1.50` in an expression render
+as written, including through a subscript, a slice, `if`/`else`, `or`,
+`min`/`max`, `sorted`, `unique` and a comprehension (`[1.50][0]` is `1.50`).
+Any operation, unary `+` and `float()` included, renders Python's `repr`
+(`1.50 + 0` is `1.5`, `+1.5e3` is `1500.0`). A literal written with an
+underscore separator or with a point that has no digit on one side (`1_0.50`,
+`1.`, `.5`) renders as `repr` too, so `[1.]` renders `[1.0]`. Leading zeros
+of a literal's integer part are dropped, as for a FLOAT parameter (`00.50` is
+`0.50`), so a list holding one is still JSON.
+
 **Conformance does not cover range resolution.** The `EXPR/job_templates`
 conformance suite (`make test-conformance`) parses and validates a template
 (`openjd.ValidateWithOptions`) and never expands a parameter space, so it
@@ -884,10 +895,14 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   parameters, and over-counts a template that spreads its budget across many
   steps). The worker's defaults leave room for that residual; an accepted job
   is not guaranteed to run.
-- **A worker's advertised caps are not shown in the API or the web UI.**
-  They are persisted on the worker row; an operator diagnosing why a host gets
-  no EXPR work reads the registration warning or the task's unschedulable
-  reason.
+- **A worker's advertised caps are shown on the worker, judged against the
+  server it reports to.** `GET /api/v1/workers` and `GET /api/v1/workers/{id}`
+  carry `expr_limits` (the defaults filled in for a worker that advertised
+  none, with `expr_limits_reported: false`) and, while the worker is withheld
+  EXPR work, `expr_withheld_reason`, the scheduler's own text; the web UI shows
+  both on the worker's page. The verdict is computed by the same function the
+  scheduler uses (`openjd.WorkerExprShortfall`), so it cannot disagree with
+  dispatch.
 - **Workers and the server must run the same protocol version.** The server
   discards a `RegisterMsg` whose `Version` differs from its own, so a
   mismatched worker is not registered and is offered no work; the server logs

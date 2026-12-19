@@ -325,6 +325,34 @@ func TestValidate_NegativeShutdownGracePeriod(t *testing.T) {
 	}
 }
 
+// TestEnvironmentExitWait pins worker.environment_exit_wait: 10m by default,
+// set from SQI_WORKER_ENVIRONMENT_EXIT_WAIT, 0 accepted (no limit) and a
+// negative value refused.
+func TestEnvironmentExitWait(t *testing.T) {
+	if got := Default().Worker.EnvironmentExitWait; got != 10*time.Minute {
+		t.Errorf("default = %v; want 10m", got)
+	}
+
+	t.Setenv("SQI_WORKER_ENVIRONMENT_EXIT_WAIT", "90s")
+	cfg, err := Load("", FlagOverrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	assertDuration(t, "environment_exit_wait", cfg.Worker.EnvironmentExitWait, 90*time.Second)
+
+	for _, tt := range []struct {
+		wait    time.Duration
+		wantErr bool
+	}{{0, false}, {time.Second, false}, {-time.Second, true}} {
+		cfg := Default()
+		cfg.NATS.URL = "nats://localhost:4222"
+		cfg.Worker.EnvironmentExitWait = tt.wait
+		if got := containsField(Validate(cfg), "worker.environment_exit_wait"); got != tt.wantErr {
+			t.Errorf("Validate with %v: error = %v; want %v", tt.wait, got, tt.wantErr)
+		}
+	}
+}
+
 func TestValidate_UnrecognizedLogLevel(t *testing.T) {
 	cfg := Default()
 	cfg.NATS.URL = "nats://localhost:4222"

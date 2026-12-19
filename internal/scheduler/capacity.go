@@ -32,6 +32,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/uberware/sqi/internal/capacity"
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -743,7 +744,7 @@ func tagMismatches(want, have map[string]string) []string {
 // worker enforces, an unadvertised cap read as the scheduler reads it
 // elsewhere.
 func exprShortfalls(want, have store.WorkerExprLimits) []string {
-	h := workerExprCapsOrLegacy(have)
+	h := openjd.WorkerExprCapsOrDefaults(have)
 	var out []string
 	for _, c := range []struct {
 		key       string

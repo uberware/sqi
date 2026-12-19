@@ -356,6 +356,23 @@ after it failed several jobs) and `disabled_at`, and, from `get_worker`,
 `excluded_until`, `first_excluded_at`, `first_failed_at`). A `Farm` carries `failure_alert_reason`
 and `failure_alert_at` while its failure alert is raised.
 
+It also carries `name` (its display label; fall back to `hostname` when empty),
+`arch`, `cloud_instance_id` and `has_wake_address`; its capacity-group power
+cycle as `power_state` (`WorkerPowerState`: `AWAKE`, `WAKING`, `RETIRING`,
+`ASLEEP`, `WAKE_FAILED`), `power_reason` and `power_state_at`; and what the
+scheduler judges its EXPR work by: `expr_limits` (`WorkerExprLimits`, five ints
+named like the worker's `expr.*` settings), `expr_limits_reported` (False when
+those are the worker defaults because it reported none), `expr_withheld_reason`
+(why it is offered no EXPR work, else `None`) and `extensions`, the
+worker-enforced OpenJD extensions it advertised. From a server too old to send
+them, `expr_limits` is `None` and `power_state` is `AWAKE`.
+
+```python
+worker = sqi.get_worker(worker_id)
+if worker.expr_withheld_reason:
+    print(f"{worker.hostname} gets no EXPR work: {worker.expr_withheld_reason}")
+```
+
 ## Farm, queue, and resource CRUD
 
 Each resource family exposes the standard create/list/get/update/delete set.

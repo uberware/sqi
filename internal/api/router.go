@@ -103,8 +103,14 @@ type Config struct {
 	// routes that validate an OpenJD template without going through the
 	// Submitter: POST/PUT /api/v1/products (a client-supplied body) and
 	// GET /api/v1/presets/{name} + POST /api/v1/presets/{name}/install (a
-	// sha256-pinned body from the operator's index). Every other production
+	// sha256-pinned body from the operator's index). Every other submission
 	// path reads these off the Submitter built at boot.
+	//
+	// The worker and capacity-group routes also judge each worker against
+	// these limits for expr_withheld_reason, with the same comparison the
+	// scheduler dispatches by ([openjd.WorkerExprShortfall]). So this must be
+	// the scheduler's limits too: a different value here would show a verdict
+	// the scheduler does not act on.
 	//
 	// The zero value means openjd's defaults.
 	//
@@ -491,13 +497,13 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	jobs := newJobHandler(deps.Store, deps.Submitter, hooks, notifier, logger, retryDefaults,
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
 	tasks := newTaskHandler(deps.Store, hooks, logger)
-	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, logger)
+	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, cfg.ExprLimits, logger)
 	farms := newFarmHandler(deps.Store, logger)
 	queues := newQueueHandler(deps.Store, hooks, logger)
 	storageLocs := newStorageLocationHandler(deps.Store, logger)
 	computeLocs := newComputeLocationHandler(deps.Store, logger)
 	usagePools := newUsagePoolHandler(deps.Store, logger)
-	capacityGroups := newCapacityGroupHandler(deps.Store, deps.CapacityStatus, deps.NATSAuthEnabled, deps.CapacityProviderNames, logger)
+	capacityGroups := newCapacityGroupHandler(deps.Store, deps.CapacityStatus, deps.NATSAuthEnabled, deps.CapacityProviderNames, cfg.ExprLimits, logger)
 	products := productHandlerFor(cfg, deps, notifier, logger)
 	labels := labelHandlerFor(deps, notifier, logger)
 	presets := newPresetHandler(deps.PresetLib, deps.Products, deps.Store, logger,

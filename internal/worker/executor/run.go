@@ -86,7 +86,8 @@ func (r processResult) duration() time.Duration {
 //  4. Publish "running" status.
 //  5. Read stdout/stderr concurrently, forwarding to the OutputHandler.
 //  6. Honor per-task timeout and context cancellation.
-//  7. Publish terminal status (succeeded/failed/canceled).
+//  7. Publish terminal status (succeeded/failed/canceled), after
+//     [Executor.endSession] has exited the environments and flushed the log.
 //  8. Update metrics.
 //  9. Remove from active-tasks.
 //  10. Clean up the session.
@@ -135,13 +136,16 @@ func (e *Executor) runTask(
 	//   Registered 2nd → runs next-to-last: release (the held attempt)
 	//   Registered 3rd → runs 4th:         taskCancel
 	//   Registered 4th → runs 3rd:         hook.Deregister (if hook is wired)
-	//   Registered 5th → runs 2nd:         sessionMgr.Cleanup
+	//   Registered 5th → runs 2nd:         waitForEnvironmentExit, sessionMgr.Cleanup
 	//   Registered 6th → runs 1st:         removeActiveTask
 	//
 	// stager.Cleanup, registered further down, runs before all of these.
 	// wg.Done runs last so DrainAndShutdown.wg.Wait() returns only after all
 	// cleanup is complete.
-	defer func() { e.sessionMgr.Cleanup(context.Background(), sess, failed) }()
+	defer func() {
+		e.waitForEnvironmentExit(run)
+		e.sessionMgr.Cleanup(context.Background(), sess, failed)
+	}()
 	defer e.removeActiveTask(run)
 
 	// ── Stopped before it started ─────────────────────────────────────────────
@@ -202,9 +206,6 @@ func (e *Executor) runTask(
 
 	// ── Execute process ───────────────────────────────────────────────────────
 	result := e.execProcess(taskCtx, msg, sess, run, lookup, resolvedRun, resolvedEnvVars, checker.wrap(e.outputHandler))
-
-	// ── Flush buffered log output ───────────────────────────────────
-	e.flushTaskLogs(ctx, msg, sess.ID)
 
 	// ── Retrieve openjd_fail reason ────────────────────────────────
 	// Must be called inline (before deferred Deregister runs) so the stored
@@ -700,7 +701,11 @@ func handBackOf(err error) string {
 func (e *Executor) sendTerminal(
 	msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, endedAt time.Time,
 ) {
-	if hb := handBackOf(cause); hb != "" {
+	// See endSession for what runs before the status, and why a hand-back
+	// does not wait for the environments.
+	hb := handBackOf(cause)
+	e.endSession(msg, hb != "")
+	if hb != "" {
 		e.statusPub.HandBack(msg, sessID, hb, endedAt)
 		return
 	}

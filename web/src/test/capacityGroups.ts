@@ -7,6 +7,7 @@
 
 import { vi } from 'vitest'
 import type { CapacityGroup, CapacityGroupStatus, Worker } from '@/api/types'
+import { WORKER_EXPR_DEFAULTS } from '@/test/workers'
 
 export function status(overrides: Partial<CapacityGroupStatus> = {}): CapacityGroupStatus {
   return {
@@ -66,6 +67,7 @@ export function worker(overrides: Partial<Worker> = {}): Worker {
     removable: false,
     power_state: 'awake',
     has_wake_address: false,
+    ...WORKER_EXPR_DEFAULTS,
     registered_at: '2026-11-01T00:00:00Z',
     updated_at: '2026-11-01T00:00:00Z',
     ...overrides,
