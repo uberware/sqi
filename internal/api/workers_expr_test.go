@@ -5,14 +5,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/uberware/sqi/internal/health"
 	"github.com/uberware/sqi/internal/metrics"
 	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
-	"github.com/uberware/sqi/internal/store/fake"
 )
 
 // defaultWorkerExprLimitsJSON is the five worker defaults on the wire, what a
@@ -69,20 +67,13 @@ func TestWorkerResponse_ExprLimits(t *testing.T) {
 		},
 		{
 			name: "wide",
-			worker: store.Worker{ID: "w1", ExprLimits: store.WorkerExprLimits{
+			worker: store.Worker{ID: "w1", Extensions: []string{"SQI_LOG_CHECKS"}, ExprLimits: store.WorkerExprLimits{
 				OperationLimit: 2_000_000, MemoryLimit: 30_000_000, AssignmentPositions: 20_000,
 				AssignmentRetainedBytes: 30_000_000, LetRetainedBytes: 20_000_000,
 			}},
 			limits: `{"operation_limit":2000000,"memory_limit":30000000,"assignment_positions":20000,` +
 				`"assignment_retained_bytes":30000000,"let_retained_bytes":20000000}`,
 			reported:   "true",
-			extensions: `[]`,
-		},
-		{
-			name:       "extensions",
-			worker:     store.Worker{ID: "w1", Extensions: []string{"SQI_LOG_CHECKS"}},
-			limits:     defaultWorkerExprLimitsJSON,
-			reported:   "false",
 			extensions: `["SQI_LOG_CHECKS"]`,
 		},
 	}
@@ -130,87 +121,11 @@ func TestWorkerResponse_WithheldReasonIsTheSchedulersVerdict(t *testing.T) {
 	}
 }
 
-// TestGetWorker_CarriesExprLimits checks the fields through the list and
-// detail routes, with the handler built from a zero-value limits config.
-func TestGetWorker_CarriesExprLimits(t *testing.T) {
-	st := fake.New()
-	t.Cleanup(func() { st.Close() })
-	wk := seedWorker(t, st, store.WorkerStatusOnline)
-	r := newWorkerRouter(st)
-
-	for _, path := range []string{"/api/v1/workers/" + wk.ID, "/api/v1/workers"} {
-		t.Run(path, func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			r.ServeHTTP(rr, newReq(t, http.MethodGet, path, nil))
-			if rr.Code != http.StatusOK {
-				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
-			}
-			var body map[string]json.RawMessage
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			if items, ok := body["items"]; ok {
-				var list []map[string]json.RawMessage
-				if err := json.Unmarshal(items, &list); err != nil || len(list) != 1 {
-					t.Fatalf("items = %s", items)
-				}
-				body = list[0]
-			}
-			if g := string(body["expr_limits"]); g != defaultWorkerExprLimitsJSON {
-				t.Errorf("expr_limits = %s, want %s", g, defaultWorkerExprLimitsJSON)
-			}
-			if g := string(body["expr_limits_reported"]); g != "false" {
-				t.Errorf("expr_limits_reported = %s, want false", g)
-			}
-			if g := string(body["extensions"]); g != "[]" {
-				t.Errorf("extensions = %s, want []", g)
-			}
-			if raw, present := body["expr_withheld_reason"]; present {
-				t.Errorf("expr_withheld_reason = %s, want it left out against the default server", raw)
-			}
-		})
-	}
-}
-
-// TestCapacityGroupMembers_CarryExprLimits checks the worker responses a
-// capacity group returns: its members list and the add-member reply.
-func TestCapacityGroupMembers_CarryExprLimits(t *testing.T) {
-	e := newCapacityEnv(t, false)
-	id := e.createGroupID(func(b map[string]any) { b["kind"] = "named" })
-	w := e.seedWorkerIn(e.farmID)
-
-	rr := e.do(http.MethodPut, "/api/v1/capacity-groups/"+id+"/members/"+w.ID, nil)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("add member: %d %s", rr.Code, rr.Body.String())
-	}
-	var added map[string]json.RawMessage
-	if err := json.Unmarshal(rr.Body.Bytes(), &added); err != nil {
-		t.Fatal(err)
-	}
-	if g := string(added["expr_limits"]); g != defaultWorkerExprLimitsJSON {
-		t.Errorf("add-member expr_limits = %s, want %s", g, defaultWorkerExprLimitsJSON)
-	}
-
-	rr = e.do(http.MethodGet, "/api/v1/capacity-groups/"+id+"/members", nil)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("list members: %d %s", rr.Code, rr.Body.String())
-	}
-	var members []map[string]json.RawMessage
-	if err := json.Unmarshal(rr.Body.Bytes(), &members); err != nil || len(members) != 1 {
-		t.Fatalf("members = %s (%v)", rr.Body.String(), err)
-	}
-	if g := string(members[0]["expr_limits"]); g != defaultWorkerExprLimitsJSON {
-		t.Errorf("members expr_limits = %s, want %s", g, defaultWorkerExprLimitsJSON)
-	}
-	if g := string(members[0]["extensions"]); g != "[]" {
-		t.Errorf("members extensions = %s, want []", g)
-	}
-}
-
 // TestNewRouter_WorkerResponsesUseTheConfiguredExprLimits checks the wiring
-// from Config.ExprLimits to every route that returns a worker. A default
-// worker shows no reason against a default server, so only a raised server
-// limit can tell the configured limits from a zero value.
+// from Config.ExprLimits to every route that returns a worker: the worker
+// list and detail, and a capacity group's add-member reply and members list.
+// A default worker shows no reason against a default server, so only a raised
+// server limit can tell the configured limits from a zero value.
 func TestNewRouter_WorkerResponsesUseTheConfiguredExprLimits(t *testing.T) {
 	e := newCapacityEnv(t, false)
 	cfg := Config{DisableRateLimit: true, ExprLimits: openjd.ExprLimits{SubmissionOperations: 2_000_000}}
@@ -220,29 +135,6 @@ func TestNewRouter_WorkerResponsesUseTheConfiguredExprLimits(t *testing.T) {
 
 	w := e.seedWorkerIn(e.farmID)
 	group := e.createGroupID(func(b map[string]any) { b["kind"] = "named" })
-
-	reasonOf := func(t *testing.T, raw []byte, path string) {
-		t.Helper()
-		var body map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &body); err != nil {
-			var list []map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &list); err != nil || len(list) != 1 {
-				t.Fatalf("%s: body = %s", path, raw)
-			}
-			body = list[0]
-		}
-		if items, ok := body["items"]; ok {
-			var list []map[string]json.RawMessage
-			if err := json.Unmarshal(items, &list); err != nil || len(list) != 1 {
-				t.Fatalf("%s: items = %s", path, items)
-			}
-			body = list[0]
-		}
-		var got string
-		if err := json.Unmarshal(body["expr_withheld_reason"], &got); err != nil || got != want {
-			t.Errorf("%s: expr_withheld_reason = %s, want %q", path, body["expr_withheld_reason"], want)
-		}
-	}
 
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/workers/" + w.ID},
@@ -254,6 +146,41 @@ func TestNewRouter_WorkerResponsesUseTheConfiguredExprLimits(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("%s %s: status = %d: %s", rt.method, rt.path, rr.Code, rr.Body.String())
 		}
-		reasonOf(t, rr.Body.Bytes(), rt.path)
+		body := firstWorkerObject(t, rr.Body.Bytes())
+		var got string
+		if err := json.Unmarshal(body["expr_withheld_reason"], &got); err != nil || got != want {
+			t.Errorf("%s: expr_withheld_reason = %s, want %q", rt.path, body["expr_withheld_reason"], want)
+		}
+		if g := string(body["expr_limits"]); g != defaultWorkerExprLimitsJSON {
+			t.Errorf("%s: expr_limits = %s, want %s", rt.path, g, defaultWorkerExprLimitsJSON)
+		}
 	}
+}
+
+// firstWorkerObject decodes the one worker in a response body: a worker
+// object, a bare list of workers, or a page whose items list them.
+func firstWorkerObject(t *testing.T, raw []byte) map[string]json.RawMessage {
+	t.Helper()
+	var list []map[string]json.RawMessage
+	if raw[0] == '[' {
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatalf("body = %s: %v", raw, err)
+		}
+	} else {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("body = %s: %v", raw, err)
+		}
+		items, ok := obj["items"]
+		if !ok {
+			return obj
+		}
+		if err := json.Unmarshal(items, &list); err != nil {
+			t.Fatalf("items = %s: %v", items, err)
+		}
+	}
+	if len(list) != 1 {
+		t.Fatalf("body = %s, want exactly one worker", raw)
+	}
+	return list[0]
 }

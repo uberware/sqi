@@ -654,7 +654,7 @@ func toWorkerResponse(wk store.Worker, srv openjd.ExprLimits) workerResponse {
 			AssignmentRetainedBytes: limits.AssignmentRetainedBytes,
 			LetRetainedBytes:        limits.LetRetainedBytes,
 		},
-		ExprLimitsReported: wk.ExprLimits != (store.WorkerExprLimits{}),
+		ExprLimitsReported: wk.ExprLimits.Advertised(),
 		ExprWithheldReason: openjd.WorkerExprShortfall(wk.ExprLimits, srv),
 		Extensions:         extensions,
 	}

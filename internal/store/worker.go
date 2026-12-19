@@ -94,6 +94,11 @@ type WorkerExprLimits struct {
 	LetRetainedBytes int64 `json:"let_retained_bytes,omitempty"`
 }
 
+// Advertised reports whether the worker sent any EXPR limit at registration.
+// A worker that advertises sends all five; one that sends none leaves every
+// field zero.
+func (l WorkerExprLimits) Advertised() bool { return l != WorkerExprLimits{} }
+
 // Worker represents a registered sqi-worker agent. Workers self-report their
 // capabilities at registration; the server persists the reported values and
 // uses them for task matching.

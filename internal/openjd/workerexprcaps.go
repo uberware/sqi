@@ -42,22 +42,21 @@ var assumedWorkerExprCaps = store.WorkerExprLimits{
 // WorkerExprCapsOrDefaults replaces every unadvertised (<= 0) cap with the value
 // in [assumedWorkerExprCaps].
 func WorkerExprCapsOrDefaults(c store.WorkerExprLimits) store.WorkerExprLimits {
-	if c.OperationLimit <= 0 {
-		c.OperationLimit = assumedWorkerExprCaps.OperationLimit
-	}
-	if c.MemoryLimit <= 0 {
-		c.MemoryLimit = assumedWorkerExprCaps.MemoryLimit
-	}
-	if c.AssignmentPositions <= 0 {
-		c.AssignmentPositions = assumedWorkerExprCaps.AssignmentPositions
-	}
-	if c.AssignmentRetainedBytes <= 0 {
-		c.AssignmentRetainedBytes = assumedWorkerExprCaps.AssignmentRetainedBytes
-	}
-	if c.LetRetainedBytes <= 0 {
-		c.LetRetainedBytes = assumedWorkerExprCaps.LetRetainedBytes
-	}
+	d := assumedWorkerExprCaps
+	c.OperationLimit = orDefault(c.OperationLimit, d.OperationLimit)
+	c.MemoryLimit = orDefault(c.MemoryLimit, d.MemoryLimit)
+	c.AssignmentPositions = orDefault(c.AssignmentPositions, d.AssignmentPositions)
+	c.AssignmentRetainedBytes = orDefault(c.AssignmentRetainedBytes, d.AssignmentRetainedBytes)
+	c.LetRetainedBytes = orDefault(c.LetRetainedBytes, d.LetRetainedBytes)
 	return c
+}
+
+// orDefault returns v, or d when v is unset (<= 0).
+func orDefault(v, d int64) int64 {
+	if v <= 0 {
+		return d
+	}
+	return v
 }
 
 // WorkerExprShortfall returns "" when caps can run everything srv accepts, or an
