@@ -86,7 +86,9 @@ func (r processResult) duration() time.Duration {
 //  4. Publish "running" status.
 //  5. Read stdout/stderr concurrently, forwarding to the OutputHandler.
 //  6. Honor per-task timeout and context cancellation.
-//  7. Publish terminal status (succeeded/failed/canceled).
+//  7. Exit the session's environments, flush the attempt's log and publish
+//     the terminal status (succeeded/failed/canceled); see
+//     [Executor.endSession], which every terminal publish runs first.
 //  8. Update metrics.
 //  9. Remove from active-tasks.
 //  10. Clean up the session.
@@ -202,9 +204,6 @@ func (e *Executor) runTask(
 
 	// ── Execute process ───────────────────────────────────────────────────────
 	result := e.execProcess(taskCtx, msg, sess, run, lookup, resolvedRun, resolvedEnvVars, checker.wrap(e.outputHandler))
-
-	// ── Flush buffered log output ───────────────────────────────────
-	e.flushTaskLogs(ctx, msg, sess.ID)
 
 	// ── Retrieve openjd_fail reason ────────────────────────────────
 	// Must be called inline (before deferred Deregister runs) so the stored
@@ -700,7 +699,13 @@ func handBackOf(err error) string {
 func (e *Executor) sendTerminal(
 	msg *protocol.AssignMsg, sessID, status string, exitCode *int, reason string, cause error, lp *int, endedAt time.Time,
 ) {
-	if hb := handBackOf(cause); hb != "" {
+	// The attempt's environments are exited and its log flushed first, so the
+	// task log is complete, onExit output included, before the server sees the
+	// task end. A hand-back is the exception: it goes out at once and the
+	// environments are exited afterwards (see endSession).
+	hb := handBackOf(cause)
+	e.endSession(msg, hb != "")
+	if hb != "" {
 		e.statusPub.HandBack(msg, sessID, hb, endedAt)
 		return
 	}

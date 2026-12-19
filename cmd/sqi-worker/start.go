@@ -665,6 +665,10 @@ func newExecutor(
 			StagingIsolationCapable: stagingIsolationCapable,
 			FaultObserver:           mon,
 			HealthGate:              mon,
+			// The log publisher itself, not the interceptor wrapping it: the
+			// task directives the interceptor acts on do not apply to
+			// environment onEnter/onExit output.
+			EnvironmentOutput: logPub,
 		},
 		logger,
 	)

@@ -76,10 +76,11 @@ type OutputHandler interface {
 // the terminal status message is published.
 //
 // If the configured OutputHandler also implements LogFlusher, the executor
-// calls FlushLogs immediately after the task process exits and before
-// publishing the terminal "succeeded", "failed", or "canceled" status.
+// calls FlushLogs once per attempt, after the task process has exited and the
+// session's environments have been exited (their onExit output included), and
+// before publishing the terminal "succeeded", "failed", or "canceled" status.
 // The server therefore has the complete log before the task reaches a terminal
-// state.
+// state. Nothing more is handled for the attempt after the flush.
 type LogFlusher interface {
 	// FlushLogs drains all remaining buffered lines for the given
 	// (taskID, attemptID) pair and blocks until the drain is complete.
@@ -215,6 +216,14 @@ type Config struct {
 	// ([protocol.Action.StallTimeoutSeconds]) has its process tree's CPU time
 	// and output sampled. Zero means [stall.DefaultInterval].
 	StallSampleInterval time.Duration
+
+	// EnvironmentOutput receives every line an assignment's environment
+	// actions (onEnter, onExit) print, for the attempt's task log. The worker
+	// sets it to the log publisher itself, not to the [OutputHandler] that
+	// wraps it, so the task directives that handler acts on (openjd_progress,
+	// openjd_status, openjd_fail) do not apply to environment output. Nil sends
+	// environment output only to the worker's debug log.
+	EnvironmentOutput OutputHandler
 }
 
 // HealthGate reports why the worker should take no work, "" when it may (the
@@ -264,6 +273,13 @@ type taskRun struct {
 	// bounds that resolution and the process together. Set and read only by
 	// the run's own goroutine.
 	actionDeadline time.Time
+
+	// sess is the run's session, nil until Dispatch has created it (and for
+	// good when creating it failed). Protected by Executor.mu.
+	sess *session.Session
+
+	// ended makes [Executor.endSession] run once per run.
+	ended sync.Once
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -432,13 +448,14 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 	runCtx, runCancel := context.WithCancel(e.execCtx)
 	e.applyCancelFunc(run, runCancel)
 
-	sess, err := e.sessionMgr.Create(runCtx, msg)
+	sess, err := e.sessionMgr.Create(runCtx, msg, session.WithOutput(e.envSink(msg)))
 	if err != nil {
 		return e.failSetup(ctx, msg, run, runCtx, runCancel, err)
 	}
 
 	e.mu.Lock()
 	run.sessionID = sess.ID
+	run.sess = sess
 	e.mu.Unlock()
 
 	// Launch the task goroutine. ctx is used only for log call context; task

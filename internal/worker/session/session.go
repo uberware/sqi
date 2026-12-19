@@ -30,8 +30,10 @@
 //	// sessionRoot is resolved by cmd/sqi-worker's effectiveSessionRoot; see
 //	// its doc for why it is not cfg.Worker.DataDir.
 //
-//	s, err := mgr.Create(ctx, assignMsg)
+//	s, err := mgr.Create(ctx, assignMsg, session.WithOutput(sink))
 //	if err != nil { ... }
+//	// sink receives every line the environment actions print (see OutputSink);
+//	// leave the option out to send them only to the debug log.
 //	defer mgr.Cleanup(ctx, s, true) // true = "failed" path; use false on success
 //
 //	// Execute tasks within s.WorkDir, using s.ID as the SessionID in status messages.
@@ -187,6 +189,15 @@ type Session struct {
 	// redactedValues holds the cleartext values supplied via openjd_redacted_env
 	// so they can be scrubbed from any logged output. Guarded by mu.
 	redactedValues map[string]bool
+
+	// output receives every line an environment action prints, after
+	// actionLineHandler has applied its directive and redaction, so the
+	// attempt's task log can show it. Nil sends the lines nowhere but the
+	// debug log. Set once by [Manager.Create] before any environment is
+	// entered and never written again; [Session.StopOutput] turns it off
+	// through outputStopped.
+	output        OutputSink
+	outputStopped atomic.Bool
 
 	// cred is the run-as-user identity every action runs under, or nil.
 	//
@@ -547,6 +558,37 @@ func WithStallSampleInterval(d time.Duration) ManagerOption {
 	return func(m *Manager) { m.stallSampleInterval = d }
 }
 
+// OutputSink receives one line an environment action (onEnter or onExit)
+// printed, as it is printed: sessionID is the session's ID, stream is
+// "stdout" or "stderr", and line is the text the worker logs for it, with
+// OpenJD environment directives applied and redacted values replaced. It is
+// called synchronously, from the goroutine reading that stream, so lines of
+// one stream arrive in order; it must be safe for concurrent use across the
+// two streams.
+type OutputSink func(sessionID, stream, line string)
+
+// CreateOption configures one session made by [Manager.Create].
+type CreateOption func(*createOptions)
+
+type createOptions struct {
+	output OutputSink
+}
+
+// newCreateOptions applies opts in order.
+func newCreateOptions(opts []CreateOption) createOptions {
+	var co createOptions
+	for _, opt := range opts {
+		opt(&co)
+	}
+	return co
+}
+
+// WithOutput sends every line the session's environment actions print to
+// sink (see [OutputSink]). A nil sink is the same as no option.
+func WithOutput(sink OutputSink) CreateOption {
+	return func(o *createOptions) { o.output = sink }
+}
+
 // NewManager returns a Manager that stores session working directories
 // directly under sessionRoot (<sessionRoot>/<sessionID>/). The caller
 // (cmd/sqi-worker's effectiveSessionRoot) resolves sessionRoot to a location
@@ -688,7 +730,8 @@ func (m *Manager) prepareSessionsDir(sessionID string, isolated bool) (string, e
 // error, or nil and a non-nil error.
 //
 // On success the returned Session is ready for task execution.
-func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session, error) {
+func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...CreateOption) (*Session, error) {
+	co := newCreateOptions(opts)
 	sessionID := uuid.New().String()
 
 	sessionsDir, err := m.prepareSessionsDir(sessionID, msg.Isolation != nil)
@@ -814,6 +857,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 		stallInterval:  m.stallSampleInterval,
 		taskID:         msg.TaskID,
 		attemptID:      msg.AttemptID,
+		output:         co.output,
 		// Fresh per assignment, and set before enterEnvironments runs so
 		// every environment table built during entry shares it. See the
 		// exprBudget field.
@@ -851,8 +895,9 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg) (*Session
 // Cleanup logs all errors but does not return them so it can be called safely
 // in deferred cleanup chains. Do not use the session after Cleanup returns.
 func (m *Manager) Cleanup(ctx context.Context, s *Session, failed bool) {
-	// Exit any remaining environments. If ExitEnvironments was already called
-	// (e.g., by the cancellation path), s.enteredEnvs is nil and this is a no-op.
+	// Exit any remaining environments. The executor normally exits them before
+	// it publishes the task's terminal status, so its onExit output reaches the
+	// task log; then s.enteredEnvs is nil and this is a no-op.
 	if err := s.ExitEnvironments(ctx, m.logger); err != nil {
 		m.logger.WarnContext(
 			ctx, "session: environment teardown error during cleanup",
@@ -1316,21 +1361,45 @@ func (s *Session) buildActionEnv(staticOverrides map[string]string, unset map[st
 // that should be logged for the line. Directive side effects are applied to the
 // session's dynamic environment; redacted directive lines and any line
 // containing a known redacted value are scrubbed before logging.
+//
+// The returned text is also handed to the session's [OutputSink], when it has
+// one, so the attempt's task log shows the same redacted line.
 func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) func(stream, line string) string {
 	return func(stream, line string) string {
-		if stream == "stdout" {
-			if op, ok := openjd.ParseEnvDirective(line); ok {
-				s.applyEnvOp(op)
-				if op.Kind == openjd.EnvOpSet && op.Redacted {
-					logger.DebugContext(ctx, "session: applied redacted env directive",
-						slog.String("session_id", s.ID), slog.String("name", op.Name))
-					return "openjd_redacted_env: " + op.Name + "=" + redactedPlaceholder
-				}
-				return line
-			}
+		text := s.loggedActionLine(ctx, logger, stream, line)
+		if s.output != nil && !s.outputStopped.Load() {
+			s.output(s.ID, stream, text)
 		}
-		return s.scrubRedacted(line)
+		return text
 	}
+}
+
+// StopOutput stops handing environment action lines to the session's
+// [OutputSink]: lines printed after it returns reach only the debug log. The
+// executor calls it before it flushes an attempt's log ahead of environments
+// it will exit later, since a line handed over after that flush would be
+// lost. Safe for concurrent use.
+func (s *Session) StopOutput() {
+	s.outputStopped.Store(true)
+}
+
+// loggedActionLine applies line's OpenJD environment directive, if it is one
+// on stdout, and returns the text to log for it: a redacted directive with
+// its value replaced, and any other line with every known redacted value
+// replaced.
+func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, stream, line string) string {
+	if stream == "stdout" {
+		if op, ok := openjd.ParseEnvDirective(line); ok {
+			s.applyEnvOp(op)
+			if op.Kind == openjd.EnvOpSet && op.Redacted {
+				logger.DebugContext(ctx, "session: applied redacted env directive",
+					slog.String("session_id", s.ID), slog.String("name", op.Name))
+				return "openjd_redacted_env: " + op.Name + "=" + redactedPlaceholder
+			}
+			return line
+		}
+	}
+	return s.scrubRedacted(line)
 }
 
 // ScrubRedacted replaces any value registered via openjd_redacted_env in line

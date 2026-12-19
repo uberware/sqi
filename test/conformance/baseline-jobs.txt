@@ -29,17 +29,6 @@ base/jobs/2.2--path-uri-without-expr.test.yaml  # multi-line onRun argument with
 base/jobs/2.2--path-value-relative-joined-with-cwd.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/2.2--path-value-walkup-allowed.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 
-# D45: environment onEnter/onExit output never reaches the task log (the worker writes it only to its debug log), so output a fixture expects from an environment action is missing.
-EXPR/jobs/3.6--let-step-bindings-in-step-env.test.yaml  # environment action output is not in the task log
-EXPR/jobs/7.3--env-file-expr-properties.test.yaml  # environment action output is not in the task log
-EXPR/jobs/7.3.1--job-name-in-job-environment.test.yaml  # environment action output is not in the task log
-EXPR/jobs/7.3.1--step-name-in-step-environment.test.yaml  # environment action output is not in the task log
-EXPR/jobs/expr2.2.1--bool-from-path.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
-EXPR/jobs/expr2.2.6--relative-to-not-relative.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
-EXPR/jobs/expr2.3.2--with-number-padding-too-wide.test.yaml  # environment action output is not in the task log; the task fails on the worker as expected
-base/jobs/6--env-file-reference-in-data.test.yaml  # environment action output is not in the task log
-base/jobs/7.3--env-file-reference.test.yaml  # environment action output is not in the task log
-
 # D46: PATH values (§2.2, §2.12): a relative default is joined with the template's directory, which a template submitted over the API does not have, and a relative submitted value with the submitter's working directory; an absolute or escaping default is an error, and maxLength/allowedValues apply after the join. sqi does none of this.
 EXPR/jobs/2.12--list-path-default-absolute-posix.invalid.test.yaml  # PATH default/value not joined with the template directory or working directory (§2.2)
 EXPR/jobs/2.12--list-path-default-escapes-interior-walkup.invalid.test.yaml  # PATH default/value not joined with the template directory or working directory (§2.2)

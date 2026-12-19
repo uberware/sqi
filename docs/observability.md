@@ -28,6 +28,21 @@ through a `logstreamer` and publishes them in chunks to the JetStream subject
 fans it out over WebSocket so the task log page updates live. Because JetStream
 retains messages, you can reload the log page and still see all output.
 
+The task log also holds the output of the OpenJD environments the task runs
+in, the job's and the step's: what each `onEnter` and `onExit` action prints
+reaches the log in session order (every `onEnter`, the task, then every
+`onExit` in reverse), on the stream it was printed on, with
+`openjd_redacted_env` values replaced as in the task's own output. The worker
+adds no header lines of its own. When a task ends on the worker (it succeeds
+or fails), the environments are exited before its final status is reported,
+so the task shows done only once its `onExit` actions have finished, with
+their output sent to the log first. A canceled task shows canceled at once,
+and the output of the `onExit` actions the worker then runs follows it into
+the log. When the worker hands a task back as it shuts down, the task is
+returned at once and its `onExit` output stays in the worker's own debug log,
+since the task runs again elsewhere. An `onExit` that fails is logged by the
+worker as a warning and does not change the task's outcome.
+
 A task ends when its process has exited and its output has closed. A job the
 task's script started in the background stays in the task's process group (on
 Windows, its job object), so the task waits for it and its output is

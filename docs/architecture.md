@@ -710,9 +710,19 @@ down still lands. Queueing never waits on the broker, so a slow or broken
 broker does not hold up a task's output. The queue holds at most 32 MiB of
 encoded chunks per worker; past that the oldest are dropped with a Warn
 (`logstreamer: dropped log chunks the broker has not stored`) at most once a
-minute. Before an attempt's terminal status the executor's `FlushLogs` waits up
-to 5 s for that attempt's chunks to be stored; what is still pending after the
-wait lands after the terminal status, which ingest accepts.
+minute. An attempt's log also carries its environments' `onEnter` and
+`onExit` output: the session hands each line to the log publisher
+(`session.WithOutput`, `executor.Config.EnvironmentOutput`), bypassing the
+OpenJD interceptor. Before an attempt's terminal status the executor exits the
+session's environments, then calls `FlushLogs` once (`Executor.endSession`,
+run first by every terminal publish), which waits up to 5 s for that attempt's
+chunks to be stored; what is still pending after the wait lands after the
+terminal status, which ingest accepts. Nothing is handed to the publisher for
+the attempt after the flush, which would restart its sequence numbers. A
+hand-back (the shutdown drain giving an attempt back) is not held up by the
+environments: the executor stops the session's output (`Session.StopOutput`),
+flushes, publishes the hand-back, and exits the environments afterwards in
+cleanup, their output going only to the debug log.
 
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation
