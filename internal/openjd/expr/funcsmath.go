@@ -512,10 +512,9 @@ func extremumInts(ints []int64, wantMin bool) (Value, error) {
 
 // extremumFloat is extremumInt for float values.
 //
-// It returns the chosen element itself, not a float rebuilt from its number:
-// selecting a value copies it without modification, so a float written "1.50"
-// keeps that text (Expression Language §1.3.4). The first of equal extremes
-// wins, as in Python.
+// It returns the chosen element itself, so a float written "1.50" keeps that
+// text: selection copies a value without modifying it (Expression Language
+// §1.3.4). The first of equal extremes wins, as in Python.
 func extremumFloat(vals []Value, wantMin bool) (Value, error) {
 	if len(vals) == 0 {
 		return Value{}, emptyListError(extremumName(wantMin))

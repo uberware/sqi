@@ -748,10 +748,10 @@ func (p *parser) parseAccess(x Node) (Node, error) {
 //
 // Two shorthands of the expression syntax (§1.1.1, §1.1.6) keep no text and
 // render as Python's repr instead: an underscore separator (1_000.5) and a
-// point with no digit on one side (1., .5, 1.e5). Neither is a spelling a
-// float is written in elsewhere: kept, [1.] and [.5] would render as list text
-// no JSON parser reads. The reference implementation renders both as repr too,
-// except that it keeps 1.e5 (baselined in test/oracle/baseline.txt).
+// point with no digit on one side (1., .5, 1.e5). Kept, [1.] and [.5] would
+// render as list text no JSON parser reads. The reference implementation
+// renders both as repr too, except 1.e5, and keeps leading zeros (both
+// baselined in test/oracle/baseline.txt).
 func floatLiteralText(text string) string {
 	if strings.ContainsRune(text, '_') {
 		return ""

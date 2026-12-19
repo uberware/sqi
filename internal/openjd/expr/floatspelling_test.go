@@ -11,9 +11,9 @@ import (
 // TestFloat_KeepsSourceSpelling pins Expression Language §1.3.4: a float
 // copied without modification renders as written, and any operation on it
 // renders Python's repr. Param.V is a FLOAT parameter submitted as "3.500"
-// (the expr1.3.4--float-passthrough fixture), Param.Z one submitted as "-0.0". The expectations are the
-// reference implementation's (openjd-model 0.15.0) except where a case's
-// comment says otherwise.
+// (the expr1.3.4--float-passthrough fixture) and Param.Z one submitted as
+// "-0.0". The expectations are the reference implementation's (openjd-model
+// 0.15.0) except where a case's comment says otherwise.
 func TestFloat_KeepsSourceSpelling(t *testing.T) {
 	syms := expr.MapSymbols{
 		"Param.V": expr.ValueFromText(expr.TFloat, "3.500", expr.PathPOSIX),
@@ -34,7 +34,8 @@ func TestFloat_KeepsSourceSpelling(t *testing.T) {
 		// Leading zeros of the integer part are notation redundant to the
 		// value and are removed, as for a FLOAT parameter (Template Schemas
 		// §7.5, openjd-specifications#180); kept, [00.50] would not be JSON
-		// (§2.2.1). The reference keeps them (baselined).
+		// (§2.2.1). The reference keeps them (baselined in
+		// test/oracle/baseline.txt).
 		{"00.50", "0.50"},
 		{"01.5e3", "1.5e3"},
 		{"00e0", "0e0"},
