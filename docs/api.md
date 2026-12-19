@@ -927,6 +927,23 @@ A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
   workers sees it. The jobs are in `excluded_jobs` (below), and the server log
   line names them.
 
+Every worker also carries its OpenJD EXPR limits and extensions:
+
+- `expr_limits`: the five limits the worker enforces when it runs a task
+  (`operation_limit`, `memory_limit`, `assignment_positions`,
+  `assignment_retained_bytes`, `let_retained_bytes`), as the scheduler judges
+  them. A limit the worker did not advertise is filled in with the worker
+  default.
+- `expr_limits_reported`: `true` when the worker advertised its own limits,
+  `false` when `expr_limits` is all defaults.
+- `expr_withheld_reason`, when set: why the scheduler offers the worker no EXPR
+  work, naming each limit that is lower than this server's `openjd.expr_*`
+  counterpart. It is the text the unschedulable sweep writes on a task the
+  worker could otherwise run. Left out when the worker can take EXPR work.
+- `extensions`: the worker-enforced OpenJD extensions it advertised, such as
+  `SQI_LOG_CHECKS`; `[]` when none. A job declaring one the worker lacks is not
+  offered to it.
+
 `GET /workers/{id}` alone also carries `excluded_jobs`: the unfinished jobs
 that have excluded this worker after its repeated failures, each with `job_id`,
 `job_name`, `failures`, `excluded_until`, `first_excluded_at` (when the job

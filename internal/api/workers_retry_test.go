@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 )
@@ -157,7 +158,7 @@ func TestRetryFailedTasks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newWorkerHandler(nil, nil, nil, nil, nil, newTestLogger())
+			h := newWorkerHandler(nil, nil, nil, nil, nil, openjd.ExprLimits{}, newTestLogger())
 			if !tc.nilRetry {
 				h.retrier = tc.fake
 			}
@@ -190,7 +191,7 @@ func TestRetryFailedTasks(t *testing.T) {
 func TestRetryFailedTasks_ClientDisconnect(t *testing.T) {
 	for _, dry := range []bool{false, true} {
 		f := &fakeRetrier{}
-		h := newWorkerHandler(nil, nil, nil, nil, nil, newTestLogger())
+		h := newWorkerHandler(nil, nil, nil, nil, nil, openjd.ExprLimits{}, newTestLogger())
 		h.retrier = f
 		r := chi.NewRouter()
 		r.Post("/api/v1/workers/{id}/retry-failed-tasks", h.retryFailedTasks)

@@ -24,6 +24,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/uberware/sqi/internal/auth"
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/scheduler"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/ws"
@@ -48,7 +49,10 @@ type workerHandler struct {
 	// retrier retries the tasks a worker failed. Nil when no scheduler is
 	// wired; the retry endpoint then answers 503.
 	retrier workerRetrier
-	logger  *slog.Logger
+	// exprLimits is this server's openjd.expr_* configuration, normalized:
+	// what a worker's advertised EXPR limits are judged against.
+	exprLimits openjd.ExprLimits
+	logger     *slog.Logger
 }
 
 // workerRetrier is the subset of [scheduler.Scheduler] the retry endpoint uses.
@@ -65,15 +69,20 @@ type workerWaker interface {
 
 // newWorkerHandler returns a workerHandler wired to the given store. notifier
 // and waker may be nil in tests that do not exercise WebSocket push or the
-// scheduler.
-func newWorkerHandler(st store.Store, notifier ws.Notifier, revoker WorkerRevoker, waker workerWaker, retrier workerRetrier, logger *slog.Logger) *workerHandler {
+// scheduler. exprLimits is the server's openjd.expr_* configuration; the zero
+// value means openjd's defaults.
+func newWorkerHandler(
+	st store.Store, notifier ws.Notifier, revoker WorkerRevoker, waker workerWaker, retrier workerRetrier,
+	exprLimits openjd.ExprLimits, logger *slog.Logger,
+) *workerHandler {
 	return &workerHandler{
-		store:    st,
-		notifier: notifier,
-		revoker:  revoker,
-		waker:    waker,
-		retrier:  retrier,
-		logger:   logger,
+		store:      st,
+		notifier:   notifier,
+		revoker:    revoker,
+		waker:      waker,
+		retrier:    retrier,
+		exprLimits: exprLimits.Normalized(),
+		logger:     logger,
 	}
 }
 
@@ -152,6 +161,31 @@ type workerResponse struct {
 	RegisteredAt time.Time  `json:"registered_at"`
 	StartedAt    *time.Time `json:"started_at,omitempty"`
 	UpdatedAt    time.Time  `json:"updated_at"`
+	// ExprLimits are the EXPR limits the scheduler judges the worker by: what
+	// it advertised, with the worker defaults for any it did not
+	// ([openjd.WorkerExprCapsOrDefaults]). ExprLimitsReported is whether it
+	// advertised any.
+	ExprLimits         workerExprLimitsResponse `json:"expr_limits"`
+	ExprLimitsReported bool                     `json:"expr_limits_reported"`
+	// ExprWithheldReason is [openjd.WorkerExprShortfall] against this server's
+	// limits: the reason the scheduler offers the worker no EXPR work, the
+	// same text the unschedulable sweep writes on a task. Left out when the
+	// worker can take EXPR work.
+	ExprWithheldReason string `json:"expr_withheld_reason,omitempty"`
+	// Extensions are the worker-enforced OpenJD extensions it advertised
+	// ([store.Worker.Extensions]); a job declaring one it lacks is not offered
+	// to it. Never null.
+	Extensions []string `json:"extensions"`
+}
+
+// workerExprLimitsResponse is [store.WorkerExprLimits] on the wire, every
+// field always present.
+type workerExprLimitsResponse struct {
+	OperationLimit          int64 `json:"operation_limit"`
+	MemoryLimit             int64 `json:"memory_limit"`
+	AssignmentPositions     int64 `json:"assignment_positions"`
+	AssignmentRetainedBytes int64 `json:"assignment_retained_bytes"`
+	LetRetainedBytes        int64 `json:"let_retained_bytes"`
 }
 
 // netInterfaceResponse is one network interface a worker reported: what a
@@ -192,10 +226,10 @@ type excludedJobResponse struct {
 }
 
 // toWorkerDetailResponse converts wk into the detail wire type, with no
-// current tasks yet.
-func toWorkerDetailResponse(wk store.Worker) workerDetailResponse {
+// current tasks yet. srv is as for [toWorkerResponse].
+func toWorkerDetailResponse(wk store.Worker, srv openjd.ExprLimits) workerDetailResponse {
 	return workerDetailResponse{
-		workerResponse: toWorkerResponse(wk),
+		workerResponse: toWorkerResponse(wk, srv),
 		Interfaces:     toNetInterfaceResponses(wk.Interfaces),
 		CurrentTasks:   []currentTaskResponse{},
 		ExcludedJobs:   []excludedJobResponse{},
@@ -264,7 +298,7 @@ func (h *workerHandler) listWorkers(w http.ResponseWriter, r *http.Request) {
 		Offset: page.Offset,
 	}
 	for i, wk := range page.Items {
-		resp.Items[i] = toWorkerResponse(wk)
+		resp.Items[i] = toWorkerResponse(wk, h.exprLimits)
 	}
 
 	writeJSON(w, http.StatusOK, resp)
@@ -289,7 +323,7 @@ func (h *workerHandler) getWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := toWorkerDetailResponse(wk)
+	resp := toWorkerDetailResponse(wk, h.exprLimits)
 
 	// Attach active-task detail: every task in the assigned or running state that
 	// points to this worker. A worker can execute several tasks at once (bounded
@@ -564,12 +598,19 @@ func (h *workerHandler) removeWorker(w http.ResponseWriter, r *http.Request) {
 // the worker's effective status ([store.Worker.EffectiveStatus]), so a
 // disabled worker reads "disabled" whatever its liveness, and Removable is the
 // server-authoritative [store.Worker.Removable]. PowerState is
-// [store.Worker.EffectivePowerState].
-func toWorkerResponse(wk store.Worker) workerResponse {
+// [store.Worker.EffectivePowerState]. srv is this server's openjd.expr_*
+// limits, already normalized, which the worker's EXPR limits are judged
+// against.
+func toWorkerResponse(wk store.Worker, srv openjd.ExprLimits) workerResponse {
 	queues := wk.QueueIDs
 	if queues == nil {
 		queues = []string{}
 	}
+	extensions := wk.Extensions
+	if extensions == nil {
+		extensions = []string{}
+	}
+	limits := openjd.WorkerExprCapsOrDefaults(wk.ExprLimits)
 	return workerResponse{
 		ID:              wk.ID,
 		FarmID:          wk.FarmID,
@@ -606,6 +647,16 @@ func toWorkerResponse(wk store.Worker) workerResponse {
 		RegisteredAt:    wk.RegisteredAt,
 		StartedAt:       wk.StartedAt,
 		UpdatedAt:       wk.UpdatedAt,
+		ExprLimits: workerExprLimitsResponse{
+			OperationLimit:          limits.OperationLimit,
+			MemoryLimit:             limits.MemoryLimit,
+			AssignmentPositions:     limits.AssignmentPositions,
+			AssignmentRetainedBytes: limits.AssignmentRetainedBytes,
+			LetRetainedBytes:        limits.LetRetainedBytes,
+		},
+		ExprLimitsReported: wk.ExprLimits.Advertised(),
+		ExprWithheldReason: openjd.WorkerExprShortfall(wk.ExprLimits, srv),
+		Extensions:         extensions,
 	}
 }
 

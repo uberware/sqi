@@ -38,6 +38,7 @@ import (
 
 	"github.com/uberware/sqi/internal/auth/policy"
 	"github.com/uberware/sqi/internal/capacity"
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -107,18 +108,24 @@ type capacityGroupHandler struct {
 	// scripts are the configured script provider names, without the
 	// "script:" prefix, sorted.
 	scripts []string
+
+	// exprLimits is this server's openjd.expr_* configuration, normalized,
+	// for the worker responses the member routes return.
+	exprLimits openjd.ExprLimits
 }
 
 // newCapacityGroupHandler builds the handler. scripts are the script providers
 // the server's configuration defines, by bare name ("aws" for a group's
 // "script:aws"), in any order.
 func newCapacityGroupHandler(
-	st store.Store, status CapacityStatusReader, natsAuth bool, scripts []string, logger *slog.Logger,
+	st store.Store, status CapacityStatusReader, natsAuth bool, scripts []string,
+	exprLimits openjd.ExprLimits, logger *slog.Logger,
 ) *capacityGroupHandler {
 	sorted := slices.Clone(scripts)
 	slices.Sort(sorted)
 	return &capacityGroupHandler{
-		store: st, status: status, natsAuth: natsAuth, scripts: slices.Compact(sorted), logger: logger,
+		store: st, status: status, natsAuth: natsAuth, scripts: slices.Compact(sorted),
+		exprLimits: exprLimits.Normalized(), logger: logger,
 	}
 }
 
@@ -671,7 +678,7 @@ func (h *capacityGroupHandler) listMembers(w http.ResponseWriter, r *http.Reques
 	}
 	resp := make([]workerResponse, len(members))
 	for i, m := range members {
-		resp[i] = toWorkerResponse(m)
+		resp[i] = toWorkerResponse(m, h.exprLimits)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -718,7 +725,7 @@ func (h *capacityGroupHandler) addMember(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, toWorkerResponse(updated))
+	writeJSON(w, http.StatusOK, toWorkerResponse(updated, h.exprLimits))
 }
 
 func (h *capacityGroupHandler) workerLookupFailed(w http.ResponseWriter, r *http.Request, workerID string, err error) {

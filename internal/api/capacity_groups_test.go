@@ -18,6 +18,7 @@ import (
 	"github.com/uberware/sqi/internal/capacity"
 	"github.com/uberware/sqi/internal/health"
 	"github.com/uberware/sqi/internal/metrics"
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/store/fake"
 )
@@ -57,7 +58,7 @@ func newCapacityEnvWith(t *testing.T, natsAuth bool, scripts []string) *capacity
 		t.Fatalf("CreateFarm: %v", err)
 	}
 	env := &capacityEnv{t: t, st: st, status: fakeCapacityStatus{}, farmID: farm.ID}
-	h := newCapacityGroupHandler(st, env.status, natsAuth, scripts, newTestLogger())
+	h := newCapacityGroupHandler(st, env.status, natsAuth, scripts, openjd.ExprLimits{}, newTestLogger())
 	r := chi.NewRouter()
 	r.Get("/api/v1/capacity-groups", h.list)
 	r.Post("/api/v1/capacity-groups", h.create)
@@ -399,7 +400,7 @@ func TestCapacityGroup_ListAndGet(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h := newCapacityGroupHandler(st, nil, false, nil, newTestLogger())
+		h := newCapacityGroupHandler(st, nil, false, nil, openjd.ExprLimits{}, newTestLogger())
 		r := chi.NewRouter()
 		r.Get("/api/v1/capacity-groups/{id}", h.get)
 		rr := httptest.NewRecorder()

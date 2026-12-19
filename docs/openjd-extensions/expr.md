@@ -895,10 +895,14 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   parameters, and over-counts a template that spreads its budget across many
   steps). The worker's defaults leave room for that residual; an accepted job
   is not guaranteed to run.
-- **A worker's advertised caps are not shown in the API or the web UI.**
-  They are persisted on the worker row; an operator diagnosing why a host gets
-  no EXPR work reads the registration warning or the task's unschedulable
-  reason.
+- **A worker's advertised caps are shown on the worker, judged against the
+  server it reports to.** `GET /api/v1/workers` and `GET /api/v1/workers/{id}`
+  carry `expr_limits` (the defaults filled in for a worker that advertised
+  none, with `expr_limits_reported: false`) and, while the worker is withheld
+  EXPR work, `expr_withheld_reason`, the scheduler's own text; the web UI shows
+  both on the worker's page. The verdict is computed by the same function the
+  scheduler uses (`openjd.WorkerExprShortfall`), so it cannot disagree with
+  dispatch.
 - **Workers and the server must run the same protocol version.** The server
   discards a `RegisterMsg` whose `Version` differs from its own, so a
   mismatched worker is not registered and is offered no work; the server logs

@@ -1895,17 +1895,22 @@ Every worker advertises all five values when it registers, and the scheduler
 does not dispatch EXPR work to a worker whose values are short, so the job is
 withheld instead of failing task by task on the host. What an operator sees:
 
+- the same text on the short worker's page (Capabilities → EXPR limits) and
+  as `expr_withheld_reason` in `GET /api/v1/workers/{id}`, next to the five
+  limits the scheduler judges it by (the worker's own, or the worker
+  defaults for those it did not advertise). It is there whether or not the
+  unschedulable sweep is on;
 - a `WARN` diagnostic when the short worker registers, naming the worker and
   every short dimension with both numbers and both config keys. The server
-  logs it, so it appears under Admin → Server log and not on that worker's
-  detail page, which shows only what the worker itself published;
+  logs it, so the log record appears under Admin → Server log, not in that
+  worker's diagnostics panel, which shows only what the worker itself
+  published;
 - `unschedulable_reason` on any `ready` task no capable worker exists for,
   carrying the same text, plus a WebSocket event, but only while the
   unschedulable sweep is on. With
   [`scheduler.unschedulable_grace`](#schedulerunschedulable_grace) set to `0`,
   the sweep is disabled and such a task waits `ready` with nothing written on
-  it; the registration `WARN`, which fires once and may predate the job, is
-  then the only signal.
+  it; the worker's page is then where to look.
 
 A short worker keeps running all other work; only EXPR work is withheld from
 it. Raise the workers first, then the server.
