@@ -236,9 +236,11 @@ func openMigrateDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
+	// The first statement opens the first connection, so a DSN pragma that
+	// fails, fails here.
 	if _, err := db.ExecContext(context.Background(), "PRAGMA journal_mode=WAL"); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("set pragma %q: %w", "PRAGMA journal_mode=WAL", err)
+		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
 	return db, nil
 }

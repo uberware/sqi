@@ -198,9 +198,11 @@ func open(ctx context.Context, path string, opts Options) (*Store, error) {
 
 	// journal_mode is persistent in the file, so it is set once, before any
 	// other operation, and the read pool inherits WAL without re-applying it.
+	// This is the first statement, so it also opens the first connection: a
+	// DSN pragma that fails, fails here.
 	if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("sqlite: set PRAGMA journal_mode=WAL: %w", err)
+		return nil, fmt.Errorf("sqlite: open %q: %w", path, err)
 	}
 
 	// Refuse a database a newer sqi-server migrated: before AutoMigrate, which

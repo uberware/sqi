@@ -40,6 +40,8 @@ func TestDSN(t *testing.T) {
 // an "&".
 func TestWriteDSN(t *testing.T) {
 	plain := filepath.Join(t.TempDir(), "sqi.db")
+	// Only the query is searched for a pragma already set, never the name.
+	odd := filepath.Join(t.TempDir(), "_pragma=foreign_keys(0).db")
 	for _, tc := range []struct {
 		path  string
 		limit int64
@@ -47,6 +49,7 @@ func TestWriteDSN(t *testing.T) {
 	}{
 		{plain, 0, plain + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
 		{plain, 1 << 20, plain + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_size_limit(1048576)"},
+		{odd, 0, odd + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
 		{":memory:", 0, ":memory:?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
 		{"file:x?mode=memory&cache=shared", 0, "file:x?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
 		{"file:/var/lib/sqi/sqi.db?_pragma=busy_timeout(5000)", 0, "file:/var/lib/sqi/sqi.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},

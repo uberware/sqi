@@ -70,14 +70,15 @@ func pragmaDSN(path string, pragmas ...string) (string, error) {
 		return "", err
 	}
 	sep := "?"
-	if strings.Contains(dsn, "?") {
+	_, query, hasQuery := strings.Cut(dsn, "?")
+	if hasQuery {
 		sep = "&"
 	}
 	var b strings.Builder
 	b.WriteString(dsn)
 	for _, p := range append([]string{fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS)}, pragmas...) {
 		name, _, _ := strings.Cut(p, "(")
-		if strings.Contains(dsn, "_pragma="+name+"(") {
+		if strings.Contains(query, "_pragma="+name+"(") {
 			continue
 		}
 		b.WriteString(sep + "_pragma=" + p)
