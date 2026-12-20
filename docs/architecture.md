@@ -576,7 +576,9 @@ work to these backstops, in two cases:
   in the walk's verdict.
 
 The `sqi_scheduler_lease_walks_total` and `sqi_scheduler_lease_handoffs_total`
-counters show the walks and chains
+counters show the walks and chains, `sqi_scheduler_lease_outcomes_total` the
+lease transactions the walks made, and `sqi_scheduler_lease_marks_total` and
+`sqi_scheduler_lease_mark_wait_seconds_total` how walks met each other's marks
 ([observability](observability.md#lease-wake-metrics)).
 
 **Compute-location registry.** sqi maintains a curated, auto-populated catalog
@@ -1276,11 +1278,22 @@ already holds the job's anchor, so a failure and a success of the same pair
 serialize and leave either no row or a row with the failure counted, never a
 torn one. They take no worker anchor. A task's retry avoidance
 (`tasks.avoid_worker_id`, `avoid_worker_until`) is written by
-`RequeueTaskForRetry` under the same job anchor. A write that deletes a
-worker's rows on live jobs (a re-enable, below) therefore takes each job's
-anchor before it touches the job's row: a report holding the job's anchor
-waits on the row, so a delete that held the row and then waited for the job's
-anchor would deadlock with it.
+`RequeueTaskForRetry` under the same job anchor. A report holding a job's
+anchor waits on a row another transaction holds, so a write that held one of a
+worker's rows and then waited for the job's anchor would deadlock with it. A
+re-enable (below), which writes under the job anchors, therefore takes each
+job's anchor before it touches the job's rows. A worker's removal
+(`DeleteWorkerIfRemovable`; retention's `DeleteOfflineWorkersBefore`, which
+locks the worker rows by its `DELETE`; and the ephemeral deletes
+`DeleteEphemeralWorker`, `DeleteVanishedEphemeralWorker` and
+`FinishRetirement`) holds only worker rows while it deletes the worker's rows
+and takes no job anchor, so it cannot close that cycle.
+`DeleteWorkerIfRemovable` and the ephemeral deletes also refuse a worker with a
+task in flight, so no report writes the worker's exclusion row after them.
+Retention has no such check: it relies on going offline having reclaimed the
+worker's tasks, so a report from a worker leased to while offline (see
+[Known gaps](#known-gaps)) can write a row for a worker retention has
+deleted.
 
 Quarantine (`AutoDisableWorker`) runs afterwards in its own transaction,
 taking the worker row and then the row of the farm of the job whose failure

@@ -757,14 +757,16 @@ a walk tried to lease. `sched.lease_outcomes{outcome}` is the same counter for
 one outcome (`leased`, `lost`, `queue_full`, `farm_full`, `pool_full`,
 `error`). The "Lease walks" section ends with a "Lease transactions" table: the
 transactions over the run, per finished task, and each outcome's count, count
-per finished task and share of the total, with growth and restarts read as for
-the walks. The `lost` share is the lease writes spent on a task that was no
-longer ready, or no longer this worker's to take. Walks mark the tasks they are
-leasing and pass over each other's ([architecture](architecture.md), lease marks),
-so a race between walks is rarely the cause: a large `lost` share points at tasks
-canceled or deleted mid-walk, at workers or jobs that stopped being leasable, or
-at walks whose wait for each other's leases ran out on a slow store. The table is
-left out when the server exposes no lease-outcome counter.
+per finished task and share, with growth and restarts read as for the walks.
+The total is the sum of the outcomes' counts, so it agrees with the rows and
+the shares add up to 100% even when a restart is seen in one outcome's series
+and not in another's. The `lost` share is the lease writes spent on a task that
+was no longer ready, or no longer this worker's to take. Walks mark the tasks
+they are leasing and pass over each other's ([architecture](architecture.md),
+lease marks), so a race between walks is rarely the cause: a large `lost` share
+points at tasks canceled or deleted mid-walk, at workers or jobs that stopped
+being leasable, or at walks whose wait for each other's leases ran out on a slow
+store. The table is left out when the server exposes no lease-outcome counter.
 
 `sched.lease_walk_outcomes{outcome}` is `sqi_scheduler_lease_walks_total` summed
 over triggers for one walk outcome (`leased`, `blocked`, `worker_specific`,
