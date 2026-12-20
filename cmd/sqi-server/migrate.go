@@ -225,9 +225,10 @@ func openMigrator(tgt storeTarget) (*goose.Provider, *sql.DB, error) {
 
 // openMigrateDB opens the SQLite database at path (creating the file when it
 // is missing) and configures WAL mode, foreign-key enforcement and the busy
-// timeout the store uses.
+// timeout the store uses. The pool is unbounded, so foreign keys and the busy
+// timeout come from the DSN, which the driver applies to every connection.
 func openMigrateDB(path string) (*sql.DB, error) {
-	dsn, err := sqlite.DSN(path)
+	dsn, err := sqlite.WriteDSN(path, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
@@ -235,20 +236,10 @@ func openMigrateDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
 	}
-
-	// Apply SQLite pragmas that match what the store uses.
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA foreign_keys=ON",
-		"PRAGMA busy_timeout=5000",
+	if _, err := db.ExecContext(context.Background(), "PRAGMA journal_mode=WAL"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("set pragma %q: %w", "PRAGMA journal_mode=WAL", err)
 	}
-	for _, p := range pragmas {
-		if _, err := db.ExecContext(context.Background(), p); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("set pragma %q: %w", p, err)
-		}
-	}
-
 	return db, nil
 }
 

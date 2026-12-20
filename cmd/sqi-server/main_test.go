@@ -236,6 +236,35 @@ func TestOpenMigrateDB_ValidPath(t *testing.T) {
 	})
 }
 
+// TestOpenMigrateDB_PragmasOnEveryConnection pins that the pool migrate opens
+// has foreign keys and the busy timeout on every connection, not only the one
+// that happened to run a PRAGMA: the pool is unbounded, and goose may use more
+// than one connection.
+func TestOpenMigrateDB_PragmasOnEveryConnection(t *testing.T) {
+	db, err := openMigrateDB(filepath.Join(t.TempDir(), "test-migrate.db"))
+	if err != nil {
+		t.Fatalf("openMigrateDB: %v", err)
+	}
+	defer db.Close()
+	for i := range 3 { // held open together, so each is its own connection
+		c, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatalf("Conn %d: %v", i, err)
+		}
+		defer c.Close()
+		var fk, busy int
+		if err := c.QueryRowContext(t.Context(), "PRAGMA foreign_keys").Scan(&fk); err != nil {
+			t.Fatalf("PRAGMA foreign_keys on conn %d: %v", i, err)
+		}
+		if err := c.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&busy); err != nil {
+			t.Fatalf("PRAGMA busy_timeout on conn %d: %v", i, err)
+		}
+		if fk != 1 || busy != 5000 {
+			t.Errorf("conn %d has foreign_keys = %d, busy_timeout = %d; want 1 and 5000", i, fk, busy)
+		}
+	}
+}
+
 // TestPersistentFlagOverrides confirms that persistentFlagOverrides returns
 // zero-value overrides when no persistent flags are set, and reflects the
 // flag values when they are explicitly provided.

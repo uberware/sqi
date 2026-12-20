@@ -35,6 +35,38 @@ func TestDSN(t *testing.T) {
 	}
 }
 
+// WriteDSN adds the write pool's pragmas to [sqlite.DSN]'s name as _pragma
+// parameters, once each, after a "?" or, when the name already has a query,
+// an "&".
+func TestWriteDSN(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "sqi.db")
+	for _, tc := range []struct {
+		path  string
+		limit int64
+		want  string
+	}{
+		{plain, 0, plain + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
+		{plain, 1 << 20, plain + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_size_limit(1048576)"},
+		{":memory:", 0, ":memory:?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
+		{"file:x?mode=memory&cache=shared", 0, "file:x?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
+		{"file:/var/lib/sqi/sqi.db?_pragma=busy_timeout(5000)", 0, "file:/var/lib/sqi/sqi.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"},
+	} {
+		if got, err := sqlite.WriteDSN(tc.path, tc.limit); err != nil || got != tc.want {
+			t.Errorf("WriteDSN(%q, %d) = %q, %v; want %q", tc.path, tc.limit, got, err, tc.want)
+		}
+	}
+
+	// A path holding a "?" becomes a FileURI, which already carries the
+	// busy_timeout.
+	got, err := sqlite.WriteDSN(filepath.Join(t.TempDir(), "sqi?mode=ro.db"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(got, "busy_timeout") != 1 || !strings.HasSuffix(got, "&_pragma=foreign_keys(1)") {
+		t.Errorf("WriteDSN of a path holding a \"?\" = %q; want one busy_timeout, then foreign_keys", got)
+	}
+}
+
 // A store opened at a path holding a "?" must open, and create, the file that
 // path names, through both its pools: handed to the driver raw, the "?" would
 // start a query and the store would open a database named for what precedes

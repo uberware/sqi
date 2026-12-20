@@ -3000,7 +3000,9 @@ always run — but stay empty and unread until `auth.enabled` is true. See
 
 WAL mode is always enabled (`PRAGMA journal_mode=WAL`). Foreign keys are
 enforced (`PRAGMA foreign_keys=ON`). A busy timeout of 5 s prevents immediate
-SQLITE_BUSY errors under concurrent write load.
+SQLITE_BUSY errors under concurrent write load. Both are per connection, so
+they are given in the connection string, which the driver applies to every
+connection it opens, including one opened to replace a dropped connection.
 
 **Sessions are not a first-class table.** A session is an ephemeral,
 worker-side runtime grouping of task attempts (one setup/teardown environment
