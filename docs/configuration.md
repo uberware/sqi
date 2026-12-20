@@ -1003,9 +1003,9 @@ store:
 How often the background goroutine runs `PRAGMA wal_checkpoint(PASSIVE)` to
 fold committed WAL frames back into the main database file. Between ticks,
 SQLite's own automatic checkpoint runs after each commit while the WAL holds
-1,000 pages (about 4 MiB) or more, and takes on a later commit what a reader's
-older snapshot held back. The periodic one folds back what that leaves: a WAL
-under 1,000 pages, and the pages still waiting once writes stop. A final
+1,000 pages (about 4 MiB) or more, so pages a reader's older snapshot held back
+are folded back on a later commit. The periodic one folds back what that
+leaves: a WAL under 1,000 pages, and the pages still waiting once writes stop. A final
 checkpoint always runs on clean shutdown regardless of this setting, and
 that one uses `TRUNCATE` so the WAL is left at zero bytes.
 
