@@ -394,7 +394,7 @@ func (s *Store) prepare(ctx context.Context, query string) (*dbStmt, error) {
 		}
 		return nil, fmt.Errorf("store: prepare %q: %w", preview, err)
 	}
-	ds := &dbStmt{st: stmt, d: s.d, shared: true}
+	ds := &dbStmt{st: stmt, d: s.d, shared: true, write: !isReadStatement(query)}
 	s.stmts = append(s.stmts, ds)
 	return ds, nil
 }

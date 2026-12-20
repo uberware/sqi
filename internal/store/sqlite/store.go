@@ -177,7 +177,12 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 
 // open is Open without the server lock; Open releases the lock when it fails.
 func open(ctx context.Context, path string, opts Options) (*Store, error) {
-	dsn, err := DSN(path)
+	// busy_timeout, foreign_keys and journal_size_limit are per connection, so
+	// they are DSN parameters, which the driver applies to every connection it
+	// opens (see [WriteDSN]). journal_size_limit is set on the write pool only
+	// because the writer is what restarts the WAL and trims it; readers never
+	// do.
+	dsn, err := WriteDSN(path, opts.WALSizeLimit)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open %q: %w", path, err)
 	}
@@ -191,23 +196,11 @@ func open(ctx context.Context, path string, opts Options) (*Store, error) {
 	// their own pool below; WAL lets them run alongside a writer.
 	db.SetMaxOpenConns(1)
 
-	// Apply pragmas before any other operations. journal_mode is persistent in
-	// the file, so the read pool inherits WAL without re-applying it.
-	// journal_size_limit is applied here, on the write connection, because the
-	// writer is what restarts the WAL and trims it; readers never do.
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA foreign_keys=ON",
-		fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeoutMS),
-	}
-	if opts.WALSizeLimit > 0 {
-		pragmas = append(pragmas, fmt.Sprintf("PRAGMA journal_size_limit=%d", opts.WALSizeLimit))
-	}
-	for _, pragma := range pragmas {
-		if _, err = db.ExecContext(ctx, pragma); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("sqlite: set %s: %w", pragma, err)
-		}
+	// journal_mode is persistent in the file, so it is set once, before any
+	// other operation, and the read pool inherits WAL without re-applying it.
+	if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite: set PRAGMA journal_mode=WAL: %w", err)
 	}
 
 	// Refuse a database a newer sqi-server migrated: before AutoMigrate, which
@@ -264,16 +257,9 @@ func openReadPool(path string, write *sql.DB) (*sql.DB, error) {
 	// DSN parameter is applied by the driver to every connection it opens.
 	// Nothing else needs re-applying: journal_mode=WAL is persistent in the
 	// file, and foreign_keys only constrains writes.
-	dsn, err := DSN(path)
+	dsn, err := pragmaDSN(path)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open read pool %q: %w", path, err)
-	}
-	if dsn == path { // a FileURI already carries the busy_timeout
-		sep := "?"
-		if strings.Contains(path, "?") {
-			sep = "&"
-		}
-		dsn = fmt.Sprintf("%s%s_pragma=busy_timeout(%d)", path, sep, busyTimeoutMS)
 	}
 
 	rdb, err := sql.Open("sqlite", dsn)

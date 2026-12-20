@@ -1001,10 +1001,12 @@ store:
 | **Env var** | `SQI_STORE_CHECKPOINT_INTERVAL` |
 
 How often the background goroutine runs `PRAGMA wal_checkpoint(PASSIVE)` to
-fold committed WAL frames back into the main database file. Without periodic
-checkpointing the WAL grows unboundedly under write load. A final checkpoint
-always runs on clean shutdown regardless of this setting, and that one uses
-`TRUNCATE` so the WAL is left at zero bytes.
+fold committed WAL frames back into the main database file. Between ticks,
+SQLite's own automatic checkpoint folds the WAL back each time it reaches
+1,000 pages (about 4 MiB); the periodic one also takes what a reader's older
+snapshot kept from it, so without it a busy server's WAL keeps growing. A
+final checkpoint always runs on clean shutdown regardless of this setting, and
+that one uses `TRUNCATE` so the WAL is left at zero bytes.
 
 The periodic checkpoint is `PASSIVE` because it never waits on a reader: it
 moves what it can and the next tick takes the rest. A `TRUNCATE` checkpoint

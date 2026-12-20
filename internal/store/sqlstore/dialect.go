@@ -145,13 +145,65 @@ func bindArgs(d Dialect, args []any) []any {
 	return out
 }
 
-// dbRow is a single-row result whose Scan error is classified.
+// dbRow is a single-row result whose Scan error is classified. A read's is an
+// [*sql.Row]; a write's (an INSERT, UPDATE or DELETE with RETURNING) is its
+// rows, which Scan reads to the end after the first.
+//
+// SQLite runs its automatic checkpoint only when a committing statement steps
+// to its end. A write outside a transaction commits as its statement
+// finishes, and an [*sql.Row] stops it after one row, so it would commit
+// without the checkpoint, and the WAL would grow until the periodic one.
 type dbRow struct {
-	row *sql.Row
-	d   Dialect
+	row  *sql.Row
+	rows *sql.Rows
+	err  error
+	d    Dialect
 }
 
-func (r *dbRow) Scan(dest ...any) error { return classifyErr(r.d, r.row.Scan(dest...)) }
+// queryRow runs a single-row query on q: a read as [*sql.Row], a write so
+// that Scan reads its rows to the end (see dbRow).
+func queryRow(ctx context.Context, d Dialect, q interface {
+	QueryRowContext(ctx context.Context, args ...any) *sql.Row
+	QueryContext(ctx context.Context, args ...any) (*sql.Rows, error)
+}, write bool, args ...any,
+) *dbRow {
+	if !write {
+		return &dbRow{row: q.QueryRowContext(ctx, args...), d: d}
+	}
+	rows, err := q.QueryContext(ctx, args...) //nolint:rowserrcheck // Scan checks rows.Err (scanToEnd)
+	return &dbRow{rows: rows, err: err, d: d}
+}
+
+func (r *dbRow) Scan(dest ...any) error {
+	if r.row != nil {
+		return classifyErr(r.d, r.row.Scan(dest...))
+	}
+	return classifyErr(r.d, scanToEnd(r.rows, r.err, dest))
+}
+
+// scanToEnd scans the first of rows into dest, as [sql.Row.Scan] does, and
+// then reads the rest so the statement runs to its end.
+func scanToEnd(rows *sql.Rows, err error, dest []any) error {
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return err
+	}
+	for rows.Next() { // drained for the statement to finish, not read
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return rows.Close()
+}
 
 // querier is the statement half of *sql.DB and *sql.Tx.
 type querier interface {
@@ -179,7 +231,22 @@ func (c *dbConn) QueryContext(ctx context.Context, q string, args ...any) (*sql.
 }
 
 func (c *dbConn) QueryRowContext(ctx context.Context, q string, args ...any) *dbRow {
-	return &dbRow{row: c.q.QueryRowContext(ctx, c.d.Rebind(q), bindArgs(c.d, args)...), d: c.d}
+	return queryRow(ctx, c.d, boundQuery{q: c.q, query: c.d.Rebind(q)}, !isReadStatement(q), bindArgs(c.d, args)...)
+}
+
+// boundQuery is one query on a querier, in the shape of a prepared
+// statement, for queryRow.
+type boundQuery struct {
+	q     querier
+	query string
+}
+
+func (b boundQuery) QueryRowContext(ctx context.Context, args ...any) *sql.Row {
+	return b.q.QueryRowContext(ctx, b.query, args...)
+}
+
+func (b boundQuery) QueryContext(ctx context.Context, args ...any) (*sql.Rows, error) {
+	return b.q.QueryContext(ctx, b.query, args...)
 }
 
 // dbPool runs statements on a connection pool through the dialect. db is the
@@ -220,7 +287,7 @@ func newDBTx(tx *sql.Tx, d Dialect) *dbTx {
 
 // Stmt returns stmt bound to this transaction.
 func (t *dbTx) Stmt(ctx context.Context, stmt *dbStmt) *dbStmt {
-	return &dbStmt{st: t.tx.StmtContext(ctx, stmt.st), d: t.d}
+	return &dbStmt{st: t.tx.StmtContext(ctx, stmt.st), d: t.d, write: stmt.write}
 }
 
 // lockAnchors locks each anchor row, in the order given, in this transaction.
@@ -249,11 +316,14 @@ func (t *dbTx) holds(a Anchor) bool { return slices.Contains(t.held, a) }
 // dialect. Its query was rebound when it was prepared. shared marks one of the
 // store's own statements, which every call uses: Close does nothing on it, so a
 // write that closes the statement [writer.Stmt] gave it (as it would a
-// transaction's) cannot close the store's.
+// transaction's) cannot close the store's. write marks a statement that is
+// not a plain SELECT, whose single-row results are read to the end (see
+// dbRow).
 type dbStmt struct {
 	st     *sql.Stmt
 	d      Dialect
 	shared bool
+	write  bool
 }
 
 func (s *dbStmt) ExecContext(ctx context.Context, args ...any) (sql.Result, error) {
@@ -267,7 +337,7 @@ func (s *dbStmt) QueryContext(ctx context.Context, args ...any) (*sql.Rows, erro
 }
 
 func (s *dbStmt) QueryRowContext(ctx context.Context, args ...any) *dbRow {
-	return &dbRow{row: s.st.QueryRowContext(ctx, bindArgs(s.d, args)...), d: s.d}
+	return queryRow(ctx, s.d, s.st, s.write, bindArgs(s.d, args)...)
 }
 
 // Close closes the statement, unless it is one of the store's own (see
