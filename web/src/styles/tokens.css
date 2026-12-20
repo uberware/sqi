@@ -165,6 +165,9 @@
   --radius-xl: 12px;
   --radius-full: 9999px;
 
+  /* ---- Border widths ---- */
+  --border-width-accent: 3px; /* a colored left edge: a callout, a log line's stream */
+
   /* ---- Shadows ---- */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-md: 0 2px 4px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);

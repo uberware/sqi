@@ -3413,10 +3413,12 @@ paths:
         - Values may also be given in one `parameters` query value, a
           URL-encoded JSON object mapping each name to a JSON string, number
           or array (for example `parameters={"Scale":3,"Shots":["main"]}`).
-          It may be combined with `param.*` keys; a name given both ways, a
-          repeated `parameters` key, or a value that is not a JSON object is
-          a **400**, and any other kind of value (boolean, null, object) is a
-          **422**.
+          It may be combined with `param.*` keys; a name given both ways
+          (whatever its value), a repeated `parameters` key, or a value that
+          is not a JSON object is a **400**, and any other kind of value
+          (boolean, null, object) is a **422**. When several names in
+          `parameters` are wrong in one of these ways, the error names the
+          first in name order.
         - A `FLOAT` value given as a JSON number has no text of its own and
           binds as Python's `repr(float)` writes it (`3` binds as `3.0`,
           `0.00001` as `1e-05`); a value given as text keeps its text. A number

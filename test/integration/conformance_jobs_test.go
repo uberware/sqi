@@ -232,12 +232,12 @@ func (f conformanceFarm) submit(t *testing.T, fx conformance.JobFixture) (jobID,
 	q.Set("queue_id", f.queueID)
 	q.Set("owner", "conformance")
 	if len(fx.Parameters) > 0 {
-		// One parameters object, so a fixture's numbers reach sqi as JSON
-		// numbers and everything else as its text.
+		// One parameters object, so a fixture's numbers and lists reach sqi as
+		// JSON numbers and arrays and everything else as its text.
 		obj := make(map[string]any, len(fx.Parameters))
 		for name, value := range fx.Parameters {
-			if fx.NumberParameters[name] {
-				obj[name] = json.Number(value)
+			if fx.RawJSONParameters[name] {
+				obj[name] = json.RawMessage(value)
 			} else {
 				obj[name] = value
 			}

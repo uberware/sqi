@@ -21,6 +21,7 @@ import { useLiveNow } from '@/hooks/useLiveNow'
 import { formatTimespan, formatUptime } from '@/lib/time'
 import { truncateId } from '@/lib/id'
 import { exclusionSummary } from '@/lib/exclusion'
+import { formatInteger } from '@/lib/number'
 import styles from './WorkerDetail.module.css'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -219,7 +220,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
             ))}
           </ul>
         ) : (
-          <p className={styles.emptyValue}>None</p>
+          <p className={styles.extensionsNone}>None</p>
         )}
       </div>
     </section>
@@ -229,7 +230,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
 /** A byte limit: a whole number of millions as decimal MB, otherwise exact bytes. */
 function formatExprBytes(n: number): string {
   if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000} MB`
-  return `${n.toLocaleString('en-US')} bytes`
+  return `${formatInteger(n)} bytes`
 }
 
 /**
@@ -239,9 +240,9 @@ function formatExprBytes(n: number): string {
 function ExprLimitsGroup({ worker }: { worker: WorkerDetailType }) {
   const limits = worker.expr_limits
   const fields: Array<[string, string]> = [
-    ['Operations', limits.operation_limit.toLocaleString('en-US')],
+    ['Operations', formatInteger(limits.operation_limit)],
     ['Memory', formatExprBytes(limits.memory_limit)],
-    ['Positions', limits.assignment_positions.toLocaleString('en-US')],
+    ['Positions', formatInteger(limits.assignment_positions)],
     ['Assignment retained', formatExprBytes(limits.assignment_retained_bytes)],
     ['let: retained', formatExprBytes(limits.let_retained_bytes)],
   ]

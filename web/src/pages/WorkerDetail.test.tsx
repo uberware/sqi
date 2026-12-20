@@ -23,6 +23,7 @@ vi.mock('@/auth/context', () => ({
 import { useAuth } from '@/auth/context'
 import { OPERATOR_PERMISSIONS, READ_ONLY_PERMISSIONS } from '@/test/principals'
 import { WORKER_EXPR_DEFAULTS } from '@/test/workers'
+import { formatInteger } from '@/lib/number'
 
 const OPERATOR_PRINCIPAL: Principal = {
   subject: 'u-operator',
@@ -531,10 +532,11 @@ describe('WorkerDetail', () => {
       render(<WorkerDetail />, { wrapper: Wrapper })
 
       const group = await screen.findByRole('group', { name: 'EXPR limits' })
-      expect(within(group).getByText('1,000,000')).toBeInTheDocument()
+      // In the runtime's locale, as the page formats them (1,000,000 in en-US).
+      expect(within(group).getByText(formatInteger(1000000))).toBeInTheDocument()
       expect(within(group).getByText('20 MB')).toBeInTheDocument()
-      expect(within(group).getByText('10,000')).toBeInTheDocument()
-      expect(within(group).getByText('1,234,567 bytes')).toBeInTheDocument()
+      expect(within(group).getByText(formatInteger(10000))).toBeInTheDocument()
+      expect(within(group).getByText(`${formatInteger(1234567)} bytes`)).toBeInTheDocument()
       expect(within(group).getByText('10 MB')).toBeInTheDocument()
       expect(screen.queryByText(/worker defaults/i)).not.toBeInTheDocument()
       expect(screen.queryByText(/not offered EXPR work/i)).not.toBeInTheDocument()

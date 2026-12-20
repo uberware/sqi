@@ -15,7 +15,7 @@ part of the supported interface.
 from __future__ import annotations
 
 from ._version import __version__
-from .client import JobTemplate, SqiClient
+from .client import JobTemplate, ParameterValue, SqiClient
 from .errors import (
     APIError,
     BadRequestError,
@@ -92,6 +92,7 @@ __all__ = [
     "NotFoundError",
     "Page",
     "ParameterUserInterface",
+    "ParameterValue",
     "Principal",
     "Product",
     "ProductParameter",

@@ -48,8 +48,10 @@ type JobFixture struct {
 	// Parameters are the fixture's job parameter values as a client submits
 	// them; see [SubmittedParameters].
 	Parameters map[string]string
-	// NumberParameters names the Parameters a client submits as JSON numbers.
-	NumberParameters map[string]bool
+	// RawJSONParameters names the Parameters a client submits as JSON
+	// rather than as a string: the numbers and the lists. Each one's value
+	// is its JSON text.
+	RawJSONParameters map[string]bool
 
 	// Output is expected.output followed by expected.output_<os>.
 	Output []ExpectedLine
@@ -140,18 +142,18 @@ func LoadJobFixture(suiteRoot, rel, goos string) (JobFixture, error) {
 	if err != nil {
 		return JobFixture{}, fmt.Errorf("%s: re-serialize template: %w", rel, err)
 	}
-	params, numbers, err := SubmittedParameters(&raw.Parameters)
+	params, rawJSON, err := SubmittedParameters(&raw.Parameters)
 	if err != nil {
 		return JobFixture{}, fmt.Errorf("%s: parameters: %w", rel, err)
 	}
 	fx := JobFixture{
-		Case:             ParseTestCase(rel),
-		Template:         tmpl,
-		Parameters:       params,
-		NumberParameters: numbers,
-		RunOn:            raw.RunOn,
-		HasEnvironments:  raw.Environments.Kind != 0,
-		PathMapping:      raw.PathMapping,
+		Case:              ParseTestCase(rel),
+		Template:          tmpl,
+		Parameters:        params,
+		RawJSONParameters: rawJSON,
+		RunOn:             raw.RunOn,
+		HasEnvironments:   raw.Environments.Kind != 0,
+		PathMapping:       raw.PathMapping,
 	}
 	if err := decodeExpected(&raw.Expected, goos, &fx); err != nil {
 		return JobFixture{}, fmt.Errorf("%s: expected: %w", rel, err)
@@ -212,22 +214,22 @@ func decodeExpectedLine(n *yaml.Node) (ExpectedLine, error) {
 }
 
 // SubmittedParameters writes a fixture's parameters: mapping the way a client
-// submits job parameters: a scalar as its YAML text, a list as JSON. numbers
-// names the scalars a client submits as JSON numbers: a YAML integer or float
-// whose text is also a JSON number. Any other scalar (0x1F, .inf, a boolean)
-// is submitted as text.
+// submits job parameters: a scalar as its YAML text, a list as JSON. raw
+// names the values a client submits as JSON rather than as a string: every
+// list, and every YAML integer or float whose text is also a JSON number. Any
+// other scalar (0x1F, .inf, a boolean) is submitted as text.
 //
 // The text is taken from the YAML node, never from a decoded Go value, so the
 // value sqi receives is the one the fixture wrote: decoding 1.0 into an
 // interface and printing it gives "1". A list's numbers keep their YAML text
 // too, and its strings are JSON-quoted. A zero node yields an empty map.
-func SubmittedParameters(node *yaml.Node) (values map[string]string, numbers map[string]bool, err error) {
-	values = map[string]string{}
+func SubmittedParameters(node *yaml.Node) (values map[string]string, raw map[string]bool, err error) {
+	values, raw = map[string]string{}, map[string]bool{}
 	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
 	}
 	if node.Kind == 0 {
-		return values, nil, nil
+		return values, raw, nil
 	}
 	if node.Kind != yaml.MappingNode {
 		return nil, nil, fmt.Errorf("line %d: want a mapping", node.Line)
@@ -238,10 +240,7 @@ func SubmittedParameters(node *yaml.Node) (values map[string]string, numbers map
 		case yaml.ScalarNode:
 			values[name] = value.Value
 			if isJSONNumber(value) {
-				if numbers == nil {
-					numbers = map[string]bool{}
-				}
-				numbers[name] = true
+				raw[name] = true
 			}
 		case yaml.SequenceNode:
 			var b strings.Builder
@@ -249,11 +248,12 @@ func SubmittedParameters(node *yaml.Node) (values map[string]string, numbers map
 				return nil, nil, fmt.Errorf("%s: %w", name, err)
 			}
 			values[name] = b.String()
+			raw[name] = true
 		default:
 			return nil, nil, fmt.Errorf("%s: line %d: want a scalar or a list", name, value.Line)
 		}
 	}
-	return values, numbers, nil
+	return values, raw, nil
 }
 
 // isJSONNumber reports whether n is a YAML integer or float whose text is also

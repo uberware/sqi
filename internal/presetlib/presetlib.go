@@ -14,10 +14,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/uberware/sqi/internal/product"
 	"github.com/uberware/sqi/internal/store"
@@ -25,6 +28,14 @@ import (
 
 // DefaultCacheTTL is how long a fetched index is reused before re-fetching.
 const DefaultCacheTTL = 5 * time.Minute
+
+// fetchAttempts is how many times a fetch is tried before it gives up on a
+// server error or a failed request; defaultRetryDelay is the wait before the
+// first retry.
+const (
+	fetchAttempts     = 3
+	defaultRetryDelay = 500 * time.Millisecond
+)
 
 // ErrNotConfigured is returned when no library URL is configured.
 var ErrNotConfigured = errors.New("presetlib: no preset library configured")
@@ -54,6 +65,12 @@ type Service struct {
 	rawURL string
 	client *http.Client
 	ttl    time.Duration
+	// retryDelay is the wait before the first retry of a fetch; each later
+	// retry waits twice as long as the one before.
+	retryDelay time.Duration
+
+	// fetches shares one index fetch among the callers waiting on it.
+	fetches singleflight.Group
 
 	mu       sync.Mutex
 	cached   []IndexEntry
@@ -64,9 +81,10 @@ type Service struct {
 // index for ttl.
 func New(rawURL string, ttl time.Duration) *Service {
 	return &Service{
-		rawURL: rawURL,
-		client: &http.Client{Timeout: 15 * time.Second},
-		ttl:    ttl,
+		rawURL:     rawURL,
+		client:     &http.Client{Timeout: 15 * time.Second},
+		ttl:        ttl,
+		retryDelay: defaultRetryDelay,
 	}
 }
 
@@ -74,19 +92,50 @@ func New(rawURL string, ttl time.Duration) *Service {
 func (s *Service) Configured() bool { return s.rawURL != "" }
 
 // FetchIndex returns the parsed index, served from cache within the TTL unless
-// forceRefresh is set.
+// forceRefresh is set. Callers that arrive while the index is being fetched
+// share that fetch, which can take seconds with retries. The shared fetch runs
+// to its end even when the caller that started it stops waiting; each caller
+// stops waiting when its own ctx ends.
 func (s *Service) FetchIndex(ctx context.Context, forceRefresh bool) ([]IndexEntry, error) {
 	if !s.Configured() {
 		return nil, ErrNotConfigured
 	}
+	if !forceRefresh {
+		if entries, ok := s.freshIndex(); ok {
+			return entries, nil
+		}
+	}
+	fetch := s.fetches.DoChan("index", func() (any, error) {
+		// A fetch that ended just before this one began may have filled the
+		// cache since freshIndex looked.
+		if entries, ok := s.freshIndex(); ok && !forceRefresh {
+			return entries, nil
+		}
+		return s.refreshIndex(context.WithoutCancel(ctx))
+	})
+	select {
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	case res := <-fetch:
+		entries, _ := res.Val.([]IndexEntry) //nolint:errcheck // refreshIndex returns only []IndexEntry
+		return entries, res.Err
+	}
+}
+
+// freshIndex returns the cached index while it is within the TTL.
+func (s *Service) freshIndex() ([]IndexEntry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !forceRefresh && s.cached != nil && time.Since(s.cachedAt) < s.ttl {
-		return s.cached, nil
-	}
+	return s.cached, s.cached != nil && time.Since(s.cachedAt) < s.ttl
+}
+
+// refreshIndex fetches and parses the index and caches it. On a failed fetch
+// it keeps serving the last good cache, if there is one, with the error.
+func (s *Service) refreshIndex(ctx context.Context) ([]IndexEntry, error) {
 	body, err := s.get(ctx, s.rawURL)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
-		// On a failed refresh, keep serving the last good cache if we have one.
 		if s.cached != nil {
 			return s.cached, fmt.Errorf("presetlib: refresh failed (serving cached): %w", err)
 		}
@@ -150,18 +199,47 @@ func (s *Service) resolve(ref string) (string, error) {
 	return base.ResolveReference(rel).String(), nil
 }
 
+// get fetches u. A server error (5xx), or a request that fails before any
+// answer arrives, is tried again, up to fetchAttempts times in all, waiting
+// retryDelay and then twice as long before each retry. A client error (4xx),
+// an ended ctx and a request that timed out are not retried, so an
+// unresponsive library costs an API request one client timeout, not three.
 func (s *Service) get(ctx context.Context, u string) ([]byte, error) {
+	delay := s.retryDelay
+	for attempt := 1; ; attempt++ {
+		body, retry, err := s.getOnce(ctx, u)
+		if err == nil || !retry || attempt == fetchAttempts {
+			return body, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w; stopped retrying: %w", err, context.Cause(ctx))
+		case <-time.After(delay):
+		}
+		delay *= 2
+	}
+}
+
+// getOnce makes one request for u and reports whether a failure is worth
+// another try.
+func (s *Service) getOnce(ctx context.Context, u string) (body []byte, retry bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("presetlib: fetch %s: %w", u, err)
+		netErr, isNet := errors.AsType[net.Error](err)
+		timedOut := isNet && netErr.Timeout()
+		return nil, ctx.Err() == nil && !timedOut, fmt.Errorf("presetlib: fetch %s: %w", u, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("presetlib: fetch %s: status %d", u, resp.StatusCode)
+		// Read a little of the body so a retry can reuse the connection.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) //nolint:errcheck // best effort; the status is the error
+		return nil, resp.StatusCode >= http.StatusInternalServerError,
+			fmt.Errorf("presetlib: fetch %s: status %d", u, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 5<<20)) // 5 MiB cap
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 5<<20)) // 5 MiB cap
+	return body, false, err
 }

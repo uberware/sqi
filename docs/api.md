@@ -283,9 +283,11 @@ A `FLOAT` value given as a JSON number has no text of its own and binds as
 Python's `repr(float)` writes it (`3` binds as `3.0`, `0.00001` as `1e-05`),
 while a value given as text keeps its text (`param.Scale=3` and `"Scale":"3"`
 bind as `3`). A number for any other type binds as its text, and an array as
-its JSON text. A name given both as `param.<Name>` and in `parameters`, a
-repeated `parameters` key, or a value that is not a JSON object is a 400; a
-boolean, null or object as a value is a 422.
+its JSON text. A name given both as `param.<Name>` and in `parameters`
+(whatever its value), a repeated `parameters` key, or a value that is not a
+JSON object is a 400; a boolean, null or object as a value is a 422. When
+several names in `parameters` are wrong in one of these ways, the error names
+the first in name order.
 
 Successful response — `201 Created`:
 
@@ -927,7 +929,10 @@ A worker (`GET /workers`, `GET /workers/{id}`) also carries, when set:
   workers sees it. The jobs are in `excluded_jobs` (below), and the server log
   line names them.
 
-Every worker also carries its OpenJD EXPR limits and extensions:
+Every worker also carries its OpenJD EXPR limits and extensions, here and in
+the capacity-group routes that return workers (a group's
+`GET /capacity-groups/{id}/members` and the worker
+`PUT /capacity-groups/{id}/members/{workerID}` answers with):
 
 - `expr_limits`: the five limits the worker enforces when it runs a task
   (`operation_limit`, `memory_limit`, `assignment_positions`,

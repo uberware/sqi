@@ -169,6 +169,13 @@
   color: var(--color-text-muted);
 }
 
+/* "None" under Extensions, at the size of the extension list it stands in for. */
+.extensionsNone {
+  composes: emptyValue;
+  font-size: var(--font-size-sm);
+  margin: 0;
+}
+
 .extensionList {
   list-style: none;
   padding: 0;
@@ -190,7 +197,7 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
   background: var(--color-warning-muted);
-  border-left: 3px solid var(--color-warning);
+  border-left: var(--border-width-accent) solid var(--color-warning);
   border-radius: var(--radius-sm);
   padding: var(--space-2) var(--space-3);
   margin: var(--space-3) 0 0;
