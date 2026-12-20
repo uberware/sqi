@@ -39,6 +39,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -297,6 +298,11 @@ type taskRun struct {
 	// finished, nil if it started none. The session is cleaned up only after
 	// it is closed. Protected by Executor.mu.
 	exited chan struct{}
+
+	// ending is set when endSession starts: the run has reached its outcome,
+	// so the shutdown drain does not count it as killed. Protected by
+	// Executor.mu.
+	ending bool
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -429,11 +435,28 @@ func New(
 // A failed session setup is published as a terminal status (see
 // [Executor.publishSetupFailure]), so the server sees the actual reason rather
 // than a lease timeout, and returns an error for the lease loop to log.
+//
+// An assignment for an attempt this executor has a registered run for is
+// ignored: nothing is published or released for it, and Dispatch returns an
+// error wrapping [ErrAttemptRunning] for the lease loop to log. The check is
+// not atomic with the run's registration, and covers a run only until it is
+// unregistered, before its session's cleanup. The server mints a new attempt
+// ID for every lease, so a repeat comes only from a server fault.
 func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error {
 	// Idempotent: the lease loop normally held the whole batch already. From
-	// here every return that does not start runTask must release the attempt;
-	// runTask releases it on the paths that do.
+	// here every return that does not start runTask must release the attempt,
+	// except a repeat of a running attempt, whose run releases it; runTask
+	// releases it on the paths that do.
 	e.Hold(msg.AttemptID)
+
+	// A repeat of an attempt already running here is ignored: publishing or
+	// releasing anything for it would end the running attempt's report.
+	e.mu.Lock()
+	_, running := e.activeTasks[msg.AttemptID]
+	e.mu.Unlock()
+	if running {
+		return fmt.Errorf("executor: attempt %s: %w", msg.AttemptID, ErrAttemptRunning)
+	}
 
 	if ctx.Err() != nil {
 		return e.refuseStopping(ctx, msg)
@@ -506,6 +529,10 @@ func (e *Executor) failSetup(
 	e.wg.Done()
 	return wrapped
 }
+
+// ErrAttemptRunning is wrapped by the error Dispatch returns for an assignment
+// whose attempt this executor is already running; the assignment is ignored.
+var ErrAttemptRunning = errors.New("attempt is already running here; ignoring the repeated assignment")
 
 // ErrHandedBack is wrapped by the error Dispatch returns for an assignment it
 // handed back unstarted, because the worker is stopping or unhealthy. It is
@@ -627,6 +654,20 @@ func (e *Executor) addActiveTask(run *taskRun) {
 	e.m.ActiveTasks.Inc()
 }
 
+// unfinishedRuns returns how many registered runs have not yet reached their
+// outcome (see taskRun.ending).
+func (e *Executor) unfinishedRuns() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, run := range e.activeTasks {
+		if !run.ending {
+			n++
+		}
+	}
+	return n
+}
+
 // removeActiveTask removes run from the active-tasks map and decrements the
 // Prometheus gauge.
 func (e *Executor) removeActiveTask(run *taskRun) {
@@ -741,8 +782,10 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 //
 // A run counts from the moment Dispatch registers it, before its session is
 // created, so a run still entering its environments is waited for and counted.
-// A run that has published its status but whose onExit actions are still
-// running is not counted, but is still waited for.
+// A run that has reached its outcome counts as completed even if its onExit
+// actions are still running when the grace period runs out (stopping
+// execution ends the wait for them and its outcome is published unchanged);
+// those actions are still waited for.
 //
 // Returns (completed, killed): the number of tasks that finished naturally
 // during the grace period vs the number that were force-terminated.
@@ -787,9 +830,7 @@ func (e *Executor) DrainAndShutdown(gracePeriod time.Duration) (completed, kille
 
 	// Grace period expired (or gracePeriod == 0): snapshot the survivors, set
 	// the shutdown flag, and cancel all task execution contexts.
-	e.mu.Lock()
-	killed = len(e.activeTasks)
-	e.mu.Unlock()
+	killed = e.unfinishedRuns()
 
 	// A run Dispatch registers after the initial snapshot (one it began just
 	// before the worker's context was canceled) can be among the survivors, so

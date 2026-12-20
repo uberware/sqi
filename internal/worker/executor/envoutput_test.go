@@ -4,6 +4,7 @@ package executor_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,10 +83,26 @@ func (r *envRecorder) waitFor(t *testing.T, event string, timeout time.Duration)
 // output both go to one envRecorder, as the worker wires them.
 func newEnvOutputExecutor(t *testing.T) (*executor.Executor, *stubNATS, *envRecorder) {
 	t.Helper()
+	return newEnvOutputExecutorWith(t, executor.Config{})
+}
+
+// newEnvOutputExecutorWith is newEnvOutputExecutor with cfg's other settings.
+func newEnvOutputExecutorWith(t *testing.T, cfg executor.Config) (*executor.Executor, *stubNATS, *envRecorder) {
+	t.Helper()
 	rec := &envRecorder{}
-	exec, nc, _ := buildTestExecutor(t, rec, fmtres.ExprLimits{}, executor.Config{EnvironmentOutput: rec})
+	cfg.EnvironmentOutput = rec
+	exec, nc, _ := buildTestExecutor(t, rec, fmtres.ExprLimits{}, cfg)
 	rec.nc = nc
+	// Stop whatever a failed test left running.
+	t.Cleanup(func() { exec.DrainAndShutdown(0) })
 	return exec, nc, rec
+}
+
+// waitForGate is a shell command that waits until the file gate exists, for
+// at most 30 seconds, so a test that fails before writing it leaves no
+// process behind.
+func waitForGate(gate string) string {
+	return "i=0; while [ ! -f '" + gate + "' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done"
 }
 
 func shAction(script string) *protocol.Action {
@@ -201,6 +218,21 @@ func TestEnvironmentOutput_OrderedBeforeTerminal(t *testing.T) {
 				}
 			},
 			wantOrder:  []string{"line:stdout:enter-1", "line:stdout:enter-2", "line:stdout:exit-1", "flush"},
+			wantStatus: "failed",
+		},
+		{
+			// An assignment with no onRun succeeds without a process; the
+			// environments it entered are still exited first.
+			name:       "no onRun",
+			edit:       func(m *protocol.AssignMsg) { m.OnRun = nil },
+			wantOrder:  []string{"line:stdout:ENTER", "line:stdout:EXIT", "flush"},
+			wantStatus: "succeeded",
+		},
+		{
+			// An onRun with an empty command fails before any process starts.
+			name:       "empty command",
+			edit:       func(m *protocol.AssignMsg) { m.OnRun = &protocol.Action{} },
+			wantOrder:  []string{"line:stdout:ENTER", "line:stdout:EXIT", "flush"},
 			wantStatus: "failed",
 		},
 		{
@@ -503,4 +535,100 @@ func TestEnvironmentOutput_ExitWaitBounded(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("the onExit did not finish in the session's directory: %v", err)
 	}
+}
+
+// TestEnvironmentOutput_RepeatOfARunningAttemptIsIgnored pins that an
+// assignment for an attempt this worker is already running is ignored, even
+// once the worker has been told to stop: it publishes nothing and the attempt
+// stays held, and the running task still exits its environments and flushes
+// its log, once, before its own terminal status.
+func TestEnvironmentOutput_RepeatOfARunningAttemptIsIgnored(t *testing.T) {
+	skipOnWindows(t)
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"worker running", context.Background()},
+		{"worker stopping", stopped},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			exec, nc, rec := newEnvOutputExecutor(t)
+			gate := filepath.Join(t.TempDir(), "gate")
+			msg := envOutputAssign("a-repeat", shAction("echo BEFORE; "+waitForGate(gate)+"; echo AFTER"))
+			if err := exec.Dispatch(context.Background(), msg); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			rec.waitFor(t, "line:stdout:BEFORE", 10*time.Second)
+
+			repeat := *msg
+			if err := exec.Dispatch(tt.ctx, &repeat); !errors.Is(err, executor.ErrAttemptRunning) {
+				t.Fatalf("repeated Dispatch = %v; want ErrAttemptRunning", err)
+			}
+			if ids := exec.ActiveAttemptIDs(); !slices.Contains(ids, msg.AttemptID) {
+				t.Errorf("held attempts = %v; want %s still held", ids, msg.AttemptID)
+			}
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			waitForTerminal(t, nc, 15*time.Second)
+			assertInOrder(t, rec.all(), []string{"line:stdout:BEFORE", "line:stdout:AFTER", "line:stdout:EXIT", "flush"})
+			assertFlushedOnceLastBeforeTerminal(t, rec)
+			if got := nc.statuses(); !slices.Equal(got, []string{"running", "succeeded"}) {
+				t.Errorf("statuses = %v; want [running succeeded]", got)
+			}
+		})
+	}
+}
+
+// TestEnvironmentOutput_DrainCountsAFinishedTaskInOnExitAsCompleted pins that
+// a task that has succeeded and is exiting its environments when the shutdown
+// grace period runs out counts as completed, not killed, and still reports
+// succeeded.
+func TestEnvironmentOutput_DrainCountsAFinishedTaskInOnExitAsCompleted(t *testing.T) {
+	skipOnWindows(t)
+	exec, nc, rec := newEnvOutputExecutor(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	msg := envOutputAssign("a-drain-onexit", shAction("echo TASK"))
+	msg.Environments[0].OnExit = shAction("echo EXIT-START; " + waitForGate(gate))
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	rec.waitFor(t, "line:stdout:EXIT-START", 10*time.Second)
+
+	// Let the onExit finish well after the grace period has run out.
+	release := time.AfterFunc(500*time.Millisecond, func() { _ = os.WriteFile(gate, nil, 0o600) }) //nolint:errcheck // without the gate the onExit ends at waitForGate's bound and the counts are wrong
+	defer release.Stop()
+	completed, killed := exec.DrainAndShutdown(100 * time.Millisecond)
+	if completed != 1 || killed != 0 {
+		t.Errorf("DrainAndShutdown = (%d completed, %d killed); want (1, 0)", completed, killed)
+	}
+	if got := nc.lastStatus().Status; got != "succeeded" {
+		t.Errorf("last status = %q; want succeeded", got)
+	}
+}
+
+// TestEnvironmentOutput_StagesOutBeforeOnExit pins that a task's staged
+// outputs are copied back before its environments are exited, so an onExit
+// sees them at their destination.
+func TestEnvironmentOutput_StagesOutBeforeOnExit(t *testing.T) {
+	skipOnWindows(t)
+	scratch := t.TempDir()
+	exec, nc, rec := newEnvOutputExecutorWith(t, executor.Config{StagingDefaults: true, StagingScratchDir: scratch})
+
+	dest := filepath.Join(t.TempDir(), "out", "frame.exr")
+	// The stager copies entry 0 back from <scratch>/<job>/<attempt>/0/<name>.
+	staged := filepath.Join(scratch, "job-envout", "a-stage", "0", "frame.exr")
+	msg := envOutputAssign("a-stage", shAction("echo pixels > '"+staged+"'"))
+	msg.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}}
+	msg.Staging = []protocol.StageEntry{{Path: dest, Direction: "OUT"}}
+	msg.Environments[0].OnExit = shAction("test -f '" + dest + "' && echo STAGED || echo NOT-STAGED")
+	dispatchAndWait(t, exec, nc, msg)
+
+	if got := nc.lastStatus(); got.Status != "succeeded" {
+		t.Fatalf("last status = %q (%s); want succeeded", got.Status, got.Message)
+	}
+	assertInOrder(t, rec.all(), []string{"line:stdout:STAGED", "flush"})
 }
