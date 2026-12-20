@@ -727,7 +727,7 @@ reads keep the checkpointer from catching up, usually because the server is
 saturated; look at the read pool's waits
 ([database pool metrics](#database-pool-metrics)) and the request latencies.
 If the page count falls during a streak, the WAL restarted in between:
-SQLite's automatic checkpoint, which runs every 1,000 pages written, caught up
+SQLite's automatic checkpoint, which runs after each commit once the WAL holds 1,000 pages, caught up
 between two periodic ones, so the streak overstates how far behind they are.
 
 The WAL file's size is not this signal. SQLite never shrinks the file after a

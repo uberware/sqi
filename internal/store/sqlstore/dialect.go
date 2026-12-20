@@ -181,23 +181,34 @@ func (r *dbRow) Scan(dest ...any) error {
 	return classifyErr(r.d, scanToEnd(r.rows, r.err, dest))
 }
 
+// errRawBytes is [sql.Row.Scan]'s refusal of a *sql.RawBytes destination,
+// which would point into memory the driver reuses once the row is gone.
+var errRawBytes = errors.New("sql: RawBytes isn't allowed on Row.Scan")
+
 // scanToEnd scans the first of rows into dest, as [sql.Row.Scan] does, and
-// then reads the rest so the statement runs to its end.
+// then reads the rest so the statement runs to its end, whether or not the
+// scan succeeded: the write commits as its statement finishes either way.
 func scanToEnd(rows *sql.Rows, err error, dest []any) error {
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
+	var scanErr error
+	if slices.ContainsFunc(dest, func(d any) bool { _, raw := d.(*sql.RawBytes); return raw }) {
+		scanErr = errRawBytes
+	} else {
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return sql.ErrNoRows
 		}
-		return sql.ErrNoRows
-	}
-	if err := rows.Scan(dest...); err != nil {
-		return err
+		scanErr = rows.Scan(dest...)
 	}
 	for rows.Next() { // drained for the statement to finish, not read
+	}
+	if scanErr != nil {
+		return scanErr
 	}
 	if err := rows.Err(); err != nil {
 		return err
