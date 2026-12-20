@@ -62,8 +62,7 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 // then flushes the attempt's log, so the server has the whole log before the
 // task ends. It runs once per run. Without a session (one whose creation
 // failed, having already exited what it entered) it only flushes. Without a
-// run (an assignment handed back before Dispatch registered one) it does
-// nothing.
+// registered run it does nothing.
 //
 // A hand-back (handBack: the worker is giving the attempt back, as the
 // shutdown drain does) is not held up by the environments: endSession only
@@ -88,6 +87,7 @@ func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 	var sess *session.Session
 	if run != nil {
 		sess = run.sess
+		run.ending = true
 	}
 	e.mu.Unlock()
 	if run == nil {
