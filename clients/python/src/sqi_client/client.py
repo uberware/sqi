@@ -76,7 +76,7 @@ from .models import (
 
 _T = TypeVar("_T")
 
-__all__ = ["JobTemplate", "SqiClient"]
+__all__ = ["JobTemplate", "ParameterValue", "SqiClient"]
 
 # Accepted shapes for an OpenJD job template at submission time: a raw string
 # (sent verbatim), a filesystem path (read and sent), or a dict (serialized to
@@ -540,7 +540,9 @@ class SqiClient:
                 query value holding a JSON object. A value is a ``str``, which
                 binds as its text, an ``int`` or ``float``, sent as a JSON
                 number (a FLOAT parameter given ``3`` binds as ``3.0``), or a
-                list for a ``LIST[*]`` parameter. Omitted when ``None``.
+                list for a ``LIST[*]`` parameter. Sent as a query parameter, so
+                a reverse proxy with a small URL limit can refuse large values;
+                omitted when ``None``.
 
         Returns:
             The created :class:`Job`, parsed from the ``201 Created`` body.

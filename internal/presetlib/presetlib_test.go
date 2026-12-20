@@ -141,6 +141,7 @@ func TestFetchIndex_StaleCache_OnFailedRefresh(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	s := presetlib.New(srv.URL+"/index.json", time.Hour)
+	s.SetRetryDelay(time.Millisecond)
 	ctx := context.Background()
 
 	// Populate the cache with a successful fetch.
@@ -177,5 +178,171 @@ func TestIndexEntry_HasNoReadmeField(t *testing.T) {
 	t.Parallel()
 	if _, ok := reflect.TypeFor[presetlib.IndexEntry]().FieldByName("Readme"); ok {
 		t.Fatal("IndexEntry gained a Readme field; read this test's comment before removing it")
+	}
+}
+
+// flakyServer answers the first failures requests with status and then serves
+// body. It returns the URL and the count of requests.
+func flakyServer(t *testing.T, status, failures int, body string) (url string, hits *atomic.Int64) {
+	t.Helper()
+	hits = new(atomic.Int64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) <= int64(failures) {
+			w.WriteHeader(status)
+			return
+		}
+		_, _ = w.Write([]byte(body)) //nolint:errcheck // response write errors cannot be handled after headers are sent
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/", hits
+}
+
+// A server error is retried, up to three tries in all; a client error is not.
+// The published library is served by GitHub Pages, which can answer with a 503.
+func TestFetch_RetriesServerErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		failures int
+		wantErr  bool
+		wantHits int64
+	}{
+		{"two 503s, then the definition", http.StatusServiceUnavailable, 2, false, 3},
+		{"502s throughout", http.StatusBadGateway, 100, true, 3},
+		{"a 404", http.StatusNotFound, 100, true, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			u, hits := flakyServer(t, tc.status, tc.failures, validDef)
+			s := presetlib.New(u, time.Hour)
+			s.SetRetryDelay(time.Millisecond)
+			entry := presetlib.IndexEntry{Name: "studio/maya", Definition: u, Sha256: sha256hex(validDef)}
+			_, err := s.FetchDefinition(context.Background(), entry, product.ValidateOptions{EnforceLimits: true})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("FetchDefinition error = %v, want error: %v", err, tc.wantErr)
+			}
+			if got := hits.Load(); got != tc.wantHits {
+				t.Errorf("requests = %d, want %d", got, tc.wantHits)
+			}
+		})
+	}
+}
+
+// A request that timed out is not retried: it would triple the client's
+// timeout on a call an API request waits for.
+func TestFetchIndex_DoesNotRetryATimedOutRequest(t *testing.T) {
+	var hits atomic.Int64
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	s := presetlib.New(srv.URL+"/index.json", time.Hour)
+	s.SetRetryDelay(time.Millisecond)
+	s.SetClientTimeout(50 * time.Millisecond)
+	if _, err := s.FetchIndex(context.Background(), false); err == nil {
+		t.Fatal("FetchIndex: want an error")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("requests = %d, want 1", got)
+	}
+}
+
+// A retry wait ends when the request's context does.
+func TestFetchDefinition_RetryWaitEndsWithTheContext(t *testing.T) {
+	u, _ := flakyServer(t, http.StatusServiceUnavailable, 100, "")
+	s := presetlib.New(u, time.Hour)
+	s.SetRetryDelay(time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	entry := presetlib.IndexEntry{Name: "studio/maya", Definition: u}
+	_, err := s.FetchDefinition(ctx, entry, product.ValidateOptions{EnforceLimits: true})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("FetchDefinition error = %v, want one wrapping context.DeadlineExceeded", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("FetchDefinition took %v after its context ended", took)
+	}
+}
+
+// Callers that arrive while the index is being fetched share that fetch, so on
+// a failing library they do not each wait out a full round of retries in turn.
+func TestFetchIndex_ConcurrentCallersShareOneFetch(t *testing.T) {
+	u, hits := flakyServer(t, http.StatusServiceUnavailable, 100, "")
+	s := presetlib.New(u, time.Hour)
+	s.SetRetryDelay(100 * time.Millisecond)
+	errs := make(chan error, 2)
+	go func() { _, err := s.FetchIndex(context.Background(), false); errs <- err }()
+	for hits.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	go func() { _, err := s.FetchIndex(context.Background(), false); errs <- err }()
+	for range 2 {
+		if err := <-errs; err == nil {
+			t.Error("FetchIndex: want an error")
+		}
+	}
+	if got := hits.Load(); got != 3 {
+		t.Errorf("requests = %d, want 3 (one fetch of three tries, shared)", got)
+	}
+}
+
+// The shared fetch does not end when the caller that started it hangs up: a
+// caller that joined it still gets the index, and the cache is filled.
+func TestFetchIndex_SharedFetchOutlivesTheFirstCaller(t *testing.T) {
+	index := `{"presets":[{"name":"studio/maya","definition":"maya.yaml"}]}`
+	u, hits := flakyServer(t, http.StatusServiceUnavailable, 1, index)
+	s := presetlib.New(u, time.Hour)
+	s.SetRetryDelay(100 * time.Millisecond)
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() { _, err := s.FetchIndex(ctxA, false); errA <- err }()
+	for hits.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	type result struct {
+		entries []presetlib.IndexEntry
+		err     error
+	}
+	resB := make(chan result, 1)
+	go func() { e, err := s.FetchIndex(context.Background(), false); resB <- result{e, err} }()
+	time.Sleep(20 * time.Millisecond) // let B join the fetch A started
+	cancelA()
+
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Errorf("first caller's error = %v, want context.Canceled", err)
+	}
+	b := <-resB
+	if b.err != nil || len(b.entries) != 1 {
+		t.Fatalf("second caller = %v, %v; want the index", b.entries, b.err)
+	}
+	if _, err := s.FetchIndex(context.Background(), false); err != nil {
+		t.Fatalf("cached FetchIndex: %v", err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Errorf("requests = %d, want 2 (a 503, then the index; then the cache)", got)
+	}
+}
+
+// A connection that cannot be made is retried like a server error.
+func TestFetchIndex_RetriesAFailedConnection(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	u := srv.URL + "/index.json"
+	srv.Close() // nothing listens there now, so each try is refused
+	s := presetlib.New(u, time.Hour)
+	s.SetRetryDelay(50 * time.Millisecond)
+	start := time.Now()
+	if _, err := s.FetchIndex(context.Background(), false); err == nil {
+		t.Fatal("FetchIndex: want an error")
+	}
+	// Two retry waits, 50 ms then 100 ms: a call with no retry returns at once.
+	if took := time.Since(start); took < 150*time.Millisecond {
+		t.Errorf("FetchIndex returned after %v, want at least the two retry waits (150ms)", took)
 	}
 }

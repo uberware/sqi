@@ -122,6 +122,13 @@ mean that validating the definition exceeded `openjd.expr_submission_deadline`
 on this server; that is not a rejection of the preset, so retry. An unreachable
 or unparseable index is 502.
 
+The server tries each fetch from the library (the index or a definition) up to
+three times when the library answers with a server error (5xx) or the request
+fails before any answer arrives, waiting half a second and then a second
+between tries. It does not retry a 4xx answer, a request that timed out, or an
+answer that broke off partway. Requests that arrive while the index is being
+fetched share that fetch.
+
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/presets` | List all presets with per-preset status. `?refresh=true` forces a re-fetch of the index. 502 if the index cannot be fetched. |

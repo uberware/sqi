@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -1700,15 +1701,19 @@ func submitParameters(query url.Values) (params map[string]string, numbers map[s
 	if problem != "" {
 		return nil, nil, http.StatusBadRequest, problem
 	}
+	text := parseParamQueryParams(query)
+	if problem := givenBothWays(text, raw); problem != "" {
+		return nil, nil, http.StatusBadRequest, problem
+	}
 	values, numbers, problem := decodeParameterObject(raw)
 	if problem != "" {
 		return nil, nil, http.StatusUnprocessableEntity, problem
 	}
-	params, problem = mergeParameters(parseParamQueryParams(query), values)
-	if problem != "" {
-		return nil, nil, http.StatusBadRequest, problem
+	if text == nil {
+		return values, numbers, 0, ""
 	}
-	return params, numbers, 0, ""
+	maps.Copy(text, values)
+	return text, numbers, 0, ""
 }
 
 // writeProblem and writeJSON are defined in errors.go.

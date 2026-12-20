@@ -64,6 +64,24 @@ func TestSubmitJobWithParameterObject(t *testing.T) {
 			"",
 		},
 		{"given both ways", "param.F=3&parameters=" + url.QueryEscape(`{"F":3}`), http.StatusBadRequest, nil, `parameter "F" is given both as param.F and in parameters`},
+		{
+			"given both ways with a bad value", "param.F=3&parameters=" + url.QueryEscape(`{"F":true}`),
+			http.StatusBadRequest, nil, `parameter "F" is given both as param.F and in parameters`,
+		},
+		{
+			"several given both ways names the first in name order",
+			"param.S=x&param.L=1&param.I=4&param.F=3&parameters=" + url.QueryEscape(`{"S":"y","L":[2],"I":5,"F":6}`),
+			http.StatusBadRequest, nil, `parameter "F" is given both as param.F and in parameters`,
+		},
+		{
+			"several bad values names the first in name order",
+			"parameters=" + url.QueryEscape(`{"S":true,"L":{},"I":null,"F":false,"H":true,"G":true,"E":true,"D":true}`),
+			http.StatusUnprocessableEntity, nil, `parameter "D" must be a string, number or array`,
+		},
+		{
+			"an INT past int64 as a number", "parameters=" + url.QueryEscape(`{"I":9223372036854775808}`),
+			http.StatusUnprocessableEntity, nil, "is not a valid INT",
+		},
 		{"not an object", "parameters=" + url.QueryEscape(`[1]`), http.StatusBadRequest, nil, "parameters must be a JSON object"},
 		{"not JSON", "parameters=" + url.QueryEscape(`{bad`), http.StatusBadRequest, nil, "parameters must be a JSON object"},
 		{

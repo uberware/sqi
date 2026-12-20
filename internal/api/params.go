@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -46,13 +48,15 @@ func parseParameterQuery(query url.Values) (raw map[string]json.RawMessage, prob
 // decodeParameterObject turns a JSON object of job-parameter values into the
 // text the binder takes and the set of names given as numbers. A string is its
 // text, a number its JSON text, and an array its compact JSON text, the form a
-// LIST value takes as text. Any other value is a problem for a 422.
+// LIST value takes as text. Any other value is a problem for a 422 naming the
+// first such parameter in name order, so the answer is the same on every run.
 func decodeParameterObject(raw map[string]json.RawMessage) (values map[string]string, numbers map[string]bool, problem string) {
 	if len(raw) == 0 {
 		return nil, nil, ""
 	}
 	values = make(map[string]string, len(raw))
-	for name, msg := range raw {
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		msg := raw[name]
 		dec := json.NewDecoder(bytes.NewReader(msg))
 		dec.UseNumber()
 		var v any
@@ -81,20 +85,18 @@ func decodeParameterObject(raw map[string]json.RawMessage) (values map[string]st
 	return values, numbers, ""
 }
 
-// mergeParameters adds the values of a parameters object to the param.* text
-// values. A name given both ways is a problem for a 400.
-func mergeParameters(text, values map[string]string) (merged map[string]string, problem string) {
-	if len(values) == 0 {
-		return text, ""
+// givenBothWays returns a problem for a 400 when a name in the parameters
+// object is also given as a param.* key, naming the first such name in name
+// order. It is checked before the object's values, so a name given both ways
+// is that 400 whatever its value.
+func givenBothWays(text map[string]string, raw map[string]json.RawMessage) string {
+	if len(text) == 0 {
+		return ""
 	}
-	if text == nil {
-		text = make(map[string]string, len(values))
-	}
-	for name, v := range values {
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
 		if _, dup := text[name]; dup {
-			return nil, fmt.Sprintf("parameter %q is given both as param.%s and in parameters", name, name)
+			return fmt.Sprintf("parameter %q is given both as param.%s and in parameters", name, name)
 		}
-		text[name] = v
 	}
-	return text, ""
+	return ""
 }

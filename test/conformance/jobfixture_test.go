@@ -55,12 +55,14 @@ L: [2, 1.0e+20, "x"]
 	if err := yaml.Unmarshal([]byte(src), &node); err != nil {
 		t.Fatal(err)
 	}
-	got, numbers, err := conformance.SubmittedParameters(&node)
+	got, raw, err := conformance.SubmittedParameters(&node)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wantNumbers := map[string]bool{"A": true, "B": true, "C": true, "E": true}; !reflect.DeepEqual(numbers, wantNumbers) {
-		t.Errorf("SubmittedParameters numbers = %#v, want %#v", numbers, wantNumbers)
+	// The numbers and the list are sent as JSON, so a list reaches sqi as an
+	// array, not as its JSON text in a string.
+	if wantRaw := map[string]bool{"A": true, "B": true, "C": true, "E": true, "L": true}; !reflect.DeepEqual(raw, wantRaw) {
+		t.Errorf("SubmittedParameters raw JSON = %#v, want %#v", raw, wantRaw)
 	}
 	want := map[string]string{
 		"A": "1.0",
@@ -83,15 +85,15 @@ func TestSubmittedParameters_NonJSONNumbersAreText(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("X: 0x1F\nY: .inf\nZ: 1_000\nT: true\nN: null\n"), &node); err != nil {
 		t.Fatal(err)
 	}
-	got, numbers, err := conformance.SubmittedParameters(&node)
+	got, raw, err := conformance.SubmittedParameters(&node)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := map[string]string{"X": "0x1F", "Y": ".inf", "Z": "1_000", "T": "true", "N": "null"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("SubmittedParameters = %#v, want %#v", got, want)
 	}
-	if len(numbers) != 0 {
-		t.Errorf("SubmittedParameters numbers = %#v, want none", numbers)
+	if len(raw) != 0 {
+		t.Errorf("SubmittedParameters raw JSON = %#v, want none", raw)
 	}
 }
 
