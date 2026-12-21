@@ -10,6 +10,72 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/) and
 > `docs/development.md`). It is refreshed during release prep and again by the
 > release workflow, which bundles it into the release archives.
 
+## [0.6.0] — 2026-12-21
+
+
+### Bug Fixes
+
+- **openjd:** Close seven OpenJD conformance gaps found by the job fixtures ([#308](https://github.com/uberware/sqi/issues/308)) ([1f6137a](https://github.com/uberware/sqi/commit/1f6137a8fa2dae0b6d755e777d4b8c18998c5a01))
+- **openjd:** Leave literal paths unresolved in host-context checks ([#310](https://github.com/uberware/sqi/issues/310)) ([56f4ab5](https://github.com/uberware/sqi/commit/56f4ab5a3bf4f05c23231c0503ac708966e1aeee))
+- **openjd:** Decode the full string escape table and read CR line breaks as LF ([#311](https://github.com/uberware/sqi/issues/311)) ([d72c783](https://github.com/uberware/sqi/commit/d72c783cc51509467030f4d1a7a5d729fd38a7d8))
+- **openjd:** Refuse a control character in a re_sub replacement ([#314](https://github.com/uberware/sqi/issues/314)) ([3ac877a](https://github.com/uberware/sqi/commit/3ac877a0f408b5691f5d77c14c8062e3ae202933))
+- **openjd:** Refuse a NUL character in repr_sh ([#315](https://github.com/uberware/sqi/issues/315)) ([423274c](https://github.com/uberware/sqi/commit/423274c32cc6e1f0963764260725c75eb7334afd))
+- **openjd:** Accept Hangul syllable names and name aliases in \N{name} ([#316](https://github.com/uberware/sqi/issues/316)) ([032cc87](https://github.com/uberware/sqi/commit/032cc875e02494ead6a5b62453d3256ebc62ee59))
+- **openjd:** Type round and int ** int by a known argument when the other is unresolved ([#318](https://github.com/uberware/sqi/issues/318)) ([2fbd9e7](https://github.com/uberware/sqi/commit/2fbd9e7d1be81eadda03511cd444ff21713d9574))
+- **scheduler:** Close the bad-worker protection review leftovers ([#320](https://github.com/uberware/sqi/issues/320)) ([ed00a14](https://github.com/uberware/sqi/commit/ed00a147e03bc455f253d00c4cf8b5c82a24aabd))
+- **scheduler:** Read hand-backs from a worker-only field, never the failure message ([#321](https://github.com/uberware/sqi/issues/321)) ([0e9f06d](https://github.com/uberware/sqi/commit/0e9f06d842a7c735e17282fcc7903e15dbe53dae))
+- **openjd:** Follow the spec for range expressions and raise the EXPR operation-limit ceiling ([#323](https://github.com/uberware/sqi/issues/323)) ([7a18cf8](https://github.com/uberware/sqi/commit/7a18cf846bbdf6fb776fc9886fadede7c37cf133))
+- **expr:** Bound the program a regular expression compiles to ([#324](https://github.com/uberware/sqi/issues/324)) ([12f74e0](https://github.com/uberware/sqi/commit/12f74e033afa9a41da9785b412629fa566675bf6))
+- **expr:** Bound the work a regular expression match does ([#325](https://github.com/uberware/sqi/issues/325)) ([33e3d28](https://github.com/uberware/sqi/commit/33e3d28ade491db49d3666923b8a824252eb3d29))
+- **expr:** Type union-typed values one member at a time and unify list membership ([#331](https://github.com/uberware/sqi/issues/331)) ([e32ca7c](https://github.com/uberware/sqi/commit/e32ca7c696c0c9ffe28f12d256e8553b1391ad3f))
+- **openjd:** Refuse non-string scalars, empty descriptions and modeless cancelations, and render numeric strings ([#332](https://github.com/uberware/sqi/issues/332)) ([7bd2e06](https://github.com/uberware/sqi/commit/7bd2e06a47e3bf3ce79f3380d548580dd7ca4a01))
+- **expr:** Bound regex thread memory, charge membership like equality, and stop phase-3 evaluation on cancel or action timeout ([#333](https://github.com/uberware/sqi/issues/333)) ([32c777e](https://github.com/uberware/sqi/commit/32c777e33984ee62588c69a26aeacdb306ff42f7))
+- **worker:** Re-register a restarted worker whose registration was lost, and refuse a second process with the same ID ([#334](https://github.com/uberware/sqi/issues/334)) ([7e40c09](https://github.com/uberware/sqi/commit/7e40c0933a3dfdccab0746ab8c11884363662e8a))
+- **expr:** Type union index and slice bounds member-wise, drop nulltype when indexing a list, and read a None slice bound as absent ([#335](https://github.com/uberware/sqi/issues/335)) ([bf36c69](https://github.com/uberware/sqi/commit/bf36c6997ed6c2c845c4f862d69a396baa629b80))
+- **scheduler:** Refresh the workers gauge off the worker consumer, and keep the throwaway PostgreSQL cluster on tmpfs ([#336](https://github.com/uberware/sqi/issues/336)) ([a044f5e](https://github.com/uberware/sqi/commit/a044f5e282484230eede1c6db026cd93ee562747))
+- **openjd:** Type Task.RawParam of a PATH task parameter as string and check host-requirement values after resolution ([#337](https://github.com/uberware/sqi/issues/337)) ([0b22484](https://github.com/uberware/sqi/commit/0b22484529d73b9eb30572f8b9d1a67ec4b607e8))
+- **openjd:** Check environment descriptions, and score a job fixture whose OS requirement excludes the host as not applicable ([#339](https://github.com/uberware/sqi/issues/339)) ([d7d490a](https://github.com/uberware/sqi/commit/d7d490a4c01e28aa96a3d56df7a6737cddaf9881))
+- **openjd:** Keep a YAML scalar's kind, print template FLOAT numbers as Python repr, and resolve job names at submission ([#340](https://github.com/uberware/sqi/issues/340)) ([91c3d3c](https://github.com/uberware/sqi/commit/91c3d3ce57af576a193066c5096bfa22e175b352))
+- **openjd:** Bind a FLOAT parameter submitted as a JSON number as Python repr ([#341](https://github.com/uberware/sqi/issues/341)) ([ef5a07b](https://github.com/uberware/sqi/commit/ef5a07b03a2d32a4c95d6263e5b41a151cf233a7))
+- **openjd:** Keep an EXPR float literal's source spelling (§1.3.4) ([#342](https://github.com/uberware/sqi/issues/342)) ([0f4d04b](https://github.com/uberware/sqi/commit/0f4d04b7f0f1a4d36a20e31d293988c8344da961))
+- **store:** Export SQLite WAL checkpoint metrics, add an opt-in WAL size limit, and judge the load harness's WAL finding on checkpoints ([#345](https://github.com/uberware/sqi/issues/345)) ([a352bee](https://github.com/uberware/sqi/commit/a352beee76279cfaeffff94664bf82366407968f))
+- **store:** Let SQLite's automatic checkpoint run after single-statement writes and apply SQLite pragmas to every connection ([#346](https://github.com/uberware/sqi/issues/346)) ([59e440d](https://github.com/uberware/sqi/commit/59e440d1fbe0291f7de3435d6b76bddf08a2ba40))
+- **store:** Apply review fixes to the SQLite single-row write path and DSN pragmas ([#347](https://github.com/uberware/sqi/issues/347)) ([e5facec](https://github.com/uberware/sqi/commit/e5faceca7c06281cea254e3a28b1f3e5ca37eea9))
+- Keep job-parameter errors stable, export ParameterValue, retry preset library server errors and tidy the worker page's EXPR limits ([#348](https://github.com/uberware/sqi/issues/348)) ([bf260f6](https://github.com/uberware/sqi/commit/bf260f6998e56c8d508b6ad480381b5bf7c34604))
+- **worker:** Ignore a repeated assignment of a running attempt and count a task finishing its onExit as completed at shutdown ([#349](https://github.com/uberware/sqi/issues/349)) ([497b60d](https://github.com/uberware/sqi/commit/497b60dc77b1b6d87d9a81a516e1838b5d6b5a5c))
+- **loadtest:** Total lease transactions from their outcomes, build every lease reply in one place and correct the worker-removal locking docs ([#350](https://github.com/uberware/sqi/issues/350)) ([6a3381b](https://github.com/uberware/sqi/commit/6a3381b9626e597334674a7b18df343dae231542))
+- **store:** Keep a worker that still holds a task out of offline retention and lock its row before the delete ([#351](https://github.com/uberware/sqi/issues/351)) ([ee593ed](https://github.com/uberware/sqi/commit/ee593ed04ec9f4525d551df7a0ee9f8cfbdd450b))
+- **scheduler:** Reclaim the task of a worker leased to while offline once it goes silent ([#352](https://github.com/uberware/sqi/issues/352)) ([564945a](https://github.com/uberware/sqi/commit/564945a3ca55e98a076f3e53ea85cc4fe0966447))
+
+
+### CI
+
+- Retry the Windows ffmpeg install and fail when it never arrives ([#304](https://github.com/uberware/sqi/issues/304)) ([379678f](https://github.com/uberware/sqi/commit/379678f7a2ff5edbd229e95054159a8c15fc2301))
+
+
+### Documentation
+
+- **load:** Record 10,000-worker figures on PostgreSQL ([#330](https://github.com/uberware/sqi/issues/330)) ([bf2c963](https://github.com/uberware/sqi/commit/bf2c963605a734ae36cf541d93105bc03735459a))
+- **architecture:** Add the lock-order rows for the worker and ephemeral-worker deletes ([#356](https://github.com/uberware/sqi/issues/356)) ([3b291cf](https://github.com/uberware/sqi/commit/3b291cfa36b1438e7058a7bc2124a2dcaa60fccb))
+
+
+### Features
+
+- **sdk:** Add sqi job wait and sqi job watch over a per-job WebSocket subject ([#312](https://github.com/uberware/sqi/issues/312)) ([a5e395c](https://github.com/uberware/sqi/commit/a5e395c0264d4c89b2e1c12054041f6f39a33a09))
+- **ws:** Order job pushes by a monotonic stamp and signal missed pushes ([#317](https://github.com/uberware/sqi/issues/317)) ([1c37ea9](https://github.com/uberware/sqi/commit/1c37ea98317b8432fc52b97b7ec4a37f79c48e92))
+- **loadtest:** Report first leases per job class and document the dispatch order ([#319](https://github.com/uberware/sqi/issues/319)) ([70a9d41](https://github.com/uberware/sqi/commit/70a9d41fa62b904513f50047fe65dae04435d9e5))
+- Color-coded job labels ([#338](https://github.com/uberware/sqi/issues/338)) ([3a4c514](https://github.com/uberware/sqi/commit/3a4c5140065103f6db1eed80db2149a2c9eba871))
+- Show each worker's EXPR limits, withheld reason and extensions in the API, web UI and Python SDK ([#343](https://github.com/uberware/sqi/issues/343)) ([eff0348](https://github.com/uberware/sqi/commit/eff034822a3d01871398fb3a2f8d6ebbf3859ec9))
+- **worker:** Show environment onEnter/onExit output in the task log and run onExit before the final status ([#344](https://github.com/uberware/sqi/issues/344)) ([1a20dd1](https://github.com/uberware/sqi/commit/1a20dd1ffaa7c7f06a4bd5a808b8b3128d3699c3))
+
+
+### Testing
+
+- **integration:** Sample the Windows stall test every 2s so one clock tick cannot reset it ([#306](https://github.com/uberware/sqi/issues/306)) ([9fc4aaa](https://github.com/uberware/sqi/commit/9fc4aaa08b499ecacbdaca949da9d956f468df28))
+- **conformance:** Score the OpenJD base/jobs and EXPR/jobs fixtures through a real server and workers ([#307](https://github.com/uberware/sqi/issues/307)) ([13a382c](https://github.com/uberware/sqi/commit/13a382c6097581636c25cb28b016f25964556ef5))
+- **executor:** Time the silent-idle stall from the task's first line ([#313](https://github.com/uberware/sqi/issues/313)) ([fd615b8](https://github.com/uberware/sqi/commit/fd615b84ffbc9f7cc2769cf9c3a4467246180220))
+- Reserve loopback test ports through testport ([#328](https://github.com/uberware/sqi/issues/328)) ([cc6b2d0](https://github.com/uberware/sqi/commit/cc6b2d020fed0a10dc11f36059012eaa19a577ef))
+
 ## [0.5.0] — 2026-12-07
 
 
