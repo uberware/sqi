@@ -116,7 +116,7 @@ func TestPreparedWriteStatements_FindsTheKnownWrites(t *testing.T) {
 	got := preparedWriteStatements(t)
 	for _, w := range []string{
 		"stmtInsertFarm", "stmtDeleteFarm", "stmtSetTaskUnschedulableReason", "stmtSetBrokerIdentity",
-		"stmtDeleteExpiredSessions", "stmtUpdateWorkerHeartbeat", "stmtDeleteOfflineWorkers", "stmtUpdateProduct",
+		"stmtDeleteExpiredSessions", "stmtUpdateWorkerHeartbeat", "stmtUpsertWorker", "stmtUpdateProduct",
 	} {
 		if !got[w] {
 			t.Errorf("%s is not classified as a write", w)

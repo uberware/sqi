@@ -132,7 +132,6 @@ type Store struct {
 	stmtListStaleWorkers         *dbStmt
 	stmtCountIdleWorkers         *dbStmt
 	stmtCountIdleWorkersAllFarms *dbStmt
-	stmtDeleteOfflineWorkers     *dbStmt
 
 	// ── jobs ─────────────────────────────────────────────────────────────
 	stmtGetJob     *dbStmt
@@ -573,9 +572,6 @@ func (s *Store) prepareAll(ctx context.Context) error {
 		return err
 	}
 	if s.stmtCountIdleWorkersAllFarms, err = s.prepare(ctx, sqlCountIdleWorkersAllFarms); err != nil {
-		return err
-	}
-	if s.stmtDeleteOfflineWorkers, err = s.prepare(ctx, sqlDeleteOfflineWorkersBefore); err != nil {
 		return err
 	}
 

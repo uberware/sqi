@@ -460,6 +460,35 @@ func TestDeleteWorkerIfRemovable_RefusesAWorkerWithWorkInFlight(t *testing.T) {
 	}
 }
 
+// TestDeleteOfflineWorkersBefore_KeepsAWorkerWithWorkInFlight pins that
+// offline retention keeps a worker past the cutoff while a task is assigned to
+// or running on it, and deletes it once it is idle.
+func TestDeleteOfflineWorkersBefore_KeepsAWorkerWithWorkInFlight(t *testing.T) {
+	for _, status := range []store.TaskStatus{store.TaskStatusAssigned, store.TaskStatusRunning} {
+		for name, st := range newStores(t) {
+			t.Run(string(status)+"/"+name, func(t *testing.T) {
+				ctx, now := t.Context(), time.Now().UTC()
+				g := seedGraph(t, st, graphOpts{jobStatus: store.JobStatusRunning},
+					stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{status}})
+				seedWorker(t, st, g.Farm.ID, store.WorkerStatusOffline, now.Add(-time.Hour))
+				removed, err := st.DeleteOfflineWorkersBefore(ctx, now)
+				if err != nil || len(removed) != 0 {
+					t.Fatalf("retention with a task %s = (%+v, %v), want nothing removed", status, removed, err)
+				}
+				if _, err := st.GetWorker(ctx, fixtureWorkerID); err != nil {
+					t.Fatalf("GetWorker after retention: %v, want the worker kept", err)
+				}
+				task := g.Tasks["a"][0]
+				storetest.Complete(t, st, g.Attempts[task.ID], store.TaskStatusSucceeded)
+				removed, err = st.DeleteOfflineWorkersBefore(ctx, now)
+				if err != nil || len(removed) != 1 || removed[0].ID != fixtureWorkerID {
+					t.Fatalf("retention once idle = (%+v, %v), want only %q", removed, err, fixtureWorkerID)
+				}
+			})
+		}
+	}
+}
+
 // TestOfflineWorker_IgnoresASupersededInstance pins the stale-deregister race:
 // a deregister from a process the worker's latest registration replaced must
 // not take the new process offline or reclaim the task it is running. An empty

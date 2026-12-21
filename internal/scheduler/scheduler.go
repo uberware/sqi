@@ -2340,9 +2340,9 @@ func (s *Scheduler) logLivenessDeferred(ctx context.Context, up time.Time) {
 
 // sweepRetiredWorkers hard-deletes workers that have been offline longer than
 // OfflineWorkerRetention, bounding the worker table's growth on farms with
-// ephemeral nodes. An offline worker's in-flight tasks were reclaimed when it
-// went offline, so no reclaim is needed here. Disabled and online
-// workers are never auto-removed. A non-positive retention disables the sweep.
+// ephemeral nodes. It reclaims nothing: the store keeps a worker that still
+// holds an assigned or running task. Disabled and online workers are never
+// auto-removed. A non-positive retention disables the sweep.
 func (s *Scheduler) sweepRetiredWorkers(ctx context.Context) {
 	if s.cfg.OfflineWorkerRetention <= 0 {
 		return

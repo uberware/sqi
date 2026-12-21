@@ -454,8 +454,8 @@ func (s *Store) hasWorkInFlightLocked(workerID string) bool {
 
 // DeleteOfflineWorkersBefore hard-deletes every enabled offline worker last
 // seen before cutoff and returns the removed records. Online workers, disabled
-// ones, workers that have never sent a heartbeat and every member of a capacity
-// group are left untouched.
+// ones, workers that have never sent a heartbeat, workers holding a task and
+// every member of a capacity group are left untouched.
 func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time) ([]store.Worker, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -471,7 +471,7 @@ func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time
 		if w.CapacityGroupID != "" {
 			continue
 		}
-		if !heartbeatBefore(w, cutoff) {
+		if !heartbeatBefore(w, cutoff) || s.hasWorkInFlightLocked(id) {
 			continue
 		}
 		w = cloneWorker(w)

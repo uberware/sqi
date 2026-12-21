@@ -1606,6 +1606,52 @@ func TestRace_OfflineWorkerDeleteIsAtomic(t *testing.T) {
 // raceBackends opens a store with a pause hook on each backend a forced
 // interleaving can run on: SQLite always, and PostgreSQL when it is
 // configured and SQI_TEST_PG_FORCE_TX_RETRY is off (see pgRace).
+// TestRace_OfflineWorkerDeleteKeepsAWorkerALeaseIsWriting: a lease to an
+// offline worker, paused after it has assigned the task and before it commits,
+// holds the worker's row; offline retention running then waits for it and
+// keeps the worker, which holds the leased task.
+func TestRace_OfflineWorkerDeleteKeepsAWorkerALeaseIsWriting(t *testing.T) {
+	for name, open := range raceBackends() {
+		t.Run(name, func(t *testing.T) {
+			st, p := open(t)
+			w := seedWorld(t, st, 1)
+			old := time.Now().UTC().Add(-time.Hour)
+			if _, _, err := st.RegisterWorker(t.Context(), store.Worker{
+				ID: "off", FarmID: w.FarmID, Hostname: "off", Status: store.WorkerStatusOffline, LastHeartbeatAt: &old,
+			}); err != nil {
+				t.Fatalf("RegisterWorker: %v", err)
+			}
+			p.atStatement(sqlstore.SQLNextAttemptNumber) // the task is assigned, the worker row held, nothing committed
+			var (
+				lease   store.LeaseResult
+				removed []store.Worker
+			)
+			lerr, derr, waited := interleave(t, p,
+				func() (err error) { lease, err = st.LeaseTask(t.Context(), leaseReq(w.Tasks[0], "off")); return },
+				func() (err error) {
+					removed, err = st.DeleteOfflineWorkersBefore(t.Context(), time.Now().UTC())
+					return
+				})
+			assertPausedAt(t, p, sqlstore.SQLNextAttemptNumber)
+			if lerr != nil || derr != nil {
+				t.Fatalf("lease err %v, retention err %v", lerr, derr)
+			}
+			if !waited {
+				t.Error("retention did not wait for the lease's hold on the worker")
+			}
+			if lease.Outcome != store.LeaseLeased {
+				t.Fatalf("lease outcome = %s, want leased", lease.Outcome)
+			}
+			if len(removed) != 0 {
+				t.Fatalf("retention removed %+v, want the worker kept: it holds the task the lease assigned", removed)
+			}
+			if _, err := st.GetWorker(t.Context(), "off"); err != nil {
+				t.Fatalf("GetWorker after retention = %v, want the worker kept", err)
+			}
+		})
+	}
+}
+
 func raceBackends() map[string]func(*testing.T) (store.Store, *pause) {
 	backends := map[string]func(*testing.T) (store.Store, *pause){
 		"sqlite": func(t *testing.T) (store.Store, *pause) { st, p := sqliteRace(t); return st, p },

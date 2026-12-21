@@ -608,8 +608,9 @@ type WorkerStore interface {
 	// Members of a capacity group are kept too: a named machine stays until
 	// an operator removes it, and an ephemeral member is the capacity sweep's
 	// to delete, since that deletion also revokes its credential and this one
-	// does not. Used by the scheduler's offline-retention sweep to bound the
-	// growth of the worker table.
+	// does not. A worker holding an assigned or running task is kept until
+	// the task leaves that status. Used by the scheduler's offline-retention
+	// sweep to bound the growth of the worker table.
 	DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time) ([]Worker, error)
 }
 
