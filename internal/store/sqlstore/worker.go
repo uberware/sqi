@@ -215,18 +215,34 @@ DELETE FROM workers
 WHERE id = ? AND status = 'offline'
   AND NOT ` + sqlWorkerHasWorkInFlight
 
-	// Deletes enabled offline workers in no capacity group last seen before
-	// the cutoff and returns the removed rows so the caller can emit
-	// notifications. A disabled worker is kept until an operator removes it,
-	// and a group member is left to the capacity sweep, which revokes an
-	// ephemeral member's credential as it deletes the row. NULL
+	// sqlOfflineRetentionWhere matches the workers offline retention deletes:
+	// enabled, offline, last seen before the cutoff it binds, in no capacity
+	// group and holding no task. A disabled worker is kept until an operator
+	// removes it, and a group member is left to the capacity sweep, which
+	// revokes an ephemeral member's credential as it deletes the row. A worker
+	// leased to while offline keeps its row until it holds no task. NULL
 	// last_heartbeat_at never matches (NULL < ? is NULL), so a never-seen
 	// worker is left alone.
-	sqlDeleteOfflineWorkersBefore = `
-DELETE FROM workers
-WHERE status = 'offline' AND NOT disabled AND last_heartbeat_at < ?
+	sqlOfflineRetentionWhere = `status = 'offline' AND NOT disabled AND last_heartbeat_at < ?
   AND capacity_group_id IS NULL
-RETURNING ` + workerCols
+  AND NOT ` + sqlWorkerHasWorkInFlight
+
+	// sqlListOfflineWorkersBefore lists, in id order, the workers offline
+	// retention would delete, for the transaction to lock before it deletes.
+	sqlListOfflineWorkersBefore = `
+SELECT id FROM workers
+WHERE ` + sqlOfflineRetentionWhere + `
+ORDER BY id`
+
+	// sqlDeleteOfflineWorkersHead and sqlDeleteOfflineWorkersTail delete the
+	// workers of an IN list that still match retention's rule and return the
+	// removed rows so the caller can emit notifications. They bind the cutoff
+	// before the list.
+	sqlDeleteOfflineWorkersHead = `
+DELETE FROM workers
+WHERE ` + sqlOfflineRetentionWhere + `
+  AND id IN (`
+	sqlDeleteOfflineWorkersTail = `) RETURNING ` + workerCols
 
 	sqlGetCapacityGroupExists = `SELECT 1 FROM capacity_groups WHERE id = ?`
 
@@ -769,39 +785,48 @@ func (s *Store) DeleteWorkerIfRemovable(ctx context.Context, id string) error {
 	return store.ErrConflict
 }
 
-// deleteWorkersChunkSize is how many worker IDs one exclusion delete of
+// deleteWorkersChunkSize is how many worker IDs one delete of
 // DeleteOfflineWorkersBefore binds, below the bind limit of either database.
 const deleteWorkersChunkSize = 1000
 
 // DeleteOfflineWorkersBefore implements [store.WorkerStore].
-// The workers and their exclusions are deleted in one transaction, fenced or
-// not, so a failure leaves no exclusion row of a deleted worker behind. The
-// deleted rows are read in full before the exclusion deletes run, a chunk of
-// workers per statement.
+//
+// Anchors: each candidate worker, in id order. The candidates are listed,
+// locked, then deleted by a statement that re-checks the rule, so a lease that
+// holds a candidate's row (shared) commits its task before the delete reads
+// the tasks, and the delete keeps that worker. The workers and their
+// exclusions are deleted in one transaction, fenced or not, so a failure
+// leaves no exclusion row of a deleted worker behind.
 func (s *Store) DeleteOfflineWorkersBefore(ctx context.Context, cutoff time.Time) ([]store.Worker, error) {
+	before := TimeText(cutoff)
 	return inTxValue(ctx, s, "delete offline workers", func(tx *dbTx) ([]store.Worker, txOutcome, error) {
-		workers, err := deleteOfflineWorkersTx(ctx, tx, s.stmtDeleteOfflineWorkers, cutoff)
+		ids, err := queryIDs(ctx, &tx.dbConn, sqlListOfflineWorkersBefore, before)
 		if err != nil {
 			return nil, txRollback, err
 		}
-		for chunk := range slices.Chunk(workers, deleteWorkersChunkSize) {
-			placeholders := qmarks(len(chunk))
-			args := make([]any, len(chunk))
-			for i, worker := range chunk {
-				args[i] = worker.ID
+		if ids, err = lockWorkerAnchorsTx(ctx, tx, ids); err != nil {
+			return nil, txRollback, err
+		}
+		var workers []store.Worker
+		for chunk := range slices.Chunk(ids, deleteWorkersChunkSize) {
+			deleted, err := deleteOfflineWorkersTx(ctx, tx, before, chunk)
+			if err != nil {
+				return nil, txRollback, err
 			}
-			if _, err := tx.ExecContext(ctx, sqlDeleteWorkersExclusionsIn+placeholders+")", args...); err != nil {
-				return nil, txRollback, mapErr(err)
-			}
+			workers = append(workers, deleted...)
 		}
 		return workers, txCommit, nil
 	})
 }
 
-// deleteOfflineWorkersTx runs stmt, sqlDeleteOfflineWorkersBefore, and
-// returns the deleted rows, closing the cursor before it returns.
-func deleteOfflineWorkersTx(ctx context.Context, tx *dbTx, stmt *dbStmt, cutoff time.Time) ([]store.Worker, error) {
-	rows, err := tx.Stmt(ctx, stmt).QueryContext(ctx, TimeText(cutoff))
+// deleteOfflineWorkersTx deletes the workers in ids that still match
+// retention's rule for the cutoff before, then their exclusions, and returns
+// the deleted rows. The rows are read in full, and the cursor closed, before the
+// exclusions are deleted.
+func deleteOfflineWorkersTx(ctx context.Context, tx *dbTx, before string, ids []string) ([]store.Worker, error) {
+	placeholders := qmarks(len(ids))
+	rows, err := tx.QueryContext(ctx, sqlDeleteOfflineWorkersHead+placeholders+sqlDeleteOfflineWorkersTail,
+		append([]any{before}, stringArgs(ids)...)...)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -817,7 +842,18 @@ func deleteOfflineWorkersTx(ctx context.Context, tx *dbTx, stmt *dbStmt, cutoff 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return workers, rows.Close()
+	if err := rows.Close(); err != nil || len(workers) == 0 {
+		return workers, err
+	}
+	deleted := make([]string, len(workers))
+	for i, worker := range workers {
+		deleted[i] = worker.ID
+	}
+	placeholders = qmarks(len(deleted))
+	if _, err := tx.ExecContext(ctx, sqlDeleteWorkersExclusionsIn+placeholders+")", stringArgs(deleted)...); err != nil {
+		return nil, mapErr(err)
+	}
+	return workers, nil
 }
 
 // SetWorkerCapacityGroup implements [store.WorkerStore].

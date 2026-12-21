@@ -1284,16 +1284,15 @@ worker's rows and then waited for the job's anchor would deadlock with it. A
 re-enable (below), which writes under the job anchors, therefore takes each
 job's anchor before it touches the job's rows. A worker's removal
 (`DeleteWorkerIfRemovable`; retention's `DeleteOfflineWorkersBefore`, which
-locks the worker rows by its `DELETE`; and the ephemeral deletes
+locks each candidate's worker row first; and the ephemeral deletes
 `DeleteEphemeralWorker`, `DeleteVanishedEphemeralWorker` and
 `FinishRetirement`) holds only worker rows while it deletes the worker's rows
 and takes no job anchor, so it cannot close that cycle.
-`DeleteWorkerIfRemovable` and the ephemeral deletes also refuse a worker with a
-task in flight, so no report writes the worker's exclusion row after them.
-Retention has no such check: it relies on going offline having reclaimed the
-worker's tasks, so a report from a worker leased to while offline (see
-[Known gaps](#known-gaps)) can write a row for a worker retention has
-deleted.
+Each of them also refuses a worker with a task assigned or running, so no
+report writes the worker's exclusion row after it is deleted. Retention needs
+the check because a worker can be leased to while offline (see
+[Known gaps](#known-gaps)), so going offline does not guarantee it holds no
+task.
 
 Quarantine (`AutoDisableWorker`) runs afterwards in its own transaction,
 taking the worker row and then the row of the farm of the job whose failure
@@ -1659,6 +1658,7 @@ The anchors each operation takes:
 | `FinishRetirement`, `AbortRetirement` | the worker row | `FinishRetirement` puts the member to sleep and offline, then deletes an ephemeral one with the same statement and credential revoke as `DeleteEphemeralWorker`, in the same transaction. |
 | `MarkWaking` | each named worker row, sorted by id | |
 | `FailWakes`, `ExpireRetirements` | each candidate's worker row, sorted by id | The candidates are read unlocked; the `UPDATE` re-checks the group, the power state and the cutoff under the locks, so a candidate that changed meanwhile is skipped. |
+| `DeleteOfflineWorkersBefore` (retention) | each candidate's worker row, sorted by id | The candidates are read unlocked; the `DELETE` re-checks the rule, the in-flight condition included, under the locks. A lease holds the worker row shared, so a lease that is writing a task to a candidate commits before the `DELETE` reads the tasks, and the worker is kept. Pinned by `TestRace_OfflineWorkerDeleteKeepsAWorkerALeaseIsWriting`. |
 | `UpdateUserKeepingAdmin`, `DeleteUser` (last-admin guard) | every enabled admin's user row, sorted by id | The admin set is read before the locks; the guard in the statement re-counts the enabled admins after them. An account promoted to admin in between is not locked, but a promotion only adds admins, so it cannot make the guard pass wrongly. |
 
 **A job's `updated_at` strictly increases.** Most job writes take `now` from

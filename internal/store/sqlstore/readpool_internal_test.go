@@ -81,7 +81,7 @@ func TestPoolFor_RoutesEveryPreparedStatement(t *testing.T) {
 		"sqlInsertTask":                     sqlInsertTask,
 		"sqlCASTaskStatus":                  sqlCASTaskStatus,
 		"sqlDeleteJobRow":                   sqlDeleteJobRow,
-		"sqlDeleteOfflineWorkersBefore":     sqlDeleteOfflineWorkersBefore, // DELETE ... RETURNING
+		"sqlDeleteOfflineWorkersHead":       sqlDeleteOfflineWorkersHead,   // DELETE ... RETURNING
 		"sqlUpdateUser":                     sqlUpdateUser,                 // UPDATE ... RETURNING
 		"sqlSetUserDisplayName":             sqlSetUserDisplayName,         // UPDATE ... RETURNING
 		"sqlIncrementJobFailure":            sqlIncrementJobFailure,        // UPDATE ... RETURNING
