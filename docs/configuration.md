@@ -1038,6 +1038,7 @@ the file's size as well, enable [`store.wal_size_limit`](#storewal_size_limitena
 | **Type** | `bool` |
 | **Default** | `false` |
 | **Env var** | `SQI_STORE_WAL_SIZE_LIMIT_ENABLED` |
+| **Since** | v0.6.0 |
 
 Trims the SQLite WAL file back to
 [`store.wal_size_limit.max_mb`](#storewal_size_limitmax_mb) at the first commit
@@ -1070,6 +1071,7 @@ store:
 | **Type** | `int` |
 | **Default** | `16` |
 | **Env var** | `SQI_STORE_WAL_SIZE_LIMIT_MAX_MB` |
+| **Since** | v0.6.0 |
 
 The size, in megabytes (MiB), the WAL file is trimmed back to when
 [`store.wal_size_limit.enabled`](#storewal_size_limitenabled) is on. The

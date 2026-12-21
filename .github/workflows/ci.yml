@@ -2874,7 +2874,7 @@ jobs:
   # ── Submitter client: lint + type-check ──────────────────────────────────────
   # Like python-lint, ruff and mypy run once on one Python. The in-repo
   # sqi-sdk is installed first (`pip install -e ../python`) so the
-  # submitter's `sqi-sdk>=0.1` dependency resolves to it, not to a PyPI
+  # submitter's `sqi-sdk>=0.6` dependency resolves to it, not to a PyPI
   # release.
   submitter-lint:
     name: Submitter client lint + type-check
