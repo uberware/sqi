@@ -26,6 +26,15 @@ const workerCols = `
 const sqlWorkerHasWorkInFlight = `EXISTS (SELECT 1 FROM tasks t
   WHERE t.assigned_worker_id = workers.id AND t.status IN ('assigned', 'running'))`
 
+// sqlWorkerSilentSinceLease is true when the worker row's id holds an assigned
+// or running task and was assigned none at or after the cutoff it binds: being
+// leased a task is evidence the worker was alive then, newer than the
+// heartbeat of a worker leased to while offline. It is a fragment for a WHERE
+// clause over workers.
+const sqlWorkerSilentSinceLease = `(` + sqlWorkerHasWorkInFlight + `
+  AND NOT EXISTS (SELECT 1 FROM tasks t
+    WHERE t.assigned_worker_id = workers.id AND t.status IN ('assigned', 'running') AND t.assigned_at >= ?))`
+
 // sqlWorkerEffectiveStatus is [store.Worker.EffectiveStatus] in SQL, for the
 // status filter and sort: 'disabled' while the flag is set, else the liveness.
 const sqlWorkerEffectiveStatus = `CASE WHEN disabled THEN 'disabled' ELSE status END`
@@ -175,10 +184,13 @@ RETURNING status, power_state`
 	// unknown worker, a late heartbeat and one from another instance apart.
 	sqlWorkerInstanceID = `SELECT instance_id FROM workers WHERE id = ?`
 
-	// sqlListStaleWorkers lists the heartbeat sweep's candidates: online
-	// workers, disabled or not, whose heartbeat is older than the cutoff.
+	// sqlListStaleWorkers lists the heartbeat sweep's candidates: workers,
+	// disabled or not, whose heartbeat is older than the cutoff and that are
+	// online, or hold an assigned or running task and were leased none since
+	// the cutoff (an offline worker holds one when it was leased to while
+	// offline). Binds: cutoff, cutoff.
 	sqlListStaleWorkers = `SELECT ` + workerCols + `
-FROM workers WHERE status = 'online' AND last_heartbeat_at < ?`
+FROM workers WHERE (status = 'online' OR ` + sqlWorkerSilentSinceLease + `) AND last_heartbeat_at < ?`
 
 	// Online, enabled workers with no active (assigned or running) task.
 	// An empty farmID is handled in Go by choosing the appropriate variant.
@@ -720,7 +732,8 @@ func (s *Store) UpdateWorkerHeartbeat(
 
 // ListStaleWorkers implements [store.WorkerStore].
 func (s *Store) ListStaleWorkers(ctx context.Context, before time.Time) ([]store.Worker, error) {
-	rows, err := s.stmtListStaleWorkers.QueryContext(ctx, TimeText(before))
+	cutoff := TimeText(before)
+	rows, err := s.stmtListStaleWorkers.QueryContext(ctx, cutoff, cutoff)
 	if err != nil {
 		return nil, mapErr(err)
 	}

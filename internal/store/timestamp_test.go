@@ -199,7 +199,8 @@ func TestListStaleWorkers_SkipsANeverHeartbeatedWorker(t *testing.T) {
 			registerAt(t, st, farm.ID, "w-silent", store.WorkerStatusOnline, nil)
 			fresh := t1.Add(time.Minute)
 			registerAt(t, st, farm.ID, "w-fresh", store.WorkerStatusOnline, &fresh)
-			// An offline worker is never stale, however old its heartbeat.
+			// An offline worker holding no task is never stale, however old
+			// its heartbeat.
 			registerAt(t, st, farm.ID, "w-offline", store.WorkerStatusOffline, &t0)
 
 			stale, err := st.ListStaleWorkers(t.Context(), t1)

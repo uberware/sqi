@@ -655,6 +655,59 @@ func TestSweepStaleWorkers_AnnouncesOnlyWorkersTakenOffline(t *testing.T) {
 	}
 }
 
+// TestSweepStaleWorkers_ReclaimsTheTaskOfASilentOfflineWorker pins the sweep
+// for a worker the store holds offline that was leased a task, reported it
+// running and went silent: the task is reclaimed, its attempt closed as
+// failed, and the worker, which was already offline, is not announced again.
+func TestSweepStaleWorkers_ReclaimsTheTaskOfASilentOfflineWorker(t *testing.T) {
+	st := newCheckedFake(t)
+	rec := &workerRecordingNotifier{}
+	s := newRetentionScheduler(st, 0, rec)
+	g := seedStatusJob(t, st, statusJob{worker: "w-off", leasedAt: time.Now().UTC().Add(-time.Hour), steps: []statusStep{
+		{name: "s", status: store.StepStatusRunning, tasks: []store.TaskStatus{store.TaskStatusRunning}},
+	}})
+	seedWorkerWithHeartbeat(t, st, "w-off", store.WorkerStatusOffline, time.Hour)
+	task := g.tasks[0][0]
+
+	s.sweepStaleWorkers(t.Context())
+
+	if tk := mustTask(t, st, task.ID); tk.Status != store.TaskStatusReady || tk.AssignedWorkerID != "" {
+		t.Errorf("task = %q on %q, want ready and unassigned", tk.Status, tk.AssignedWorkerID)
+	}
+	att, err := st.GetTaskAttempt(t.Context(), g.attempts[task.ID].ID)
+	if err != nil {
+		t.Fatalf("GetTaskAttempt: %v", err)
+	}
+	if att.Status != store.AttemptStatusFailed || att.Message != store.FailureReasonWorkerOffline {
+		t.Errorf("attempt = %q (%q), want failed with the worker-offline message", att.Status, att.Message)
+	}
+	if w, err := st.GetWorker(t.Context(), "w-off"); err != nil || w.Status != store.WorkerStatusOffline {
+		t.Errorf("worker = (%+v, %v), want offline", w, err)
+	}
+	if len(rec.workers) != 0 {
+		t.Errorf("worker events = %+v, want none: the worker was already offline", rec.workers)
+	}
+}
+
+// TestSweepStaleWorkers_KeepsATaskJustLeasedToAnOfflineWorker pins that the
+// lease counts as evidence of life: an offline worker with an old heartbeat
+// that was leased a task within the heartbeat timeout keeps it.
+func TestSweepStaleWorkers_KeepsATaskJustLeasedToAnOfflineWorker(t *testing.T) {
+	st := newCheckedFake(t)
+	s := newRetentionScheduler(st, 0, &workerRecordingNotifier{})
+	g := seedStatusJob(t, st, statusJob{worker: "w-off", steps: []statusStep{
+		{name: "s", status: store.StepStatusRunning, tasks: []store.TaskStatus{store.TaskStatusRunning}},
+	}})
+	seedWorkerWithHeartbeat(t, st, "w-off", store.WorkerStatusOffline, time.Hour)
+	task := g.tasks[0][0]
+
+	s.sweepStaleWorkers(t.Context())
+
+	if tk := mustTask(t, st, task.ID); tk.Status != store.TaskStatusRunning || tk.AssignedWorkerID != "w-off" {
+		t.Errorf("task = %q on %q, want still running on w-off", tk.Status, tk.AssignedWorkerID)
+	}
+}
+
 func TestNew_WorkerFailureDefaults(t *testing.T) {
 	d := DefaultConfig()
 	if d.DefaultWorkerFailureLimit != 2 || d.DefaultWorkerFailureCooldown != 10*time.Minute ||

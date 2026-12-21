@@ -268,11 +268,11 @@ func (s *Store) closeAttemptsAndReleaseClaimsLocked(matches func(taskID string) 
 // OfflineStaleWorker implements [store.WorkerStore].
 //
 // The outcomes match the SQL store's, which is the reference: the worker
-// goes offline only while it is online, disabled or not, and its
-// heartbeat is strictly older than cutoff (a worker with no recorded heartbeat
-// is never stale, as SQL's NULL comparison has it, and an unknown worker is
-// not stale); otherwise nothing is written. See
-// [Store.offlineWorkerLocked] for what a match does.
+// goes offline only while it is a stale candidate for cutoff (see
+// [Store.staleCandidateLocked]) and its heartbeat is strictly older than
+// cutoff (a worker with no recorded heartbeat is never stale, as SQL's NULL
+// comparison has it, and an unknown worker is not stale); otherwise nothing
+// is written. See [Store.offlineWorkerLocked] for what a match does.
 func (s *Store) OfflineStaleWorker(ctx context.Context, id string, cutoff, now time.Time) ([]store.Task, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -281,7 +281,7 @@ func (s *Store) OfflineStaleWorker(ctx context.Context, id string, cutoff, now t
 	}
 
 	w, ok := s.workers[id]
-	if !ok || w.Status != store.WorkerStatusOnline || !heartbeatBefore(w, cutoff) {
+	if !ok || !s.staleCandidateLocked(w, cutoff) || !heartbeatBefore(w, cutoff) {
 		return nil, false, nil
 	}
 	return s.offlineWorkerLocked(id, now), true, nil

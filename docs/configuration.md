@@ -1310,7 +1310,9 @@ log:
 | **Env var** | `SQI_SCHEDULER_HEARTBEAT_TIMEOUT` |
 
 Duration after which a worker that has not sent a heartbeat is declared offline.
-Its in-flight tasks are reclaimed and re-queued for assignment. The duration is
+Its in-flight tasks are reclaimed and re-queued for assignment. The tasks of a
+worker already offline that was leased a task are reclaimed the same way once
+this long has passed with no heartbeat and no lease to it. The duration is
 measured up to the point the server has applied the heartbeats queued for it,
 not up to now, so a server that falls behind (a paused process, a stalled
 database) does not take live workers offline; see
@@ -1385,10 +1387,11 @@ record, bounding the growth of the worker list on farms with ephemeral nodes
 sweep runs on the heartbeat-sweep tick and only removes workers in the `offline`
 state; `online` and administratively `disabled` workers are never auto-removed,
 and neither is a member of a [capacity group](capacity.md). A worker still
-holding an assigned or running task is kept until the task finishes or is
-canceled. An ephemeral member (a cloud machine that joined by group token) is
-removed by the capacity sweep instead, after the group's `boot_timeout_seconds`, with its credential
-revoked, so it cannot reconnect. Any other worker that reconnects after removal
+holding an assigned or running task is kept until the task leaves that status
+(it finishes, is canceled, or is reclaimed by the heartbeat sweep). An
+ephemeral member (a cloud machine that joined by group token) is removed by the
+capacity sweep instead, after the group's `boot_timeout_seconds`, with its
+credential revoked, so it cannot reconnect. Any other worker that reconnects after removal
 re-registers. Set to `0` to disable
 automatic removal (workers can still be removed manually from the web UI).
 

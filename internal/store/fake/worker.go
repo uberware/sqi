@@ -368,15 +368,15 @@ func heartbeatBefore(w store.Worker, cutoff time.Time) bool {
 }
 
 // ListStaleWorkers returns workers whose last heartbeat is older than before
-// (see [heartbeatBefore]) and whose status is [store.WorkerStatusOnline],
-// disabled or not.
+// (see [heartbeatBefore]) and that are stale candidates (see
+// [Store.staleCandidateLocked]), disabled or not.
 func (s *Store) ListStaleWorkers(_ context.Context, before time.Time) ([]store.Worker, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var workers []store.Worker
 	for _, w := range s.workers {
-		if w.Status != store.WorkerStatusOnline {
+		if !s.staleCandidateLocked(w, before) {
 			continue
 		}
 		if heartbeatBefore(w, before) {
@@ -438,6 +438,27 @@ func (s *Store) DeleteWorkerIfRemovable(ctx context.Context, id string) error {
 	delete(s.workers, id)
 	s.deleteWorkerExclusionsLocked(id)
 	return nil
+}
+
+// staleCandidateLocked reports whether the heartbeat sweep considers w for
+// cutoff: it is online, or it holds an assigned or running task and was
+// assigned none at or after cutoff (an offline worker leased to while
+// offline, silent since). Caller holds s.mu.
+func (s *Store) staleCandidateLocked(w store.Worker, cutoff time.Time) bool {
+	if w.Status == store.WorkerStatusOnline {
+		return true
+	}
+	onWorker, holds := inFlightOn(w.ID), false
+	for _, t := range s.tasks {
+		if !onWorker(t) {
+			continue
+		}
+		if t.AssignedAt != nil && !t.AssignedAt.Before(cutoff) {
+			return false
+		}
+		holds = true
+	}
+	return holds
 }
 
 // hasWorkInFlightLocked reports whether any task is assigned to or running on

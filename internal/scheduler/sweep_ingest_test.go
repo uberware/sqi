@@ -125,6 +125,40 @@ func testSweepSkipsPending(t *testing.T, what string, tracker func(*Scheduler) *
 	}
 }
 
+// TestSweep_WaitsForTaskConsumerPastAnOfflineWorkersLease pins the hold for a
+// worker the store holds offline that was leased a task after its last
+// heartbeat: its reports can be newer than the heartbeat, so the sweep waits
+// for the task consumer to reach the worker consumer's effective time, not
+// only the heartbeat's expiry.
+func TestSweep_WaitsForTaskConsumerPastAnOfflineWorkersLease(t *testing.T) {
+	st := newCheckedFake(t)
+	t0 := time.Now().UTC().Add(-time.Hour)
+	leased := t0.Add(10 * time.Minute)
+	g := seedStatusJob(t, st, statusJob{worker: "w-off", leasedAt: leased, steps: []statusStep{
+		{name: "s", status: store.StepStatusRunning, tasks: []store.TaskStatus{store.TaskStatusRunning}},
+	}})
+	if _, _, err := st.RegisterWorker(t.Context(), store.Worker{
+		ID: "w-off", FarmID: "farm-1", Hostname: "w-off", Status: store.WorkerStatusOffline, LastHeartbeatAt: &t0,
+	}); err != nil {
+		t.Fatalf("RegisterWorker: %v", err)
+	}
+	taskID := g.tasks[0][0].ID
+	now := leased.Add(2 * time.Minute)
+	s, _, _ := newIngestSweepScheduler(t, st, now)
+	markers(s, now, leased.Add(20*time.Second)) // past the heartbeat's expiry, not the lease's
+
+	s.sweepStaleWorkers(t.Context())
+	if got := taskStatus(t, st, taskID); got != store.TaskStatusRunning {
+		t.Fatalf("task status = %q with the task consumer behind the lease, want running", got)
+	}
+
+	s.ingestTask.marker(now)
+	s.sweepStaleWorkers(t.Context())
+	if got := taskStatus(t, st, taskID); got != store.TaskStatusReady {
+		t.Errorf("task status = %q once the task consumer caught up, want ready (reclaimed)", got)
+	}
+}
+
 func TestSweep_WaitsForTaskConsumer(t *testing.T) {
 	st := newCheckedFake(t)
 	workerID, _, t0 := seedIngestSweepWorker(t, st)
