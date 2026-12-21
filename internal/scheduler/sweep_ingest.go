@@ -32,17 +32,18 @@ func (s *Scheduler) workerSweepCutoff(ctx context.Context, now time.Time) (cutof
 	return effW.Add(-s.cfg.WorkerTimeout).UTC(), effT, true
 }
 
-// dropIngestHeldWorkers removes from stale the workers [Scheduler.ingestHoldsWorker]
-// holds back. The pending messages are read once for the whole list, after
-// the list itself, so a message nak'd while the list was read is seen.
-func (s *Scheduler) dropIngestHeldWorkers(ctx context.Context, stale []store.Worker, now, effT time.Time) []store.Worker {
+// dropIngestHeldWorkers removes from stale, listed for cutoff, the workers
+// [Scheduler.ingestHoldsWorker] holds back. The pending messages are read once
+// for the whole list, after the list itself, so a message nak'd while the list
+// was read is seen.
+func (s *Scheduler) dropIngestHeldWorkers(ctx context.Context, stale []store.Worker, now, cutoff, effT time.Time) []store.Worker {
 	if len(stale) == 0 {
 		return stale
 	}
 	pending := unionNames(s.ingestWorker.pending(now).workers, s.ingestTask.pending(now).workers)
 	kept := stale[:0]
 	for _, w := range stale {
-		if s.ingestHoldsWorker(w, effT, pending) {
+		if s.ingestHoldsWorker(w, cutoff, effT, pending) {
 			s.logger.DebugContext(ctx, "scheduler: stale worker held back until its queued messages are applied",
 				slog.String("worker_id", w.ID))
 			continue
@@ -67,19 +68,26 @@ func unionNames(a, b map[string]bool) map[string]bool {
 }
 
 // ingestHoldsWorker reports whether the sweep must leave the stale candidate
-// w alone for now: a message naming it waits to be applied again by either
-// consumer (pending, the workers such messages name), or the task consumer has
-// not yet applied its stream up to the moment w's heartbeat expired, so a
-// status report from before that moment may still be queued. A candidate with
-// no heartbeat time is held back too.
-func (s *Scheduler) ingestHoldsWorker(w store.Worker, effT time.Time, pending map[string]bool) bool {
+// w, listed for cutoff, alone for now: a message naming it waits to be applied
+// again by either consumer (pending, the workers such messages name), or the
+// task consumer has not yet applied its stream up to the moment w was last
+// seen plus WorkerTimeout, so a status report from before that moment may
+// still be queued. An online candidate was last seen at its heartbeat. An
+// offline candidate was leased a task after its heartbeat, at a time the
+// candidate does not carry but the store bounds by cutoff, so it is taken as
+// last seen at cutoff. A candidate with no heartbeat time is held back too.
+func (s *Scheduler) ingestHoldsWorker(w store.Worker, cutoff, effT time.Time, pending map[string]bool) bool {
 	if w.LastHeartbeatAt == nil {
 		return true
 	}
 	if pending[w.ID] {
 		return true
 	}
-	return effT.Before(w.LastHeartbeatAt.Add(s.cfg.WorkerTimeout))
+	seen := *w.LastHeartbeatAt
+	if w.Status != store.WorkerStatusOnline {
+		seen = latest(seen, cutoff)
+	}
+	return effT.Before(seen.Add(s.cfg.WorkerTimeout))
 }
 
 // ingestAckFloorTimeout bounds each consumer-info request

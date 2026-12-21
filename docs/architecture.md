@@ -2205,8 +2205,12 @@ The store does not close the following.
   alive and keeps requesting work is served. Such a worker is not offline for
   long: its next recorded heartbeat makes the server ask it to register again
   (see [Bringing a live worker back online](#bringing-a-live-worker-back-online)),
-  and the registration puts it back `online`. Refusing its lease requests
-  would idle it until then, and for good if that request never reached it. A
+  and the registration puts it back `online`. If it dies before then, the
+  heartbeat sweep reclaims the task it was leased once
+  `scheduler.heartbeat_timeout` has passed with no heartbeat and no lease to
+  it. Refusing its
+  lease requests would idle it until then, and for good if that request never
+  reached it. A
   request that parked while its worker was online, and is woken after the
   worker went offline (a graceful deregister or the heartbeat sweep), is
   answered empty rather than leased a task, so a departed process's last
@@ -2569,7 +2573,13 @@ start-up grace:
 - **The heartbeat sweep** takes a worker offline when its `last_heartbeat_at`
   is older than `scheduler.heartbeat_timeout` before the worker tracker's
   effective time, the same cutoff `ListStaleWorkers` and `OfflineStaleWorker`'s
-  re-check apply. Taking a worker offline reclaims its attempts, and a dead
+  re-check apply. A worker already offline is a candidate only while it holds
+  an assigned or running task, which it can after being leased to while
+  offline (see [Known gaps](#known-gaps)), and was leased none since the
+  cutoff: the lease is newer evidence of life than its heartbeat. Its task is
+  reclaimed and it stays offline, and the task tracker must first reach the
+  worker tracker's effective time, since the worker's reports can be newer
+  than its heartbeat. Taking a worker offline reclaims its attempts, and a dead
   worker can still have a terminal report queued, so a candidate is also left
   for a later tick while a message naming it waits to be applied again by
   either consumer, or while the task tracker's effective time has not reached

@@ -2172,10 +2172,12 @@ func (s *Scheduler) notifyTaskReady(task store.Task, now time.Time) {
 
 // sweepStaleWorkers finds workers whose heartbeat has expired, marks them
 // offline, and reclaims their assigned/running tasks; its tick then marks the
-// WorkersTotal gauge stale. A disabled worker is swept like any other and stays
-// disabled, so its event carries its effective status, disabled,
-// not offline: the event still tells clients it changed (it is now
-// removable).
+// WorkersTotal gauge stale. A worker already offline is a candidate only while
+// it holds a task (it was leased to while offline) and was leased none since
+// the cutoff: the task is reclaimed and the worker is not announced again. A
+// disabled worker is swept like any other and stays disabled, so its event
+// carries its effective status, disabled, not offline: the event still tells
+// clients it changed (it is now removable).
 //
 // The list of stale workers is a candidate list only. By the time each candidate is
 // handled its heartbeat may have arrived, or it may have re-registered, so the
@@ -2216,7 +2218,7 @@ func (s *Scheduler) sweepStaleWorkers(ctx context.Context) {
 		}
 		return
 	}
-	stale = s.dropIngestHeldWorkers(ctx, stale, now, effT)
+	stale = s.dropIngestHeldWorkers(ctx, stale, now, cutoff, effT)
 	if len(stale) == 0 {
 		return
 	}
@@ -2250,8 +2252,18 @@ func (s *Scheduler) sweepStaleWorkers(ctx context.Context) {
 			)
 			continue
 		}
+		// A worker listed offline was leased to while offline and held a
+		// task: only its task is reclaimed, and it is not announced again. A
+		// worker listed online that re-registered since the list fails the
+		// guard, so the listed status is the one the guard matched.
 		// The flag is the one listed: an enable or disable racing the sweep is
 		// reported by its own endpoint's response, and the store is correct.
+		if w.Status != store.WorkerStatusOnline {
+			if len(reclaimed) > 0 {
+				s.reclaimOfflineWorkerTasks(ctx, w.ID, w.Hostname, reclaimOffline, reclaimed)
+			}
+			continue
+		}
 		offline := w
 		offline.Status = store.WorkerStatusOffline
 		s.notifier.NotifyWorker(ws.WorkerEvent{

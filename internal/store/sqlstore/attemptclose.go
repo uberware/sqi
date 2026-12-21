@@ -450,14 +450,18 @@ func (s *Store) CancelTaskExecution(ctx context.Context, taskID, reason string, 
 
 const (
 	// sqlOfflineStaleWorker is the I1 guard for the heartbeat sweep's write: the
-	// worker goes offline only while it is still online and its heartbeat is
-	// still older than the cutoff. A NULL heartbeat compares false, so a worker
-	// with no recorded heartbeat is never stale. The disabled flag is neither
-	// read nor written: a dead disabled worker goes offline and stays disabled.
-	// Binds: updated_at, id, cutoff.
+	// worker goes offline, and its tasks are reclaimed, only while its
+	// heartbeat is still older than the cutoff and it is still online, or holds
+	// an assigned or running task and was leased none since the cutoff (an
+	// offline worker leased to while offline, which stays offline). It runs
+	// after the worker row is locked, so it sees a lease that committed first.
+	// A NULL heartbeat compares false, so a worker with no recorded heartbeat
+	// is never stale. The disabled flag is neither read nor written: a dead
+	// disabled worker goes offline and stays disabled. Binds: updated_at, id,
+	// cutoff, cutoff.
 	sqlOfflineStaleWorker = `
 UPDATE workers SET status = 'offline', updated_at = ?
-WHERE  id = ? AND status = 'online' AND last_heartbeat_at < ?`
+WHERE  id = ? AND (status = 'online' OR ` + sqlWorkerSilentSinceLease + `) AND last_heartbeat_at < ?`
 
 	// sqlOfflineWorker is the write behind a graceful deregister. It ignores
 	// the heartbeat; its one guard is the instance ID, so a deregister from a
@@ -485,7 +489,8 @@ ORDER BY job_id`
 
 // OfflineStaleWorker implements [store.WorkerStore].
 func (s *Store) OfflineStaleWorker(ctx context.Context, id string, cutoff, now time.Time) ([]store.Task, bool, error) {
-	return s.offlineWorker(ctx, id, now, sqlOfflineStaleWorker, TimeText(now.UTC()), id, TimeText(cutoff.UTC()))
+	before := TimeText(cutoff.UTC())
+	return s.offlineWorker(ctx, id, now, sqlOfflineStaleWorker, TimeText(now.UTC()), id, before, before)
 }
 
 // OfflineWorker implements [store.WorkerStore].
@@ -525,8 +530,11 @@ func (s *Store) OfflineWorker(ctx context.Context, id, instanceID string, now ti
 // that does not proceeds, because without that requirement LeaseTask refuses
 // only a disabled worker, not an offline one: the sweep can take a live worker
 // offline and nothing brings it back online (see "Known gaps" in
-// docs/architecture.md). Such a task is served if the worker is alive and
-// recovered by the stale-assignment reaper if not. The anchor guarantees that
+// docs/architecture.md). Such a task is served if the worker is alive. If the
+// worker is dead, the heartbeat sweep reclaims the task once the lease is as
+// old as the heartbeat timeout, since an offline worker holding a task is one
+// of its candidates, and the stale-assignment reaper also recovers it while it
+// is assigned. The anchor guarantees that
 // this transition reclaims every task assigned to the worker when it commits.
 //
 // The in-flight job IDs are read without a lock, after the worker row is held and
@@ -556,8 +564,8 @@ func (s *Store) offlineWorker(ctx context.Context, id string, now time.Time, mar
 			return result{}, txRollback, fmt.Errorf("store: mark worker %s offline: %w", id, mapErr(err))
 		}
 		if n == 0 {
-			// The guard did not match (unknown worker, not online, a fresh
-			// heartbeat, or another process's instance ID): nothing was
+			// The guard did not match (unknown worker, offline and idle, a
+			// fresh heartbeat, or another process's instance ID): nothing was
 			// written and the rollback ends the transaction.
 			return result{}, txRollback, nil
 		}

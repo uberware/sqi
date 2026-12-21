@@ -101,33 +101,47 @@ func TestOfflineStaleWorker_FreshHeartbeatWins(t *testing.T) {
 	}
 }
 
-// TestOfflineStaleWorker_OnlyAnOnlineWorker pins the other half of the guard
-// for a stale worker holding a running task. An offline worker is left exactly
-// as it is, task and all. A disabled one is online underneath, so it goes
-// offline and is reclaimed like any other (its task returns to ready), and it
-// stays disabled: the sweep writes liveness, never the flag.
-func TestOfflineStaleWorker_OnlyAnOnlineWorker(t *testing.T) {
+// TestOfflineStaleWorker_StatusGuard pins the status half of the guard for a
+// stale worker. A disabled one is online underneath, so it goes offline and is
+// reclaimed like any other (its task returns to ready), and it stays disabled:
+// the sweep writes liveness, never the flag. An offline worker holding a task
+// (leased to while offline, then silent) has the task reclaimed and stays
+// offline, but only once the task was assigned before the cutoff: the lease is
+// newer evidence of life than the worker's heartbeat. An offline worker
+// holding no task is left as it is.
+func TestOfflineStaleWorker_StatusGuard(t *testing.T) {
 	tests := []struct {
-		status    store.WorkerStatus
-		wantOK    bool
-		wantTasks int
-		wantTask  store.TaskStatus
+		name           string
+		status         store.WorkerStatus
+		task           store.TaskStatus
+		leasedRecently bool // the task was assigned after the cutoff
+		wantOK         bool
+		wantTasks      int
+		wantTask       store.TaskStatus
 	}{
-		{status: store.WorkerStatusDisabled, wantOK: true, wantTasks: 1, wantTask: store.TaskStatusReady},
-		{status: store.WorkerStatusOffline, wantOK: false, wantTasks: 0, wantTask: store.TaskStatusRunning},
+		{name: "disabled", status: store.WorkerStatusDisabled, task: store.TaskStatusRunning, wantOK: true, wantTasks: 1, wantTask: store.TaskStatusReady},
+		{name: "disabled, leased recently", status: store.WorkerStatusDisabled, task: store.TaskStatusRunning, leasedRecently: true, wantOK: true, wantTasks: 1, wantTask: store.TaskStatusReady},
+		{name: "offline with a running task", status: store.WorkerStatusOffline, task: store.TaskStatusRunning, wantOK: true, wantTasks: 1, wantTask: store.TaskStatusReady},
+		{name: "offline with an assigned task", status: store.WorkerStatusOffline, task: store.TaskStatusAssigned, wantOK: true, wantTasks: 1, wantTask: store.TaskStatusReady},
+		{name: "offline, leased recently", status: store.WorkerStatusOffline, task: store.TaskStatusRunning, leasedRecently: true, wantOK: false, wantTasks: 0, wantTask: store.TaskStatusRunning},
+		{name: "offline and idle", status: store.WorkerStatusOffline, task: store.TaskStatusReady, wantOK: false, wantTasks: 0, wantTask: store.TaskStatusReady},
 	}
 	for _, tc := range tests {
-		t.Run(string(tc.status), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			for name, st := range newStores(t) {
 				t.Run(name, func(t *testing.T) {
-					g := seedGraph(t, st, graphOpts{}, stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{store.TaskStatusRunning}})
+					g := seedGraph(t, st, graphOpts{}, stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{tc.task}})
 					now := time.Now().UTC()
 					seedWorker(t, st, g.Farm.ID, tc.status, now.Add(-time.Hour))
+					cutoff := now.Add(time.Minute) // after the lease
+					if tc.leasedRecently {
+						cutoff = now.Add(-time.Minute)
+					}
 
-					tasks, ok, err := st.OfflineStaleWorker(t.Context(), fixtureWorkerID, now.Add(-time.Minute), now)
+					tasks, ok, err := st.OfflineStaleWorker(t.Context(), fixtureWorkerID, cutoff, now)
 					if err != nil || ok != tc.wantOK || len(tasks) != tc.wantTasks {
 						t.Fatalf("OfflineStaleWorker on a %s worker = (%d, %v, %v), want (%d, %v, nil)",
-							tc.status, len(tasks), ok, err, tc.wantTasks, tc.wantOK)
+							tc.name, len(tasks), ok, err, tc.wantTasks, tc.wantOK)
 					}
 					if w := mustWorker(t, st, fixtureWorkerID); w.EffectiveStatus() != tc.status {
 						t.Fatalf("worker = %q, want %q kept", w.EffectiveStatus(), tc.status)
@@ -136,6 +150,37 @@ func TestOfflineStaleWorker_OnlyAnOnlineWorker(t *testing.T) {
 						t.Fatalf("task = %q, want %q", got, tc.wantTask)
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestListStaleWorkers_ListsAnOfflineWorkerHoldingATask pins that the sweep's
+// candidates include a silent offline worker that holds a running task, so the
+// task is reclaimed, but only once the task was assigned before the cutoff, and
+// that the worker is not listed once it holds none.
+func TestListStaleWorkers_ListsAnOfflineWorkerHoldingATask(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx, now := t.Context(), time.Now().UTC()
+			g := seedGraph(t, st, graphOpts{}, stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{store.TaskStatusRunning}})
+			seedWorker(t, st, g.Farm.ID, store.WorkerStatusOffline, now.Add(-time.Hour))
+
+			listed, err := st.ListStaleWorkers(ctx, now.Add(-time.Minute))
+			if err != nil || len(listed) != 0 {
+				t.Fatalf("ListStaleWorkers before the lease is stale = (%+v, %v), want none", listed, err)
+			}
+			cutoff := now.Add(time.Minute) // after the lease
+			listed, err = st.ListStaleWorkers(ctx, cutoff)
+			if err != nil || len(listed) != 1 || listed[0].ID != fixtureWorkerID {
+				t.Fatalf("ListStaleWorkers = (%+v, %v), want the offline worker holding the task", listed, err)
+			}
+			if _, ok, err := st.OfflineStaleWorker(ctx, fixtureWorkerID, cutoff, now); err != nil || !ok {
+				t.Fatalf("OfflineStaleWorker = (%v, %v), want (true, nil)", ok, err)
+			}
+			listed, err = st.ListStaleWorkers(ctx, cutoff)
+			if err != nil || len(listed) != 0 {
+				t.Fatalf("ListStaleWorkers after the reclaim = (%+v, %v), want none", listed, err)
 			}
 		})
 	}
