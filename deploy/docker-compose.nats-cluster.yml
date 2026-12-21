@@ -56,7 +56,7 @@
 # `docker compose ... down -v` removes the nodes and their JetStream data.
 
 x-nats-node: &nats-node
-  image: ${NATS_IMAGE:-nats:2.15.3@sha256:9d85d87039bfba33baf48de4da32a2ee572bcd6c94f6365d05733a672de49253}
+  image: ${NATS_IMAGE:-nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d}
   command: ["--config", "/etc/nats/nats.conf"]
   restart: unless-stopped
 
