@@ -407,6 +407,42 @@ func TestSummaryLeaseOutcomes(t *testing.T) {
 			},
 		},
 		{
+			// A restart seen in one outcome's series and missed in another's
+			// (a series that is higher after the restart than before it): the
+			// total and the shares are of the outcomes' sum, so the shares add
+			// up to 100% and the total agrees with the rows.
+			name: "shares of a restart seen in one outcome only",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_outcomes", "leases", time.Minute, 100, 600, 700),
+				values("sched.lease_outcomes{lost}", "leases", time.Minute, 50, 300, 20),
+				values("sched.lease_outcomes{leased}", "leases", time.Minute, 50, 300, 680),
+			},
+			terminal: 100,
+			want: []string{
+				"900 lease transactions over the run, 9.00 per finished task.",
+				"| leased | 630 | 6.30 | 70.0% |",
+				"| lost | 270 | 2.70 | 30.0% |",
+			},
+		},
+		{
+			// An outcome that never happened keeps its row, at zero; with no
+			// transactions at all, no share is computed.
+			name: "zero rows",
+			series: []measure.Series{
+				walks,
+				values("sched.lease_outcomes", "leases", time.Minute, 0, 0),
+				values("sched.lease_outcomes{leased}", "leases", time.Minute, 0, 0),
+				values("sched.lease_outcomes{pool_full}", "leases", time.Minute, 0, 0),
+			},
+			terminal: 10,
+			want: []string{
+				"0 lease transactions over the run, 0.00 per finished task.",
+				"| leased | 0 | 0.00 | - |",
+				"| pool_full | 0 | 0.00 | - |",
+			},
+		},
+		{
 			name:     "a server without the counter",
 			series:   []measure.Series{walks},
 			terminal: 100,

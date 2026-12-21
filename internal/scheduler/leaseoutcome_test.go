@@ -7,6 +7,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -77,4 +79,19 @@ func TestLeaseWalk_CountsLeaseOutcomes(t *testing.T) {
 			assertLeaseOutcomes(t, s, tc.want)
 		})
 	}
+}
+
+// TestCountLeaseOutcome_UnknownOutcome pins that an outcome the scheduler
+// does not know is counted under its own value, not dropped or folded into
+// another, and that a store error is counted as error whatever outcome came
+// with it.
+func TestCountLeaseOutcome_UnknownOutcome(t *testing.T) {
+	s := newMetricsScheduler(newCheckedFake(t), &recordBus{}, "f1")
+	s.countLeaseOutcome(store.LeaseOutcome("future"), nil)
+	s.countLeaseOutcome(store.LeaseOutcome("future"), errors.New("boom"))
+
+	if got := testutil.ToFloat64(s.metrics.SchedulerLeaseOutcomes.WithLabelValues("future")); got != 1 {
+		t.Errorf("sqi_scheduler_lease_outcomes_total{outcome=\"future\"} = %v, want 1", got)
+	}
+	assertLeaseOutcomes(t, s, map[string]float64{"error": 1})
 }

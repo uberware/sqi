@@ -273,14 +273,24 @@ func labeledGrowth(r *Record, prefix string) map[string]float64 {
 
 // summaryLeaseOutcomes reports the lease transactions (LeaseTask calls) the
 // walks made, in total, per finished task and by outcome with each outcome's
-// share of the total. The lost share is the lease writes spent on a task that
-// was no longer ready: canceled or backing off, its job, queue or worker no
-// longer leasable, or taken by a walk whose mark this one did not see. It
-// writes nothing when the server exposed no lease-outcome counter.
+// share. When the server exposed per-outcome series, the total is their sum,
+// so the total agrees with the rows and the shares add up to 100% even when a
+// server restart is seen in one outcome's series and missed in another's. The
+// lost share is the lease writes spent on a task that was no longer ready:
+// canceled or backing off, its job, queue or worker no longer leasable, or
+// taken by a walk whose mark this one did not see. It writes nothing when the
+// server exposed no lease-outcome counter.
 func summaryLeaseOutcomes(b *strings.Builder, r *Record, perTask func(float64) string) {
 	total, resets, ok := counterGrowth(findSeries(r, "sched.lease_outcomes"))
 	if !ok {
 		return
+	}
+	byOutcome := labeledGrowth(r, leaseOutcomePrefix)
+	if len(byOutcome) > 0 {
+		total = 0
+		for _, v := range byOutcome {
+			total += v
+		}
 	}
 	b.WriteString("### Lease transactions\n\n")
 	fmt.Fprintf(b, "%.0f lease transactions over the run, %s per finished task.", total, perTask(total))
@@ -288,7 +298,6 @@ func summaryLeaseOutcomes(b *strings.Builder, r *Record, perTask func(float64) s
 		fmt.Fprintf(b, " Counter resets (server restarts): %d; the transactions after each reset are added on.", resets)
 	}
 	b.WriteString("\n\n")
-	byOutcome := labeledGrowth(r, leaseOutcomePrefix)
 	if len(byOutcome) == 0 {
 		return
 	}

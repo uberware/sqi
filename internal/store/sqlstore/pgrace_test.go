@@ -1437,11 +1437,11 @@ func TestPGRace_AutoDisableSameFarmCap(t *testing.T) {
 }
 
 // TestPGRace_EnableClearsOnlyTheAvoidanceOfJobsItLocked: re-enabling a worker
-// clears the avoidance of the jobs whose rows it locked. A task of another job
-// that the worker held from before its disable, failed and requeued while the
-// enable is between its lock and its clear, takes no lock the enable holds and
-// keeps its avoidance: the clear does not write a job's tasks without its
-// anchor.
+// clears the exclusion rows and avoidance of the jobs whose rows it locked. A
+// task of another job that the worker held from before its disable, failed and
+// requeued while the enable is between its lock and its clear, takes no lock
+// the enable holds and keeps its exclusion row and its avoidance: the enable
+// does not write a job's rows without its anchor.
 func TestPGRace_EnableClearsOnlyTheAvoidanceOfJobsItLocked(t *testing.T) {
 	st, p := pgRace(t)
 	farmID, queueID := seedFarmQueueRace(t, st)
@@ -1488,6 +1488,11 @@ func TestPGRace_EnableClearsOnlyTheAvoidanceOfJobsItLocked(t *testing.T) {
 		}
 		if task.AvoidWorkerID != want {
 			t.Errorf("task %s avoids %q after the enable, want %q", id, task.AvoidWorkerID, want)
+		}
+	}
+	for job, want := range map[string]int{"job-ea": 0, "job-eb": 1} {
+		if rows := storetest.ExclusionRows(t, st, job, "w1"); len(rows) != want {
+			t.Errorf("exclusion rows of w1 at %s after the enable = %+v, want %d", job, rows, want)
 		}
 	}
 }

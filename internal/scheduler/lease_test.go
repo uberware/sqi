@@ -708,3 +708,31 @@ func TestAnswerLease_HoldsAStoppingReplyUntilReleased(t *testing.T) {
 		t.Fatal("the held reply was not sent once released")
 	}
 }
+
+// TestMarshalLeaseReply_Wire pins the bytes of the lease replies the
+// scheduler sends: an empty batch is an empty assignments array, never null,
+// a refusal is added only when there is one, and assignments are copied as
+// they are.
+func TestMarshalLeaseReply_Wire(t *testing.T) {
+	cases := []struct {
+		name    string
+		batch   [][]byte
+		refusal *protocol.LeaseRefusal
+		want    string
+	}{
+		{name: "empty", want: `{"assignments":[]}`},
+		{
+			name:    "refusal",
+			refusal: &protocol.LeaseRefusal{Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: "12"},
+			want:    `{"assignments":[],"refusal":{"code":"` + protocol.LeaseRefusalNotRegistered + `","server_protocol_version":"12"}}`,
+		},
+		{name: "batch", batch: [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)}, want: `{"assignments":[{"a":1},{"b":2}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(marshalLeaseReply(tc.batch, tc.refusal)); got != tc.want {
+				t.Fatalf("marshalLeaseReply = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

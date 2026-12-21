@@ -87,7 +87,7 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 			ctx, "scheduler: malformed lease request",
 			slog.String("subject_worker_id", workerID),
 		)
-		return marshalLeaseReply(nil)
+		return marshalLeaseReply(nil, nil)
 	}
 
 	if req.ProtocolVersion != "" && req.ProtocolVersion != protocol.ProtocolVersion {
@@ -112,7 +112,7 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 			slog.String("subject_worker_id", workerID),
 			slog.String("payload_worker_id", req.WorkerID),
 		)
-		return marshalLeaseReply(nil)
+		return marshalLeaseReply(nil, nil)
 	}
 
 	// Taken before the worker read that decides whether to hold the request,
@@ -153,10 +153,10 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		if !s.stopIfFenced(ctx, err) {
 			s.logLeaseSelectionFailure(ctx, workerID, len(batch), err)
 		}
-		return marshalLeaseReply(batch)
+		return marshalLeaseReply(batch, nil)
 	}
 	if len(batch) > 0 {
-		return marshalLeaseReply(batch)
+		return marshalLeaseReply(batch, nil)
 	}
 
 	// The park happens outside the per-worker lock; only the selection is
@@ -165,7 +165,7 @@ func (s *Scheduler) handleLeaseRequest(workerID, queueID string, data []byte) []
 		slog.String("worker_id", workerID), slog.String("queue_id", queueID),
 		slog.Duration("hold", s.leaseHoldTimeout))
 	p := parkSpec{reqID: reqID, key: queueID, workerID: workerID, farmID: s.leaseFarm(worker), busy: v.busy}
-	return marshalLeaseReply(s.parkLeaseRequest(ctx, p, woken, deadline, req.InstanceID))
+	return marshalLeaseReply(s.parkLeaseRequest(ctx, p, woken, deadline, req.InstanceID), nil)
 }
 
 // gateLeaseRequest answers a lease request the worker's row says may not be
@@ -197,7 +197,7 @@ func (s *Scheduler) gateLeaseRequest(
 		}
 	}
 	if held {
-		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, instanceID, enabled)), true
+		return marshalLeaseReply(s.holdDisabledLease(ctx, workerID, instanceID, enabled), nil), true
 	}
 	s.instanceRefusals.Delete(instanceRefusalKey{workerID, instanceID})
 	return nil, false
@@ -410,8 +410,7 @@ func (s *Scheduler) refuseLeaseAfterDelay(ctx context.Context, refusal *protocol
 	case <-ctx.Done():
 	case <-t.C:
 	}
-	out, _ := json.Marshal(protocol.LeaseReply{Assignments: []json.RawMessage{}, Refusal: refusal}) //nolint:errcheck // LeaseReply always marshals
-	return out
+	return marshalLeaseReply(nil, refusal)
 }
 
 // leaseRefusal is the refusal with code, naming this server's protocol
@@ -662,8 +661,10 @@ func (s *Scheduler) workerLeaseLock(workerID string) *sync.Mutex {
 	return mu.(*sync.Mutex) //nolint:errcheck,forcetypeassert // value type is always *sync.Mutex
 }
 
-func marshalLeaseReply(batch [][]byte) []byte {
-	reply := protocol.LeaseReply{Assignments: make([]json.RawMessage, 0, len(batch))}
+// marshalLeaseReply is the lease reply carrying batch's assignments, and
+// refusal when the request was refused; every lease reply is built here.
+func marshalLeaseReply(batch [][]byte, refusal *protocol.LeaseRefusal) []byte {
+	reply := protocol.LeaseReply{Assignments: make([]json.RawMessage, 0, len(batch)), Refusal: refusal}
 	for _, b := range batch {
 		reply.Assignments = append(reply.Assignments, json.RawMessage(b))
 	}
