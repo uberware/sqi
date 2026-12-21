@@ -778,6 +778,7 @@ worker:
 | **Type** | `duration` |
 | **Default** | `"10m"` |
 | **Env var** | `SQI_WORKER_ENVIRONMENT_EXIT_WAIT` |
+| **Since** | v0.6.0 |
 
 The longest a finished task's status waits for the `onExit` actions of the
 environments it ran in. The worker runs them before it reports the task's

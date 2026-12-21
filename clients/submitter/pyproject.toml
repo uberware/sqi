@@ -46,7 +46,7 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Typing :: Typed",
 ]
-dependencies = ["sqi-sdk>=0.1"]
+dependencies = ["sqi-sdk>=0.6"]
 dynamic = ["version"]
 
 [project.optional-dependencies]

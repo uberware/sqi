@@ -46,7 +46,7 @@ The render farm management space is in an awkward moment. Legacy on-premises sys
 
 - **Layered authentication** — from no auth at all (local network trust, appropriate for small private farms) through local accounts, API keys, role-based access control, LDAP/Active Directory, and OAuth2/OIDC for SSO. Auth is off by default: set `auth.enabled: true` to turn it on, and see [the auth guide](auth.md) for the model, roles, and identity-provider setup.
 
-- **Web UI** is the primary interface. No required desktop application. Real-time job and worker status, log streaming, preset management, product configuration, and farm administration — all in a browser.
+- **Web UI** is the primary interface. No required desktop application. Real-time job and worker status, color-coded job labels, log streaming, preset management, product configuration, and farm administration — all in a browser.
 
 - **DCC submitters** for Maya, Houdini, Nuke, 3ds Max, VRED, Blender, Cinema 4D, After Effects, Unreal Engine, Katana, KeyShot, Silhouette, Fusion, and Modo via the [`sqi-submitter`](dcc-submitters.md) Python package — in-application submission with per-host scene extraction and pre-fill, built on top of the [`sqi-sdk` Python library](python-client.md), which covers scripted submission and pipeline integration on its own.
 

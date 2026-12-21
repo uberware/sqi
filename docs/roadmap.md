@@ -1,6 +1,6 @@
 # `sqi` Roadmap and Technical Architecture
 
-> **Status:** v0.5.0 (the first Phase 5 release) released: workers that serve several queues, protection from bad workers (worker health checks, per-job exclusion and quarantine), stall detection, job notes, task filtering by status, queue priority as the default job priority, stricter template validation, and lease fixes for farms of 1,000 workers. Phase 5 continues in point releases about every two weeks; native installer packages come in its release candidate. Details may change as development progresses.
+> **Status:** v0.6.0 (OpenJD catch-up) released: sqi now scores the OpenJD job-execution conformance fixtures through a real server and workers and follows the current specification (string escapes, range expressions, typing and resource bounds in the expression language, and stricter template validation), plus color-coded job labels, `sqi job wait` and `sqi job watch`, environment `onEnter`/`onExit` output in the task log, and each worker's EXPR limits in the web UI. Phase 5 continues in point releases about every two weeks; native installer packages come in its release candidate. Details may change as development progresses.
 
 This document provides technical detail on `sqi`'s architecture, core concepts, and development roadmap. For the vision and feature overview, see [README.md](index.md).
 
@@ -301,7 +301,7 @@ authentication. See [docs/auth.md](auth.md) for the model and setup.
 ### Phase 5: LLM Plugin and Polish
 
 - **Fix what is silently wrong** (v0.5.0) ✅ Released: bugs that misbehave without an error, plus task sorting and job notes
-- **OpenJD catch-up**: match the current OpenJD specification
+- **OpenJD catch-up** (v0.6.0) ✅ Released: match the current OpenJD specification
 - **Deadline Cloud compatibility and hardware**: Deadline Cloud templates run unchanged; GPU and memory reporting
 - **LLM plugin**: optional and provider-agnostic, starting with error log diagnosis; plus Web Push notifications
 - **Natural language and real-application validation**: manage workers and jobs in plain language; presets tested with the real applications

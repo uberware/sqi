@@ -3100,11 +3100,11 @@ sqi-server version
 ```
 
 ```text
-sqi-server v0.5.0
+sqi-server v0.6.0
   commit:   abc1234
-  built:    2026-12-08T12:00:00Z
-  go:       go1.26.3
-  protocol: 11
+  built:    2026-12-22T12:00:00Z
+  go:       go1.27.0
+  protocol: 12
 ```
 
 `protocol` is the worker wire-protocol version. A server and its workers must
