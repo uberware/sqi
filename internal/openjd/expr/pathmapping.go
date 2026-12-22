@@ -33,8 +33,8 @@ type PathMapRule struct {
 	DestinationPath string
 }
 
-// mapPath applies rules to s and returns the mapped path text, or s unchanged
-// when no rule matches (passthrough).
+// mapPath applies rules to s and returns the mapped path text and true, or s
+// unchanged and false when no rule matches (passthrough).
 //
 // dst is the flavor a POSIX or WINDOWS rule's destination and transferred
 // remainder are rebuilt in (applyFileRule) — the evaluation's pathFormat, which
@@ -49,10 +49,8 @@ type PathMapRule struct {
 //
 // This is the OpenJD path-mapping algorithm (wiki How-Jobs-Are-Run §Path
 // Mapping): rules are tried in order of decreasing SourcePath length, and the
-// first match wins and stops the scan. It is not the substring
-// semantics of internal/worker/pathmap.Apply, which serves a different job
-// (swapping paths into command strings) and which this leaf cannot import.
-func mapPath(s string, rules []PathMapRule, dst PathFormat) string {
+// first match wins and stops the scan.
+func mapPath(s string, rules []PathMapRule, dst PathFormat) (string, bool) {
 	ordered := make([]PathMapRule, 0, len(rules))
 	for _, r := range rules {
 		if r.SourcePath != "" {
@@ -64,10 +62,24 @@ func mapPath(s string, rules []PathMapRule, dst PathFormat) string {
 	})
 	for _, r := range ordered {
 		if mapped, ok := applyRule(s, r, dst); ok {
-			return mapped
+			return mapped, true
 		}
 	}
-	return s
+	return s, false
+}
+
+// MapPath applies rules to s with the algorithm apply_path_mapping uses and
+// reports whether a rule matched. A match is returned as a path in dst
+// (PathNative is the host's flavor), rendered as apply_path_mapping's result
+// is; with no match, s is returned byte for byte. internal/worker/fmtres maps
+// base-spec PATH parameter values with it.
+func MapPath(s string, rules []PathMapRule, dst PathFormat) (string, bool) {
+	dst = dst.resolve()
+	mapped, ok := mapPath(s, rules, dst)
+	if !ok {
+		return s, false
+	}
+	return Path(mapped, dst).String(), true
 }
 
 func applyRule(s string, r PathMapRule, dst PathFormat) (string, bool) {
@@ -162,7 +174,8 @@ func applyURIRule(s string, r PathMapRule) (string, bool) {
 var pathMappingFuncs = map[string][]Shape{
 	"apply_path_mapping": {
 		{Params: []Type{TString}, Ret: TPath, Cost: Cost{ArgBytes: []int{0}}, HostPathFormat: true, FnCtx: func(ec evalCtx, args []Value) (Value, error) {
-			return boundedPath(mapPath(args[0].AsStr(), ec.pathMapping, ec.pathFormat), ec.pathFormat)
+			mapped, _ := mapPath(args[0].AsStr(), ec.pathMapping, ec.pathFormat)
+			return boundedPath(mapped, ec.pathFormat)
 		}},
 	},
 }

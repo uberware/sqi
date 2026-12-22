@@ -723,8 +723,8 @@ func TestMarshalLeaseReply_Wire(t *testing.T) {
 		{name: "empty", want: `{"assignments":[]}`},
 		{
 			name:    "refusal",
-			refusal: &protocol.LeaseRefusal{Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: "12"},
-			want:    `{"assignments":[],"refusal":{"code":"` + protocol.LeaseRefusalNotRegistered + `","server_protocol_version":"12"}}`,
+			refusal: &protocol.LeaseRefusal{Code: protocol.LeaseRefusalNotRegistered, ServerProtocolVersion: "13"},
+			want:    `{"assignments":[],"refusal":{"code":"` + protocol.LeaseRefusalNotRegistered + `","server_protocol_version":"13"}}`,
 		},
 		{name: "batch", batch: [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)}, want: `{"assignments":[{"a":1},{"b":2}]}`},
 	}

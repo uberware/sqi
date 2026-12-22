@@ -7,7 +7,7 @@ import { ProductPathDelivery } from '@/pages/ProductPathDelivery'
 describe('ProductPathDelivery', () => {
   it('renders the five delivery checkboxes', () => {
     render(<ProductPathDelivery value={null} onChange={() => {}} />)
-    expect(screen.getByRole('checkbox', { name: /swap paths in place/i })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /map path parameter values/i })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /write translation file/i })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /pass as command flags/i })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /set environment variables/i })).toBeInTheDocument()

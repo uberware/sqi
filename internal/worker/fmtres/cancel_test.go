@@ -28,11 +28,11 @@ func TestPhase3_StopsWhenTheContextIsDone(t *testing.T) {
 	}
 	tests := map[string]func(ctx context.Context) error{
 		"TaskSymbols": func(ctx context.Context) error {
-			_, err := fmtres.TaskSymbols(ctx, pathMsg(), "/work", "", false, nil)
+			_, err := fmtres.TaskSymbols(ctx, pathMsg(), pathMsg().PathMap, "/work", "", false, nil)
 			return err
 		},
 		"EnvSymbols": func(ctx context.Context) error {
-			_, err := fmtres.EnvSymbols(ctx, pathMsg(), &protocol.AssignEnvironment{Name: "E"}, "/work", "", false, nil)
+			_, err := fmtres.EnvSymbols(ctx, pathMsg(), pathMsg().PathMap, &protocol.AssignEnvironment{Name: "E"}, "/work", "", false, nil)
 			return err
 		},
 		"ApplyTaskLet": func(ctx context.Context) error {

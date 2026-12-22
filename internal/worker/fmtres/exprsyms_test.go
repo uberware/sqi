@@ -50,7 +50,7 @@ func TestTaskSymbols_JobParamTypes(t *testing.T) {
 			"Locs":  "LIST[PATH]",
 		},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestTaskSymbols_TaskParamTypes(t *testing.T) {
 			"Out":   "PATH",
 		},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestTaskSymbols_JobPathParamIsMappedAtBindTime(t *testing.T) {
 			{SourcePathFormat: "POSIX", SourcePath: "/mnt/shared", DestinationPath: "/local/cache"},
 		},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestTaskSymbols_TaskPathParamIsMappedAtBindTime(t *testing.T) {
 			{SourcePathFormat: "POSIX", SourcePath: "/mnt/shared", DestinationPath: "/local/cache"},
 		},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestTaskSymbols_PathParamNoRulesPassesThrough(t *testing.T) {
 		JobParameters:     map[string]string{"Scene": "/mnt/shared/project/shot.ma"},
 		JobParameterTypes: map[string]string{"Scene": "PATH"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -272,12 +272,54 @@ func TestTaskSymbols_PathParamNoRulesPassesThrough(t *testing.T) {
 	}
 }
 
+// TestSymbols_PathParamsMapOnlyThroughParamRules checks that PATH parameters
+// are mapped with the paramRules argument, not msg.PathMap: with nil
+// paramRules (no swap_in_place delivery) Param.<name> is unmapped even though
+// msg.PathMap holds a matching rule.
+func TestSymbols_PathParamsMapOnlyThroughParamRules(t *testing.T) {
+	msg := &protocol.AssignMsg{
+		JobParameters:     map[string]string{"Scene": "/mnt/shared/shot.ma"},
+		JobParameterTypes: map[string]string{"Scene": "PATH"},
+		Parameters:        map[string]string{"Plate": "/mnt/shared/plate.exr"},
+		ParameterTypes:    map[string]string{"Plate": "PATH"},
+		PathMap: []protocol.PathMapRule{
+			{SourcePathFormat: "POSIX", SourcePath: "/mnt/shared", DestinationPath: "/local"},
+		},
+	}
+	unmapped := func(raw string) string {
+		return wantPathText(t, "apply_path_mapping(src)", expr.MapSymbols{"src": expr.String(raw)})
+	}
+
+	task, err := fmtres.TaskSymbols(t.Context(), msg, nil, "/work", "", true, nil)
+	if err != nil {
+		t.Fatalf("TaskSymbols: %v", err)
+	}
+	env, err := fmtres.EnvSymbols(t.Context(), msg, nil, &protocol.AssignEnvironment{Name: "E"}, "/work", "", true, nil)
+	if err != nil {
+		t.Fatalf("EnvSymbols: %v", err)
+	}
+	for _, tc := range []struct {
+		syms expr.MapSymbols
+		name string
+		raw  string
+	}{
+		{task, "Param.Scene", "/mnt/shared/shot.ma"},
+		{task, "Task.Param.Plate", "/mnt/shared/plate.exr"},
+		{env, "Param.Scene", "/mnt/shared/shot.ma"},
+	} {
+		got, ok := tc.syms.Lookup(tc.name)
+		if want := unmapped(tc.raw); !ok || got.String() != want {
+			t.Errorf("%s = %+v, want the unmapped path %q", tc.name, got, want)
+		}
+	}
+}
+
 func TestTaskSymbols_ChunkIntTaskParam(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		Parameters:     map[string]string{"Frames": "1-10"},
 		ParameterTypes: map[string]string{"Frames": "CHUNK[INT]"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -322,7 +364,7 @@ func TestTaskSymbols_ChunkIntTaskParam_EveryChunkShape(t *testing.T) {
 				Parameters:     map[string]string{"Frames": tc.chunk},
 				ParameterTypes: map[string]string{"Frames": "CHUNK[INT]"},
 			}
-			syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+			syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 			if err != nil {
 				t.Fatalf("TaskSymbols: %v", err)
 			}
@@ -351,7 +393,7 @@ func TestTaskSymbols_ChunkIntTaskParam_InvalidRangeFallsBackToUnresolved(t *test
 		Parameters:     map[string]string{"Frames": "not-a-range"},
 		ParameterTypes: map[string]string{"Frames": "CHUNK[INT]"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -367,7 +409,7 @@ func TestTaskSymbols_ChunkIntTaskParam_InvalidRangeFallsBackToUnresolved(t *test
 // ── TaskSymbols: session symbols ────────────────────────────────────────────
 
 func TestTaskSymbols_SessionSymbols_WithPathMapping(t *testing.T) {
-	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, "/work/session1", "/work/session1/path_mapping.json", true, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, "/work/session1", "/work/session1/path_mapping.json", true, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -389,7 +431,7 @@ func TestTaskSymbols_SessionSymbols_WithPathMapping(t *testing.T) {
 }
 
 func TestTaskSymbols_SessionSymbols_NoPathMapping(t *testing.T) {
-	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, "/work/session1", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, "/work/session1", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -407,7 +449,7 @@ func TestTaskSymbols_SessionSymbols_NoPathMapping(t *testing.T) {
 	}
 
 	// A rules file holding an empty list is bound like any other.
-	syms, err = fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, "/work/session1", "/work/session1/path_mapping.json", false, nil)
+	syms, err = fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, "/work/session1", "/work/session1/path_mapping.json", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -420,7 +462,7 @@ func TestTaskSymbols_SessionSymbols_NoPathMapping(t *testing.T) {
 
 func TestTaskSymbols_Identity(t *testing.T) {
 	msg := &protocol.AssignMsg{JobName: "RenderJob", StepName: "Render"}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -443,7 +485,7 @@ func TestTaskSymbols_TaskFile(t *testing.T) {
 			{Name: "Script", Filename: "run.py"},
 		},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work/session1", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work/session1", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -468,7 +510,7 @@ func TestTaskSymbols_EmbeddedFileNameError(t *testing.T) {
 			{Name: "Bad", Filename: "../escape"},
 		},
 	}
-	if _, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil); err == nil {
+	if _, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil); err == nil {
 		t.Fatal("TaskSymbols with an invalid embedded filename returned no error")
 	}
 }
@@ -479,7 +521,7 @@ func TestTaskSymbols_ExcludesEnvFile(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		EmbeddedFiles: []protocol.EmbeddedFile{{Name: "TaskFile"}},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -502,7 +544,7 @@ func TestEnvSymbols_ExposesParamAndEnvFile(t *testing.T) {
 		Name:          "Env1",
 		EmbeddedFiles: []protocol.EmbeddedFile{{Name: "Config"}},
 	}
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -546,7 +588,7 @@ func TestEnvSymbols_ExcludesTaskSymbols(t *testing.T) {
 		StepName:       "S",
 	}
 	env := &protocol.AssignEnvironment{Name: "Env1"}
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -567,7 +609,7 @@ func TestEnvSymbols_ExcludesTaskSymbols(t *testing.T) {
 func TestEnvSymbols_StepEnvironmentGetsStepName(t *testing.T) {
 	msg := &protocol.AssignMsg{StepName: "Render"}
 	env := &protocol.AssignEnvironment{Name: "Env1", StepEnvironment: true}
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -582,7 +624,7 @@ func TestEnvSymbols_EmbeddedFileNameError(t *testing.T) {
 	env := &protocol.AssignEnvironment{
 		EmbeddedFiles: []protocol.EmbeddedFile{{Name: "Bad", Filename: "../escape"}},
 	}
-	if _, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil); err == nil {
+	if _, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil); err == nil {
 		t.Fatal("EnvSymbols with an invalid embedded filename returned no error")
 	}
 }
@@ -791,7 +833,7 @@ func TestPhase2Phase3Agreement(t *testing.T) {
 		// worker omits it, which
 		// TestPhase2Phase3Agreement_NoPathMappingOmitsRulesFile covers.
 		phase2 := openjd.SymbolsFor(tmpl, step, nil, openjd.ScopeStepScript, jobParams)
-		phase3, err := fmtres.TaskSymbols(t.Context(), buildAgreementMsg(jobParams), workDir, pathMapFile, true, nil)
+		phase3, err := fmtres.TaskSymbols(t.Context(), buildAgreementMsg(jobParams), nil, workDir, pathMapFile, true, nil)
 		if err != nil {
 			t.Fatalf("TaskSymbols: %v", err)
 		}
@@ -806,7 +848,7 @@ func TestPhase2Phase3Agreement(t *testing.T) {
 			StepEnvironment: true,
 			EmbeddedFiles:   []protocol.EmbeddedFile{{Name: "Config"}},
 		}
-		phase3, err := fmtres.EnvSymbols(t.Context(), msg, env, workDir, pathMapFile, true, nil)
+		phase3, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, workDir, pathMapFile, true, nil)
 		if err != nil {
 			t.Fatalf("EnvSymbols: %v", err)
 		}
@@ -836,7 +878,7 @@ func TestPhase2Phase3Agreement_NoPathMappingOmitsRulesFile(t *testing.T) {
 	}
 
 	phase2 := openjd.SymbolsFor(tmpl, step, nil, openjd.ScopeStepScript, jobParams)
-	phase3, err := fmtres.TaskSymbols(t.Context(), buildAgreementMsg(jobParams), "/work", "", false, nil)
+	phase3, err := fmtres.TaskSymbols(t.Context(), buildAgreementMsg(jobParams), nil, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -863,7 +905,7 @@ func TestApplyTaskLet_SequentialPropagation(t *testing.T) {
 		StepTemplateLet: []string{"x = 1", "y = x + 1"},
 		StepScriptLet:   []string{"z = y + 1"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -896,7 +938,7 @@ func TestApplyTaskLet_HostOnlySymbol(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		StepScriptLet: []string{"wd = Session.WorkingDirectory"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work/session1", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work/session1", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -927,7 +969,7 @@ func TestApplyTaskLet_StepTemplateLetCannotSeeHostSymbols(t *testing.T) {
 				ParameterTypes:  map[string]string{"Frame": "INT"},
 				StepTemplateLet: []string{"x = " + ref},
 			}
-			syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+			syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 			if err != nil {
 				t.Fatalf("TaskSymbols: %v", err)
 			}
@@ -948,7 +990,7 @@ func TestApplyTaskLet_StepTemplateLetCannotSeeHostSymbols(t *testing.T) {
 				ParameterTypes: map[string]string{"Frame": "INT"},
 				StepScriptLet:  []string{"x = " + ref},
 			}
-			syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+			syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 			if err != nil {
 				t.Fatalf("TaskSymbols: %v", err)
 			}
@@ -975,7 +1017,7 @@ func TestApplyTaskLet_StepTemplateLetSeesParamAndIdentity(t *testing.T) {
 		StepTemplateLet:   []string{"doubled = Param.Scale * 2", "label = Job.Name + '/' + Step.Name"},
 		StepScriptLet:     []string{"tripled = doubled + Param.Scale"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1006,7 +1048,7 @@ func TestApplyTaskLet_ScriptShadowingTemplateRejected(t *testing.T) {
 		StepTemplateLet: []string{"x = 1"},
 		StepScriptLet:   []string{"x = 2"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1026,7 +1068,7 @@ func TestApplyTaskLet_WithinBlockShadowingRejected(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		StepTemplateLet: []string{"x = 1", "x = 2"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1048,7 +1090,7 @@ func TestApplyTaskLet_FailureSurfacesWithoutHidingOthers(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		StepTemplateLet: []string{"bad = NoSuchSymbol", "good = 1"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1070,7 +1112,7 @@ func TestApplyTaskLet_FailureSurfacesWithoutHidingOthers(t *testing.T) {
 // block over the cap at submission; the worker has no such check, so
 // evalLetBindings truncating to 50 is its only bound on the count.
 func TestApplyTaskLet_CapEnforced(t *testing.T) {
-	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1109,7 +1151,7 @@ func TestApplyEnvLet_BasicAndNil(t *testing.T) {
 		},
 	}
 	msg := &protocol.AssignMsg{}
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work/session1", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work/session1", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -1134,7 +1176,7 @@ func TestApplyEnvLet_BasicAndNil(t *testing.T) {
 // environment counterpart.
 func TestApplyEnvLet_ShadowRejected(t *testing.T) {
 	env := &protocol.AssignEnvironment{Let: []string{"x = 1", "x = 2"}}
-	syms, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, nil, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -1153,7 +1195,7 @@ func TestApplyEnvLet_ShadowRejected(t *testing.T) {
 // than checking two specific ones: with 51 independent bindings, exactly 50
 // must be bound.
 func TestApplyTaskLet_CapEnforced_MutationCheck(t *testing.T) {
-	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1244,7 +1286,7 @@ func TestPhase2Phase3Agreement_LetBindings(t *testing.T) {
 	// unchanged), evaluated by ApplyTaskLet against TaskSymbols' table.
 	msg := buildAgreementMsg(jobParams)
 	msg.StepScriptLet = step.Script.Let
-	phase3, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	phase3, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1296,7 +1338,7 @@ func TestEnvSymbols_StepEnvironmentSeesStepTemplateLet(t *testing.T) {
 	msg := stepEnvMsg(`outdir = "/tmp/out"`, `tagged = Param.Scene + "-v1"`)
 	env := &protocol.AssignEnvironment{Name: "E", StepEnvironment: true}
 
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -1316,7 +1358,7 @@ func TestEnvSymbols_JobEnvironmentIgnoresStepTemplateLet(t *testing.T) {
 	msg := stepEnvMsg(`outdir = "/tmp/out"`)
 	env := &protocol.AssignEnvironment{Name: "E"} // StepEnvironment false
 
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -1343,7 +1385,7 @@ func TestEnvSymbols_StepTemplateLetCannotSeeEnvSymbols(t *testing.T) {
 			StepEnvironment: true,
 			EmbeddedFiles:   []protocol.EmbeddedFile{{Name: "Config", Filename: "cfg.txt"}},
 		}
-		_, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "/work/pm.json", true, nil)
+		_, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "/work/pm.json", true, nil)
 		if err == nil {
 			t.Errorf("%s: want an unknown-symbol error, got nil", src)
 			continue
@@ -1366,7 +1408,7 @@ func TestApplyEnvLet_ShadowsStepTemplateLetRejected(t *testing.T) {
 		Let:             []string{`outdir = "/tmp/elsewhere"`},
 	}
 
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -1433,7 +1475,7 @@ steps:
 		OnEnter:         &protocol.Action{Command: "echo", Args: []string{"{{ outdir }}"}},
 		OnExit:          &protocol.Action{Command: "echo", Args: []string{"{{ outdir }}"}},
 	}
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("phase 3 EnvSymbols: %v", err)
 	}
@@ -1498,7 +1540,7 @@ func tableBytes(syms expr.MapSymbols) int64 {
 // long-lived worker process. The table must stay under the limit.
 func TestApplyTaskLet_RetainedBytesBounded(t *testing.T) {
 	msg := bigLetMsg(50)
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1541,7 +1583,7 @@ func TestApplyTaskLet_RetainedBytesAccumulatesAcrossBlocks(t *testing.T) {
 		StepScriptLet:     []string{`b0 = "x" * (Param.N * 100000)`},
 	}
 
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1571,7 +1613,7 @@ func TestApplyEnvLet_RetainedBytesBounded(t *testing.T) {
 		env.Let = append(env.Let, fmt.Sprintf(`a%d = "x" * (Param.N * 100000)`, i))
 	}
 
-	syms, err := fmtres.EnvSymbols(t.Context(), msg, env, "/work", "", false, nil)
+	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols: %v", err)
 	}
@@ -1588,7 +1630,7 @@ func TestApplyEnvLet_RetainedBytesBounded(t *testing.T) {
 // limit.
 func TestApplyTaskLet_RetainedBytesAllowsOrdinaryBlocks(t *testing.T) {
 	msg := &protocol.AssignMsg{EXPR: true, StepScriptLet: makeLetSequence(50)}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1626,7 +1668,7 @@ func TestApplyTaskLet_StepTemplateLetCannotOverwriteSpecSymbols(t *testing.T) {
 			Args:    []string{"{{ Session.WorkingDirectory }}", "{{ Task.Param.N }}"},
 		},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -1669,7 +1711,7 @@ func TestApplyTaskLet_RetainedBytesCountsNonProjectedSymbols(t *testing.T) {
 		ParameterTypes:  map[string]string{"Big": "STRING"},
 		StepTemplateLet: []string{`a0 = "x" * 9000000`},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}

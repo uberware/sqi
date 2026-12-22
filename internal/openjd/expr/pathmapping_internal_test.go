@@ -139,7 +139,7 @@ func TestMapPath(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mapPath(tc.s, tc.rules, tc.dst); got != tc.want {
+			if got, _ := mapPath(tc.s, tc.rules, tc.dst); got != tc.want {
 				t.Errorf("mapPath(%q, ...) = %q, want %q", tc.s, got, tc.want)
 			}
 		})
@@ -231,11 +231,11 @@ func TestApplyPathMapping_PassthroughNormalizes(t *testing.T) {
 // dst is ignored on those two arms and it is the apply_path_mapping wrapper's
 // boundedPath call — not mapPath — that makes the composite "a path in dst" true.
 func TestMapPath_ReturnsRawTextOnTheURIAndPassthroughArms(t *testing.T) {
-	uri := mapPath("s3://b/x", []PathMapRule{{PathMapURI, "s3://b", `E:\dst`}}, PathWindows)
+	uri, _ := mapPath("s3://b/x", []PathMapRule{{PathMapURI, "s3://b", `E:\dst`}}, PathWindows)
 	if want := `E:\dst/x`; uri != want {
 		t.Errorf("uri arm = %q, want %q (raw, separator untouched)", uri, want)
 	}
-	if through := mapPath("/a//b/", nil, PathWindows); through != "/a//b/" {
+	if through, _ := mapPath("/a//b/", nil, PathWindows); through != "/a//b/" {
 		t.Errorf("passthrough arm = %q, want %q (raw, unnormalized)", through, "/a//b/")
 	}
 }

@@ -43,7 +43,7 @@ package fmtres
 //     (paramValueForBinding below).
 //
 // Param.<name>/Task.Param.<name> for a PATH-declared parameter are bound with
-// the assignment's PathMap rules already applied, via [mapPathParamValue]
+// the caller's paramRules already applied, via [mapPathParamValue]
 // (expres.go); section 1.2.2: "Param.<name> ... path mapping rules already
 // applied", RawParam carrying "the original unmapped value". The mapping is
 // applied to the raw submitted text: matching a rule against a string already
@@ -101,6 +101,10 @@ const pathFlavor = expr.PathNative
 // It does not expose Env.File.* (see EnvSymbols for that family, and
 // TestTaskSymbols_ExcludesEnvFile).
 //
+// paramRules are the rules PATH parameter values are mapped with: the
+// session's effective rules when the swap_in_place delivery is on, nil when it
+// is off (Param.<name> is then unmapped).
+//
 // workDir is the absolute session working directory; pathMapFile is the
 // absolute path to the written OpenJD path-mapping JSON file, or "" when none
 // was written. The caller supplies these host facts, as for [TaskScope].
@@ -117,9 +121,10 @@ const pathFlavor = expr.PathNative
 // against the defaults. See [budgetOrDefault], which also documents why a
 // production caller must not pass nil.
 func TaskSymbols(
-	ctx context.Context, msg *protocol.AssignMsg, workDir, pathMapFile string, hasPathMap bool, budget *AssignmentBudget,
+	ctx context.Context, msg *protocol.AssignMsg, paramRules []protocol.PathMapRule, workDir, pathMapFile string, hasPathMap bool,
+	budget *AssignmentBudget,
 ) (expr.MapSymbols, error) {
-	opts := ExprEvalOptions(ctx, budgetOrDefault(budget).Limits(), msg.PathMap)
+	opts := ExprEvalOptions(ctx, budgetOrDefault(budget).Limits(), paramRules)
 	syms := expr.MapSymbols{}
 	if err := bindJobParamSymbols(msg, syms, opts); err != nil {
 		return nil, err
@@ -194,15 +199,16 @@ func TaskSymbols(
 // An error is returned when an embedded file's Name/Filename is invalid
 // (see [EmbeddedFileName]), when a PATH parameter's value cannot be mapped,
 // or when any step-template let: binding fails to parse or evaluate.
-// See [TaskSymbols] for budget, which carries the limits here for the same
-// reason (a job PATH parameter is bound here too).
+// See [TaskSymbols] for paramRules and for budget, which carries the limits
+// here for the same reason (a job PATH parameter is bound here too). The
+// step-template let: bindings evaluate apply_path_mapping with msg.PathMap.
 func EnvSymbols(
-	ctx context.Context, msg *protocol.AssignMsg, env *protocol.AssignEnvironment, workDir, pathMapFile string, hasPathMap bool,
-	budget *AssignmentBudget,
+	ctx context.Context, msg *protocol.AssignMsg, paramRules []protocol.PathMapRule, env *protocol.AssignEnvironment,
+	workDir, pathMapFile string, hasPathMap bool, budget *AssignmentBudget,
 ) (expr.MapSymbols, error) {
-	opts := ExprEvalOptions(ctx, budgetOrDefault(budget).Limits(), msg.PathMap)
+	limits := budgetOrDefault(budget).Limits()
 	syms := expr.MapSymbols{}
-	if err := bindJobParamSymbols(msg, syms, opts); err != nil {
+	if err := bindJobParamSymbols(msg, syms, ExprEvalOptions(ctx, limits, paramRules)); err != nil {
 		return nil, err
 	}
 	bindSessionSymbols(syms, workDir, pathMapFile, hasPathMap)
@@ -217,7 +223,7 @@ func EnvSymbols(
 		return nil, err
 	}
 	if env.StepEnvironment {
-		if err := applyStepTemplateLet(msg.StepTemplateLet, syms, opts, budget); err != nil {
+		if err := applyStepTemplateLet(msg.StepTemplateLet, syms, ExprEvalOptions(ctx, limits, msg.PathMap), budget); err != nil {
 			return nil, err
 		}
 	}
@@ -234,11 +240,12 @@ func EnvSymbols(
 // buildJobParameters in internal/scheduler/assign.go both walk the template's
 // parameter definitions).
 //
-// Param.<name> goes through [paramValueForBinding], which applies
-// msg.PathMap for a PATH-declared parameter (section 1.2.2: "path mapping
-// rules already applied"); RawParam.<name> is always built from the raw text
-// ("the original unmapped value"), never mapped: expr.JobParamTypes types
-// RawParam as string for every PATH-family declared type.
+// Param.<name> goes through [paramValueForBinding], which applies the
+// caller's paramRules (carried in opts) for a PATH-declared parameter
+// (section 1.2.2: "path mapping rules already applied"); RawParam.<name> is
+// always built from the raw text ("the original unmapped value"), never
+// mapped: expr.JobParamTypes types RawParam as string for every PATH-family
+// declared type.
 //
 // An error is returned only when mapping a PATH parameter's value fails
 // (see [mapPathParamValue]); INT/FLOAT/STRING parsing failures fall back to
