@@ -100,6 +100,12 @@ type Job struct {
 	DependsOn []string
 	// FailedAttempts is the job's cumulative count of genuine task failures.
 	FailedAttempts int
+	// PeakMemoryBytes is the highest peak memory any of the job's attempts
+	// reported, nil until one did; PeakMemoryTaskID is the task whose attempt
+	// reached it first, empty with it. Both are written only by
+	// [TaskStore.RecordAttemptPeakMemory].
+	PeakMemoryBytes  *int64
+	PeakMemoryTaskID string
 	// MaxAttempts, RetryDelaySeconds, and FailureLimit are per-job retry policy
 	// overrides. Nil means "inherit" (Queue -> Farm -> server default).
 	MaxAttempts       *int

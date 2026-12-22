@@ -26,7 +26,7 @@ const jobCols = `
 	raw_template, template_format, parameters, created_at, updated_at, started_at, completed_at,
 	failed_attempts, max_attempts, retry_delay_seconds, failure_limit, park_reason,
 	declared_extensions, estimated_seconds, product_name, product_version, dependency_hold, note,
-	worker_failure_limit, worker_failure_cooldown_seconds`
+	worker_failure_limit, worker_failure_cooldown_seconds, peak_memory_bytes, peak_memory_task_id`
 
 const (
 	sqlInsertJob = `
@@ -240,7 +240,7 @@ func scanJob(row scanner) (store.Job, error) {
 	var startedAt, completedAt sql.NullString
 	var maxAtt, delay, failLim sql.NullInt64
 	var declaredExts string
-	var estSecs, workerLim, workerCool sql.NullInt64
+	var estSecs, workerLim, workerCool, peakMem sql.NullInt64
 	var productName, productVersion sql.NullString
 	var dependencyHold dbBool
 
@@ -251,10 +251,11 @@ func scanJob(row scanner) (store.Job, error) {
 		&createdAt, &updatedAt, &startedAt, &completedAt,
 		&j.FailedAttempts, &maxAtt, &delay, &failLim, &j.ParkReason,
 		&declaredExts, &estSecs, &productName, &productVersion, &dependencyHold, &j.Note,
-		&workerLim, &workerCool,
+		&workerLim, &workerCool, &peakMem, &j.PeakMemoryTaskID,
 	); err != nil {
 		return store.Job{}, err
 	}
+	j.PeakMemoryBytes = nullInt64Ptr(peakMem)
 	j.DependencyHold = bool(dependencyHold)
 	j.EstimatedSeconds = nullIntPtr(estSecs)
 	j.ProductName, j.ProductVersion = productName.String, productVersion.String

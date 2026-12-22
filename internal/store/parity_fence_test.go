@@ -911,6 +911,18 @@ var fenceMutators = map[string]fenceMutator{
 			return err
 		}
 	},
+	"RecordAttemptPeakMemory": func(t *testing.T, st store.Store) func(context.Context) error {
+		g := fenceLiveJob(t, st, store.TaskStatusRunning)
+		task := g.Tasks["a"][0]
+		a := g.Attempts[task.ID]
+		return func(ctx context.Context) error {
+			ok, err := st.RecordAttemptPeakMemory(ctx, a.ID, task.ID, 1<<20)
+			if err == nil && !ok {
+				return errors.New("RecordAttemptPeakMemory recorded nothing")
+			}
+			return err
+		}
+	},
 	"RecordTaskFailure": func(t *testing.T, st store.Store) func(context.Context) error {
 		g := fenceLiveJob(t, st, store.TaskStatusRunning)
 		task := g.Tasks["a"][0]

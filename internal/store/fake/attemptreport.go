@@ -4,6 +4,7 @@ package fake
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/uberware/sqi/internal/store"
@@ -68,6 +69,33 @@ func (s *Store) RecordAttemptProgress(ctx context.Context, p store.AttemptProgre
 	a.Progress, a.StatusText, a.ProgressAt = ptrCopy(p.Progress), p.StatusText, &at
 	s.taskAttempts[p.AttemptID] = a
 	return store.ProgressRecorded, t.JobID, nil
+}
+
+// RecordAttemptPeakMemory implements [store.TaskStore]; outcomes match the SQL store's.
+func (s *Store) RecordAttemptPeakMemory(ctx context.Context, attemptID, taskID string, peakBytes int64) (bool, error) {
+	if peakBytes < 0 {
+		return false, fmt.Errorf("store: record peak memory of attempt %s: negative peak %d", attemptID, peakBytes)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fenceLocked(ctx); err != nil {
+		return false, err
+	}
+	t, ok := s.tasks[taskID]
+	if !ok {
+		return false, store.ErrNotFound
+	}
+	a, ok := s.taskAttempts[attemptID]
+	if !ok || a.TaskID != taskID || a.PeakMemoryBytes != nil {
+		return false, nil
+	}
+	a.PeakMemoryBytes = &peakBytes
+	s.taskAttempts[attemptID] = a
+	if j, ok := s.jobs[t.JobID]; ok && (j.PeakMemoryBytes == nil || *j.PeakMemoryBytes < peakBytes) {
+		j.PeakMemoryBytes, j.PeakMemoryTaskID = ptrCopy(&peakBytes), taskID
+		s.jobs[t.JobID] = j
+	}
+	return true, nil
 }
 
 // ReclaimTaskAttempt implements [store.TaskStore]; outcomes match the SQL store's.

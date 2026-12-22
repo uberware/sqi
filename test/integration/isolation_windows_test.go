@@ -48,6 +48,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/executor"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
+	"github.com/uberware/sqi/internal/worker/memwatch"
 	"github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
@@ -1081,6 +1082,60 @@ func TestIsolationWindowsSystem_StallDetectedForOtherAccount(t *testing.T) {
 	}
 }
 
+// TestIsolationWindowsSystem_PeakMemoryCountsOtherAccount checks that a task
+// run as the run-as-user account reports its peak memory: the worker
+// (SYSTEM) reads the job object of a process tree another account owns. The
+// task commits a 200 MiB array, which Windows counts whether or not it is
+// touched.
+func TestIsolationWindowsSystem_PeakMemoryCountsOtherAccount(t *testing.T) {
+	requireHarness(t)
+	user := os.Getenv("SQI_TEST_ISOLATION_USER_A")
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	provider, err := isolation.NewProvider(isolation.Config{Provider: "logon_user", CredentialStore: harnessStore(t)})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	mgr := session.NewManager(filepath.Join(t.TempDir(), "sessions"), false, provider,
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	sampler := memwatch.New(memwatch.Config{Logger: logger})
+	go sampler.Run(ctx)
+	statuses := &statusRecorder{}
+	lines := &lineRecorder{}
+	ex := executor.New(status.New(statuses, status.Config{WorkerID: "w-isolation"}, logger),
+		mgr, metrics.New(), lines,
+		executor.Config{KillGracePeriod: time.Second, Memory: sampler}, logger)
+
+	msg := &protocol.AssignMsg{
+		Version:   protocol.ProtocolVersion,
+		Type:      protocol.TypeAssign,
+		JobID:     "job-isolated-peak",
+		TaskID:    "task-isolated-peak",
+		AttemptID: "attempt-1",
+		OnRun: &protocol.Action{
+			Command: "powershell",
+			Args: []string{
+				"-NoProfile", "-NonInteractive", "-Command",
+				"$hold = [byte[]]::new(200MB); Start-Sleep 4; $hold.Length",
+			},
+		},
+		Isolation: &protocol.IsolationSpec{User: user},
+	}
+	if err := ex.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	t.Cleanup(func() { ex.DrainAndShutdown(30 * time.Second) })
+	got := statuses.waitTerminalStatus(t, 2*time.Minute)
+	if got.Status != "succeeded" {
+		t.Fatalf("task ended %q %q, want succeeded; output: %q", got.Status, got.Message, lines.all())
+	}
+	const mib = 1 << 20
+	if got.PeakMemoryBytes == nil || *got.PeakMemoryBytes < 200*mib {
+		t.Errorf("peak_memory_bytes = %v, want >= 200 MiB from the task run as %s", got.PeakMemoryBytes, user)
+	}
+}
+
 // statusRecorder is the NATS side of a [status.Publisher]: it keeps each
 // status a task reports, with its message.
 type statusRecorder struct {
@@ -1089,9 +1144,10 @@ type statusRecorder struct {
 }
 
 type reportedStatus struct {
-	Status  string `json:"status"`
-	Message string `json:"message"`
-	Stalled bool   `json:"stalled"`
+	Status          string `json:"status"`
+	Message         string `json:"message"`
+	Stalled         bool   `json:"stalled"`
+	PeakMemoryBytes *int64 `json:"peak_memory_bytes"`
 }
 
 func (r *statusRecorder) Publish(_ string, data []byte) error {

@@ -31,6 +31,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/worker/memhog"
 )
 
 // ── Binary build cache ────────────────────────────────────────────────────────
@@ -53,8 +55,10 @@ var packageCleanups []func()
 // t.TempDir() cannot own it) and anything registered in packageCleanups.
 //
 // The capacity tests also run this binary as a program of their own (see
-// [runStandIn]); then it does that and exits without running any test.
+// [runStandIn]), and the isolation tests as a [memhog] helper; then it does
+// that and exits without running any test.
 func TestMain(m *testing.M) {
+	memhog.MaybeRun()
 	if code, ok := runStandIn(); ok {
 		os.Exit(code)
 	}

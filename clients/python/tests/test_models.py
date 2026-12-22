@@ -437,6 +437,28 @@ def test_task_attempt_progress_parsed() -> None:
     assert absent.progress_at is None
 
 
+_PEAK = 3 * 1024**3  # 3 GiB: larger than a 32-bit int
+
+
+def test_peak_memory_parsed() -> None:
+    assert (
+        TaskAttempt.from_dict(dict(load("task_attempt"), peak_memory_bytes=_PEAK)).peak_memory_bytes
+        == _PEAK
+    )
+    assert Task.from_dict(dict(load("task"), peak_memory_bytes=_PEAK)).peak_memory_bytes == _PEAK
+    job = Job.from_dict(dict(load("job"), peak_memory_bytes=_PEAK, peak_memory_task_id="t-7"))
+    assert job.peak_memory_bytes == _PEAK
+    assert job.peak_memory_task_id == "t-7"
+
+
+def test_peak_memory_absent_defaults_to_none() -> None:
+    assert TaskAttempt.from_dict(load("task_attempt")).peak_memory_bytes is None
+    assert Task.from_dict(load("task")).peak_memory_bytes is None
+    job = Job.from_dict(load("job"))
+    assert job.peak_memory_bytes is None
+    assert job.peak_memory_task_id is None
+
+
 def test_job_progress_percent_parsed() -> None:
     assert Job.from_dict(dict(load("job"), progress_percent=75.5)).progress_percent == 75.5
     whole = Job.from_dict(dict(load("job"), progress_percent=50)).progress_percent

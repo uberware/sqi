@@ -124,6 +124,11 @@ type jobResponse struct {
 	CompletedAt    *time.Time `json:"completed_at,omitempty"`
 	// FailedAttempts is the job's cumulative count of genuine task failures.
 	FailedAttempts int `json:"failed_attempts"`
+	// PeakMemoryBytes is the highest peak memory any of the job's attempts
+	// reported, in bytes, and PeakMemoryTaskID the task that reached it first;
+	// both omitted until an attempt reports one.
+	PeakMemoryBytes  *int64 `json:"peak_memory_bytes,omitempty"`
+	PeakMemoryTaskID string `json:"peak_memory_task_id,omitempty"`
 	// ParkReason is set when the failure-limit sweep auto-parked the job.
 	ParkReason string `json:"park_reason,omitempty"`
 	// EstimatedSeconds is the submitter's estimate of total task run time (not
@@ -1465,6 +1470,8 @@ func toJobResponse(j store.Job) jobResponse {
 		CompletedAt:    j.CompletedAt,
 
 		FailedAttempts:               j.FailedAttempts,
+		PeakMemoryBytes:              j.PeakMemoryBytes,
+		PeakMemoryTaskID:             j.PeakMemoryTaskID,
 		ParkReason:                   j.ParkReason,
 		MaxAttempts:                  j.MaxAttempts,
 		RetryDelaySeconds:            j.RetryDelaySeconds,
