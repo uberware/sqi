@@ -389,6 +389,18 @@ type StepTemplate struct {
 	// list is distinguishable from an omitted one -- 3.6 constrains a
 	// defined let: block to at least one element.
 	LetSet bool
+	// SimpleAction is the step's FEATURE_BUNDLE_1 SimpleAction (a python,
+	// bash, cmd, powershell or node key in place of script), or nil. When the
+	// step has no script key, the decoder also sets Script to its expansion,
+	// so everything after decoding sees an ordinary script.
+	SimpleAction *SimpleAction
+	// SimpleActionKeys lists, in the order of simpleActionInterpreters, every
+	// SimpleAction key the step carries, so validation can reject a second
+	// one. SimpleAction is the first.
+	SimpleActionKeys []string
+	// scriptSet records whether the step carries a script key at all.
+	scriptSet bool
+
 	// LogChecks is the step's parsed SQI_LOG_CHECKS block, or nil when the step
 	// has none.
 	LogChecks *LogChecks
@@ -585,8 +597,12 @@ type EmbeddedFile struct {
 	Type EmbeddedFileType
 	// Runnable, when true, sets the file's execute permission.
 	Runnable bool
-	// EndOfLine is "AUTO", "LF", or "CRLF".  Empty means "AUTO".
+	// EndOfLine is "AUTO", "LF", or "CRLF" (FEATURE_BUNDLE_1). In a template
+	// that declares the extension the decoder sets AUTO, its default, when the
+	// file gives none; empty means the base rule, data written as it appears.
 	EndOfLine string
+	// endOfLineSet records whether the key was present (FEATURE_BUNDLE_1).
+	endOfLineSet bool
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -605,8 +621,31 @@ type Action struct {
 	// TimeoutSet records whether the key was present, so an explicit
 	// "timeout: 0" (illegal) is distinguishable from an omitted one (legal).
 	TimeoutSet bool
+	// TimeoutExpr is the timeout's text when it is a format string
+	// (FEATURE_BUNDLE_1), resolved when the Job is created; TimeoutSeconds is
+	// then 0 until [ResolveActionTimings] sets it.
+	TimeoutExpr *string
 	// Cancelation describes how to stop a running action.
 	Cancelation *CancelationMethod
+}
+
+// SimpleAction is FEATURE_BUNDLE_1's script sugar (Template Schemas §8): a
+// script run by a named interpreter, without an embedded-file declaration.
+type SimpleAction struct {
+	// Interpreter is the key the action was written under: python, bash,
+	// cmd, powershell or node.
+	Interpreter string
+	// Script is the script's text, a format string resolved on the host.
+	Script string
+	// Let is the action's own let: block (EXPR); LetSet records the key.
+	Let    []string
+	LetSet bool
+	// Action holds the args, timeout and cancelation, decoded as an
+	// [Action]'s are. Its Command is unused.
+	Action Action
+
+	// in is the interpreter Interpreter names.
+	in simpleActionInterpreter
 }
 
 // CancelationMode is the cancelation strategy for an [Action].
@@ -631,6 +670,11 @@ type CancelationMethod struct {
 	// NotifyPeriodSet records whether the key was present, so an explicit zero
 	// is distinguishable from an omitted field.
 	NotifyPeriodSet bool
+	// ModeExpr and NotifyPeriodExpr hold the mode's and the notify period's
+	// text when it is a format string (FEATURE_BUNDLE_1), resolved when the
+	// Job is created. Mode is empty, and NotifyPeriodSeconds 0, until then.
+	ModeExpr         *string
+	NotifyPeriodExpr *string
 }
 
 // ─── Expanded task parameters ─────────────────────────────────────────────────

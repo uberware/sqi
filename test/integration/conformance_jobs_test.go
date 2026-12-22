@@ -28,9 +28,9 @@ import (
 )
 
 // conformance_jobs_test.go runs the OpenJD job-execution fixtures in
-// 2023-09/base/jobs and 2023-09/EXPR/jobs through a real sqi-server and two
-// real sqi-worker processes, and scores each one by the rules of the spec's
-// own runner (conformance-tests/run_openjd_cli_tests.py). The scoring itself
+// 2023-09/base/jobs, EXPR/jobs and FEATURE_BUNDLE_1/jobs (jobFixtureDirs)
+// through a real sqi-server and two real sqi-worker processes, and scores
+// each one by the rules of the spec's own runner (conformance-tests/run_openjd_cli_tests.py). The scoring itself
 // is in test/conformance (jobscore.go); this file owns the farm, submission,
 // waiting and log collection.
 //
@@ -305,12 +305,17 @@ func (f conformanceFarm) failedExitCode(t *testing.T, tasks []capacityTask) *int
 	return nil
 }
 
-// jobFixturePaths returns every base/jobs and EXPR/jobs fixture, relative to
-// the suite root.
+// jobFixtureDirs are the fixture directories TestConformance_JobFixtures
+// scores. TASK_CHUNKING/jobs has its own runner (chunkingjobs_test.go in
+// test/conformance).
+var jobFixtureDirs = []string{"base/jobs", "EXPR/jobs", "FEATURE_BUNDLE_1/jobs"}
+
+// jobFixturePaths returns every fixture in jobFixtureDirs, relative to the
+// suite root.
 func jobFixturePaths(t *testing.T) []string {
 	t.Helper()
 	var rels []string
-	for _, dir := range []string{"base/jobs", "EXPR/jobs"} {
+	for _, dir := range jobFixtureDirs {
 		entries, err := os.ReadDir(filepath.Join(jobSuiteRoot, filepath.FromSlash(dir)))
 		if err != nil {
 			t.Fatalf("read %s: %v\nRun: git submodule update --init --recursive", dir, err)
@@ -322,12 +327,12 @@ func jobFixturePaths(t *testing.T) []string {
 		}
 	}
 	if len(rels) == 0 {
-		t.Fatal("no base/jobs or EXPR/jobs fixtures found; is the submodule checked out?")
+		t.Fatalf("no fixtures found in %v; is the submodule checked out?", jobFixtureDirs)
 	}
 	return rels
 }
 
-// TestConformance_JobFixtures runs every base/jobs and EXPR/jobs fixture and
+// TestConformance_JobFixtures runs every fixture in jobFixtureDirs and
 // fails on baseline drift in any direction: a failure not in
 // baseline-jobs.txt, a listed fixture that passes, or a listed path matching
 // no fixture.

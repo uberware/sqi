@@ -9,6 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -75,7 +76,7 @@ func TestBuildAssignMsg_StallTimeoutOnEveryAction(t *testing.T) {
 			st := newCheckedFake(t)
 			task, worker, job, step, queue := buildFixture(t, stallEnvTemplate, store.TemplateFormatJSON, "Render")
 
-			msg, err := buildAssignMsg(t.Context(), task, worker, job, step, queue, tc.stallTimeout, newStorageLocations(st))
+			msg, err := buildAssignMsg(t.Context(), task, worker, job, step, queue, tc.stallTimeout, newStorageLocations(st), openjd.ExprLimits{})
 			if err != nil {
 				t.Fatalf("buildAssignMsg: %v", err)
 			}

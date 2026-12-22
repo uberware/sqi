@@ -307,9 +307,10 @@ func (s *Submitter) prepareTemplate(
 // worker, which reads the stored name. It is the submitter's override,
 // verbatim, or else the template's name resolved with the bound parameters.
 // Either way it is checked against §1.1.1 here: at least one character, no Cc
-// character, and with enforce at most maxJobNameLen characters (§1.1.1
-// measures the name after resolution). validateLimits also checks the length
-// of a template name with no reference, at validation.
+// character, and with enforce at most maxJobNameLen characters, 512 with
+// FEATURE_BUNDLE_1 (§1.1.1 measures the name after resolution).
+// validateLimits also checks the length of a template name with no reference,
+// at validation.
 func (s *Submitter) jobName(tmpl *JobTemplate, override string, params map[string]string, deadline time.Time) (string, error) {
 	name, ptr := override, "name"
 	if name == "" {
@@ -320,11 +321,12 @@ func (s *Submitter) jobName(tmpl *JobTemplate, override string, params map[strin
 		ptr = "/name"
 	}
 	var cause error
+	maxLen := nameLimitsFor(tmpl).jobName
 	switch n := utf8.RuneCountInString(name); {
 	case n == 0:
 		cause = fmt.Errorf("openjd: submit: %s: name must not be empty once resolved", ptr)
-	case s.enforceLimits && n > maxJobNameLen:
-		cause = fmt.Errorf("openjd: submit: %s: name must be at most %d characters (got %d)", ptr, maxJobNameLen, n)
+	case s.enforceLimits && n > maxLen:
+		cause = fmt.Errorf("openjd: submit: %s: name must be at most %d characters (got %d)", ptr, maxLen, n)
 	default:
 		if errs := validateNoControlChars(name, ptr); len(errs) != 0 {
 			cause = fmt.Errorf("openjd: submit: %w", errs)
@@ -401,6 +403,22 @@ func (s *Submitter) Submit(
 		return nil, err
 	}
 	tmpl.jobName = &name
+
+	// ── 2d'. Resolve format-string timeouts and cancelations ─────────────
+	// With FEATURE_BUNDLE_1 they may be format strings, resolved when the Job
+	// is created (Template Schemas §5, §7.4), so a value that is not a positive
+	// number of seconds, or not a cancelation mode, is refused here. The
+	// scheduler resolves them again, with the same values, for each
+	// assignment (ResolveActionTimings).
+	timingLimits := s.exprLimits
+	timingLimits.Deadline = opts.Deadline
+	timingErrs, err := resolveActionTimings(tmpl, allSteps, boundParams, timingLimits)
+	if err != nil {
+		return nil, fmt.Errorf("openjd: submit: resolve action timing: %w", err)
+	}
+	if len(timingErrs) > 0 {
+		return nil, &SubmitValidationError{Cause: fmt.Errorf("openjd: submit: action timing: %w", timingErrs)}
+	}
 
 	// ── 2e. Validate cross-job dependencies ────────────────────────────────
 	blocked, err := s.resolveDependencies(ctx, opts.DependsOn, opts.FarmID)
@@ -787,7 +805,7 @@ func (s *Submitter) expandStepTaskParams(
 // prepareTemplate's doc comment. Test call sites that omit it get a throwaway
 // allowance; see [templateBudgetOrFresh].
 func checkExpressionsAtSubmit(tmpl *JobTemplate, boundParams map[string]string, budget ...*templateBudget) error {
-	errs := checkTemplateExpressions(tmpl, boundParams, budget...)
+	errs := tmpl.remapSimpleActionPointers(checkTemplateExpressions(tmpl, boundParams, budget...))
 
 	// The deadline is checked before errs and is not a SubmitValidationError,
 	// which becomes a 4xx: a wall-clock stop is the server giving up on a

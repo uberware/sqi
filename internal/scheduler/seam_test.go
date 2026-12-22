@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -22,7 +23,7 @@ func TestBuildAssignPayload_ExportedSeamMatchesUnexported(t *testing.T) {
 	task, worker, job, step, queue := buildFixture(t, minimalJobJSON, store.TemplateFormatJSON, "Render")
 	attemptID := uuid.NewString()
 
-	msg, err := buildAssignMsg(t.Context(), task, worker, job, step, queue, 0, newStorageLocations(st))
+	msg, err := buildAssignMsg(t.Context(), task, worker, job, step, queue, 0, newStorageLocations(st), openjd.ExprLimits{})
 	if err != nil {
 		t.Fatalf("buildAssignMsg: %v", err)
 	}

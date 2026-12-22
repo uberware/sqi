@@ -101,7 +101,7 @@ func TestRegistry_LogProgressVendor(t *testing.T) {
 
 func TestRegistry_WorkerEnforcedExtensions(t *testing.T) {
 	got := WorkerEnforcedExtensions()
-	want := []string{"SQI_LOG_CHECKS"}
+	want := []string{"FEATURE_BUNDLE_1", "SQI_LOG_CHECKS"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("WorkerEnforcedExtensions() = %v, want %v", got, want)
 	}

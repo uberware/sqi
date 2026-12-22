@@ -129,7 +129,26 @@ func decodeJobTemplate(raw map[string]any) (*JobTemplate, error) {
 		}
 	}
 
+	defaultEndOfLine(t)
 	return t, nil
+}
+
+// defaultEndOfLine sets FEATURE_BUNDLE_1's endOfLine default, AUTO (Template
+// Schemas §6.1), the host's own line endings, on every embedded file that
+// gives none. Without the extension a file's data is written exactly as it
+// appears, which an empty value tells the worker, so an explicit AUTO is
+// cleared as well: a stored job is re-parsed for each assignment. Validation
+// refuses the key without the extension.
+func defaultEndOfLine(t *JobTemplate) {
+	declared := t.hasExtension(ExtensionFeatureBundle1)
+	forEachEmbeddedFile(t, func(f *EmbeddedFile, _ string) {
+		switch {
+		case declared && f.EndOfLine == "" && !f.endOfLineSet:
+			f.EndOfLine = "AUTO"
+		case !declared && f.EndOfLine == "AUTO":
+			f.EndOfLine = ""
+		}
+	})
 }
 
 // unknownTopLevelFields returns the sorted top-level keys the schema does not
@@ -637,18 +656,28 @@ func decodeStepTemplateScript(raw map[string]any) (*StepScript, error) {
 	return &script, nil
 }
 
+// decodeStepScriptOrSimpleAction decodes a step's script and, when the step
+// gives a FEATURE_BUNDLE_1 SimpleAction instead, the script it expands into.
+func decodeStepScriptOrSimpleAction(raw map[string]any, s *StepTemplate) error {
+	script, err := decodeStepTemplateScript(raw)
+	if err != nil {
+		return err
+	}
+	s.Script = script
+	_, s.scriptSet = raw["script"]
+	return decodeSimpleActions(raw, s)
+}
+
 func decodeStepTemplate(raw map[string]any, exprDeclared bool) (StepTemplate, error) {
 	s := StepTemplate{
 		Name:        getString(raw, "name"),
 		Description: getString(raw, "description"),
 	}
 
-	// script
-	script, err := decodeStepTemplateScript(raw)
-	if err != nil {
+	// script, or a FEATURE_BUNDLE_1 SimpleAction expanded into one
+	if err := decodeStepScriptOrSimpleAction(raw, &s); err != nil {
 		return s, err
 	}
-	s.Script = script
 
 	// stepEnvironments
 	envs, envsSet, err := decodeStepEnvironmentList(raw)
@@ -1035,6 +1064,7 @@ func decodeEmbeddedFile(raw map[string]any, idx int) (EmbeddedFile, error) {
 		Type:        EmbeddedFileType(getString(raw, "type")),
 		EndOfLine:   getString(raw, "endOfLine"),
 	}
+	_, ef.endOfLineSet = raw["endOfLine"]
 	if v, ok := raw["runnable"]; ok {
 		if b, ok := v.(bool); ok {
 			ef.Runnable = b
@@ -1062,29 +1092,44 @@ func decodeAction(raw map[string]any) (Action, error) {
 		a.Args = args
 	}
 
-	if n, ok, err := intFieldStrict(raw, "timeout", "timeout"); err != nil {
+	if n, format, ok, err := posIntField(raw, "timeout"); err != nil {
 		return a, err
 	} else if ok {
-		a.TimeoutSeconds = n
+		a.TimeoutSeconds, a.TimeoutExpr = n, format
 		a.TimeoutSet = true
 	}
 
 	if v, ok := raw["cancelation"]; ok && v != nil {
 		if m, ok := toMapOK(v); ok {
-			cm := &CancelationMethod{
-				Mode: CancelationMode(getString(m, "mode")),
-			}
-			if n, ok, err := intFieldStrict(m, "notifyPeriodInSeconds", "notifyPeriodInSeconds"); err != nil {
+			cm, err := decodeCancelation(m)
+			if err != nil {
 				return a, err
-			} else if ok {
-				cm.NotifyPeriodSeconds = n
-				cm.NotifyPeriodSet = true
 			}
 			a.Cancelation = cm
 		}
 	}
 
 	return a, nil
+}
+
+// decodeCancelation decodes an action's cancelation mapping. Its mode and
+// notifyPeriodInSeconds may be FEATURE_BUNDLE_1 format strings, kept as text.
+func decodeCancelation(m map[string]any) (*CancelationMethod, error) {
+	cm := &CancelationMethod{}
+	if mode := getString(m, "mode"); isFormatString(mode) {
+		cm.ModeExpr = &mode
+	} else {
+		cm.Mode = CancelationMode(mode)
+	}
+	n, format, ok, err := posIntField(m, "notifyPeriodInSeconds")
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		cm.NotifyPeriodSeconds, cm.NotifyPeriodExpr = n, format
+		cm.NotifyPeriodSet = true
+	}
+	return cm, nil
 }
 
 // ─── low-level helpers ────────────────────────────────────────────────────────
@@ -1131,6 +1176,29 @@ func intFieldStrict(m map[string]any, key, field string) (value int, present boo
 		return 0, false, fmt.Errorf("openjd: %s must be an integer", field)
 	}
 	return n, true, nil
+}
+
+// posIntField reads a <posinteger> | <posintstring> field: an integer, a
+// string holding one (white space around it ignored, Template Schemas §7.5),
+// or a format string (FEATURE_BUNDLE_1), whose text is returned in format
+// with value 0. Validation decides whether a format string is allowed; any
+// other value is an error. An absent or nil value yields present false.
+func posIntField(m map[string]any, key string) (value int, format *string, present bool, err error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, nil, false, nil
+	}
+	if s, ok := v.(string); ok {
+		if isFormatString(s) {
+			return 0, &s, true, nil
+		}
+		v = expr.TrimNumericSpace(s)
+	}
+	n, ok := scalarToInt(v)
+	if !ok {
+		return 0, nil, false, fmt.Errorf("openjd: %s must be an integer, or with FEATURE_BUNDLE_1 a format string", key)
+	}
+	return n, nil, true, nil
 }
 
 // scalarToInt converts a scalar integer value (int, int64, an integral float, or

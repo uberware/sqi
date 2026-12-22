@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/uberware/sqi/internal/openjd/expr"
@@ -993,9 +992,10 @@ func templateExprRetainedBytes(syms expr.MapSymbols) int64 {
 //     whole field), and resolve.go targets the same types at the same
 //     positions. See checkParameterSpaceExpressions.
 //
-// Action timeout is wired here but is inert for a real template:
-// decodeAction (parse.go) decodes "timeout" as a strict integer, so no
-// format-string body can reach this position unless that decoder changes.
+// An action's format-string timeout and cancelation (FEATURE_BUNDLE_1) are
+// resolved when the Job is created, so they are checked against the
+// job-creation table, not the action's host table: see
+// checkActionTimingExpressions.
 func checkTemplateExpressions(tmpl *JobTemplate, params map[string]string, budget ...*templateBudget) ValidationErrors {
 	if tmpl == nil || !tmpl.hasExtension("EXPR") {
 		return nil
@@ -1019,6 +1019,11 @@ func checkTemplateExpressions(tmpl *JobTemplate, params map[string]string, budge
 			b, tmpl, nil, tmpl.JobEnvironments, "/jobEnvironments", ScopeJobEnvironment, params, nil,
 		)...)
 	}
+	if b.ok() {
+		errs = append(errs, checkEnvironmentTimingExpressions(
+			b, tmpl.JobEnvironments, "/jobEnvironments", jobTimingSymbols(tmpl, params),
+		)...)
+	}
 
 	for i, s := range tmpl.Steps {
 		if !b.ok() {
@@ -1028,6 +1033,52 @@ func checkTemplateExpressions(tmpl *JobTemplate, params map[string]string, budge
 	}
 
 	return append(errs, b.errs()...)
+}
+
+// jobTimingSymbols is the table a job environment's format-string timeout and
+// cancelation are checked and resolved against: they are resolved when the
+// Job is created (Template Schemas §5, §7.4), where the job parameters and
+// Job.Name are known, and are outside any step.
+func jobTimingSymbols(tmpl *JobTemplate, params map[string]string) expr.MapSymbols {
+	syms := symbolsFor(tmpl, nil, nil, ScopeJob, params)
+	syms["Job.Name"] = fixedSymbolValue(tmpl, nil, fixedSymbol{Name: "Job.Name", Type: expr.TString})
+	return syms
+}
+
+// Target types of an action's format-string timing fields when the field is
+// one whole {{ }} expression (Template Schemas §5, §5.3): a null result means
+// the field was not given.
+var (
+	targetTimeout = expr.OptionalOf(expr.TInt)
+	targetMode    = expr.OptionalOf(expr.TString)
+)
+
+// checkActionTimingExpressions checks an action's format-string timeout,
+// cancelation mode and notify period against syms, the job-creation table of
+// the action's place: jobTimingSymbols for a job environment, the step
+// template's table (rangeScopeSymbols) inside a step. They are evaluated as
+// ScopeJob, which is not a host context, so a host-only function such as
+// apply_path_mapping is refused, as a Session.*, Task.* or Env.File.* value is
+// by not being in syms.
+func checkActionTimingExpressions(b *templateBudget, a *Action, ptr string, syms expr.MapSymbols) ValidationErrors {
+	var errs ValidationErrors
+	for _, f := range actionTimingFields(a, ptr) {
+		if !b.ok() || !b.chargePositions(1, f.ptr) {
+			break
+		}
+		errs = append(errs, checkFormatString(b, f.text, f.ptr, ScopeJob, syms, f.target)...)
+	}
+	return errs
+}
+
+// checkEnvironmentTimingExpressions runs checkActionTimingExpressions over
+// each environment's onEnter and onExit.
+func checkEnvironmentTimingExpressions(b *templateBudget, envs []Environment, base string, syms expr.MapSymbols) ValidationErrors {
+	var errs ValidationErrors
+	forEachEnvAction(envs, base, func(a *Action, ptr string) {
+		errs = append(errs, checkActionTimingExpressions(b, a, ptr, syms)...)
+	})
+	return errs
 }
 
 // checkStepExpressions checks the format-string positions of one step: its
@@ -1071,9 +1122,14 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 		// one already present), so the before/after delta of the whole
 		// table's retained bytes is this block's net contribution.
 		before := templateExprRetainedBytes(syms)
+		// Section 3.6.2 row 3: a SimpleAction's let may not read Task.File.*,
+		// which is the one way it differs from a StepScript's let, so the
+		// expansion's file is out of the table while its let is checked.
+		hidden := hideSimpleActionFiles(&s, syms)
 		errs = append(errs, checkLetBindings(
 			b, s.Script.Let, base+"/script/let", ScopeStepScript, syms,
 		)...)
+		maps.Copy(syms, hidden)
 		b.chargePositions(letPositions(len(s.Script.Let)), base+"/script/let")
 		b.chargeRetainedBytes(templateExprRetainedBytes(syms)-before, base+"/script/let")
 
@@ -1111,8 +1167,31 @@ func checkStepExpressions(b *templateBudget, tmpl *JobTemplate, s StepTemplate, 
 	if b.ok() && s.HostRequirements != nil {
 		errs = append(errs, checkHostRequirementExpressions(b, *s.HostRequirements, base+"/hostRequirements", jobSyms)...)
 	}
+	if b.ok() && s.Script != nil {
+		errs = append(errs, checkActionTimingExpressions(b, &s.Script.Actions.OnRun, base+"/script/actions/onRun", jobSyms)...)
+	}
+	if b.ok() {
+		errs = append(errs, checkEnvironmentTimingExpressions(b, s.StepEnvironments, base+"/stepEnvironments", jobSyms)...)
+	}
 
 	return errs
+}
+
+// hideSimpleActionFiles removes the Task.File.* entries from syms when s's
+// script is a SimpleAction's expansion, and returns them so the caller can put
+// them back once the action's let has been checked.
+func hideSimpleActionFiles(s *StepTemplate, syms expr.MapSymbols) expr.MapSymbols {
+	if !s.expandedSimpleAction() {
+		return nil
+	}
+	hidden := expr.MapSymbols{}
+	for k, v := range syms {
+		if strings.HasPrefix(k, "Task.File.") {
+			hidden[k] = v
+			delete(syms, k)
+		}
+	}
+	return hidden
 }
 
 // stepLetSymbols evaluates a step template's own let: block (section 3.6.2
@@ -1301,26 +1380,13 @@ func checkScriptRefExpressions(
 	return errs
 }
 
-// checkActionExpressions checks one action's command, args, and timeout --
-// the EXPR-aware counterpart of validate.go's validateActionRefs, extended
-// with the timeout position validateActionRefs never covered.
+// checkActionExpressions checks one action's command and args: the
+// EXPR-aware counterpart of validate.go's validateActionRefs. Its timeout and
+// cancelation are job-creation positions (checkActionTimingExpressions).
 //
 // args uses TargetArgItem, not TargetString: section 1.3.2's list-item rule
 // for an args entry, where a string is one argument, None drops it, and a
 // list[string] flattens inline.
-//
-// The timeout check below cannot be reached from a real template.
-// decodeAction (parse.go) decodes "timeout" with a strict integer parse
-// (intFieldStrict/scalarToInt) for every template, EXPR or not, so
-// a.TimeoutSeconds is always a resolved int and its strconv.Itoa rendering
-// has no "{{" references. A timeout such as
-// "{{ len(apply_path_mapping(Param.Val)) }}"
-// (EXPR/job_templates/7.3--apply-path-mapping-in-timeout.invalid.yaml) fails
-// in openjd.Parse with "openjd: timeout must be an integer", before this
-// function runs. Making the position live means changing decodeAction to
-// accept a format string for "timeout", for base-spec templates too. The call
-// stays, unconditional when TimeoutSet, so the position is wired if that
-// decoder changes.
 func checkActionExpressions(b *templateBudget, a Action, ptr string, scope Scope, syms expr.MapSymbols) ValidationErrors {
 	var errs ValidationErrors
 	cmdPtr := ptr + "/command"
@@ -1340,14 +1406,6 @@ func checkActionExpressions(b *templateBudget, a Action, ptr string, scope Scope
 		errs = append(errs, checkFormatString(
 			b, arg, argPtr, scope, syms, TargetArgItem,
 		)...)
-	}
-	if a.TimeoutSet && b.ok() {
-		timeoutPtr := ptr + "/timeout"
-		if b.chargePositions(1, timeoutPtr) {
-			errs = append(errs, checkFormatString(
-				b, strconv.Itoa(a.TimeoutSeconds), timeoutPtr, scope, syms, TargetInt,
-			)...)
-		}
 	}
 	return errs
 }

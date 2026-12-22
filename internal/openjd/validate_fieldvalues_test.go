@@ -140,7 +140,7 @@ func TestValidate_NonFiniteFloatDefault(t *testing.T) {
 // fullTemplate has a {{key}} placeholder for each string field under test,
 // which fillTemplate replaces with a valid string, a number or a boolean.
 const fullTemplate = `specificationVersion: jobtemplate-2023-09
-extensions: [EXPR]
+extensions: [EXPR, FEATURE_BUNDLE_1]
 name: {{job_name}}
 description: {{job_description}}
 parameterDefinitions:

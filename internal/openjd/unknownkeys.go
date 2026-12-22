@@ -61,11 +61,10 @@ func many(s *keySchema) *keyChild { return &keyChild{schema: s, list: true} }
 
 // buildKeySchemas builds the table from the 2023-09 Template Schemas (§2–§6),
 // plus the keys the supported extensions add (let from EXPR, chunks from
-// TASK_CHUNKING), whose declaration is checked elsewhere. endOfLine is
-// FEATURE_BUNDLE_1's, which sqi does not support, but sqi decodes and applies
-// it, so it is accepted without the declaration. A job parameter and its
-// userInterface accept the union of every parameter type's keys: this check
-// catches misspellings, not keys that do not apply to the declared type.
+// TASK_CHUNKING, and endOfLine and a step's SimpleAction keys from
+// FEATURE_BUNDLE_1), whose declaration is checked elsewhere. A job parameter
+// and its userInterface accept the union of every parameter type's keys: this
+// check catches misspellings, not keys that do not apply to the declared type.
 //
 // Environment variables are data (names chosen by the author), so the walk
 // never descends into them.
@@ -120,8 +119,14 @@ func buildKeySchemas() *keySchema {
 	}}
 	dependency := &keySchema{object: "step dependency", keys: leafKeys("dependsOn")}
 
+	simpleAction := &keySchema{object: "simple action", keys: leafKeys("let", "script", "args", "timeout")}
+	simpleAction.keys["cancelation"] = one(cancelation)
+
 	step := &keySchema{object: "", keys: leafKeys("name", "description", "let")}
 	step.keys["script"] = one(stepScript)
+	for _, in := range simpleActionInterpreters {
+		step.keys[in.key] = one(simpleAction)
+	}
 	step.keys["stepEnvironments"] = many(environment)
 	step.keys["parameterSpace"] = one(paramSpace)
 	step.keys["hostRequirements"] = one(hostReqs)
@@ -162,6 +167,8 @@ func buildKeySchemas() *keySchema {
 	stringRules(attribute, ruleString, "name")
 	stringRules(attribute, ruleStringList, "anyOf", "allOf")
 	stringRules(dependency, ruleString, "dependsOn")
+	stringRules(simpleAction, ruleStringList, "let", "args")
+	stringRules(simpleAction, ruleString, "script")
 	stringRules(step, ruleString, "name")
 	stringRules(step, ruleDescription, "description")
 	stringRules(step, ruleStringList, "let")

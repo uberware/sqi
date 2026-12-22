@@ -1,4 +1,5 @@
-# Known-failing OpenJD job-execution fixtures (2023-09 base/jobs and EXPR/jobs).
+# Known-failing OpenJD job-execution fixtures (2023-09 base/jobs, EXPR/jobs and
+# FEATURE_BUNDLE_1/jobs).
 #
 # Scored by TestConformance_JobFixtures (test/integration/conformance_jobs_test.go,
 # `make test-conformance-jobs`), which runs each fixture through a real
@@ -18,9 +19,8 @@
 # Not listed, because they are not scored: fixtures with standalone
 # `environments:` (sqi does not implement environment-2023-09 templates).
 
-# D29: FEATURE_BUNDLE_1 is not registered: the template is refused on the extension's name before its subject is reached.
-EXPR/jobs/3.6--let-in-host-requirements.test.yaml  # the template declares FEATURE_BUNDLE_1, which sqi does not register
-EXPR/jobs/3.6--let-simple-action-binding.test.yaml  # the template declares FEATURE_BUNDLE_1, which sqi does not register
+# D29: a fixture whose host requirements ask for hardware the harness's workers do not have; sqi's workers match host requirements, `openjd run` ignores them. A host with a GPU sqi detects would report the entry stale.
+EXPR/jobs/3.6--let-in-host-requirements.test.yaml  # amount.worker.gpu min 1, from a let binding, resolves at job creation, but the harness host has no GPU, so the job never runs
 
 # D38: a multi-line <ArgString> in a template without EXPR: sqi rejects the U+000A that Template Schemas §5.2 forbids (Cc); the fixtures assume the EXPR relaxation.
 base/jobs/1.1--validation-valid-path-default-walkup-within-template-dir.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
@@ -79,6 +79,7 @@ base/jobs/3.3.1--partial-format-string-amount-name-resolved.test.yaml  # no sqi 
 base/jobs/3.3.2--format-string-attribute-name-resolved.test.yaml  # no sqi worker can advertise the custom capability, so the job never runs
 base/jobs/3.3.2--format-string-attribute-name-resolves-max-length.test.yaml  # no sqi worker can advertise the custom capability, so the job never runs
 base/jobs/3.3.2--partial-format-string-attribute-name-resolved.test.yaml  # no sqi worker can advertise the custom capability, so the job never runs
+FEATURE_BUNDLE_1/jobs/3.3.1--amount-format-string-white-space.test.yaml  # no sqi worker can advertise amount.custom.licenses, so the job never runs; its subject, the white space around the resolved min and max, is accepted at job creation
 
 # D62: path-mapping rules with a URI source (s3://, https://). The harness records each rule as a storage location, which labels a URI root POSIX (scheduler detectPathFormat); whether the worker then maps a URI path is untested, because the D47 guard fails these tasks first. Re-check these when the D47 entries pass.
 EXPR/jobs/expr2.3.2--uri-param-explicit-values-posix.test.yaml  # unstaged-S3 guard fails the task first (D47); URI-source mapping untested

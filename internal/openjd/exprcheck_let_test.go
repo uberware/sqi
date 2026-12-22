@@ -832,12 +832,10 @@ steps:
 	}
 }
 
-// EXPR/job_templates/3.6--let-comprehension-shadows-simple-action.invalid.yaml
-// has no sqi equivalent: it binds "x" on a bash SimpleAction's own let and
-// comprehends over "x" in that action's inline script, but SimpleAction
-// (bash/etc. as shorthand for a full Script) is a FEATURE_BUNDLE_1 element
-// sqi does not model. There is nothing to transcribe it into, so the tests
-// above cover four of the five fixtures.
+// EXPR/job_templates/3.6--let-comprehension-shadows-simple-action.invalid.yaml,
+// the fifth fixture, binds "x" on a bash SimpleAction's own let and
+// comprehends over "x" in that action's inline script; the conformance suite
+// scores it (TestConformance_ComprehensionAndCallFixtures).
 
 // TestCheckTemplateExpressions_ComprehensionMayReuseAnUnboundName is the
 // negative half: a checker that rejected every comprehension would pass

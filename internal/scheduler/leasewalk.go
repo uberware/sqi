@@ -787,7 +787,7 @@ func (w *leaseWalk) leaseTask(
 	// classifyAssignFailure), which is leased below and then failed through
 	// handleUndeliverableLease.
 	w.built++
-	msg, buildErr := buildAssignMsg(ctx, task, w.worker, rec.job, row.Step, rec.queue, rec.stallTimeout, w.locs)
+	msg, buildErr := buildAssignMsg(ctx, task, w.worker, rec.job, row.Step, rec.queue, rec.stallTimeout, w.locs, s.cfg.ExprLimits)
 	if buildErr != nil && classifyAssignFailure(buildErr) != assignFailsTask {
 		return w.unbuildable(ctx, row, task, buildErr)
 	}

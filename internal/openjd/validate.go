@@ -574,10 +574,11 @@ func ValidateWithBudget(t *JobTemplate, opts ValidateOptions) (ValidationErrors,
 	// @optional, but a declared list must hold at least one parameter.
 	errs = append(errs, requireNonEmptyIfSet(t.ParameterDefinitionsSet, len(t.ParameterDefinitions),
 		"/parameterDefinitions", "parameter")...)
-	errs = append(errs, validateJobParams(t.ParameterDefinitions, exprDeclared)...)
+	lim := nameLimitsFor(t)
+	errs = append(errs, validateJobParams(t.ParameterDefinitions, exprDeclared, lim)...)
 
 	// ── jobEnvironments ───────────────────────────────────────────────────
-	errs = append(errs, validateEnvironments(t.JobEnvironments, "/jobEnvironments", ScopeJobEnvironment, exprDeclared, declaredParams)...)
+	errs = append(errs, validateEnvironments(t.JobEnvironments, "/jobEnvironments", ScopeJobEnvironment, exprDeclared, declaredParams, lim)...)
 
 	// ── steps ─────────────────────────────────────────────────────────────
 	if len(t.Steps) == 0 {
@@ -606,7 +607,7 @@ func ValidateWithBudget(t *JobTemplate, opts ValidateOptions) (ValidationErrors,
 	}
 
 	for i, s := range t.Steps {
-		errs = append(errs, validateStep(s, i, stepNames, exprDeclared, declaredParams)...)
+		errs = append(errs, validateStep(s, i, stepNames, exprDeclared, declaredParams, lim)...)
 		errs = append(errs, validateStepEnvCollisions(s, i, t.JobEnvironments)...)
 		errs = append(errs, validateUnknownStepFields(t, s, i, &unknownBudget)...)
 	}
@@ -624,6 +625,7 @@ func ValidateWithBudget(t *JobTemplate, opts ValidateOptions) (ValidationErrors,
 	errs = append(errs, validateChunkBounds(t)...)
 	errs = append(errs, validateLetExtension(t)...)
 	errs = append(errs, validateLetElementCounts(t)...)
+	errs = append(errs, validateFeatureBundle1(t, exprDeclared, declaredParams)...)
 	// checkTemplateExpressions is phase 1: params is nil, so every symbol is
 	// an unresolved placeholder rather than a submitted value (submit.go's
 	// checkExpressionsAtSubmit is the phase-2 caller with concrete
@@ -702,7 +704,7 @@ func ValidateWithBudget(t *JobTemplate, opts ValidateOptions) (ValidationErrors,
 		errs = append(errs, validateLimits(t)...)
 	}
 
-	return withoutRefusedRepeats(errs, t.unknownKeys), walkBudget.deadline()
+	return withoutRefusedRepeats(t.remapSimpleActionPointers(errs), t.unknownKeys), walkBudget.deadline()
 }
 
 // taskParamNames is the set of a step's task parameter names; empty, not nil,
@@ -993,23 +995,24 @@ const (
 // EnforceLimits is true (see [ValidateWithOptions]).
 func validateLimits(t *JobTemplate) ValidationErrors {
 	var errs ValidationErrors
+	lim := nameLimitsFor(t)
 
 	// Job name length (in characters/runes, not bytes — the spec limits and the
 	// error message are expressed in characters). §1.1.1 measures the name
 	// after its format string is resolved, so a name with a reference is
 	// checked at submit instead (Submitter.jobName).
-	if n := utf8.RuneCountInString(t.Name); n > maxJobNameLen && !strings.Contains(t.Name, "{{") {
+	if n := utf8.RuneCountInString(t.Name); n > lim.jobName && !strings.Contains(t.Name, "{{") {
 		errs = append(errs, ValidationError{
 			Pointer: "/name",
-			Message: fmt.Sprintf("name must be at most %d characters (got %d)", maxJobNameLen, n),
+			Message: fmt.Sprintf("name must be at most %d characters (got %d)", lim.jobName, n),
 		})
 	}
 
 	// parameterDefinitions count (upper bound only; an empty list is allowed).
-	if len(t.ParameterDefinitions) > maxJobParameterDefinitions {
+	if len(t.ParameterDefinitions) > lim.jobParams {
 		errs = append(errs, ValidationError{
 			Pointer: "/parameterDefinitions",
-			Message: fmt.Sprintf("at most %d parameter definitions are allowed (got %d)", maxJobParameterDefinitions, len(t.ParameterDefinitions)),
+			Message: fmt.Sprintf("at most %d parameter definitions are allowed (got %d)", lim.jobParams, len(t.ParameterDefinitions)),
 		})
 	}
 
@@ -1017,7 +1020,7 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 	errs = append(errs, validateUILimits(t.ParameterDefinitions)...)
 
 	// Job environment name lengths.
-	errs = append(errs, validateEnvNameLimits(t.JobEnvironments, "/jobEnvironments")...)
+	errs = append(errs, validateEnvNameLimits(t.JobEnvironments, "/jobEnvironments", lim.envName)...)
 
 	// Steps count (upper bound only; "at least one step is required" is a
 	// structural check that runs unconditionally in [ValidateWithOptions]).
@@ -1032,15 +1035,15 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 		base := fmt.Sprintf("/steps/%d", i)
 
 		// Step name length (characters, not bytes).
-		if n := utf8.RuneCountInString(s.Name); n > maxStepNameLen {
+		if n := utf8.RuneCountInString(s.Name); n > lim.stepName {
 			errs = append(errs, ValidationError{
 				Pointer: base + "/name",
-				Message: fmt.Sprintf("name must be at most %d characters (got %d)", maxStepNameLen, n),
+				Message: fmt.Sprintf("name must be at most %d characters (got %d)", lim.stepName, n),
 			})
 		}
 
 		// Step environment name lengths.
-		errs = append(errs, validateEnvNameLimits(s.StepEnvironments, base+"/stepEnvironments")...)
+		errs = append(errs, validateEnvNameLimits(s.StepEnvironments, base+"/stepEnvironments", lim.envName)...)
 
 		// Parameter space limits.
 		if s.ParameterSpace != nil {
@@ -1057,13 +1060,13 @@ func validateLimits(t *JobTemplate) ValidationErrors {
 }
 
 // validateEnvNameLimits checks the name length of each environment in envs.
-func validateEnvNameLimits(envs []Environment, base string) ValidationErrors {
+func validateEnvNameLimits(envs []Environment, base string, maxLen int) ValidationErrors {
 	var errs ValidationErrors
 	for i, e := range envs {
-		if n := utf8.RuneCountInString(e.Name); n > maxEnvNameLen {
+		if n := utf8.RuneCountInString(e.Name); n > maxLen {
 			errs = append(errs, ValidationError{
 				Pointer: fmt.Sprintf("%s/%d/name", base, i),
-				Message: fmt.Sprintf("name must be at most %d characters (got %d)", maxEnvNameLen, n),
+				Message: fmt.Sprintf("name must be at most %d characters (got %d)", maxLen, n),
 			})
 		}
 	}
@@ -2066,13 +2069,14 @@ func validateDescriptionText(v, ptr string) ValidationErrors {
 	return checkControlChars(v, ptr, true)
 }
 
-// validateIdentifierLen caps an <Identifier> at [maxIdentifierLen] characters.
-// The character set itself is enforced by identifierRE at each use site.
-func validateIdentifierLen(v, ptr string) ValidationErrors {
-	if n := utf8.RuneCountInString(v); n > maxIdentifierLen {
+// validateIdentifierLen caps an <Identifier> at maxLen characters:
+// [maxIdentifierLen], or 512 with FEATURE_BUNDLE_1 (nameLimits). The
+// character set itself is enforced by identifierRE at each use site.
+func validateIdentifierLen(v, ptr string, maxLen int) ValidationErrors {
+	if n := utf8.RuneCountInString(v); n > maxLen {
 		return ValidationErrors{{
 			Pointer: ptr,
-			Message: fmt.Sprintf("identifier must be at most %d characters (got %d)", maxIdentifierLen, n),
+			Message: fmt.Sprintf("identifier must be at most %d characters (got %d)", maxLen, n),
 		}}
 	}
 	return nil
@@ -2294,13 +2298,13 @@ func validateUserInterface(p JobParameter, ptr string) ValidationErrors {
 
 // ─── job parameter validation ─────────────────────────────────────────────────
 
-func validateJobParams(params []JobParameter, exprDeclared bool) ValidationErrors {
+func validateJobParams(params []JobParameter, exprDeclared bool, lim nameLimits) ValidationErrors {
 	var errs ValidationErrors
 	seen := make(map[string]struct{}, len(params))
 	for i, p := range params {
 		ptr := fmt.Sprintf("/parameterDefinitions/%d", i)
 
-		errs = append(errs, validateIdentifierLen(p.Name, ptr+"/name")...)
+		errs = append(errs, validateIdentifierLen(p.Name, ptr+"/name", lim.identifier)...)
 		errs = append(errs, validateDescriptionText(p.Description, ptr+"/description")...)
 		if !identifierRE.MatchString(p.Name) {
 			errs = append(errs, ValidationError{
@@ -2679,7 +2683,7 @@ const maxNotifyPeriodSeconds = 600
 // a zero notify period leaves no interval between the two signals.
 func validateActionTiming(a Action, ptr string) ValidationErrors {
 	var errs ValidationErrors
-	if a.TimeoutSet && a.TimeoutSeconds < 1 {
+	if a.TimeoutSet && a.TimeoutExpr == nil && a.TimeoutSeconds < 1 {
 		errs = append(errs, ValidationError{
 			Pointer: ptr + "/timeout",
 			Message: fmt.Sprintf("must be a positive number of seconds (got %d)", a.TimeoutSeconds),
@@ -2688,6 +2692,17 @@ func validateActionTiming(a Action, ptr string) ValidationErrors {
 	c := a.Cancelation
 	if c == nil {
 		return errs
+	}
+	return append(errs, validateCancelation(c, ptr)...)
+}
+
+// validateCancelation checks a cancelation block. A format-string mode or
+// notify period (FEATURE_BUNDLE_1) is checked once it is resolved, when the Job
+// is created ([resolveActionTimings]), with this same function.
+func validateCancelation(c *CancelationMethod, ptr string) ValidationErrors {
+	var errs ValidationErrors
+	if c.ModeExpr != nil {
+		return nil
 	}
 	// Each of §5.3's two cancelation forms is identified by its mode, so a
 	// cancelation without one matches neither, and the TERMINATE form
@@ -2712,7 +2727,7 @@ func validateActionTiming(a Action, ptr string) ValidationErrors {
 			Message: fmt.Sprintf("must be TERMINATE or NOTIFY_THEN_TERMINATE (got %q)", c.Mode),
 		})
 	}
-	if c.NotifyPeriodSet {
+	if c.NotifyPeriodSet && c.NotifyPeriodExpr == nil {
 		np := ptr + "/cancelation/notifyPeriodInSeconds"
 		if c.NotifyPeriodSeconds < 1 {
 			errs = append(errs, ValidationError{
@@ -2831,7 +2846,7 @@ func (n refNames) check(ref, ptr string) ValidationErrors {
 
 // ─── environment validation ───────────────────────────────────────────────────
 
-func validateEnvironments(envs []Environment, base string, scope Scope, exprDeclared bool, params map[string]bool) ValidationErrors {
+func validateEnvironments(envs []Environment, base string, scope Scope, exprDeclared bool, params map[string]bool, lim nameLimits) ValidationErrors {
 	var errs ValidationErrors
 	seen := make(map[string]struct{}, len(envs))
 	for i, e := range envs {
@@ -2877,7 +2892,7 @@ func validateEnvironments(envs []Environment, base string, scope Scope, exprDecl
 			if e.Script.Actions.OnExit != nil {
 				errs = append(errs, validateAction(*e.Script.Actions.OnExit, ptr+"/script/actions/onExit", scope, refNames{files: envFiles, params: params}, exprDeclared)...)
 			}
-			errs = append(errs, validateEmbeddedFiles(e.Script.EmbeddedFiles, e.Script.EmbeddedFilesSet, ptr+"/script/embeddedFiles")...)
+			errs = append(errs, validateEmbeddedFiles(e.Script.EmbeddedFiles, e.Script.EmbeddedFilesSet, ptr+"/script/embeddedFiles", lim)...)
 		}
 	}
 	return errs
@@ -2891,14 +2906,14 @@ func validateEnvironments(envs []Environment, base string, scope Scope, exprDecl
 //
 // This check is structural correctness — it runs unconditionally, not gated
 // behind EnforceLimits.
-func validateEmbeddedFiles(files []EmbeddedFile, set bool, ptr string) ValidationErrors {
+func validateEmbeddedFiles(files []EmbeddedFile, set bool, ptr string, lim nameLimits) ValidationErrors {
 	var errs ValidationErrors
 	// embeddedFiles is @optional, but a declared list must hold at least one
 	// file — an empty array declares attachments and supplies none.
 	errs = append(errs, requireNonEmptyIfSet(set, len(files), ptr, "embedded file")...)
 	seen := make(map[string]struct{}, len(files))
 	for j, f := range files {
-		errs = append(errs, validateEmbeddedFileEntry(f, fmt.Sprintf("%s/%d", ptr, j), seen)...)
+		errs = append(errs, validateEmbeddedFileEntry(f, fmt.Sprintf("%s/%d", ptr, j), seen, lim)...)
 	}
 	return errs
 }
@@ -2906,7 +2921,7 @@ func validateEmbeddedFiles(files []EmbeddedFile, set bool, ptr string) Validatio
 // validateEmbeddedFileEntry checks one embedded file, recording its name in
 // seen so a later duplicate is caught. Split from [validateEmbeddedFiles] to
 // keep that function's cyclomatic complexity within bounds.
-func validateEmbeddedFileEntry(f EmbeddedFile, base string, seen map[string]struct{}) ValidationErrors {
+func validateEmbeddedFileEntry(f EmbeddedFile, base string, seen map[string]struct{}, lim nameLimits) ValidationErrors {
 	var errs ValidationErrors
 	typePtr := base + "/type"
 	// name — an <Identifier>, and the key that Task.File/Env.File
@@ -2920,7 +2935,7 @@ func validateEmbeddedFileEntry(f EmbeddedFile, base string, seen map[string]stru
 			Message: fmt.Sprintf("invalid identifier %q; must match [A-Za-z_][A-Za-z0-9_]*", f.Name),
 		})
 	default:
-		errs = append(errs, validateIdentifierLen(f.Name, base+"/name")...)
+		errs = append(errs, validateIdentifierLen(f.Name, base+"/name", lim.identifier)...)
 		if _, dup := seen[f.Name]; dup {
 			errs = append(errs, ValidationError{
 				Pointer: base + "/name",
@@ -2945,10 +2960,10 @@ func validateEmbeddedFileEntry(f EmbeddedFile, base string, seen map[string]stru
 		})
 	}
 	if f.Filename != "" {
-		if n := utf8.RuneCountInString(f.Filename); n > maxEmbeddedFilenameLen {
+		if n := utf8.RuneCountInString(f.Filename); n > lim.filename {
 			errs = append(errs, ValidationError{
 				Pointer: base + "/filename",
-				Message: fmt.Sprintf("must be at most %d characters (got %d)", maxEmbeddedFilenameLen, n),
+				Message: fmt.Sprintf("must be at most %d characters (got %d)", lim.filename, n),
 			})
 		}
 		if strings.ContainsAny(f.Filename, `/\`) {
@@ -2998,7 +3013,7 @@ func validateStepEnvCollisions(s StepTemplate, idx int, jobEnvs []Environment) V
 	return errs
 }
 
-func validateStep(s StepTemplate, idx int, stepNames map[string]struct{}, exprDeclared bool, params map[string]bool) ValidationErrors {
+func validateStep(s StepTemplate, idx int, stepNames map[string]struct{}, exprDeclared bool, params map[string]bool, lim nameLimits) ValidationErrors {
 	var errs ValidationErrors
 	base := fmt.Sprintf("/steps/%d", idx)
 
@@ -3040,7 +3055,7 @@ func validateStep(s StepTemplate, idx int, stepNames map[string]struct{}, exprDe
 	if s.Script == nil {
 		errs = append(errs, ValidationError{Pointer: base + "/script", Message: "required"})
 	} else {
-		errs = append(errs, validateEmbeddedFiles(s.Script.EmbeddedFiles, s.Script.EmbeddedFilesSet, base+"/script/embeddedFiles")...)
+		errs = append(errs, validateEmbeddedFiles(s.Script.EmbeddedFiles, s.Script.EmbeddedFilesSet, base+"/script/embeddedFiles", lim)...)
 		names := refNames{params: params, taskParams: taskParamNames(s.ParameterSpace)}
 		errs = append(errs, validateScriptRefs(s.Script.EmbeddedFiles, nil, ScopeStepScript, base+"/script", base, exprDeclared, names)...)
 		names.files = embeddedFileNames(s.Script.EmbeddedFiles)
@@ -3048,7 +3063,7 @@ func validateStep(s StepTemplate, idx int, stepNames map[string]struct{}, exprDe
 	}
 
 	// step environments
-	errs = append(errs, validateEnvironments(s.StepEnvironments, base+"/stepEnvironments", ScopeStepEnvironment, exprDeclared, params)...)
+	errs = append(errs, validateEnvironments(s.StepEnvironments, base+"/stepEnvironments", ScopeStepEnvironment, exprDeclared, params, lim)...)
 
 	// parameter space
 	if s.ParameterSpace != nil {

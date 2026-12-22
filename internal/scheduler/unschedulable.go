@@ -228,7 +228,7 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 		return wait("no online workers")
 	}
 
-	roots := newRootChecker(task, job, step, locs)
+	roots := newRootChecker(task, job, step, locs, s.cfg.ExprLimits)
 	avoid := activeAvoidance(task, now)
 	found, lastReason, nextProbe, avoided := s.firstEligibleWorker(
 		ctx, workers, job, step, pools, activeCounts, roots, excluded, avoid,
@@ -399,13 +399,16 @@ type rootChecker struct {
 	job   store.Job
 	step  store.Step
 	locs  *storageLocations
+	lim   openjd.ExprLimits
 	check bool
 	seen  map[string]string // compute location -> reason, "" when it has every root
 }
 
-func newRootChecker(task store.Task, job store.Job, step store.Step, locs *storageLocations) *rootChecker {
+func newRootChecker(
+	task store.Task, job store.Job, step store.Step, locs *storageLocations, lim openjd.ExprLimits,
+) *rootChecker {
 	return &rootChecker{
-		task: task, job: job, step: step, locs: locs,
+		task: task, job: job, step: step, locs: locs, lim: lim,
 		check: strings.Contains(job.RawTemplate, locScheme) ||
 			paramsReferenceLocs(job.Parameters) || paramsReferenceLocs(task.Parameters),
 		seen: map[string]string{},
@@ -420,7 +423,7 @@ func (r *rootChecker) block(ctx context.Context, worker store.Worker) string {
 	}
 	reason, ok := r.seen[worker.ComputeLocation]
 	if !ok {
-		reason = storageRootBlock(ctx, r.task, worker, r.job, r.step, r.locs)
+		reason = storageRootBlock(ctx, r.task, worker, r.job, r.step, r.locs, r.lim)
 		r.seen[worker.ComputeLocation] = reason
 	}
 	return reason
@@ -433,9 +436,10 @@ func (r *rootChecker) block(ctx context.Context, worker store.Worker) string {
 // it, so it is not a reason the task waits. The queue only sets the run-as
 // identity, which cannot fail, so none is read.
 func storageRootBlock(
-	ctx context.Context, task store.Task, worker store.Worker, job store.Job, step store.Step, locs *storageLocations,
+	ctx context.Context, task store.Task, worker store.Worker, job store.Job, step store.Step,
+	locs *storageLocations, lim openjd.ExprLimits,
 ) string {
-	_, err := buildAssignMsg(ctx, task, worker, job, step, store.Queue{}, 0, locs)
+	_, err := buildAssignMsg(ctx, task, worker, job, step, store.Queue{}, 0, locs, lim)
 	if noRoot, ok := errors.AsType[*openjd.NoRootError](err); ok {
 		return noRoot.Error()
 	}

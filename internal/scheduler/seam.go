@@ -15,6 +15,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
 )
 
@@ -35,9 +36,10 @@ func BuildAssignPayload(
 	attemptID string,
 	locStore store.StorageLocationStore,
 ) ([]byte, error) {
-	// A stall timeout of 0 leaves stall detection off: it comes from queue,
-	// farm and server configuration, not from the preset.
-	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, 0, newStorageLocations(locStore))
+	// A stall timeout of 0 leaves stall detection off, and the EXPR limits are
+	// the defaults: both come from queue, farm and server configuration, not
+	// from the preset.
+	msg, err := buildAssignMsg(ctx, task, worker, job, step, queue, 0, newStorageLocations(locStore), openjd.ExprLimits{})
 	if err != nil {
 		return nil, err
 	}

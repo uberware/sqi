@@ -62,6 +62,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -1826,7 +1827,14 @@ func writeEmbeddedFile(workDir string, f protocol.EmbeddedFile, cred *isolation.
 
 	path := filepath.Join(workDir, name)
 	if err := isolation.WriteFileFchown(path, data, perm, cred); err != nil {
-		return fault.Worker(fmt.Errorf("write %q: %w", path, err))
+		err = fmt.Errorf("write %q: %w", path, err)
+		if errors.Is(err, syscall.ENAMETOOLONG) {
+			// A filename longer than the filesystem allows is the template's
+			// fault on every worker with the same limit, and the worker's on
+			// a worker whose limit is shorter than most.
+			return fault.Ambiguous(err)
+		}
+		return fault.Worker(err)
 	}
 	return nil
 }
@@ -1846,13 +1854,27 @@ func translationFileEnabled(deliveries []protocol.PathDelivery) bool {
 	return false
 }
 
+// hostEOL resolves endOfLine AUTO to this host's line ending, CRLF on Windows
+// and LF elsewhere, and returns any other value unchanged.
+func hostEOL(eol string) string {
+	if eol != "AUTO" {
+		return eol
+	}
+	if runtime.GOOS == "windows" {
+		return "CRLF"
+	}
+	return "LF"
+}
+
 // applyEOL converts line endings in data according to eol.
 //
 //   - "LF"   → normalise all line endings to \n
 //   - "CRLF" → normalise all line endings to \r\n
-//   - "AUTO" or "" → return data unchanged
+//   - "AUTO" → the host's own: CRLF on Windows, LF elsewhere (OpenJD
+//     FEATURE_BUNDLE_1, Template Schemas §6.1)
+//   - ""     → return data unchanged, the base specification's rule
 func applyEOL(data, eol string) string {
-	switch eol {
+	switch hostEOL(eol) {
 	case "LF":
 		out := make([]byte, 0, len(data))
 		i := 0
