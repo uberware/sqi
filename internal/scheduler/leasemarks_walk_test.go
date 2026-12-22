@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -374,4 +375,188 @@ func TestLeaseWalk_MarkWaitEndsOnResolve(t *testing.T) {
 	if waited > elapsed.Seconds() {
 		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, more than the walk's %v", waited, elapsed)
 	}
+}
+
+// TestLeaseWalk_DeferredRefusedLocationSpendsNoWait pins that a task set aside
+// for another walk's lease, whose parameters name a location the walk has
+// since refused, is skipped without waiting for that lease: the walk would not
+// build it whatever the lease's outcome.
+func TestLeaseWalk_DeferredRefusedLocationSpendsNoWait(t *testing.T) {
+	const budget = time.Second
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, inStudioB)
+	seedProjectsLocation(t, inner)
+	one := 1
+	ids := submitReadyWith(t, inner, "q1", []*int{&one, &one}, nil, tasksNameProjects)
+	s := newMetricsScheduler(inner, &recordBus{}, "f1")
+	s.leaseMarkWaitBudget = budget
+	// The other walk holds the row's first task, so it is set aside before the
+	// walk's own build of the second refuses the location, and the location is
+	// refused by the time the set-aside task is revisited.
+	s.leaseMarks.claim(readyOrder(t, inner, ids[0])[0], s.leaseMarks.pageStamp()) // never resolved
+
+	walk := runWalk(t, s, w)
+
+	if !walk.refusedLocs["projects"] {
+		t.Fatalf("refused locations = %v, want projects", walk.refusedLocs)
+	}
+	if walk.built != 1 || len(walk.batch) != 0 {
+		t.Errorf("built %d, leased %d; want 1 built (the walk's own task) and none leased", walk.built, len(walk.batch))
+	}
+	if walk.markWait != budget {
+		t.Errorf("budget left = %v, want all %v: no wait on a task naming a refused location", walk.markWait, budget)
+	}
+	assertMarkEvents(t, s, map[string]float64{"deferred": 1, "waited": 0, "budget_spent": 0})
+	if got := testutil.ToFloat64(s.metrics.SchedulerLeaseMarkWait); got != 0 {
+		t.Errorf("sqi_scheduler_lease_mark_wait_seconds_total = %v, want 0", got)
+	}
+	for _, id := range ids {
+		if got := mustTask(t, inner, id); got.Status != store.TaskStatusReady {
+			t.Errorf("task %s = %q, want ready", id, got.Status)
+		}
+	}
+}
+
+// TestLeaseWalk_RefusedLocationTaskNotSetAside pins that a task naming a
+// location the walk refused in an earlier row is skipped before its mark is
+// looked at: it is neither claimed nor set aside, though another walk is
+// leasing it.
+func TestLeaseWalk_RefusedLocationTaskNotSetAside(t *testing.T) {
+	inner := newCheckedFake(t)
+	w := seedWalkFarm(t, inner, inStudioB)
+	seedProjectsLocation(t, inner)
+	one := 1
+	submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(100, tasksNameProjects))
+	later := submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(0, tasksNameProjects))[0]
+	s := newMetricsScheduler(inner, &recordBus{}, "f1")
+	s.leaseMarks.claim(later, s.leaseMarks.pageStamp()) // never resolved
+
+	walk := runWalk(t, s, w)
+
+	if !walk.refusedLocs["projects"] || walk.built != 1 || len(walk.batch) != 0 {
+		t.Fatalf("refused locations %v, built %d, leased %d; want projects refused by the first row's one build and nothing leased",
+			walk.refusedLocs, walk.built, len(walk.batch))
+	}
+	assertMarkEvents(t, s, map[string]float64{"deferred": 0, "passed_over": 0, "waited": 0})
+	if got := s.leaseMarks.len(); got != 1 {
+		t.Errorf("marks held after the walk = %d, want 1 (the other walk's)", got)
+	}
+}
+
+// TestLeaseWalk_UnbuiltTaskReleasesMark pins that a walk whose build of a task
+// is refused for its worker (here, a location with no root in the worker's
+// compute location) leaves no mark behind, whether the refusal is the task's
+// own or its step's: another worker's walk then leases the tasks with none set
+// aside or passed over.
+func TestLeaseWalk_UnbuiltTaskReleasesMark(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*store.JobSubmission)
+	}{
+		{name: "the tasks name the location", mutate: tasksNameProjects},
+		{name: "the job names the location", mutate: jobNamesProjects},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newCheckedFake(t)
+			w := seedWalkFarm(t, inner, inStudioB)
+			seedProjectsLocation(t, inner)
+			rooted := registerWalkWorker(t, inner, "w2", func(w *store.Worker) { w.ComputeLocation = "studioA" })
+			one := 1
+			ids := submitReadyWith(t, inner, "q1", []*int{&one, &one}, nil, tc.mutate)
+			s := newMetricsScheduler(inner, &recordBus{}, "f1")
+
+			walk := runWalk(t, s, w)
+
+			if walk.built != 1 || len(walk.batch) != 0 {
+				t.Fatalf("built %d, leased %d; want one build refused and nothing leased", walk.built, len(walk.batch))
+			}
+			if got := s.leaseMarks.len(); got != 0 {
+				t.Errorf("marks held after the walk = %d, want 0", got)
+			}
+			for _, id := range ids {
+				if got := mustTask(t, inner, id); got.Status != store.TaskStatusReady || got.FailedAttempts != 0 {
+					t.Errorf("task %s = %q (failed attempts %d), want ready and uncharged", id, got.Status, got.FailedAttempts)
+				}
+			}
+
+			if got := len(runWalk(t, s, rooted).batch); got != len(ids) {
+				t.Errorf("rooted worker leased %d tasks, want %d", got, len(ids))
+			}
+			assertMarkEvents(t, s, map[string]float64{"deferred": 0, "passed_over": 0})
+		})
+	}
+}
+
+// TestLeaseWalk_DeferredTaskThenLaterRow pins that a task set aside in a
+// walk's first row holds up only that row: the walk leases the row's other
+// tasks, then the set-aside one once the other walk's lease resolves (or
+// passes over it when that lease took it), then the next row's tasks, in that
+// order.
+func TestLeaseWalk_DeferredTaskThenLaterRow(t *testing.T) {
+	cases := []struct {
+		name  string
+		taken bool // whether the other walk's lease took the set-aside task
+	}{
+		{name: "other lease released it"},
+		{name: "other lease took it", taken: true},
+	}
+	for _, tc := range cases {
+		for name, st := range raceBackends(t) {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				w := seedWalkFarm(t, st, nil)
+				one := 1
+				first := submitReadyWith(t, st, "q1", []*int{&one, &one}, nil, atPriority(100, nil))
+				later := submitReadyWith(t, st, "q1", []*int{&one, &one}, nil, atPriority(0, nil))
+				firstRow := readyOrder(t, st, first[0])
+				laterRow := readyOrder(t, st, later[0])
+				s := newMetricsScheduler(st, &recordBus{}, "f1")
+				s.leaseMarkWaitBudget = 10 * time.Second
+				// The other walk holds the first row's first task.
+				other, _ := s.leaseMarks.claim(firstRow[0], s.leaseMarks.pageStamp())
+
+				walk := s.newLeaseWalk(w, w.CPUCount)
+				done := startWalk(t.Context(), walk)
+				waitMarkEvent(t, s, "waited", 1)
+				other.resolve(tc.taken)
+				if err := <-done; err != nil {
+					t.Fatalf("walk: %v", err)
+				}
+
+				want, passedOver := []string{firstRow[1]}, 1.0
+				if !tc.taken {
+					want, passedOver = append(want, firstRow[0]), 0
+				}
+				want = append(want, laterRow...)
+				if got := leasedTaskIDs(t, walk.batch); !slices.Equal(got, want) {
+					t.Errorf("leased %v, want %v", got, want)
+				}
+				for _, id := range want {
+					assertAssignedTo(t, st, id, w.ID)
+				}
+				assertMarkEvents(t, s, map[string]float64{
+					"deferred": 1, "waited": 1, "passed_over": passedOver, "budget_spent": 0,
+				})
+			})
+		}
+	}
+}
+
+// readyOrder returns the IDs of the ready 1-core tasks in task id's step, in
+// the order a walk reads them.
+func readyOrder(t *testing.T, st store.Store, id string) []string {
+	t.Helper()
+	task, err := st.GetTask(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetTask %s: %v", id, err)
+	}
+	tasks, err := st.ListReadyTasksInStep(t.Context(), task.StepID, 1, "", time.Now().UTC(), store.TaskCursor{}, 10)
+	if err != nil {
+		t.Fatalf("ListReadyTasksInStep %s: %v", task.StepID, err)
+	}
+	ids := make([]string, 0, len(tasks))
+	for _, tk := range tasks {
+		ids = append(ids, tk.ID)
+	}
+	return ids
 }

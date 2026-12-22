@@ -73,6 +73,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
+	"github.com/uberware/sqi/internal/worker/memwatch"
 	"github.com/uberware/sqi/internal/worker/openjd"
 	"github.com/uberware/sqi/internal/worker/pathmap"
 	"github.com/uberware/sqi/internal/worker/procout"
@@ -196,6 +197,11 @@ type Session struct {
 	// debug log. Set once by [Manager.Create] before any environment is
 	// entered and never written again.
 	output OutputSink
+
+	// meter measures every environment action's process tree, and what each
+	// leaves running, for the attempt's peak memory. Nil measures nothing.
+	// Set once by [Manager.Create], like output.
+	meter *memwatch.Meter
 
 	// cred is the run-as-user identity every action runs under, or nil.
 	//
@@ -416,7 +422,7 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 		slog.String("session_id", s.ID),
 		slog.String("env", env.Name),
 	)
-	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action failed — continuing teardown",
 			slog.String("session_id", s.ID),
@@ -570,6 +576,7 @@ type CreateOption func(*createOptions)
 
 type createOptions struct {
 	output OutputSink
+	meter  *memwatch.Meter
 }
 
 // newCreateOptions applies opts in order.
@@ -585,6 +592,13 @@ func newCreateOptions(opts []CreateOption) createOptions {
 // sink (see [OutputSink]). A nil sink is the same as no option.
 func WithOutput(sink OutputSink) CreateOption {
 	return func(o *createOptions) { o.output = sink }
+}
+
+// WithMeter measures every environment action the session runs, and the
+// processes each leaves running, on meter (see internal/worker/memwatch). A nil
+// meter is the same as no option.
+func WithMeter(meter *memwatch.Meter) CreateOption {
+	return func(o *createOptions) { o.meter = meter }
 }
 
 // NewManager returns a Manager that stores session working directories
@@ -856,6 +870,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 		taskID:         msg.TaskID,
 		attemptID:      msg.AttemptID,
 		output:         co.output,
+		meter:          co.meter,
 		// Fresh per assignment, and set before enterEnvironments runs so
 		// every environment table built during entry shares it. See the
 		// exprBudget field.
@@ -1006,7 +1021,7 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -1459,6 +1474,9 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // with the stall's reason and matches stall.ErrStalled. The stall watch
 // samples every stallInterval (zero is stall.DefaultInterval).
 //
+// meter (nil measures nothing) measures the action's tree from its start, and
+// keeps measuring what the action leaves running after it exits.
+//
 // When the action exits on its own, processes it started are released, not
 // killed: a service an onEnter starts in the background keeps running for the
 // session's tasks, even when the timeout passes, a stall fires or ctx ends
@@ -1475,7 +1493,7 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // logged verbatim.
 //
 // A non-zero exit code is returned as an error that includes the exit code.
-func runAction(ctx context.Context, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
+func runAction(ctx context.Context, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
 	if action == nil || action.Command == "" {
 		return nil
 	}
@@ -1490,6 +1508,7 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	if err != nil {
 		return err
 	}
+	meter.Add(tree)
 	defer func() {
 		if relErr := tree.Release(); relErr != nil {
 			logger.WarnContext(context.Background(), "session: release environment action process tree",
@@ -1504,6 +1523,7 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	stalled, stopWatch := stall.Start(ctx, stallCfg, tree, act, out.Exited())
 	defer stopWatch()
 	res, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, logger, stallCfg.Attrs)
+	meter.ActionExited(tree)
 	logActionOutcome(ctx, logger, action.Command, res)
 	if stopErr != nil {
 		return stopErr

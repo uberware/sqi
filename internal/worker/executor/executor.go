@@ -51,6 +51,7 @@ import (
 	"github.com/uberware/sqi/internal/openjd/logprogress"
 	"github.com/uberware/sqi/internal/worker/cancel"
 	"github.com/uberware/sqi/internal/worker/lease"
+	"github.com/uberware/sqi/internal/worker/memwatch"
 	"github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
@@ -177,6 +178,10 @@ type Config struct {
 	// period). KillGracePeriod governs only the worker-shutdown grace window.
 	KillGracePeriod time.Duration
 
+	// Memory measures each attempt's peak memory, reported on its terminal
+	// status. Nil measures nothing and reports no value.
+	Memory *memwatch.Sampler
+
 	// AllowRoot, when true, allows the worker to run as the root user on
 	// Linux/macOS. [CheckRootUser] returns an error if this is false and the
 	// process UID is 0.
@@ -290,6 +295,11 @@ type taskRun struct {
 	// sess is the run's session, nil until Dispatch has created it (and for
 	// good when creating it failed). Protected by Executor.mu.
 	sess *session.Session
+
+	// meter measures the attempt's peak memory from before its session is
+	// created until its terminal status is sent; nil measures nothing. Set by
+	// Dispatch before the run is registered and never written again.
+	meter *memwatch.Meter
 
 	// ended makes [Executor.endSession] run once per run.
 	ended sync.Once
@@ -471,6 +481,7 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 		taskID:    msg.TaskID,
 		attemptID: msg.AttemptID,
 		jobID:     msg.JobID,
+		meter:     e.cfg.Memory.NewMeter(),
 	}
 
 	// wg.Add(1) before addActiveTask closes the TOCTOU window: if DrainAndShutdown
@@ -488,7 +499,7 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 	runCtx, runCancel := context.WithCancel(e.execCtx)
 	e.applyCancelFunc(run, runCancel)
 
-	sess, err := e.sessionMgr.Create(runCtx, msg, session.WithOutput(e.envSink(msg)))
+	sess, err := e.sessionMgr.Create(runCtx, msg, session.WithOutput(e.envSink(msg)), session.WithMeter(run.meter))
 	if err != nil {
 		return e.failSetup(ctx, msg, run, runCtx, runCancel, err)
 	}
@@ -676,6 +687,7 @@ func (e *Executor) removeActiveTask(run *taskRun) {
 		delete(e.activeTasks, run.attemptID)
 	}
 	e.mu.Unlock()
+	run.meter.Close() // normally closed already, by the terminal status
 	e.m.ActiveTasks.Dec()
 }
 

@@ -118,3 +118,11 @@ func signalGroup(proc *os.Process, sig syscall.Signal) error {
 	}
 	return proc.Signal(sig)
 }
+
+// Leader returns the PID of the tree's first process, which leads its process
+// group.
+func (t *Tree) Leader() int { return t.proc.Process.Pid }
+
+// Token returns the tree token [MarkEnv] put in the command's environment, ""
+// when it has none.
+func (t *Tree) Token() string { return envToken(t.proc.Env) }

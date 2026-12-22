@@ -372,6 +372,19 @@ components:
         failed_attempts:
           type: integer
           description: Cumulative count of genuine task failures for this job.
+        peak_memory_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Highest peak memory, in bytes, that any attempt of the job's tasks
+            reported (see `TaskAttempt.peak_memory_bytes`). Omitted until an
+            attempt reports one.
+        peak_memory_task_id:
+          type: string
+          description: >-
+            The task whose attempt first reached `peak_memory_bytes`. Present
+            whenever `peak_memory_bytes` is.
         park_reason:
           type: string
           description: >-
@@ -830,6 +843,13 @@ components:
           type: string
           format: date-time
           description: When the latest progress snapshot was reported.
+        peak_memory_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Peak memory, in bytes, of the task's latest attempt. Omitted until
+            its worker reports one, and while the task waits to run again.
 
     TaskList:
       type: object
@@ -941,6 +961,17 @@ components:
           type: string
           format: date-time
           description: When the latest progress snapshot was reported.
+        peak_memory_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            The attempt's peak memory in bytes: the highest total, sampled about
+            once a second, of every process the attempt ran (its environments'
+            actions, what they left running, and the task), raised to any
+            higher peak the operating system kept. Reported by the worker when
+            the attempt ends; omitted when it reported none (an older worker,
+            or a platform it cannot measure). See docs/observability.md.
 
     TaskAttemptsResponse:
       type: object

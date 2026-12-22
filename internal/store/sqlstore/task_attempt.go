@@ -19,7 +19,7 @@ func (s *Store) LatestTaskAttempt(ctx context.Context, taskID string) (store.Tas
 const attemptCols = `
 	id, task_id, worker_id, session_id, attempt_number, status,
 	exit_code, started_at, ended_at, created_at, message,
-	progress, status_text, progress_at`
+	progress, status_text, progress_at, peak_memory_bytes`
 
 const (
 	sqlInsertAttempt = `
@@ -86,12 +86,12 @@ func scanAttempt(row scanner) (store.TaskAttempt, error) {
 	var status, startedAt, createdAt string
 	var exitCode sql.NullInt64
 	var endedAt, progressAt sql.NullString
-	var progress sql.NullInt64
+	var progress, peakMem sql.NullInt64
 
 	if err := row.Scan(
 		&a.ID, &a.TaskID, &a.WorkerID, &sessionID, &a.AttemptNumber, &status,
 		&exitCode, &startedAt, &endedAt, &createdAt, &a.Message,
-		&progress, &a.StatusText, &progressAt,
+		&progress, &a.StatusText, &progressAt, &peakMem,
 	); err != nil {
 		return store.TaskAttempt{}, err
 	}
@@ -104,6 +104,7 @@ func scanAttempt(row scanner) (store.TaskAttempt, error) {
 	a.ProgressAt = nullTextToTime(progressAt)
 	a.Progress = nullIntPtr(progress)
 	a.ExitCode = nullIntPtr(exitCode)
+	a.PeakMemoryBytes = nullInt64Ptr(peakMem)
 
 	return a, nil
 }
@@ -139,12 +140,12 @@ func (s *Store) ListTaskAttempts(ctx context.Context, taskID string) ([]store.Ta
 // opened at lease time, so a pending or ready task (never leased, or requeued)
 // only has a closed earlier attempt, whose snapshot is stale and excluded.
 const sqlLatestAttemptProgress = `
-SELECT a.task_id, a.progress, a.status_text, a.progress_at
+SELECT a.task_id, a.progress, a.status_text, a.progress_at, a.peak_memory_bytes
 FROM   task_attempts a
 JOIN   tasks t ON t.id = a.task_id
 WHERE  a.attempt_number = (SELECT MAX(m.attempt_number) FROM task_attempts m WHERE m.task_id = a.task_id)
   AND  t.status NOT IN ('pending', 'ready')
-  AND  (a.progress_at IS NOT NULL OR a.status_text != '')
+  AND  (a.progress_at IS NOT NULL OR a.status_text != '' OR a.peak_memory_bytes IS NOT NULL)
   AND  a.task_id IN (`
 
 // LatestAttemptProgress implements [store.TaskAttemptStore].
@@ -165,14 +166,15 @@ func (s *Store) LatestAttemptProgress(ctx context.Context, taskIDs []string) (ma
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var progress sql.NullInt64
+		var progress, peakMem sql.NullInt64
 		var progressAt sql.NullString
 		var p store.TaskProgress
-		if err := rows.Scan(&id, &progress, &p.StatusText, &progressAt); err != nil {
+		if err := rows.Scan(&id, &progress, &p.StatusText, &progressAt, &peakMem); err != nil {
 			return nil, mapErr(err)
 		}
 		p.Progress = nullIntPtr(progress)
 		p.ProgressAt = nullTextToTime(progressAt)
+		p.PeakMemoryBytes = nullInt64Ptr(peakMem)
 		out[id] = p
 	}
 	return out, mapErr(rows.Err())

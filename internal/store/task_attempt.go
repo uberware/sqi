@@ -60,6 +60,9 @@ type TaskAttempt struct {
 	Progress   *int
 	StatusText string
 	ProgressAt *time.Time
+	// PeakMemoryBytes is the attempt's peak memory as its worker measured it,
+	// nil when none was reported ([TaskStore.RecordAttemptPeakMemory]).
+	PeakMemoryBytes *int64
 }
 
 // AttemptProgress is one progress snapshot a worker reports for an attempt. At
@@ -96,11 +99,13 @@ type OpenAttempt struct {
 	CreatedAt time.Time
 }
 
-// TaskProgress is the latest progress snapshot of a task's latest attempt.
+// TaskProgress is the latest progress snapshot of a task's latest attempt, and
+// that attempt's peak memory.
 type TaskProgress struct {
-	Progress   *int
-	StatusText string
-	ProgressAt *time.Time
+	Progress        *int
+	StatusText      string
+	ProgressAt      *time.Time
+	PeakMemoryBytes *int64
 }
 
 // TaskAttemptStore is the persistence interface for [TaskAttempt] records.
@@ -129,8 +134,8 @@ type TaskAttemptStore interface {
 	// of its latest attempt, for a task that is in flight or finished (not
 	// pending or ready: a requeued task's earlier attempt is closed and its
 	// snapshot stale). A task with no attempt, or whose latest attempt has no
-	// snapshot (no ProgressAt and no status text), is absent from the map. No
-	// tasks returns an empty map without querying.
+	// snapshot (no ProgressAt and no status text) and no peak memory, is absent
+	// from the map. No tasks returns an empty map without querying.
 	LatestAttemptProgress(ctx context.Context, taskIDs []string) (map[string]TaskProgress, error)
 
 	// RunningProgressByJob returns the sum, over the job's running tasks, of

@@ -53,6 +53,9 @@ type Tree struct {
 	// reading the tree's CPU time or asking whether it is alive.
 	mu  sync.Mutex
 	job windows.Handle
+	// retained keeps job open through Release, for Close to close;
+	// released records that Release has run.
+	retained, released bool
 }
 
 // Supervise places cmd's already-started process into a fresh job object
@@ -173,7 +176,8 @@ func setKillOnClose(job windows.Handle, on bool) error {
 // sweep. It exists so the launch sites have one shape on both platforms.
 func (*Tree) Track(*Ledger, Label) error { return nil }
 
-// Release closes the job without killing whatever is still inside it.
+// Release closes the job without killing whatever is still inside it. A
+// retained tree ([Tree.Retain]) keeps the handle open until [Tree.Close].
 //
 // It clears KILL_ON_JOB_CLOSE first, which closing the handle would otherwise
 // trigger, so a background child still running after a successful exit keeps
@@ -193,6 +197,10 @@ func (t *Tree) Release() error {
 	// the life of the worker. t.job is zeroed either way, keeping Release
 	// idempotent.
 	killErr := setKillOnClose(t.job, false)
+	if t.retained {
+		t.released = true
+		return killErr
+	}
 	closeErr := windows.CloseHandle(t.job)
 	t.job = 0
 	if killErr != nil {

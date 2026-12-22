@@ -33,12 +33,14 @@ func listProcs() ([]int, error) {
 // Indexes into readStat's fields, which start at the state (field 3 of
 // proc(5)'s stat).
 const (
-	statState  = 0
-	statPGRP   = 2
-	statUTime  = 11
-	statSTime  = 12
-	statCUTime = 13
-	statCSTime = 14
+	statState     = 0
+	statPPID      = 1
+	statPGRP      = 2
+	statUTime     = 11
+	statSTime     = 12
+	statCUTime    = 13
+	statCSTime    = 14
+	statStartTime = 19
 )
 
 // readStat returns the fields of /proc/<pid>/stat after the command, which is

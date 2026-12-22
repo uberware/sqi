@@ -620,6 +620,11 @@ class Job:
     job, in seconds. ``None`` means inherit."""
     failed_attempts: int = 0
     """Cumulative count of genuine task failures for this job."""
+    peak_memory_bytes: int | None = None
+    """Highest peak memory, in bytes, any attempt of the job's tasks reported.
+    ``None`` until one does."""
+    peak_memory_task_id: str | None = None
+    """The task whose attempt first reached :attr:`peak_memory_bytes`."""
     park_reason: str | None = None
     """Set when the failure-limit sweep auto-parked the job. Empty/``None``
     for a manual pause."""
@@ -702,6 +707,8 @@ class Job:
             worker_failure_limit=_opt_int(data.get("worker_failure_limit")),
             worker_failure_cooldown_seconds=_opt_int(data.get("worker_failure_cooldown_seconds")),
             failed_attempts=_as_int(data.get("failed_attempts")),
+            peak_memory_bytes=_opt_int(data.get("peak_memory_bytes")),
+            peak_memory_task_id=_opt_str(data.get("peak_memory_task_id")),
             park_reason=_opt_str(data.get("park_reason")),
             failure_summary=(
                 FailureSummary.from_dict(fs)
@@ -759,6 +766,9 @@ class Task:
     """Free-form status line the task last reported. ``None`` when absent."""
     progress_at: datetime | None = None
     """When the task last reported progress. ``None`` when absent."""
+    peak_memory_bytes: int | None = None
+    """Peak memory, in bytes, of the task's latest attempt. ``None`` until its
+    worker reports one."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Task:
@@ -783,6 +793,7 @@ class Task:
             progress=_opt_int(data.get("progress")),
             status_text=_opt_str(data.get("status_text")),
             progress_at=_opt_datetime(data.get("progress_at")),
+            peak_memory_bytes=_opt_int(data.get("peak_memory_bytes")),
         )
 
 
@@ -884,6 +895,9 @@ class TaskAttempt:
     """Free-form status line the attempt last reported. ``None`` when absent."""
     progress_at: datetime | None = None
     """When the attempt last reported progress. ``None`` when absent."""
+    peak_memory_bytes: int | None = None
+    """The attempt's peak memory in bytes, as its worker measured it. ``None``
+    when the worker reported none."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TaskAttempt:
@@ -904,6 +918,7 @@ class TaskAttempt:
             progress=_opt_int(data.get("progress")),
             status_text=_opt_str(data.get("status_text")),
             progress_at=_opt_datetime(data.get("progress_at")),
+            peak_memory_bytes=_opt_int(data.get("peak_memory_bytes")),
         )
 
 

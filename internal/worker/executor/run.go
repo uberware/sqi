@@ -702,12 +702,12 @@ func (e *Executor) sendTerminal(
 	// See endSession for what runs before the status, and why a hand-back
 	// does not wait for the environments.
 	hb := handBackOf(cause)
-	e.endSession(msg, hb != "")
+	peak := e.endSession(msg, hb != "").closeMeter()
 	if hb != "" {
-		e.statusPub.HandBack(msg, sessID, hb, endedAt)
+		e.statusPub.HandBack(msg, sessID, hb, peak, endedAt)
 		return
 	}
-	e.statusPub.Terminal(msg, sessID, status, exitCode, reason, faultOf(cause), stalledOf(cause), lp, endedAt)
+	e.statusPub.Terminal(msg, sessID, terminalReport(status, exitCode, reason, cause, lp, peak), endedAt)
 }
 
 // observeOutcome reports a terminal "failed" or "succeeded" to the configured
@@ -909,7 +909,9 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		e.logger.WarnContext(ctx, "executor: record process tree; it will not be stopped if this worker is killed",
 			slog.String("attempt_id", msg.AttemptID), slog.Any("error", err))
 	}
+	run.meter.Add(tree)
 	defer func() {
+		run.meter.Done(tree)
 		if relErr := tree.Release(); relErr != nil {
 			// context.Background(), not ctx: this defer can run after ctx is
 			// canceled (task done, worker shutting down), and the warning

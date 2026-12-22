@@ -202,37 +202,46 @@ func (p *Publisher) Running(msg *protocol.AssignMsg, sessionID string, at time.T
 	p.send(p.newEntry(msg, sessionID, kindRunning, kindRunning, at))
 }
 
-// Terminal reports an attempt's terminal status: "succeeded", "failed", or
-// "canceled". It returns once the stream has stored the report or its first
-// try has failed; a failed report is retried in the background. A "running"
-// for the same attempt that is still pending is dropped.
+// TerminalReport is what a terminal status says about an attempt's end.
+type TerminalReport struct {
+	// Status is "succeeded", "failed" or "canceled".
+	Status string
+	// ExitCode is the process's exit code, or nil where none is meaningful (a
+	// canceled or never-started process).
+	ExitCode *int
+	// FailureReason is the reason the task failed, or empty. It is sent as
+	// the message's Message.
+	FailureReason string
+	// Fault is [protocol.FaultWorker] when the failure was the worker's own,
+	// empty otherwise.
+	Fault string
+	// Stalled is true when the worker killed the run for using almost no CPU
+	// time and writing no output.
+	Stalled bool
+	// LastProgress is the most recently seen openjd_progress value, or nil.
+	LastProgress *int
+	// PeakMemoryBytes is the attempt's measured peak memory, or nil.
+	PeakMemoryBytes *int64
+}
+
+// Terminal reports an attempt's terminal status r. It returns once the stream
+// has stored the report or its first try has failed; a failed report is
+// retried in the background. A "running" for the same attempt that is still
+// pending is dropped. r.FailureReason is never read as a hand-back, whatever
+// it says, since it can be the task's own `openjd_fail:` text
+// ([Publisher.HandBack] gives an attempt back).
 //
-// exitCode should be nil where no exit code is meaningful (a canceled or
-// never-started process). failureReason becomes the message's Message; it is
-// never read as a hand-back, whatever it says, since it can be the task's own
-// `openjd_fail:` text ([Publisher.HandBack] gives an attempt back). fault is
-// [protocol.FaultWorker] when the failure is certainly the worker's own, and
-// empty otherwise. stalled is true when the worker killed the run for using
-// almost no CPU time and writing no output. lastProgress is the most-recently
-// seen openjd_progress value, or nil.
 // endedAt is when the task ended; it must keep its monotonic clock reading
 // (do not pass it through UTC, Round or JSON), since ended_ago_ms is measured
 // from it on every try. A zero endedAt is taken as the time of the call.
-func (p *Publisher) Terminal(
-	msg *protocol.AssignMsg,
-	sessionID, status string,
-	exitCode *int,
-	failureReason, fault string,
-	stalled bool,
-	lastProgress *int,
-	endedAt time.Time,
-) {
-	e := p.newTerminalEntry(msg, sessionID, status, status, endedAt)
-	e.msg.Message = failureReason
-	e.msg.Fault = fault
-	e.msg.Stalled = stalled
-	e.msg.ExitCode = exitCode
-	e.msg.LastProgress = lastProgress
+func (p *Publisher) Terminal(msg *protocol.AssignMsg, sessionID string, r TerminalReport, endedAt time.Time) {
+	e := p.newTerminalEntry(msg, sessionID, r.Status, r.Status, endedAt)
+	e.msg.Message = r.FailureReason
+	e.msg.Fault = r.Fault
+	e.msg.Stalled = r.Stalled
+	e.msg.ExitCode = r.ExitCode
+	e.msg.LastProgress = r.LastProgress
+	e.msg.PeakMemoryBytes = r.PeakMemoryBytes
 	p.send(e)
 }
 
@@ -241,10 +250,11 @@ func (p *Publisher) Terminal(
 // or [protocol.MessageWorkerUnhealthy]), which the server reclaims for free.
 // It is sent as the shutdown kind, so it does not de-duplicate against a
 // "failed" the run itself reported. It returns as [Publisher.Terminal] does;
-// endedAt is as there.
-func (p *Publisher) HandBack(msg *protocol.AssignMsg, sessionID, handBack string, endedAt time.Time) {
+// endedAt is as there. peak is the attempt's measured peak memory, or nil.
+func (p *Publisher) HandBack(msg *protocol.AssignMsg, sessionID, handBack string, peak *int64, endedAt time.Time) {
 	e := p.newTerminalEntry(msg, sessionID, "failed", kindShutdown, endedAt)
 	e.msg.HandBack = handBack
+	e.msg.PeakMemoryBytes = peak
 	p.send(e)
 }
 

@@ -80,8 +80,9 @@ func (e *Executor) envSink(msg *protocol.AssignMsg) session.OutputSink {
 //
 // An onExit failure is logged and does not change the task's outcome. Once
 // endSession has run, [session.Manager.Cleanup] finds no environment left to
-// exit, except after a hand-back.
-func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
+// exit, except after a hand-back. It returns the run, nil when none is
+// registered.
+func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) *taskRun {
 	e.mu.Lock()
 	run := e.activeTasks[msg.AttemptID]
 	var sess *session.Session
@@ -91,7 +92,7 @@ func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 	}
 	e.mu.Unlock()
 	if run == nil {
-		return
+		return nil
 	}
 	run.ended.Do(func() {
 		sessionID := ""
@@ -103,6 +104,7 @@ func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) {
 		}
 		e.flushTaskLogs(context.Background(), msg, sessionID)
 	})
+	return run
 }
 
 // exitEnvironments exits sess's environments and waits until their onExit

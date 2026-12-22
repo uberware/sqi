@@ -31,6 +31,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/heartbeat"
 	"github.com/uberware/sqi/internal/worker/lease"
 	"github.com/uberware/sqi/internal/worker/logstreamer"
+	"github.com/uberware/sqi/internal/worker/memwatch"
 	workmetrics "github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/natsclient"
 	"github.com/uberware/sqi/internal/worker/obs"
@@ -271,8 +272,15 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	mon := workerhealth.New(cfg.Health, workerhealth.DefaultStat, time.Now, logger)
 	go mon.Run(ctx)
 
+	// ── Memory sampler ───────────────────────────────────────────
+	//
+	// One sampler measures every attempt's peak memory (see
+	// internal/worker/memwatch); nil where this OS cannot read memory.
+	mem := memwatch.New(memwatch.Config{Logger: logger})
+	go mem.Run(ctx)
+
 	// ── Session manager, and the task executor with its publishers ──
-	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, logger)
+	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, logger)
 	if err != nil {
 		return err
 	}
@@ -599,7 +607,7 @@ func shutdownSequence(
 // start-up log.
 func newExecutor(
 	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, m *workmetrics.Metrics,
-	mon *workerhealth.Monitor, logger *slog.Logger,
+	mon *workerhealth.Monitor, mem *memwatch.Sampler, logger *slog.Logger,
 ) (exec *executor.Executor, reports reportFlusher, sessionRoot string, err error) {
 	// ── Isolation provider, session root and session manager ──────
 	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, ledger, logger)
@@ -670,6 +678,7 @@ func newExecutor(
 			// environment onEnter/onExit output.
 			EnvironmentOutput:   logPub,
 			EnvironmentExitWait: cfg.Worker.EnvironmentExitWait,
+			Memory:              mem,
 		},
 		logger,
 	)
