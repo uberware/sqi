@@ -90,6 +90,12 @@ import (
 //   - The EXPR fields of [AssignMsg] and [AssignEnvironment] are omitempty and
 //     populated only for a template that declares the EXPR extension, so a
 //     base-spec assignment's wire bytes carry none of them.
+//   - [AssignMsg.ParameterTypes] and [AssignMsg.JobParameterTypes] are sent
+//     for every job, and the swap_in_place delivery maps only the values of
+//     PATH parameters, which the worker finds by those types. An older server
+//     sends no types for a base-spec job, so a worker at this version would map
+//     none of its paths; an older worker rewrites paths anywhere in the
+//     command line.
 //   - A worker subscribes to worker.control.<workerID> before it asks for work
 //     and answers power commands ([ControlMsg]) there. A worker that does not
 //     listen would leave a sleep or shutdown request unanswered.
@@ -124,7 +130,7 @@ import (
 // [TaskStatusMsg.PeakMemoryBytes] does not depend on the version: it is
 // omitempty, an older server ignores it and an older worker's attempts store
 // no value.
-const ProtocolVersion = "12"
+const ProtocolVersion = "13"
 
 // ── Message type constants ────────────────────────────────────────────────────
 
@@ -635,17 +641,17 @@ type AssignMsg struct {
 
 	// ParameterTypes declares the OpenJD type each entry in Parameters was
 	// declared with in the step's taskParameterDefinitions ("STRING", "PATH",
-	// "INT", "FLOAT", or sqi's "CHUNK[INT]"), keyed by parameter name. Worker-side
-	// expression evaluation needs a parameter's declared type to render
-	// Task.Param.<name> correctly (Param.Count + 1 must add, not concatenate).
-	// The type cannot be inferred from the value text, since "1" is a valid
-	// STRING parameter. Present only when EXPR is true; nil for a base-spec
-	// assignment.
+	// "INT", "FLOAT", or sqi's "CHUNK[INT]"), keyed by parameter name. The
+	// worker maps the values of PATH parameters with it (the swap_in_place
+	// delivery), and worker-side expression evaluation needs a parameter's
+	// declared type to render Task.Param.<name> correctly (Param.Count + 1
+	// must add, not concatenate). The type cannot be inferred from the value
+	// text, since "1" is a valid STRING parameter. Sent for every job.
 	ParameterTypes map[string]string `json:"parameter_types,omitempty"`
 
 	// JobParameterTypes is JobParameters' counterpart: the declared OpenJD
 	// type of each job parameter from the template's parameterDefinitions,
-	// keyed by parameter name. Same population rule and reason as
+	// keyed by parameter name. Sent for every job, for the same reasons as
 	// ParameterTypes.
 	JobParameterTypes map[string]string `json:"job_parameter_types,omitempty"`
 
@@ -850,6 +856,21 @@ type PathDelivery struct {
 	Kind     string `json:"kind"`
 	Pattern  string `json:"pattern,omitempty"`
 	Variable string `json:"variable,omitempty"`
+}
+
+// SwapInPlaceRules returns the rules PATH parameter values are mapped with:
+// rules when deliveries include swap_in_place, nil when they do not. An empty
+// set is the default set, which includes it.
+func SwapInPlaceRules(deliveries []PathDelivery, rules []PathMapRule) []PathMapRule {
+	if len(deliveries) == 0 {
+		return rules
+	}
+	for _, d := range deliveries {
+		if d.Kind == "swap_in_place" {
+			return rules
+		}
+	}
+	return nil
 }
 
 // StageEntry is one path to stage locally, with its dataFlow direction and

@@ -207,7 +207,7 @@ func convertPathMapSourceFormat(s string) expr.PathMapSourceFormat {
 // mapPathParamValue is exprsyms.go's [paramValueForBinding] helper for a
 // PATH-declared Param.<name>/Task.Param.<name>: it runs raw (the submitted
 // parameter text, never a value already rendered in some path flavor) through
-// the assignment's path-mapping rules and returns the mapped, concrete path
+// the path-mapping rules in opts and returns the mapped, concrete path
 // Value section 1.2.2 requires Param.<name> to carry.
 //
 // It calls through the registered apply_path_mapping function (expr.Eval),

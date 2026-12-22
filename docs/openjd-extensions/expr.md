@@ -445,13 +445,14 @@ carries an envelope `Version` field, checked by the worker's lease loop
 a version mismatch is rejected rather than decoded with unrecognized fields
 dropped, so a mismatched worker cannot run a task with the wrong command line.
 These fields carry what EXPR phase-3 evaluation needs; all nine are
-`omitempty`, so a base-spec assignment carries none of them:
+`omitempty`, and a base-spec assignment carries none of them except the two
+parameter-type maps:
 
 | Field | Purpose |
 | --- | --- |
 | `AssignMsg.EXPR` | Whether the template that produced this task declared the EXPR extension. Selects the worker's resolution path; see below. |
 | `AssignMsg.JobName` / `StepName` | The values of `Job.Name` and `Step.Name` (section 1.2.2 symbols): the job's stored name, which is the submitter's `name` or the template's name resolved with the job parameters, and the step's declared name. Neither is derivable from another field on the message. |
-| `AssignMsg.ParameterTypes` / `JobParameterTypes` | Each task/job parameter's declared OpenJD type (`STRING`, `PATH`, `INT`, `FLOAT`, sqi's `CHUNK[INT]`), so `Task.Param.Count + 1` adds rather than concatenates. The type cannot be inferred from the value text, since `"1"` is a valid `STRING` parameter. |
+| `AssignMsg.ParameterTypes` / `JobParameterTypes` | Each task/job parameter's declared OpenJD type (`STRING`, `PATH`, `INT`, `FLOAT`, sqi's `CHUNK[INT]`), so `Task.Param.Count + 1` adds rather than concatenates. The type cannot be inferred from the value text, since `"1"` is a valid `STRING` parameter. Sent for base-spec jobs too, where the `swap_in_place` delivery uses them to find `PATH` parameters. |
 | `AssignMsg.StepTemplateLet` / `StepScriptLet` | The step template's and step script's `let:` blocks (Template Schemas §3.6), as raw, unparsed `"name = expression"` source in declaration order, re-evaluated on the worker rather than shipped as resolved values; see below. |
 | `AssignEnvironment.Let` / `StepEnvironment` | The same `let:` transport and scope tagging, per environment. |
 
@@ -570,7 +571,10 @@ Three differences between the two phases are intended:
 3. **Path mapping is applied to `Param.<PATH>`/`Task.Param.<PATH>` only at
    phase 3.** §1.2.2 requires `Param.<name>` to carry the value "with path
    mapping rules applied"; phase 2 has no session, and therefore no rules, to
-   apply.
+   apply. At phase 3 the rules are those of the `swap_in_place` delivery
+   ([SQI_PATH_TRANSLATION](path-translation.md#worker-behavior)): a template
+   that declares that extension without `swap_in_place` binds the path
+   unmapped.
 
 ### Phase-2/phase-3 agreement
 

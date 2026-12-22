@@ -19,8 +19,11 @@ deliveries that base-spec OpenJD does not provide.
 - `command_flags` / `environment` deliver the mapping as individual `src`/`dest`
   pairs, which the native rules-file format string cannot express. Use them only
   for apps that need per-pair flags/env.
-- `swap_in_place` (string substitution) and `stage_locally` are beyond the OpenJD
-  spec — sqi conveniences for path-mapping-unaware apps and worker-local staging.
+- `swap_in_place` maps `PATH` parameter values, as OpenJD defines `Param` for a
+  `PATH` parameter. Declaring the extension without it leaves `Param`
+  unmapped.
+- `stage_locally` is beyond the OpenJD spec: a sqi convenience for worker-local
+  staging.
 
 ## Schema
 Declare the extension and a top-level `SQI_PATH_TRANSLATION` block:
@@ -54,6 +57,29 @@ The other deliveries advertise the effective (post-staging) mappings.
 `command_flags` appends `pattern` rendered per pair; `environment` sets
 `variable` to `src=dest` pairs joined by the OS path-list separator. When the
 extension is absent, the default is `swap_in_place` + `translation_file`.
+
+`swap_in_place` maps the value of every `PATH` parameter where it is filled
+in: `{{Param.<name>}}` and `{{Task.Param.<name>}}` in a task's command,
+arguments, embedded files and environment variables, and `{{Param.<name>}}` in
+an environment's actions and variables. It uses the OpenJD path-mapping
+algorithm: the longest matching source wins, and a source matches whole path
+components (a URI source matches at `/` boundaries), so a rule for
+`/projects` does not map `/projects2`. A task maps with the effective rules,
+staging rules first; an environment is entered before staging and maps with
+the storage-location rules only. Nothing else is rewritten:
+
+- `{{RawParam.<name>}}` and `{{Task.RawParam.<name>}}` keep the submitted path.
+- `STRING` parameters are not mapped, even when they hold a path.
+- A matched value is rewritten in the worker's path flavor and normalized as
+  an OpenJD path, so a trailing separator is dropped.
+- A path written into the template's own text (a command, an argument or a
+  script) is not mapped. Pass it as a `PATH` parameter or a `loc://`
+  reference instead.
+
+A template that declares `SQI_PATH_TRANSLATION` without `swap_in_place` gets
+an unmapped `{{Param.<name>}}`, EXPR templates included. Its
+application then maps paths itself, through `translation_file` or, in an
+EXPR template, the `apply_path_mapping` expression function.
 
 `stage_locally` works with no worker configuration: an unconfigured
 worker falls back to a TEMP scratch directory

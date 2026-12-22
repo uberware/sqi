@@ -13,12 +13,12 @@ import (
 func TestLeaseReply_FrozenWireNames(t *testing.T) {
 	got, err := json.Marshal(LeaseReply{
 		Assignments: []json.RawMessage{},
-		Refusal:     &LeaseRefusal{Code: LeaseRefusalNotRegistered, ServerProtocolVersion: "12"},
+		Refusal:     &LeaseRefusal{Code: LeaseRefusalNotRegistered, ServerProtocolVersion: "13"},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	const want = `{"assignments":[],"refusal":{"code":"not_registered","server_protocol_version":"12"}}`
+	const want = `{"assignments":[],"refusal":{"code":"not_registered","server_protocol_version":"13"}}`
 	if string(got) != want {
 		t.Fatalf("LeaseReply = %s, want %s", got, want)
 	}
@@ -44,11 +44,11 @@ func TestLeaseReply_NoRefusalOmitted(t *testing.T) {
 
 // TestLeaseRequest_WireNames pins the lease request's wire names.
 func TestLeaseRequest_WireNames(t *testing.T) {
-	got, err := json.Marshal(LeaseRequest{WorkerID: "w", InstanceID: "i", ProtocolVersion: "12"})
+	got, err := json.Marshal(LeaseRequest{WorkerID: "w", InstanceID: "i", ProtocolVersion: "13"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	const want = `{"worker_id":"w","instance_id":"i","protocol_version":"12"}`
+	const want = `{"worker_id":"w","instance_id":"i","protocol_version":"13"}`
 	if string(got) != want {
 		t.Fatalf("LeaseRequest = %s, want %s", got, want)
 	}

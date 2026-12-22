@@ -59,7 +59,7 @@ func TestResolveActionExpr_LoneReferenceInheritsTargetType(t *testing.T) {
 		Parameters:     map[string]string{"Out": "/renders/out.exr"},
 		ParameterTypes: map[string]string{"Out": "PATH"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestResolveActionExpr_TaskParam(t *testing.T) {
 		Parameters:     map[string]string{"Frame": "7"},
 		ParameterTypes: map[string]string{"Frame": "INT"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestResolveActionExpr_TaskParam(t *testing.T) {
 // on the host.
 func TestResolveActionExpr_SessionWorkingDirectory(t *testing.T) {
 	const workDir = "/work/session1"
-	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, workDir, "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, workDir, "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestResolveActionExpr_TaskFile(t *testing.T) {
 	msg := &protocol.AssignMsg{
 		EmbeddedFiles: []protocol.EmbeddedFile{{Name: "Script", Filename: "run.py"}},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, workDir, "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, workDir, "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestResolveActionExpr_UnresolvedFallbackErrorsInsteadOfPanicking(t *testing
 		Parameters:     map[string]string{"Frames": "not-a-range"},
 		ParameterTypes: map[string]string{"Frames": "CHUNK[INT]"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestResolveActionExpr_ApplyPathMapping(t *testing.T) {
 		ParameterTypes: map[string]string{"Scene": "PATH"},
 		PathMap:        pathMap,
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestResolveActionExpr_ApplyPathMappingNoRulesPassesThrough(t *testing.T) {
 		Parameters:     map[string]string{"Scene": "/mnt/shared/project/shot.ma"},
 		ParameterTypes: map[string]string{"Scene": "PATH"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -419,7 +419,7 @@ func TestResolveActionExpr_ApplyPathMappingNoRulesPassesThrough(t *testing.T) {
 // flavor directly to cover the POSIX-host gap.
 func TestExprEvalOptions_CarriesNativePathFlavor(t *testing.T) {
 	const workDir = "/work/session1"
-	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, workDir, "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), &protocol.AssignMsg{}, nil, workDir, "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestResolveEmbeddedFilesExpr(t *testing.T) {
 		Parameters:     map[string]string{"Frame": "3"},
 		ParameterTypes: map[string]string{"Frame": "INT"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestResolveVarsExpr(t *testing.T) {
 		JobParameters:     map[string]string{"Scene": "hello"},
 		JobParameterTypes: map[string]string{"Scene": "STRING"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}
@@ -567,7 +567,7 @@ func TestResolveActionExpr_FloatCarryPreservedInReprAndSubstitution(t *testing.T
 		JobParameters:     map[string]string{"Scale": "3.500"},
 		JobParameterTypes: map[string]string{"Scale": "FLOAT"},
 	}
-	syms, err := fmtres.TaskSymbols(t.Context(), msg, "/work", "", false, nil)
+	syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols: %v", err)
 	}

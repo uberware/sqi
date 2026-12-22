@@ -37,8 +37,8 @@ readme: |
   The render step runs one task per frame. The publish and notify steps each run
   a single task, gated on the step before. The template declares
   `SQI_PATH_TRANSLATION` with `stage_locally` and `swap_in_place`, so the
-  output directory is staged through worker-local scratch and rewritten in
-  each task's arguments, which makes this preset useful for checking path
+  output directory is staged through worker-local scratch and each task gets
+  the scratch path, which makes this preset useful for checking path
   translation on a mixed farm.
 
   ## Requirements
@@ -109,8 +109,7 @@ template:
               fail_frames="{{Param.FailFrames}}"
               hang_frames="{{Param.HangFrames}}"
               hang_seconds="{{Param.HangSeconds}}"
-              output_dir="$1"  # from the onRun arg (see note below), not embedded,
-                               # so stage_locally path translation rewrites it to scratch
+              output_dir="$1"  # from the onRun arg (see note below): the scratch path
 
               in_list() {
                 local needle="$1" list="$2" item _items
@@ -150,10 +149,9 @@ template:
 
               echo "$(date +"%Y-%m-%d %H:%M:%S") frame ${frame}: done"
         actions:
-          # OutputDir is passed as a command arg so SQI_PATH_TRANSLATION
-          # rewrites it to the worker scratch dir before the task runs: path
-          # translation rewrites only the command and args, never an embedded
-          # script's body. The script reads it from $1.
+          # OutputDir is a PATH parameter, so SQI_PATH_TRANSLATION's
+          # swap_in_place maps its value to the worker scratch dir.
+          # The script reads it from $1.
           onRun:
             command: "{{Task.File.main}}"
             args: ["{{Param.OutputDir}}"]
@@ -170,8 +168,7 @@ template:
               #!/usr/bin/env bash
               set -uo pipefail
               emit_progress="{{Param.EmitProgress}}"
-              output_dir="$1"  # from the onRun arg (see note below), not embedded,
-                               # so stage_locally path translation rewrites it to scratch
+              output_dir="$1"  # from the onRun arg (see note below): the scratch path
               echo "$(date +"%Y-%m-%d %H:%M:%S"): publish start"
               [[ "$emit_progress" == "true" ]] && echo "openjd_status: publishing"
               for k in $(seq 1 5); do
@@ -184,10 +181,9 @@ template:
               fi
               echo "$(date +"%Y-%m-%d %H:%M:%S"): publish done"
         actions:
-          # OutputDir is passed as a command arg so SQI_PATH_TRANSLATION
-          # rewrites it to the worker scratch dir before the task runs: path
-          # translation rewrites only the command and args, never an embedded
-          # script's body. The script reads it from $1.
+          # OutputDir is a PATH parameter, so SQI_PATH_TRANSLATION's
+          # swap_in_place maps its value to the worker scratch dir.
+          # The script reads it from $1.
           onRun:
             command: "{{Task.File.main}}"
             args: ["{{Param.OutputDir}}"]
@@ -205,8 +201,7 @@ template:
               #!/usr/bin/env bash
               set -uo pipefail
               emit_progress="{{Param.EmitProgress}}"
-              output_dir="$1"  # from the onRun arg (see note below), not embedded,
-                               # so stage_locally path translation rewrites it to scratch
+              output_dir="$1"  # from the onRun arg (see note below): the scratch path
               echo "$(date +"%Y-%m-%d %H:%M:%S"): notify start"
               [[ "$emit_progress" == "true" ]] && echo "openjd_status: notifying"
               for k in $(seq 1 5); do
@@ -219,18 +214,17 @@ template:
               fi
               echo "$(date +"%Y-%m-%d %H:%M:%S"): notify done"
         actions:
-          # OutputDir is passed as a command arg so SQI_PATH_TRANSLATION
-          # rewrites it to the worker scratch dir before the task runs: path
-          # translation rewrites only the command and args, never an embedded
-          # script's body. The script reads it from $1.
+          # OutputDir is a PATH parameter, so SQI_PATH_TRANSLATION's
+          # swap_in_place maps its value to the worker scratch dir.
+          # The script reads it from $1.
           onRun:
             command: "{{Task.File.main}}"
             args: ["{{Param.OutputDir}}"]
             timeout: 120
   SQI_PATH_TRANSLATION:
     # stage_locally copies IN/OUT paths to/from the worker scratch dir;
-    # swap_in_place rewrites the task's command/args (e.g. the OutputDir arg
-    # above) to the scratch paths so the task reads/writes there.
+    # swap_in_place maps PATH parameter values (e.g. OutputDir above) to the
+    # scratch paths so the task reads/writes there.
     # Both are needed: stage_locally alone copies files but leaves the task
     # pointing at the original paths, so copy-out finds nothing in scratch.
     deliveries: [stage_locally, swap_in_place]

@@ -10,6 +10,7 @@ package scheduler
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -355,7 +356,7 @@ func TestBuildAssignPayload_EXPRFields(t *testing.T) {
 
 // TestBuildAssignPayload_BaseSpecWireBytesUnchanged verifies that a
 // base-spec template (no extensions: [EXPR]) produces an assignment with none
-// of the nine EXPR phase-3 fields on the wire, which is why each of them is
+// of the seven EXPR-only fields on the wire, which is why each of them is
 // marked omitempty.
 func TestBuildAssignPayload_BaseSpecWireBytesUnchanged(t *testing.T) {
 	st := newCheckedFake(t)
@@ -370,8 +371,6 @@ func TestBuildAssignPayload_BaseSpecWireBytesUnchanged(t *testing.T) {
 		`"expr"`,
 		`"step_template_let"`,
 		`"step_script_let"`,
-		`"parameter_types"`,
-		`"job_parameter_types"`,
 		`"let"`,
 		`"job_name"`,
 		`"step_name"`,
@@ -394,11 +393,44 @@ func TestBuildAssignPayload_BaseSpecWireBytesUnchanged(t *testing.T) {
 	if msg.StepTemplateLet != nil || msg.StepScriptLet != nil {
 		t.Errorf("StepTemplateLet/StepScriptLet = %v/%v, want nil/nil", msg.StepTemplateLet, msg.StepScriptLet)
 	}
-	if msg.ParameterTypes != nil || msg.JobParameterTypes != nil {
-		t.Errorf("ParameterTypes/JobParameterTypes = %v/%v, want nil/nil", msg.ParameterTypes, msg.JobParameterTypes)
-	}
 	if msg.JobName != "" || msg.StepName != "" {
 		t.Errorf("JobName/StepName = %q/%q, want empty/empty", msg.JobName, msg.StepName)
+	}
+}
+
+// TestBuildAssignPayload_BaseSpecCarriesParameterTypes verifies that a
+// base-spec assignment carries the declared parameter types: the worker maps
+// PATH parameter values with them for every job, EXPR or not.
+func TestBuildAssignPayload_BaseSpecCarriesParameterTypes(t *testing.T) {
+	const tmpl = `specificationVersion: "jobtemplate-2023-09"
+name: Typed
+parameterDefinitions:
+  - name: Scene
+    type: PATH
+  - name: Label
+    type: STRING
+steps:
+  - name: S
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: Plate
+          type: PATH
+          range: ["/projects/a.exr"]
+    script:
+      actions:
+        onRun:
+          command: render
+          args: ["{{Param.Scene}}", "{{Task.Param.Plate}}"]
+`
+	msg := buildAssignForTemplate(t, tmpl, map[string]string{"Scene": "/projects/shot.ma", "Label": "x"})
+	if msg.EXPR {
+		t.Error("EXPR = true for a base-spec template")
+	}
+	if want := map[string]string{"Scene": "PATH", "Label": "STRING"}; !maps.Equal(msg.JobParameterTypes, want) {
+		t.Errorf("JobParameterTypes = %v, want %v", msg.JobParameterTypes, want)
+	}
+	if want := map[string]string{"Plate": "PATH"}; !maps.Equal(msg.ParameterTypes, want) {
+		t.Errorf("ParameterTypes = %v, want %v", msg.ParameterTypes, want)
 	}
 }
 

@@ -213,6 +213,65 @@ func TestTaskScope_ResolvesAllVariables(t *testing.T) {
 	}
 }
 
+// TestMapPathParams pins base-spec PATH parameter mapping: only PATH-typed
+// Param.<n>/Task.Param.<n> values are mapped, on whole path components; the
+// RawParam keys and other types keep the submitted text, and an unmatched value
+// is left byte for byte.
+func TestMapPathParams(t *testing.T) {
+	rules := []protocol.PathMapRule{{SourcePathFormat: "POSIX", SourcePath: "/original", DestinationPath: "/mapped"}}
+	jobParams := map[string]string{
+		"In":      "/original/path",
+		"Near":    "/original2/path",
+		"Label":   "/original/path",
+		"Untyped": "/original/path",
+	}
+	jobTypes := map[string]string{"In": "PATH", "Near": "PATH", "Label": "STRING"}
+	taskParams := map[string]string{"Shot": "/original/shot"}
+	taskTypes := map[string]string{"Shot": "PATH"}
+
+	scope := fmtres.TaskScope(jobParams, taskParams, "/work", "", true)
+	fmtres.MapPathParams(scope, "Param.", jobParams, jobTypes, rules)
+	fmtres.MapPathParams(scope, "Task.Param.", taskParams, taskTypes, rules)
+
+	want := map[string]string{
+		"Param.In":           filepath.FromSlash("/mapped/path"),
+		"RawParam.In":        "/original/path",
+		"Param.Near":         "/original2/path",
+		"Param.Label":        "/original/path",
+		"Param.Untyped":      "/original/path",
+		"Task.Param.Shot":    filepath.FromSlash("/mapped/shot"),
+		"Task.RawParam.Shot": "/original/shot",
+		"RawParam.Label":     "/original/path",
+	}
+	for k, w := range want {
+		if got, _ := scope.Lookup(k); got != w {
+			t.Errorf("%s = %q, want %q", k, got, w)
+		}
+	}
+}
+
+// TestMapPathParams_WindowsRule matches a WINDOWS source case-insensitively
+// and renders the result in the host's path flavor.
+func TestMapPathParams_WindowsRule(t *testing.T) {
+	rules := []protocol.PathMapRule{{SourcePathFormat: "WINDOWS", SourcePath: `C:\Projects`, DestinationPath: "/mnt/p"}}
+	params := map[string]string{"In": `c:\projects\shot.ma`}
+	scope := fmtres.EnvScope(params, "/work", "", true)
+	fmtres.MapPathParams(scope, "Param.", params, map[string]string{"In": "PATH"}, rules)
+	if got, want := scope["Param.In"], filepath.FromSlash("/mnt/p/shot.ma"); got != want {
+		t.Errorf("Param.In = %q, want %q", got, want)
+	}
+}
+
+// TestMapPathParams_NoRules leaves the scope untouched.
+func TestMapPathParams_NoRules(t *testing.T) {
+	params := map[string]string{"In": "/a//b/"}
+	scope := fmtres.EnvScope(params, "/work", "", false)
+	fmtres.MapPathParams(scope, "Param.", params, map[string]string{"In": "PATH"}, nil)
+	if got, _ := scope.Lookup("Param.In"); got != "/a//b/" {
+		t.Errorf("Param.In = %q, want the submitted text", got)
+	}
+}
+
 func TestEnvScope_ResolvesParamAndWorkingDirectory(t *testing.T) {
 	scope := fmtres.EnvScope(map[string]string{"JobP": "jval"}, "/work/dir", "", false)
 

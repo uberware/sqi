@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/openjd/fmtstring"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -50,9 +51,8 @@ import (
 // ("true"/"false") and, when pathMapFile is set, Session.PathMappingRulesFile
 // (otherwise that key is absent).
 //
-// Param.<n> and RawParam.<n> map to the same value; Param values are not
-// path-mapped here. The caller may add keys to the returned map before
-// resolving.
+// Param.<n> and RawParam.<n> map to the same value; [MapPathParams] maps
+// the PATH ones. The caller may add keys to the returned map before resolving.
 func TaskScope(jobParams, taskParams map[string]string, workDir, pathMapFile string, hasPathMap bool) fmtstring.MapScope {
 	// A task scope is the environment scope (job params + Session.* keys) plus
 	// the per-task Task.Param.* / Task.RawParam.* keys.
@@ -83,6 +83,27 @@ func EnvScope(jobParams map[string]string, workDir, pathMapFile string, hasPathM
 	m["Session.WorkingDirectory"] = workDir
 	addPathMappingKeys(m, pathMapFile, hasPathMap)
 	return m
+}
+
+// MapPathParams sets scope[prefix+name] to the path-mapped value of each
+// parameter in params that types declares PATH, for a base-spec scope built by
+// [TaskScope] or [EnvScope]. prefix is "Param." or "Task.Param."; the RawParam
+// keys keep the submitted text. Values are mapped with the OpenJD algorithm
+// ([expr.MapPath]) into the host's path flavor, and a value no rule matches is
+// left as submitted. With no rules the scope is unchanged.
+func MapPathParams(scope fmtstring.MapScope, prefix string, params, types map[string]string, rules []protocol.PathMapRule) {
+	if len(rules) == 0 {
+		return
+	}
+	converted := ConvertPathMapRules(rules)
+	for name, raw := range params {
+		if types[name] != "PATH" {
+			continue
+		}
+		if mapped, ok := expr.MapPath(raw, converted, pathFlavor); ok {
+			scope[prefix+name] = mapped
+		}
+	}
 }
 
 // addPathMappingKeys populates the Session.HasPathMappingRules and

@@ -331,11 +331,11 @@ results:
 | `base/job_templates` | 459 / 459 pass |
 | `base/env_templates` | not applicable — standalone environment templates unsupported (45 tests) |
 | `TASK_CHUNKING/job_templates` | 12 / 12 pass |
-| `base/jobs` | 162 / 184 pass, 22 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `base/jobs` | 163 / 184 pass, 21 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 235 / 240 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 220 / 240 pass, 20 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 225 / 240 pass, 15 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
@@ -440,10 +440,6 @@ cause. The main gaps:
 
 - PATH parameter defaults and values are not joined with a base directory
   (§2.2, §2.12).
-- `swap_in_place` path delivery rewrites `RawParam` values, and it replaces a
-  substring rather than a whole path segment. Path-mapping rules with a URI
-  source (`s3://`, `https://`) map correctly through the expression engine,
-  but their fixtures fail on this.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
 
