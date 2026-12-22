@@ -706,6 +706,20 @@ func seedProjectsLocation(t *testing.T, st store.Store) {
 // inStudioB puts a seeded worker in a compute location "projects" has no root for.
 func inStudioB(w *store.Worker) { w.ComputeLocation = "studioB" }
 
+// tasksNameProjects has every task of a submission name location "projects"
+// in its own parameters.
+func tasksNameProjects(sub *store.JobSubmission) {
+	for i := range sub.Tasks {
+		sub.Tasks[i].Parameters = map[string]string{"Scene": "loc://projects/shot.ma"}
+	}
+}
+
+// jobNamesProjects has a submission's job name location "projects" in its
+// parameters.
+func jobNamesProjects(sub *store.JobSubmission) {
+	sub.Job.Parameters = map[string]string{"Scene": "loc://projects/shot.ma"}
+}
+
 // runWalk runs one walk for w over the farm's ready steps, as selectLeaseBatch
 // does, and returns it.
 func runWalk(t *testing.T, s *Scheduler, w store.Worker) *leaseWalk {
@@ -740,9 +754,7 @@ func TestLeaseWalk_StepWideNoRoot(t *testing.T) {
 	w := seedWalkFarm(t, inner, inStudioB)
 	seedProjectsLocation(t, inner)
 	one := 1
-	a := submitReadyWith(t, inner, "q1", []*int{&one, &one, &one}, nil, atPriority(100, func(sub *store.JobSubmission) {
-		sub.Job.Parameters = map[string]string{"Scene": "loc://projects/shot.ma"}
-	}))
+	a := submitReadyWith(t, inner, "q1", []*int{&one, &one, &one}, nil, atPriority(100, jobNamesProjects))
 	b := submitReadyWith(t, inner, "q1", []*int{&one}, nil, atPriority(0, nil))[0]
 	st := newLeaseCallCounter(inner)
 	s := newMetricsScheduler(st, &recordBus{}, "f1")
