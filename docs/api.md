@@ -428,6 +428,12 @@ Each entry in `steps` also carries `task_counts` (the same counts, without
 reported progress; `null` when the step has no non-canceled tasks). Both are
 omitted if the server could not read them.
 
+Every job response, in the list and in detail, carries `peak_memory_bytes`, the
+highest peak memory any attempt of the job's tasks reported, and
+`peak_memory_task_id`, the task whose attempt reached it first; both are omitted
+until an attempt reports one (see
+[`docs/observability.md`](observability.md#task-memory)).
+
 Every job response, in the list and in detail, carries `labels`: the
 [labels](#labels) the job carries, each `{id, name, color, description}`,
 ordered by name ignoring case, and `[]` when it carries none.
@@ -511,7 +517,9 @@ terminal non-success and is cleared on retry — the per-attempt `message`
 from `GET /tasks/{id}/attempts` is the durable record. `retry_after`, when set
 and in the future, holds a `ready` task as a retry backoff. `parameters`,
 `assigned_worker_id`, `assigned_at`, `unschedulable_reason`, `failure_reason`,
-and `retry_after` are omitted when empty.
+and `retry_after` are omitted when empty. `peak_memory_bytes` is the peak memory
+of the task's latest attempt, omitted until its worker reports one and for a
+`pending` or `ready` task.
 
 ---
 
@@ -871,7 +879,8 @@ Response shape:
       "exit_code": 1,
       "message": "openjd_fail: step action returned non-zero",
       "started_at": "2026-01-15T10:05:40.000Z",
-      "ended_at": "2026-01-15T10:05:45.000Z"
+      "ended_at": "2026-01-15T10:05:45.000Z",
+      "peak_memory_bytes": 13314398618
     }
   ]
 }
@@ -880,7 +889,10 @@ Response shape:
 `status` is the attempt's own state (`running`, `succeeded`, `failed`, or
 `canceled`), independent of the task's current status. `worker_id`,
 `exit_code`, `message`, and `ended_at` are omitted when they do not apply (an
-in-flight attempt has no `exit_code`/`ended_at`). Returns `404` if no task with
+in-flight attempt has no `exit_code`/`ended_at`). `peak_memory_bytes` is the
+attempt's peak memory in bytes, as its worker measured it, sent with the
+terminal status; it is omitted while the attempt runs and when the worker
+reported none (see [`docs/observability.md`](observability.md#task-memory)). Returns `404` if no task with
 that ID exists; a task that has not yet run returns `200` with an empty list
 (`{ "items": [] }`), not `404`.
 

@@ -175,6 +175,91 @@ A job submitted from a product also reports `product_name` and `product_version`
 the catalog product and its version at submission time, omitted for a raw
 template.
 
+### Task memory
+
+Each attempt reports its **peak memory**: the highest total, sampled about once
+a second, of every process the attempt ran. That is the task and every process
+it starts, plus its environments' `onEnter` and `onExit` actions and whatever
+they leave running in the background (a licence or render service, say). The
+total is raised to any higher peak the operating system kept for a tree or a
+process (the floor in the table below), so a spike between samples is still
+seen where the OS records one. The worker sends the figure with the attempt's
+terminal status. It is reported for succeeded, failed and canceled attempts,
+and for an attempt that failed while entering its environments.
+
+The figure is exposed as:
+
+- **Attempts** (`GET /api/v1/tasks/{id}/attempts`): `peak_memory_bytes`.
+- **Tasks** (`GET /api/v1/jobs/{id}/tasks`, `GET /api/v1/tasks/{id}`):
+  `peak_memory_bytes` of the task's latest attempt, omitted for a `pending` or
+  `ready` task, as progress is.
+- **Jobs** (list items and job detail): `peak_memory_bytes`, the highest peak of
+  any attempt of the job's tasks, and `peak_memory_task_id`, the task whose
+  attempt reached it first. A retried attempt's peak counts too.
+- **Web UI**: the job page's "Peak memory" field, the task table's "Peak memory"
+  column and each attempt's entry, in 1024-byte steps (`12.4 GB`).
+
+All of them are omitted while unknown: a worker older than 0.7.0, a platform
+the worker cannot measure, or an attempt that ended before any sample.
+
+What is counted depends on the operating system:
+
+| OS | Memory of each process | Floor |
+|----|------------------------|-------|
+| Linux | `RssAnon` + `VmSwap` from `/proc/<pid>/status`: private memory, resident or swapped out. Page cache and shared file mappings are not counted. | None: Linux keeps no per-process peak of private memory. |
+| macOS | The physical footprint (`phys_footprint`, Activity Monitor's "Memory" column). | The largest lifetime peak footprint of any process in the trees. |
+| Windows | Committed memory (Task Manager's "Commit size"), summed over the tree's job object. | The job's peak committed memory, which the kernel tracks constantly. |
+
+How a tree's processes are found:
+
+- **Windows**: each action and the task run in a job object that every process
+  they start joins, so the job holds them all. An environment's job is kept open
+  after its action exits, until the attempt ends, so the processes it left
+  running are still read.
+- **Linux and macOS**: a tree is the process group of the action or the task,
+  plus every process the worker has seen being started by a member (a daemon
+  that leaves the group with `setsid`, as the Deadline adaptor runtime's does,
+  is counted through its parent), plus everything those start. When an
+  environment action exits, the worker also adopts any process started since
+  the action that carries the action's process-tree token in its environment,
+  for a daemon whose launcher came and went between two samples. A tree with no
+  process left is dropped (an environment action's only once that adoption has
+  run), so a later process that reuses its group ID is never counted.
+
+Known gaps:
+
+- On Linux a spike shorter than a sample is missed. On macOS and Windows the
+  floor catches a spike of one process (macOS) or one tree (Windows), but not a
+  combined spike of several trees between two samples.
+- On macOS 27 an Apple-signed program hides its environment, so the token scan
+  cannot adopt one that left the group with its launcher gone within a second
+  (Apple's `/usr/bin/python3` stub starting a daemon, say); a daemon seen being
+  started is still counted.
+- On Linux, with
+  [run-as-user isolation](worker-configuration.md#isolation--run-as-user-task-execution),
+  the token scan needs a worker that may read another account's process
+  environment (root with `CAP_SYS_PTRACE`). Without it, only processes seen
+  being started are adopted.
+- A process started by a system service at the task's request (Task Scheduler,
+  launchd, systemd, WMI) is outside every tree and is not counted.
+- Container tasks (the built-in `container` product): the workload runs under
+  the container runtime, outside every tree, so the attempt reports only the
+  memory of the `docker` client.
+
+**Overhead.** One sampler serves the whole worker. Each sample lists the
+machine's processes once and reads the memory of the attempts' processes only.
+On Linux a process's `/proc/<pid>/stat` is read when it first appears, and
+every process's is re-read every 10 seconds rather than on every sample. The
+CPU time of one sample with four tasks running, from `BenchmarkSampleTick`
+(`internal/worker/memwatch`) plus, on Linux, a tenth of
+`BenchmarkLister_Refresh` (`internal/worker/proctree`) for the re-read:
+
+| Host | Processes | CPU per sample | Share of one core |
+|------|-----------|----------------|-------------------|
+| macOS 27, Apple silicon | 777 | 0.27 ms | 0.03 % |
+| Linux (WSL 2, 12 cores), idle | 2,035 | 3.7 ms | 0.4 % |
+| Linux (WSL 2, 12 cores), every core busy | 2,035 | 7.6–8.1 ms | 0.8 % |
+
 ### Diagnostic logs
 
 Both binaries write their own operational output (scheduler decisions, worker

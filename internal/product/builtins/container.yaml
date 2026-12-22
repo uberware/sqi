@@ -31,6 +31,9 @@ readme: |
   needs from the host has to be baked into the image or fetched by its own
   entrypoint. Copy this product to a custom one if you need to mount storage or
   pass a command.
+
+  A task's peak memory counts only the `docker` client: the container runs
+  under the container runtime, outside the worker's process tree.
 category: General
 version: 1.0.0
 template:

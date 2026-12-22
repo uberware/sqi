@@ -82,6 +82,9 @@ type taskResponse struct {
 	Progress   *int       `json:"progress,omitempty"`
 	StatusText string     `json:"status_text,omitempty"`
 	ProgressAt *time.Time `json:"progress_at,omitempty"`
+	// PeakMemoryBytes is the peak memory of the task's latest attempt, in
+	// bytes; omitted until its worker reports one.
+	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
 }
 
 // taskListResponse is the paginated result returned by GET /api/v1/jobs/{id}/tasks.
@@ -124,6 +127,9 @@ type taskAttemptResponse struct {
 	Progress      *int       `json:"progress,omitempty"`
 	StatusText    string     `json:"status_text,omitempty"`
 	ProgressAt    *time.Time `json:"progress_at,omitempty"`
+	// PeakMemoryBytes is the attempt's peak memory in bytes, as its worker
+	// measured it; omitted when none was reported.
+	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
 }
 
 // taskAttemptsResponse is the list returned by GET /api/v1/tasks/{id}/attempts.
@@ -248,6 +254,7 @@ func (h *taskHandler) getTask(w http.ResponseWriter, r *http.Request) {
 // applyTaskProgress copies a progress snapshot onto a task response.
 func applyTaskProgress(r *taskResponse, p store.TaskProgress) {
 	r.Progress, r.StatusText, r.ProgressAt = p.Progress, p.StatusText, p.ProgressAt
+	r.PeakMemoryBytes = p.PeakMemoryBytes
 }
 
 // ── GET /api/v1/tasks/{id}/logs ───────────────────────────────────────────────
@@ -585,16 +592,17 @@ func toTaskLogResponse(l store.TaskLog) taskLogResponse {
 // toTaskAttemptResponse converts a [store.TaskAttempt] into the API wire type.
 func toTaskAttemptResponse(a store.TaskAttempt) taskAttemptResponse {
 	return taskAttemptResponse{
-		AttemptNumber: a.AttemptNumber,
-		Status:        string(a.Status),
-		WorkerID:      a.WorkerID,
-		ExitCode:      a.ExitCode,
-		Message:       a.Message,
-		StartedAt:     a.StartedAt,
-		EndedAt:       a.EndedAt,
-		Progress:      a.Progress,
-		StatusText:    a.StatusText,
-		ProgressAt:    a.ProgressAt,
+		AttemptNumber:   a.AttemptNumber,
+		Status:          string(a.Status),
+		WorkerID:        a.WorkerID,
+		ExitCode:        a.ExitCode,
+		Message:         a.Message,
+		StartedAt:       a.StartedAt,
+		EndedAt:         a.EndedAt,
+		Progress:        a.Progress,
+		StatusText:      a.StatusText,
+		ProgressAt:      a.ProgressAt,
+		PeakMemoryBytes: a.PeakMemoryBytes,
 	}
 }
 

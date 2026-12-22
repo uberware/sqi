@@ -132,6 +132,15 @@ func nullIntPtr(n sql.NullInt64) *int {
 	return &v
 }
 
+// nullInt64Ptr converts a sql.NullInt64 read from a nullable integer column to
+// *int64, nil when the column is NULL.
+func nullInt64Ptr(n sql.NullInt64) *int64 {
+	if !n.Valid {
+		return nil
+	}
+	return &n.Int64
+}
+
 // ── JSON helpers ─────────────────────────────────────────────────────────────
 
 // marshalJSON serializes v to a JSON string for storage in a TEXT column.

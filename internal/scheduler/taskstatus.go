@@ -218,6 +218,12 @@ func (s *Scheduler) processTaskStatus(
 		return nil
 	}
 
+	if m.Status != "running" && m.PeakMemoryBytes != nil && attempt.PeakMemoryBytes == nil {
+		if err := s.recordPeakMemory(ctx, attempt, *m.PeakMemoryBytes); err != nil {
+			return err
+		}
+	}
+
 	at := terminalEndedAt(stored, received, attempt.StartedAt, m.EndedAgoMs)
 
 	switch m.Status {
@@ -237,6 +243,28 @@ func (s *Scheduler) processTaskStatus(
 		)
 		return nil
 	}
+}
+
+// recordPeakMemory stores the peak memory a terminal report carries for
+// attempt, and raises its job's, before the report is applied, so whatever the
+// report changes is published with the peak already stored. It is recorded
+// whatever the attempt's state: a late or redelivered report of an attempt
+// already closed still fills a peak that is missing, and never replaces one
+// (the caller skips an attempt that has one).
+// A negative peak can only come from a faulty worker; it is logged and
+// dropped, and the report still applies instead of being redelivered.
+func (s *Scheduler) recordPeakMemory(ctx context.Context, attempt store.TaskAttempt, peak int64) error {
+	if peak < 0 {
+		s.logger.WarnContext(
+			ctx, "scheduler: task.status carries a negative peak memory — ignoring it",
+			slog.String("task_id", attempt.TaskID),
+			slog.String("attempt_id", attempt.ID),
+			slog.Int64("peak_memory_bytes", peak),
+		)
+		return nil
+	}
+	_, err := s.store.RecordAttemptPeakMemory(ctx, attempt.ID, attempt.TaskID, peak)
+	return err
 }
 
 // terminalEndedAt dates the end of an attempt on the server's timeline.

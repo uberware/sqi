@@ -191,7 +191,7 @@ var errTimeout = errors.New("nats: timeout")
 
 func succeeded(p *status.Publisher, attemptID string) {
 	code := 0
-	p.Terminal(assign(attemptID), "sess-1", "succeeded", &code, "", "", false, nil, time.Now())
+	p.Terminal(assign(attemptID), "sess-1", status.TerminalReport{Status: "succeeded", ExitCode: &code}, time.Now())
 }
 
 // ── Message contents ──────────────────────────────────────────────────────────
@@ -231,7 +231,7 @@ func TestPublisher_TerminalFields(t *testing.T) {
 	code, progress := 2, 75
 	endedAt := time.Now()
 
-	p.Terminal(assign("a1"), "sess-1", "failed", &code, "render crashed", "", false, &progress, endedAt)
+	p.Terminal(assign("a1"), "sess-1", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "render crashed", LastProgress: &progress}, endedAt)
 
 	m := tr.snapshot()[0].msg
 	if m.Status != "failed" || m.Message != "render crashed" || m.WorkerID != testWorker {
@@ -256,7 +256,7 @@ func TestPublisher_WireOffsetMovesOnlyAt(t *testing.T) {
 
 	p.Running(assign("a1"), "", now)
 	code := 0
-	p.Terminal(assign("a1"), "", "succeeded", &code, "", "", false, nil, now.Add(-time.Second))
+	p.Terminal(assign("a1"), "", status.TerminalReport{Status: "succeeded", ExitCode: &code}, now.Add(-time.Second))
 
 	calls := tr.snapshot()
 	if got := calls[0].msg.At; !got.Equal(now.Add(offset).Round(0)) {
@@ -369,7 +369,7 @@ func TestPublisher_ZeroEndedAtIsNow(t *testing.T) {
 	before := time.Now()
 
 	code := -1
-	p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Time{})
+	p.Terminal(assign("a1"), "", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "boom"}, time.Time{})
 
 	m := tr.snapshot()[0].msg
 	if m.EndedAgoMs != 0 {
@@ -390,13 +390,13 @@ func TestPublisher_MsgIDPerKind(t *testing.T) {
 		{"running", func(p *status.Publisher) { p.Running(assign("a1"), "", time.Now()) }, "a1:running"},
 		{"succeeded", func(p *status.Publisher) { succeeded(p, "a1") }, "a1:succeeded"},
 		{"failed", func(p *status.Publisher) {
-			p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Now())
+			p.Terminal(assign("a1"), "", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "boom"}, time.Now())
 		}, "a1:failed"},
 		{"canceled", func(p *status.Publisher) {
-			p.Terminal(assign("a1"), "", "canceled", nil, "", "", false, nil, time.Now())
+			p.Terminal(assign("a1"), "", status.TerminalReport{Status: "canceled"}, time.Now())
 		}, "a1:canceled"},
 		{"shutdown", func(p *status.Publisher) {
-			p.HandBack(assign("a1"), "", protocol.MessageWorkerShutdown, time.Now())
+			p.HandBack(assign("a1"), "", protocol.MessageWorkerShutdown, nil, time.Now())
 		}, "a1:shutdown"},
 	}
 	for _, tc := range tests {
@@ -445,8 +445,8 @@ func TestPublisher_RunTerminalAndShutdownBothSent(t *testing.T) {
 	p, _ := newPub(tr)
 	code := 1
 
-	p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Now())
-	p.HandBack(assign("a1"), "", protocol.MessageWorkerShutdown, time.Now())
+	p.Terminal(assign("a1"), "", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "boom"}, time.Now())
+	p.HandBack(assign("a1"), "", protocol.MessageWorkerShutdown, nil, time.Now())
 
 	if tr.countID("a1:failed") != 1 || tr.countID("a1:shutdown") != 1 {
 		t.Errorf("calls = %+v, want one a1:failed and one a1:shutdown", tr.snapshot())
@@ -464,8 +464,8 @@ func TestPublisher_HandBackIsShutdownKind(t *testing.T) {
 			p, _ := newPub(tr)
 			code := 1
 
-			p.Terminal(assign("a1"), "", "failed", &code, "boom", "", false, nil, time.Now())
-			p.HandBack(assign("a1"), "", message, time.Now())
+			p.Terminal(assign("a1"), "", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "boom"}, time.Now())
+			p.HandBack(assign("a1"), "", message, nil, time.Now())
 
 			if tr.countID("a1:failed") != 1 || tr.countID("a1:shutdown") != 1 {
 				t.Fatalf("calls = %+v, want one a1:failed and one a1:shutdown", tr.snapshot())
@@ -498,7 +498,7 @@ func TestPublisher_TerminalWithAHandBackMessageIsAFailure(t *testing.T) {
 			p, _ := newPub(tr)
 			code := 1
 
-			p.Terminal(assign("a1"), "", "failed", &code, message, "", false, nil, time.Now())
+			p.Terminal(assign("a1"), "", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: message}, time.Now())
 
 			calls := tr.snapshot()
 			if len(calls) != 1 || calls[0].msgID != "a1:failed" {
@@ -626,9 +626,9 @@ func TestPublisher_PendingAttemptIDsSortedAndDeduplicated(t *testing.T) {
 	code := 1
 
 	for _, id := range []string{"c", "a", "b"} {
-		p.Terminal(assign(id), "", "failed", &code, "boom", "", false, nil, time.Now())
+		p.Terminal(assign(id), "", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "boom"}, time.Now())
 	}
-	p.HandBack(assign("a"), "", protocol.MessageWorkerShutdown, time.Now())
+	p.HandBack(assign("a"), "", protocol.MessageWorkerShutdown, nil, time.Now())
 
 	if ids := p.PendingAttemptIDs(); !slices.Equal(ids, []string{"a", "b", "c"}) {
 		t.Errorf("PendingAttemptIDs = %v, want [a b c]", ids)
@@ -741,7 +741,7 @@ func TestPublisher_TerminalCarriesFault(t *testing.T) {
 	p, _ := newPub(tr)
 	code := -1
 
-	p.Terminal(assign("a1"), "sess-1", "failed", &code, "no account", protocol.FaultWorker, false, nil, time.Now())
+	p.Terminal(assign("a1"), "sess-1", status.TerminalReport{Status: "failed", ExitCode: &code, FailureReason: "no account", Fault: protocol.FaultWorker}, time.Now())
 
 	if got := tr.snapshot()[0].msg.Fault; got != protocol.FaultWorker {
 		t.Errorf("Fault = %q, want %q", got, protocol.FaultWorker)
@@ -752,8 +752,8 @@ func TestPublisher_TerminalCarriesStalled(t *testing.T) {
 	tr := &stubTransport{}
 	p, _ := newPub(tr)
 
-	p.Terminal(assign("a1"), "sess-1", "failed", nil, "stalled", "", true, nil, time.Now())
-	p.Terminal(assign("a2"), "sess-1", "failed", nil, "boom", "", false, nil, time.Now())
+	p.Terminal(assign("a1"), "sess-1", status.TerminalReport{Status: "failed", FailureReason: "stalled", Stalled: true}, time.Now())
+	p.Terminal(assign("a2"), "sess-1", status.TerminalReport{Status: "failed", FailureReason: "boom"}, time.Now())
 
 	got := tr.snapshot()
 	if len(got) != 2 {
@@ -764,5 +764,44 @@ func TestPublisher_TerminalCarriesStalled(t *testing.T) {
 		if g.msg.Stalled != want {
 			t.Errorf("attempt %s Stalled = %v, want %v", g.msg.AttemptID, g.msg.Stalled, want)
 		}
+	}
+}
+
+func TestPublisher_TerminalCarriesPeakMemory(t *testing.T) {
+	tr := &stubTransport{}
+	p, _ := newPub(tr)
+	peak := int64(512 << 20)
+
+	p.Terminal(assign("a1"), "sess-1", status.TerminalReport{Status: "succeeded", PeakMemoryBytes: &peak}, time.Now())
+	p.Terminal(assign("a2"), "sess-1", status.TerminalReport{Status: "succeeded"}, time.Now())
+
+	got := tr.snapshot()
+	if len(got) != 2 {
+		t.Fatalf("published %d messages, want 2", len(got))
+	}
+	for _, g := range got {
+		switch g.msg.AttemptID {
+		case "a1":
+			if g.msg.PeakMemoryBytes == nil || *g.msg.PeakMemoryBytes != peak {
+				t.Errorf("a1 PeakMemoryBytes = %v, want %d", g.msg.PeakMemoryBytes, peak)
+			}
+		case "a2":
+			if g.msg.PeakMemoryBytes != nil {
+				t.Errorf("a2 PeakMemoryBytes = %d, want nil", *g.msg.PeakMemoryBytes)
+			}
+		}
+	}
+}
+
+func TestPublisher_HandBackCarriesPeakMemory(t *testing.T) {
+	tr := &stubTransport{}
+	p, _ := newPub(tr)
+	peak := int64(64 << 20)
+
+	p.HandBack(assign("a1"), "sess-1", protocol.MessageWorkerShutdown, &peak, time.Now())
+
+	got := tr.snapshot()
+	if len(got) != 1 || got[0].msg.PeakMemoryBytes == nil || *got[0].msg.PeakMemoryBytes != peak {
+		t.Fatalf("hand-back = %+v, want PeakMemoryBytes %d", got, peak)
 	}
 }

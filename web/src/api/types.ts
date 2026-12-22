@@ -77,6 +77,10 @@ export interface Job {
   completed_at?: string
   /** Cumulative count of genuine task failures for this job. */
   failed_attempts: number
+  /** Highest peak memory, in bytes, any attempt of the job's tasks reported; absent until one does. */
+  peak_memory_bytes?: number
+  /** The task whose attempt first reached peak_memory_bytes. */
+  peak_memory_task_id?: string
   /** Set when the failure-limit sweep auto-parked the job; empty for a manual pause. */
   park_reason?: string
   /** Per-job override for the maximum attempts per task; absent means inherit (queue -> farm -> server default). */
@@ -211,6 +215,8 @@ export interface Task {
   status_text?: string
   /** When the task last reported progress. */
   progress_at?: string
+  /** Peak memory, in bytes, of the task's latest attempt; absent until its worker reports one. */
+  peak_memory_bytes?: number
 }
 
 /** Wire shape returned by POST /api/v1/tasks/{id}/retry. */
@@ -275,6 +281,8 @@ export interface TaskAttempt {
   status_text?: string
   /** When the attempt last reported progress. */
   progress_at?: string
+  /** The attempt's peak memory in bytes, as its worker measured it; absent when none was reported. */
+  peak_memory_bytes?: number
 }
 
 /** Wire shape returned by GET /api/v1/tasks/{id}/attempts (oldest first). */

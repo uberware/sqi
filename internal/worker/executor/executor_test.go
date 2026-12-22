@@ -27,6 +27,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/heartbeat"
 	"github.com/uberware/sqi/internal/worker/isolation"
+	"github.com/uberware/sqi/internal/worker/memhog"
 	"github.com/uberware/sqi/internal/worker/metrics"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/session"
@@ -90,6 +91,7 @@ func TestExecutor_firstS3Path(t *testing.T) {
 // instead of running the test suite.
 
 func TestMain(m *testing.M) {
+	memhog.MaybeRun()
 	switch os.Getenv("SQI_TEST_SUBPROCESS") {
 	case "stdout":
 		fmt.Println(os.Getenv("SQI_TEST_OUTPUT"))

@@ -181,3 +181,48 @@ func (s *Store) ReclaimTaskAttempt(ctx context.Context, attemptID, taskID, reaso
 		return true, txCommit, nil
 	})
 }
+
+// sqlRecordAttemptPeak stores an attempt's peak memory unless it has one.
+// Binds: peak_memory_bytes, id, task_id.
+const sqlRecordAttemptPeak = `
+UPDATE task_attempts SET peak_memory_bytes = ?
+WHERE  id = ? AND task_id = ? AND peak_memory_bytes IS NULL`
+
+// sqlRaiseJobPeak raises a job's peak memory to a strictly higher one, naming
+// the task that reached it. Binds: peak_memory_bytes, peak_memory_task_id, id,
+// peak_memory_bytes.
+const sqlRaiseJobPeak = `
+UPDATE jobs SET peak_memory_bytes = ?, peak_memory_task_id = ?
+WHERE  id = ? AND (peak_memory_bytes IS NULL OR peak_memory_bytes < ?)`
+
+// RecordAttemptPeakMemory implements [store.TaskStore].
+//
+// The job row is anchored (lockTaskJobTx) before either write, so two attempts
+// of one job reporting at once raise the job's peak one after the other, and
+// the attempt's write is ordered with its close, which takes the same anchor.
+func (s *Store) RecordAttemptPeakMemory(ctx context.Context, attemptID, taskID string, peakBytes int64) (bool, error) {
+	if peakBytes < 0 {
+		return false, fmt.Errorf("store: record peak memory of attempt %s: negative peak %d", attemptID, peakBytes)
+	}
+	return inTxValue(ctx, s, "record attempt peak memory", func(tx *dbTx) (bool, txOutcome, error) {
+		jobID, err := lockTaskJobTx(ctx, tx, taskID)
+		if err != nil {
+			return false, txRollback, err
+		}
+		res, err := tx.ExecContext(ctx, sqlRecordAttemptPeak, peakBytes, attemptID, taskID)
+		if err != nil {
+			return false, txRollback, fmt.Errorf("store: record peak memory of attempt %s: %w", attemptID, mapErr(err))
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, txRollback, fmt.Errorf("store: record peak memory of attempt %s: %w", attemptID, mapErr(err))
+		}
+		if n == 0 {
+			return false, txCommit, nil
+		}
+		if _, err := tx.ExecContext(ctx, sqlRaiseJobPeak, peakBytes, taskID, jobID, peakBytes); err != nil {
+			return false, txRollback, fmt.Errorf("store: raise peak memory of job %s: %w", jobID, mapErr(err))
+		}
+		return true, txCommit, nil
+	})
+}

@@ -398,6 +398,15 @@ type TaskStore interface {
 	// reporting worker asserted; it is empty only with an error.
 	RecordAttemptProgress(ctx context.Context, p AttemptProgress) (outcome ProgressOutcome, jobID string, err error)
 
+	// RecordAttemptPeakMemory stores peakBytes as the peak memory of attempt
+	// attemptID of task taskID, whatever the attempt's status, if it has none
+	// yet, and raises its job's peak to it when it is strictly higher, naming
+	// taskID as the job's peak task. recorded is false, with no write, when the
+	// attempt already has a peak or is not taskID's. An unknown task is
+	// [ErrNotFound]; a negative peakBytes is an error. The job-row anchor is
+	// taken, as for the attempt's close.
+	RecordAttemptPeakMemory(ctx context.Context, attemptID, taskID string, peakBytes int64) (recorded bool, err error)
+
 	// ReclaimTaskAttempt hands one task back as the offline reclaim does: it
 	// returns the task to ready with no worker, closes attemptID as failed with
 	// reason as its message ([FailureReasonWorkerShutdown] or
