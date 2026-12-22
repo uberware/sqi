@@ -22,7 +22,6 @@ import (
 	"sync"
 
 	"github.com/uberware/sqi/internal/worker/isolation"
-	"github.com/uberware/sqi/internal/worker/pathmap"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -210,7 +209,7 @@ func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries 
 			}
 		}
 		rules = append(rules, protocol.PathMapRule{
-			SourcePathFormat: pathmap.DetectSourceFormat(e.Path),
+			SourcePathFormat: protocol.DetectSourceFormat(e.Path),
 			SourcePath:       e.Path,
 			DestinationPath:  dest,
 		})

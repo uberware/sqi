@@ -42,6 +42,7 @@ import type { JobAction } from '@/lib/jobStatus'
 import TaskRunProgress from '@/components/TaskRunProgress'
 import { formatTimespan, formatDuration } from '@/lib/time'
 import { truncateId } from '@/lib/id'
+import { formatBytes } from '@/lib/bytes'
 import { exclusionSummary } from '@/lib/exclusion'
 import { matchesSearch } from '@/utils/filterBySearch'
 import {
@@ -201,11 +202,14 @@ const REMAINING_NOTE: Record<RemainingBasis, string | undefined> = {
 
 function MetadataCard({
   job,
+  peakTaskName,
   canWrite,
   anchorMs,
   now,
 }: {
   job: JobDetailType
+  /** Name of the task that reached the job's peak memory, when it is loaded. */
+  peakTaskName: string | undefined
   canWrite: boolean
   anchorMs: number
   now: number
@@ -259,6 +263,20 @@ function MetadataCard({
             {note !== undefined && <span className={styles.metaNote}> {note}</span>}
           </dd>
         </div>
+        {job.peak_memory_bytes !== undefined && (
+          <div className={styles.metaField}>
+            <dt>Peak memory</dt>
+            <dd>
+              {formatBytes(job.peak_memory_bytes)}
+              {job.peak_memory_task_id !== undefined && (
+                <span className={styles.metaNote}>
+                  {' '}
+                  · task {peakTaskName ?? job.peak_memory_task_id}
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
         <div className={styles.metaField}>
           <dt>Queue</dt>
           <dd>
@@ -347,6 +365,9 @@ function AttemptEntry({
         )}
         {attempt.exit_code !== undefined && (
           <span className={styles.attemptExit}>exit {attempt.exit_code}</span>
+        )}
+        {attempt.peak_memory_bytes !== undefined && (
+          <span className={styles.attemptExit}>peak {formatBytes(attempt.peak_memory_bytes)}</span>
         )}
         <span className={styles.attemptSpan}>
           {formatDateTime(attempt.started_at)} → {formatDateTime(attempt.ended_at)} ·{' '}
@@ -522,6 +543,13 @@ function TaskRow({
         <td>{formatDateTime(task.assigned_at)}</td>
         <td>{formatTimespan(task.assigned_at, endTime, now)}</td>
         <td>
+          {task.peak_memory_bytes !== undefined ? (
+            formatBytes(task.peak_memory_bytes)
+          ) : (
+            <span className={styles.muted}>—</span>
+          )}
+        </td>
+        <td>
           <div className={styles.actionCell}>
             <Link
               to={`/jobs/${jobId}/tasks/${task.id}/logs`}
@@ -556,14 +584,14 @@ function TaskRow({
       </tr>
       {attemptsExpanded && (
         <tr id={detailRowId} className={styles.attemptsRow}>
-          <td colSpan={9}>
+          <td colSpan={10}>
             <AttemptTimeline taskId={task.id} workerNamesById={workerNamesById} now={now} />
           </td>
         </tr>
       )}
       {(retryError !== undefined || cancelError !== undefined) && (
         <tr className={styles.inlineError}>
-          <td colSpan={9}>
+          <td colSpan={10}>
             {retryError !== undefined && <>Retry failed: {retryError}</>}
             {retryError !== undefined && cancelError !== undefined && ' '}
             {cancelError !== undefined && <>Cancel failed: {cancelError}</>}
@@ -712,6 +740,7 @@ function StepSection({
                 {sortableTh('worker', 'Worker')}
                 {sortableTh('start', 'Start time')}
                 {sortableTh('duration', 'Duration')}
+                <th>Peak memory</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -1268,6 +1297,7 @@ function JobDetail({ jobId }: { jobId: string }) {
 
       <MetadataCard
         job={job}
+        peakTaskName={tasksPage?.items.find((t) => t.id === job.peak_memory_task_id)?.name}
         canWrite={canWrite}
         anchorMs={job.received_at ?? jobUpdatedAt}
         now={now}

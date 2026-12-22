@@ -126,10 +126,13 @@ func (s *Store) LatestAttemptProgress(_ context.Context, taskIDs []string) (map[
 			continue
 		}
 		a, ok := s.latestAttemptLocked(id)
-		if !ok || (a.ProgressAt == nil && a.StatusText == "") {
+		if !ok || (a.ProgressAt == nil && a.StatusText == "" && a.PeakMemoryBytes == nil) {
 			continue
 		}
-		out[id] = store.TaskProgress{Progress: ptrCopy(a.Progress), StatusText: a.StatusText, ProgressAt: ptrCopy(a.ProgressAt)}
+		out[id] = store.TaskProgress{
+			Progress: ptrCopy(a.Progress), StatusText: a.StatusText, ProgressAt: ptrCopy(a.ProgressAt),
+			PeakMemoryBytes: ptrCopy(a.PeakMemoryBytes),
+		}
 	}
 	return out, nil
 }

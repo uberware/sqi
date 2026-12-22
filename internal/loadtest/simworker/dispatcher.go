@@ -411,18 +411,18 @@ func (d *Dispatcher) finish(t *simTask, reason endReason, lines int) {
 		if t.plan.Outcome == OutcomeFailed {
 			outcome, code, msg = OutcomeFailed, 1, simulatedFailure
 		}
-		d.st.Terminal(m, "", outcome, &code, msg, "", false, nil, now)
+		d.st.Terminal(m, "", status.TerminalReport{Status: outcome, ExitCode: &code, FailureReason: msg}, now)
 		d.record(m, KindTerminal, outcome, lines, now)
 	case endCanceled:
-		d.st.Terminal(m, "", "canceled", nil, "", "", false, nil, now)
+		d.st.Terminal(m, "", status.TerminalReport{Status: "canceled"}, now)
 		d.record(m, KindCanceled, "", lines, now)
 	case endTimedOut:
 		code := timeoutExitCode
 		msg := protocol.TimeoutReason(timeoutOf(m))
-		d.st.Terminal(m, "", OutcomeFailed, &code, msg, "", false, nil, now)
+		d.st.Terminal(m, "", status.TerminalReport{Status: OutcomeFailed, ExitCode: &code, FailureReason: msg}, now)
 		d.record(m, KindTerminal, OutcomeFailed, lines, now)
 	case endShutdown:
-		d.st.HandBack(m, "", protocol.MessageWorkerShutdown, now)
+		d.st.HandBack(m, "", protocol.MessageWorkerShutdown, nil, now)
 		d.record(m, KindTerminal, protocol.MessageWorkerShutdown, lines, now)
 	default: // endCrashed: nothing is published
 		d.record(m, KindCrashed, "", lines, now)

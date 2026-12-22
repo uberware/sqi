@@ -488,6 +488,34 @@ func TestTaskStatusMsg_StalledWireKey(t *testing.T) {
 	}
 }
 
+func TestTaskStatusMsg_PeakMemoryOmittedWhenNil(t *testing.T) {
+	empty, err := json.Marshal(protocol.TaskStatusMsg{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(empty), "peak_memory_bytes") {
+		t.Errorf("zero status %s contains peak_memory_bytes, want it omitted", empty)
+	}
+}
+
+func TestTaskStatusMsg_PeakMemoryRoundTrip(t *testing.T) {
+	peak := int64(1) << 33
+	set, err := json.Marshal(protocol.TaskStatusMsg{PeakMemoryBytes: &peak})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(set), `"peak_memory_bytes":8589934592`) {
+		t.Errorf("status %s lacks peak_memory_bytes", set)
+	}
+	var back protocol.TaskStatusMsg
+	if err := json.Unmarshal(set, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.PeakMemoryBytes == nil || *back.PeakMemoryBytes != peak {
+		t.Errorf("round trip PeakMemoryBytes = %v, want %d", back.PeakMemoryBytes, peak)
+	}
+}
+
 func TestAction_StallTimeoutSecondsWireKey(t *testing.T) {
 	empty, err := json.Marshal(protocol.Action{Command: "x"})
 	if err != nil {

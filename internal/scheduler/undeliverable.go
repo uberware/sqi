@@ -38,7 +38,11 @@ const (
 	// assignFailsTask: the failure is the job's or the farm's (the stored
 	// template does not parse, the step is missing, a storage location does not exist), so
 	// every worker would hit it. Lease the task and charge the attempt through
-	// its retry policy ([Scheduler.handleUndeliverableLease]).
+	// its retry policy ([Scheduler.handleUndeliverableLease]). One member
+	// depends on the worker: a loc:// reference that resolves to the worker's
+	// s3:// root in a job without stage_locally (an [*unstagedObjectStoreError]).
+	// It is charged all the same, because the missing delivery is the job's
+	// misconfiguration and must surface as a failed task.
 	assignFailsTask
 )
 

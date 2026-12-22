@@ -618,6 +618,15 @@ func driveColonLen(s string) int {
 	return n + 1
 }
 
+// IsURIPath reports whether text is a URI in the sense path values use: it
+// begins with a scheme of two or more characters followed by "://" (see
+// splitURI). Such a path is parsed whole, with no normalization, whatever the
+// path format, and a path-mapping rule whose source is one is a URI rule.
+func IsURIPath(text string) bool {
+	_, _, ok := splitURI(text)
+	return ok
+}
+
 // splitURI recognizes the specification's URI form and splits off the opaque
 // scheme+authority prefix.
 //

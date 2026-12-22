@@ -101,9 +101,13 @@ func (v leaseVerdict) outcome() string {
 }
 
 // maxConsecutiveLostLeases is how many lost leases in a row have the walk check
-// whether its leases can still land (see [leaseWalk.lostLease]). Losing a race
-// to another walk on the same step is the common cause, and is no reason to
-// stop: the lost task is no longer ready, so the next one is another task.
+// whether its leases can still land (see [leaseWalk.lostLease]). Lease marks
+// keep concurrent walks off each other's tasks, so losing a race to another
+// walk is rare (a set-aside task leased once the wait budget is spent); a lost
+// lease more often comes from the task (it was canceled, deleted or began
+// backing off), its job or queue, or the worker, which stopped being leasable.
+// A lost task alone is no reason to stop: it is no longer ready, so the next
+// one is another task.
 const maxConsecutiveLostLeases = 3
 
 // leaseWalk is one lease request's walk over the ready steps. It is not safe
@@ -542,7 +546,8 @@ func (w *leaseWalk) poolsAllow(ctx context.Context, row store.ReadyStep) (bool, 
 // whose job or queue stopped being leasable after the list was read is refused
 // and drains nothing.
 //
-// Each task is claimed in [Scheduler.leaseMarks] before it is built. A task
+// Each task is claimed in [Scheduler.leaseMarks] before it is built, unless it
+// names a location the walk refused, which is skipped unclaimed. A task
 // another walk leased after the page was read is passed over; one another walk
 // is leasing now is set aside and revisited once the row's pages are read
 // ([leaseWalk.revisitDeferred]), so concurrent walks on one step spend their
@@ -587,6 +592,9 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 		for _, task := range tasks {
 			if w.outOfRoom(w.room(cost)) { // task remains, unleased
 				return false, nil
+			}
+			if w.skipsRefusedLocation(task) {
+				continue
 			}
 			mark, state := w.s.leaseMarks.claim(task.ID, page)
 			switch state {
@@ -642,13 +650,18 @@ type deferredTask struct {
 // still in flight when the walk's wait budget is spent is leased anyway, at
 // worst a lost lease. The walk waits only here, after every
 // mark it claimed in the row is resolved, so two walks never wait on each
-// other.
+// other. A task naming a location the walk refused after setting it aside is
+// skipped before any wait, since it would not be built whatever that lease's
+// outcome.
 func (w *leaseWalk) revisitDeferred(
 	ctx context.Context, row store.ReadyStep, rec rowRecords, cost int, deferred []deferredTask,
 ) (stop bool, err error) {
 	for _, d := range deferred {
 		if w.outOfRoom(w.room(cost)) { // task remains, unleased
 			return false, nil
+		}
+		if w.skipsRefusedLocation(d.task) {
+			continue
 		}
 		mark, state := w.awaitMark(ctx, d)
 		if state == markTaken {
@@ -768,7 +781,8 @@ func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowR
 
 // leaseTask builds one task's assignment and leases it: the only production
 // caller of buildAssignMsg on the lease path. A leased task's payload joins the
-// batch and its cores leave the free count.
+// batch and its cores leave the free count. Its callers skip a task naming a
+// refused location first ([leaseWalk.skipsRefusedLocation]).
 //
 // mark is the walk's claim on the task in [Scheduler.leaseMarks] (nil for
 // none). It is resolved as soon as the lease returns, taken only when the lease
@@ -778,10 +792,6 @@ func (w *leaseWalk) leaseTask(
 ) (leaseStep, error) {
 	defer mark.resolve(false)
 	s := w.s
-	if w.namesRefusedLocation(task) {
-		w.skipFor()
-		return leaseNext, nil
-	}
 	// The assignment is built before the lease, so a failure commits nothing
 	// unless it is one the task should be charged for (see
 	// classifyAssignFailure), which is leased below and then failed through
@@ -904,12 +914,16 @@ func (w *leaseWalk) afterNoRoot(row store.ReadyStep, task store.Task, buildErr e
 	return leaseRowRefused
 }
 
-// namesRefusedLocation reports whether task's parameters reference a location
-// the walk has refused, so the task is skipped without being built.
-func (w *leaseWalk) namesRefusedLocation(task store.Task) bool {
-	return len(w.refusedLocs) > 0 && paramsReferenceLoc(task.Parameters, func(name string) bool {
-		return w.refusedLocs[name]
-	})
+// skipsRefusedLocation reports whether task's parameters reference a location
+// the walk has refused, so the task is skipped without being built, and counts
+// the skip as specific to this worker ([leaseWalk.skipFor]).
+func (w *leaseWalk) skipsRefusedLocation(task store.Task) bool {
+	skip := len(w.refusedLocs) > 0 &&
+		paramsReferenceLoc(task.Parameters, func(name string) bool { return w.refusedLocs[name] })
+	if skip {
+		w.skipFor()
+	}
+	return skip
 }
 
 // refusedAtLease records the cap a refused lease names, ending row, or, when

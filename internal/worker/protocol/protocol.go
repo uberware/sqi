@@ -120,6 +120,10 @@ import (
 //     unhealthy), and the server reclaims only a flagged report, never one by
 //     its Message. An older server would charge a hand-back as a failure, and
 //     an older worker's hand-backs would be charged as failures here.
+//
+// [TaskStatusMsg.PeakMemoryBytes] does not depend on the version: it is
+// omitempty, an older server ignores it and an older worker's attempts store
+// no value.
 const ProtocolVersion = "12"
 
 // ── Message type constants ────────────────────────────────────────────────────
@@ -944,6 +948,12 @@ type TaskStatusMsg struct {
 	// CPU time and wrote no output for its stall timeout. Set only with Status
 	// "failed".
 	Stalled bool `json:"stalled,omitempty"`
+
+	// PeakMemoryBytes is the attempt's peak memory in bytes: the highest total
+	// of every process it ran (its environments' actions, what they left
+	// running, and the task), sampled by the worker. Set only on a terminal
+	// status, and only when the worker measured it.
+	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
 
 	// HandBack is set, with Status "failed", when the worker gives the attempt
 	// back rather than the task failing: [MessageWorkerShutdown] or

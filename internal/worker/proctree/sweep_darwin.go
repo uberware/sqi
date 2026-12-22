@@ -4,6 +4,7 @@ package proctree
 
 import (
 	"errors"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,6 +22,20 @@ func listProcs() ([]int, error) { return kinfoPIDs("kern.proc.all") }
 // kinfoPIDs returns the IDs of the processes the kinfo_proc sysctl name
 // (kern.proc.all, kern.proc.pgrp, …) lists for args.
 func kinfoPIDs(name string, args ...int) ([]int, error) {
+	procs, err := kinfoProcs(name, args...)
+	if err != nil {
+		return nil, err
+	}
+	pids := make([]int, len(procs))
+	for i := range procs {
+		pids[i] = int(procs[i].Proc.P_pid)
+	}
+	return pids, nil
+}
+
+// kinfoProcs returns the records, PID above 0, the kinfo_proc sysctl name
+// lists for args.
+func kinfoProcs(name string, args ...int) ([]unix.KinfoProc, error) {
 	// The sysctl sizes its buffer, then reads; processes started in between
 	// can overflow it (ENOMEM), so try once more.
 	procs, err := unix.SysctlKinfoProcSlice(name, args...)
@@ -30,13 +45,13 @@ func kinfoPIDs(name string, args ...int) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	pids := make([]int, 0, len(procs))
-	for i := range procs {
-		if pid := int(procs[i].Proc.P_pid); pid > 0 {
-			pids = append(pids, pid)
-		}
-	}
-	return pids, nil
+	return slices.DeleteFunc(procs, func(kp unix.KinfoProc) bool { return kp.Proc.P_pid <= 0 }), nil
+}
+
+// startMicros returns a process's start time in microseconds since the epoch.
+func startMicros(kp *unix.KinfoProc) int64 {
+	tv := kp.Proc.P_starttime
+	return tv.Sec*1_000_000 + int64(tv.Usec)
 }
 
 // inspectProc reads a process's state and group from kern.proc.pid and its
@@ -78,8 +93,7 @@ func processStart(pid int) (int64, bool) {
 	if err != nil || kp.Proc.P_pid != int32(pid) { //nolint:gosec // G115: pid came from the kernel
 		return 0, false
 	}
-	tv := kp.Proc.P_starttime
-	return tv.Sec*1_000_000 + int64(tv.Usec), true
+	return startMicros(kp), true
 }
 
 // leaderStartTime is processStart, 0 when unknown: what a record stores.

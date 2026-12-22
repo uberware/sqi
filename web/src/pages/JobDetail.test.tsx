@@ -2861,3 +2861,85 @@ describe('JobDetail', () => {
     })
   })
 })
+
+describe('JobDetail peak memory', () => {
+  const PEAK = 13314398618 // 12.4 GB
+
+  function routeFetch(job: JobDetailType, tasks: Task[], attempts: unknown[] = []) {
+    fetchMock.mockImplementation((url) => {
+      const u = String(url)
+      if (u.includes('/attempts')) return Promise.resolve(okJson({ items: attempts }))
+      if (u.includes('/workers')) return Promise.resolve(okJson(makeWorkerListResponse([])))
+      if (u.includes('/tasks')) return Promise.resolve(okJson(makeTaskListResponse(tasks)))
+      return Promise.resolve(okJson(job))
+    })
+  }
+
+  it('shows the job peak and the task that reached it in the header', async () => {
+    const task = makeTask({ id: 't-peak', name: 'render[Frame=7]', status: 'succeeded' })
+    routeFetch(makeJob({ peak_memory_bytes: PEAK, peak_memory_task_id: 't-peak' }), [task])
+
+    render(<JobDetail />, { wrapper: Wrapper })
+
+    const term = await screen.findByText('Peak memory', { selector: 'dt' })
+    const field = term.parentElement as HTMLElement
+    expect(field).toHaveTextContent('12.4 GB')
+    expect(field).toHaveTextContent('render[Frame=7]')
+  })
+
+  it("falls back to the task's ID when the task is not loaded", async () => {
+    routeFetch(makeJob({ peak_memory_bytes: PEAK, peak_memory_task_id: 't-elsewhere' }), [])
+
+    render(<JobDetail />, { wrapper: Wrapper })
+
+    const field = (await screen.findByText('Peak memory', { selector: 'dt' }))
+      .parentElement as HTMLElement
+    expect(field).toHaveTextContent('t-elsewhere')
+  })
+
+  it('hides the header field while no peak is known', async () => {
+    routeFetch(makeJob({ name: 'No Peak Job' }), [])
+
+    render(<JobDetail />, { wrapper: Wrapper })
+
+    await screen.findByText('No Peak Job')
+    expect(screen.queryByText('Peak memory', { selector: 'dt' })).not.toBeInTheDocument()
+  })
+
+  it("shows a task row's latest peak", async () => {
+    const task = makeTask({
+      id: 't1',
+      name: 'render[Frame=1]',
+      status: 'succeeded',
+      peak_memory_bytes: 1536 * 1024 ** 2,
+    })
+    routeFetch(makeJob(), [task])
+
+    render(<JobDetail />, { wrapper: Wrapper })
+
+    expect(await screen.findByRole('columnheader', { name: 'Peak memory' })).toBeInTheDocument()
+    expect(await screen.findByText('1.5 GB')).toBeInTheDocument()
+  })
+
+  it("shows each attempt's peak in its timeline entry", async () => {
+    const task = makeTask({ id: 't1', name: 'render[Frame=2]', status: 'failed' })
+    routeFetch(
+      makeJob(),
+      [task],
+      [
+        {
+          attempt_number: 1,
+          status: 'failed',
+          started_at: '2026-07-11T19:00:00Z',
+          ended_at: '2026-07-11T19:00:01Z',
+          peak_memory_bytes: 200 * 1024 ** 2,
+        },
+      ],
+    )
+
+    render(<JobDetail />, { wrapper: Wrapper })
+    fireEvent.click(await screen.findByRole('button', { name: /attempts for render\[Frame=2\]/i }))
+
+    expect(await screen.findByText(/peak 200\.0 MB/)).toBeInTheDocument()
+  })
+})

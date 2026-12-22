@@ -77,7 +77,12 @@ sqi applies two mechanisms:
 - **Resolved substitution:** `loc://` references are rewritten to concrete paths
   before the command is built, so applications need no path-mapping support.
 - **OpenJD `path_mapping.json`:** a standard OpenJD path-mapping file is written
-  into the session working directory for applications that read it.
+  into the session working directory for applications that read it. Each
+  location whose `default` root differs from the worker's root is one rule,
+  from the `default` root to the worker's. A rule's `source_path_format` comes
+  from the `default` root: `URI` for a root with a URI scheme (`s3://`,
+  `https://`) in a job that declares the EXPR extension, `WINDOWS` for a root
+  with a backslash or a drive letter, and `POSIX` otherwise.
 
 ### Submit-time coverage validation
 

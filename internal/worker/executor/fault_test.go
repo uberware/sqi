@@ -248,11 +248,6 @@ func TestExecutor_FailureFault(t *testing.T) {
 			wantStatus: "failed",
 		},
 		{
-			name:       "unstaged object-store path (job)",
-			msg:        func() *protocol.AssignMsg { return faultAssign(sh("cat s3://bucket/key")) },
-			wantStatus: "failed",
-		},
-		{
 			name:       "format resolution fails (job)",
 			msg:        func() *protocol.AssignMsg { return faultAssign(sh("echo {{Param.Nope}}")) },
 			wantStatus: "failed",
