@@ -199,7 +199,7 @@ describe('ProductForm path-delivery panel', () => {
     await user.type(screen.getByLabelText(/^title$/i), 'My Render')
     await user.type(screen.getByTestId('template-editor'), 'name: x')
 
-    await user.click(screen.getByRole('checkbox', { name: /swap paths in place/i }))
+    await user.click(screen.getByRole('checkbox', { name: /map path parameter values/i }))
 
     const textarea = screen.getByTestId('template-editor') as HTMLTextAreaElement
     expect(textarea.value).toContain('SQI_PATH_TRANSLATION')
