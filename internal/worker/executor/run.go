@@ -188,7 +188,7 @@ func (e *Executor) runTask(
 	// reference fails the task cleanly with a descriptive message naming the
 	// offending variable. resolvedFiles are the step embedded files with their
 	// data resolved against the task scope (which includes Task.File.*).
-	resolvedRun, resolvedEnvVars, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, &failed)
+	resolvedRun, resolvedEnvVars, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, protocol.SwapInPlaceRules(msg.PathDeliveries, lookup.Rules()), &failed)
 	if !ok {
 		return
 	}
@@ -493,16 +493,24 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 // step embedded files with their data resolved, or a descriptive error naming
 // the offending reference.
 //
+// paramRules are the rules PATH-typed Param.<n> and Task.Param.<n> values are
+// mapped with: the effective rules (staging rules first, then the
+// assignment's) when the swap_in_place delivery is on, nil when it is off
+// ([protocol.SwapInPlaceRules]). RawParam.<n> and Task.RawParam.<n> keep the
+// submitted text.
+//
 // msg.EXPR selects the resolution path. A base-spec assignment (EXPR false,
 // the zero value) takes the fmtstring.Resolve-backed resolveAssignmentBaseSpec.
 // An EXPR assignment takes resolveAssignmentExpr, which builds the worker-side
 // (phase-3) symbol table with fmtres.TaskSymbols and resolves through the
 // EXPR-aware evaluator (fmtres.ResolveActionExpr / ResolveEmbeddedFilesExpr).
-func resolveAssignment(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+func resolveAssignment(
+	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, paramRules []protocol.PathMapRule,
+) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	if !msg.EXPR {
-		return resolveAssignmentBaseSpec(msg, sess)
+		return resolveAssignmentBaseSpec(msg, sess, paramRules)
 	}
-	return resolveAssignmentExpr(ctx, msg, sess)
+	return resolveAssignmentExpr(ctx, msg, sess, paramRules)
 }
 
 // resolveAssignmentBaseSpec is resolveAssignment's base-spec implementation:
@@ -510,12 +518,16 @@ func resolveAssignment(ctx context.Context, msg *protocol.AssignMsg, sess *sessi
 // fmtres.TaskScope/ResolveAction/ResolveEmbeddedFiles). Every base-spec
 // assignment resolves through this path, so its output must not depend on
 // EXPR support.
-func resolveAssignmentBaseSpec(msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+func resolveAssignmentBaseSpec(
+	msg *protocol.AssignMsg, sess *session.Session, paramRules []protocol.PathMapRule,
+) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	workDir := sess.WorkDir
 	pathMapFile := sess.PathMappingRulesFile()
 	hasPathMap := sess.HasPathMappingRules()
 
 	taskScope := fmtres.TaskScope(msg.JobParameters, msg.Parameters, workDir, pathMapFile, hasPathMap)
+	fmtres.MapPathParams(taskScope, "Param.", msg.JobParameters, msg.JobParameterTypes, paramRules)
+	fmtres.MapPathParams(taskScope, "Task.Param.", msg.Parameters, msg.ParameterTypes, paramRules)
 	// Expose Task.File.<name> -> materialized path for each step embedded file
 	// before resolving the command/args and the files' own data, so both can
 	// reference a file's on-disk path.
@@ -547,7 +559,9 @@ func resolveAssignmentBaseSpec(msg *protocol.AssignMsg, sess *session.Session) (
 // second call over the same table makes every binding fail the shadow
 // check), and resolves OnRun and the step embedded files against that one
 // table via ResolveActionExpr/ResolveEmbeddedFilesExpr.
-func resolveAssignmentExpr(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+func resolveAssignmentExpr(
+	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, paramRules []protocol.PathMapRule,
+) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	workDir := sess.WorkDir
 	pathMapFile := sess.PathMappingRulesFile()
 	hasPathMap := sess.HasPathMappingRules()
@@ -569,7 +583,7 @@ func resolveAssignmentExpr(ctx context.Context, msg *protocol.AssignMsg, sess *s
 	// by the same operator-configured limits as every evaluation below. The
 	// budget must therefore be obtained before the table is built, or that
 	// evaluation falls back to the compiled-in defaults.
-	syms, err := fmtres.TaskSymbols(ctx, msg, workDir, pathMapFile, hasPathMap, budget)
+	syms, err := fmtres.TaskSymbols(ctx, msg, paramRules, workDir, pathMapFile, hasPathMap, budget)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("build expression symbols: %w", err)
 	}
@@ -744,7 +758,8 @@ var errResolveTimedOut = errors.New("the action's timeout passed while its expre
 // (expr.WithContext); as timed out when the timeout stopped it; and otherwise
 // as a resolution failure.
 func (e *Executor) resolveTask(
-	ctx, taskCtx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, failed *bool,
+	ctx, taskCtx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun,
+	paramRules []protocol.PathMapRule, failed *bool,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, bool) {
 	resolveCtx := taskCtx
 	if secs := msg.OnRun.TimeoutSeconds; secs > 0 {
@@ -753,7 +768,7 @@ func (e *Executor) resolveTask(
 		resolveCtx, cancel = context.WithDeadlineCause(taskCtx, run.actionDeadline, errResolveTimedOut)
 		defer cancel()
 	}
-	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess)
+	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess, paramRules)
 	if err == nil {
 		return resolvedRun, resolvedEnvVars, resolvedFiles, true
 	}
@@ -794,8 +809,8 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 // waits for it to exit (or timeout/cancel). It returns only after the process
 // has exited and its output has been read as procout.Output.Wait describes.
 //
-// lookup contains the resolved-mode path map parsed by the caller; it is
-// applied to the OnRun command and args before the process is started.
+// lookup contains the effective path map built by the caller; the
+// command_flags and environment deliveries render it.
 //
 // Callers must check [processResult.Err] for start/wait failures and
 // [processResult.Cause] for forced termination.
@@ -813,17 +828,15 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		return processResult{ExitCode: -1, StartedAt: now, EndedAt: now, Cause: stopTimeout}
 	}
 
-	// Apply path-delivery transformations: swap_in_place substitutes paths in
-	// the action, command_flags appends rendered flag strings, and environment
-	// sets the configured variable. translation_file is written at session
-	// creation (and rewritten by buildEffectiveLookup when staging adds rules),
-	// not here.
+	// Apply path-delivery transformations: command_flags appends rendered flag
+	// strings and environment sets the configured variable. swap_in_place ran
+	// during resolution. translation_file is written at session creation (and
+	// rewritten by buildEffectiveLookup when staging adds rules), not here.
 	action, envVars := applyDeliveries(msg.PathDeliveries, lookup, resolvedRun, envVars)
 
 	// Swap the job's command name for the operator's worker.commands entry, if
-	// there is one. After applyDeliveries so a path substituted into the command
-	// is mapped like any other; before exec.Command so the mapped path is what
-	// the process is started from. The environment onEnter/onExit launch site in
+	// there is one, before exec.Command so the mapped path is what the process
+	// is started from. The environment onEnter/onExit launch site in
 	// the session package makes the same call.
 	action = sess.ResolveAction(action)
 
@@ -1330,19 +1343,17 @@ func (e *Executor) takeFailReason(attemptID string) (string, bool) {
 
 // ── Path-delivery helpers ─────────────────────────────────────────────────────
 
-// applyDeliveries runs the non-staging deliveries over the effective lookup:
-// swap_in_place substitutes paths in the action; command_flags appends rendered
-// flags; environment sets the configured variable. translation_file is handled
-// at session/executor file-write time, not here. Returns the (possibly new)
-// action and the env map; a non-nil env is written in place, and a nil one is
-// replaced by a new map when the environment delivery sets a variable.
-//
-// Deliveries are applied in a fixed order (swap_in_place → command_flags →
-// environment) whatever order the template declares them in, so a template that
-// lists command_flags before swap_in_place does not have its appended flag
-// strings substituted a second time.
+// applyDeliveries runs the command_flags and environment deliveries over the
+// effective lookup: command_flags appends rendered flags; environment sets the
+// configured variable. swap_in_place maps PATH parameter values during
+// resolution (resolveAssignment), and translation_file is handled at
+// session/executor file-write time, so neither runs here. Returns the
+// (possibly new) action and the env map; a non-nil env is written in place,
+// and a nil one is replaced by a new map when the environment delivery sets a
+// variable.
 func applyDeliveries(deliveries []protocol.PathDelivery, lookup *pathmap.Lookup, action *protocol.Action, env map[string]string) (outAction *protocol.Action, outEnv map[string]string) {
-	// Index enabled deliveries by kind so we can apply in fixed canonical order.
+	// Index enabled deliveries by kind; a kind declared twice applies once, with
+	// its last settings.
 	type kindCfg struct{ pattern, variable string }
 	kinds := make(map[string]kindCfg, len(deliveries))
 	for _, d := range deliveries {
@@ -1350,13 +1361,7 @@ func applyDeliveries(deliveries []protocol.PathDelivery, lookup *pathmap.Lookup,
 	}
 
 	out := action
-	// 1. swap_in_place: substitute source paths in command and args first so that
-	//    the appended command_flags use the original (untranslated) source path.
-	if _, ok := kinds["swap_in_place"]; ok {
-		out = lookup.ApplyToAction(out)
-	}
-	// 2. command_flags: append rendered flag strings after swap so they are not
-	//    re-substituted by any subsequent (mis-ordered) swap.
+	// 1. command_flags: append rendered flag strings.
 	if c, ok := kinds["command_flags"]; ok {
 		flags := lookup.CommandFlags(c.pattern)
 		if len(flags) > 0 {
@@ -1368,7 +1373,7 @@ func applyDeliveries(deliveries []protocol.PathDelivery, lookup *pathmap.Lookup,
 			out = &na
 		}
 	}
-	// 3. environment: set the configured variable. The assignment may carry no
+	// 2. environment: set the configured variable. The assignment may carry no
 	//    OpenJD environment variables, in which case env is nil — allocate it
 	//    before writing rather than panicking on a nil-map assignment.
 	if c, ok := kinds["environment"]; ok {

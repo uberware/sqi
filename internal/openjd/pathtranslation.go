@@ -12,7 +12,8 @@ import (
 type PathDeliveryKind string
 
 const (
-	// DeliverySwapInPlace substitutes concrete paths into the command/args.
+	// DeliverySwapInPlace maps the values of PATH parameters where they are
+	// filled in.
 	DeliverySwapInPlace PathDeliveryKind = "swap_in_place"
 	// DeliveryTranslationFile writes the OpenJD pathmapping-1.0 file.
 	DeliveryTranslationFile PathDeliveryKind = "translation_file"

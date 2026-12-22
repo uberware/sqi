@@ -9,7 +9,7 @@ interface Props {
 }
 
 const LABELS: Record<PathDeliveryKind, string> = {
-  swap_in_place: 'Swap paths in place',
+  swap_in_place: 'Map PATH parameter values',
   translation_file: 'Write translation file',
   command_flags: 'Pass as command flags',
   environment: 'Set environment variables',

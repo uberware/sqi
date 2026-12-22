@@ -300,3 +300,53 @@ func TestReplacePathMappingRules(t *testing.T) {
 		})
 	}
 }
+
+// TestCreate_EnvVariablesMapPathParamsWithSwapInPlace pins that an
+// environment's variable values see PATH job parameters mapped when the
+// swap_in_place delivery is on, for base-spec and EXPR jobs, and unmapped when
+// it is off. RawParam always keeps the submitted text.
+func TestCreate_EnvVariablesMapPathParamsWithSwapInPlace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX-style path rules")
+	}
+	swap := []protocol.PathDelivery{{Kind: "swap_in_place"}, {Kind: "translation_file"}}
+	noSwap := []protocol.PathDelivery{{Kind: "translation_file"}}
+	tests := []struct {
+		name       string
+		exprJob    bool
+		deliveries []protocol.PathDelivery
+		wantIn     string
+	}{
+		{"base spec with swap_in_place", false, swap, "/mapped/in"},
+		{"base spec without swap_in_place", false, noSwap, "/original/in"},
+		{"EXPR with swap_in_place", true, swap, "/mapped/in"},
+		{"EXPR without swap_in_place", true, noSwap, "/original/in"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+			sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
+				JobID: "job1", TaskID: "task1", EXPR: tc.exprJob,
+				PathMap:           []protocol.PathMapRule{{SourcePathFormat: "POSIX", SourcePath: "/original", DestinationPath: "/mapped"}},
+				PathDeliveries:    tc.deliveries,
+				JobParameters:     map[string]string{"In": "/original/in", "Label": "/original/label"},
+				JobParameterTypes: map[string]string{"In": "PATH", "Label": "STRING"},
+				Environments: []protocol.AssignEnvironment{{
+					Name:      "env-a",
+					Variables: map[string]string{"IN": "{{Param.In}}", "RAW": "{{RawParam.In}}", "LABEL": "{{Param.Label}}"},
+				}},
+				OnRun: &protocol.Action{Command: "true"},
+			})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			env := sess.StaticEnv()
+			want := map[string]string{"IN": tc.wantIn, "RAW": "/original/in", "LABEL": "/original/label"}
+			for k, w := range want {
+				if env[k] != w {
+					t.Errorf("%s = %q, want %q", k, env[k], w)
+				}
+			}
+		})
+	}
+}

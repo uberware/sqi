@@ -349,7 +349,7 @@ func TestExprLimits_LetRetainedBytesIsObserved(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fmtres.NewAssignmentBudget(tc.limits)
-			syms, err := fmtres.TaskSymbols(t.Context(), msg, t.TempDir(), "", false, b)
+			syms, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, t.TempDir(), "", false, b)
 			if err != nil {
 				t.Fatalf("TaskSymbols: %v", err)
 			}
@@ -391,11 +391,11 @@ func TestExprLimits_ReachSymbolBuilding(t *testing.T) {
 
 	// The default accepts it. A 16-byte memory limit cannot hold the mapped
 	// path, so symbol building must fail.
-	if _, err := fmtres.TaskSymbols(t.Context(), msg, t.TempDir(), "", false,
+	if _, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, t.TempDir(), "", false,
 		fmtres.NewAssignmentBudget(fmtres.ExprLimits{})); err != nil {
 		t.Fatalf("the defaults must build the symbol table: %v", err)
 	}
-	_, err := fmtres.TaskSymbols(t.Context(), msg, t.TempDir(), "", false,
+	_, err := fmtres.TaskSymbols(t.Context(), msg, msg.PathMap, t.TempDir(), "", false,
 		fmtres.NewAssignmentBudget(fmtres.ExprLimits{MemoryLimit: 16}))
 	if err == nil {
 		t.Fatal("a 16-byte memory limit must reach mapPathParamValue and reject the mapping")
@@ -522,7 +522,7 @@ func presetParamValue(declared string) string {
 func resolvePresetErrors(msg *protocol.AssignMsg, workDir string, lim fmtres.ExprLimits) []string {
 	var errs []string
 	b := fmtres.NewAssignmentBudget(lim)
-	syms, err := fmtres.TaskSymbols(context.Background(), msg, workDir, "", false, b)
+	syms, err := fmtres.TaskSymbols(context.Background(), msg, msg.PathMap, workDir, "", false, b)
 	if err != nil {
 		return []string{"symbols: " + err.Error()}
 	}

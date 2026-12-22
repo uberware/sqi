@@ -193,7 +193,7 @@ func TestAssignmentBudget_AcrossTables_RetainedBytes(t *testing.T) {
 
 	// Table 1: the task's own table.
 	msg1 := simpleTaskLetMsg("a0", bytesPerTable)
-	syms1, err := fmtres.TaskSymbols(t.Context(), msg1, "/work", "", false, nil)
+	syms1, err := fmtres.TaskSymbols(t.Context(), msg1, msg1.PathMap, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("TaskSymbols (table 1): %v", err)
 	}
@@ -204,7 +204,7 @@ func TestAssignmentBudget_AcrossTables_RetainedBytes(t *testing.T) {
 
 	// Table 2: one environment's table.
 	env2 := &protocol.AssignEnvironment{Name: "Env1", Let: []string{fmt.Sprintf(`b0 = "x" * %d`, bytesPerTable)}}
-	syms2, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, env2, "/work", "", false, nil)
+	syms2, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, nil, env2, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols (table 2): %v", err)
 	}
@@ -217,7 +217,7 @@ func TestAssignmentBudget_AcrossTables_RetainedBytes(t *testing.T) {
 	// cumulative total over the limit though it is as compliant as tables 1
 	// and 2.
 	env3 := &protocol.AssignEnvironment{Name: "Env2", Let: []string{fmt.Sprintf(`c0 = "x" * %d`, bytesPerTable)}}
-	syms3, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, env3, "/work", "", false, nil)
+	syms3, err := fmtres.EnvSymbols(t.Context(), &protocol.AssignMsg{}, nil, env3, "/work", "", false, nil)
 	if err != nil {
 		t.Fatalf("EnvSymbols (table 3): %v", err)
 	}

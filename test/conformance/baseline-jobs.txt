@@ -50,14 +50,6 @@ base/jobs/1.1--validation-invalid-path-default-escapes-trailing-walkup.invalid.t
 base/jobs/2.2--path-default-allowed-values-checked-after-join.invalid.test.yaml  # PATH default/value not joined with the template directory or working directory (§2.2)
 base/jobs/2.2--path-default-max-length-checked-after-join.invalid.test.yaml  # PATH default/value not joined with the template directory or working directory (§2.2)
 
-# D48: the worker's default swap_in_place path delivery rewrites mapped paths anywhere in the command line, so RawParam and other unmapped values print mapped (§7.3), and it replaces a substring rather than a whole path segment. The URI-source path-mapping fixtures map correctly through the EXPR engine and fail only on this.
-EXPR/jobs/2.12--list-path-param-mapping-posix.test.yaml  # swap_in_place rewrites a RawParam value that must stay unmapped
-base/jobs/7.3--rawparam-no-mapping-posix.test.yaml  # swap_in_place rewrites a RawParam value that must stay unmapped
-EXPR/jobs/expr2.3.2--uri-param-explicit-values-posix.test.yaml  # swap_in_place rewrites the s3:// and https:// RawParam values that must stay unmapped
-EXPR/jobs/expr2.3.2--uri-param-implicit-mapping-posix.test.yaml  # swap_in_place rewrites the s3:// and https:// RawParam values that must stay unmapped
-EXPR/jobs/expr2.3.2--uri-path-mapping-posix.test.yaml  # swap_in_place rewrites an s3:// RawParam value that must stay unmapped
-EXPR/jobs/expr2.3.2--uri-source-path-mapping-posix.test.yaml  # swap_in_place's substring replace maps s3://my-bucket/assets2/..., which the rule for s3://my-bucket/assets does not match
-
 # D57: a value set with openjd_redacted_env prints as <redacted>. The specification asks only that the value "shall be redacted with a fixed length string", which <redacted> is; the fixture expects the reference runtime's ********.
 base/jobs/4--openjd-redacted-env.test.yaml  # conforms: <redacted> is a fixed-length string; the fixture expects the reference runtime's ********
 

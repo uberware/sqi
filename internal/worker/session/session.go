@@ -1038,16 +1038,25 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 	return nil
 }
 
+// paramRules returns the rules an environment maps PATH job parameter values
+// with: the assignment's rules when the swap_in_place delivery is on, nil when
+// it is off. Staging rules exist only once a task runs, after the environments
+// are entered, so they are not included.
+func (s *Session) paramRules() []protocol.PathMapRule {
+	return protocol.SwapInPlaceRules(s.msg.PathDeliveries, s.msg.PathMap)
+}
+
 // envScope builds the environment-action format-string scope: Param.<n> /
-// RawParam.<n> (job parameters), Session.WorkingDirectory, the path-mapping
-// variables, and Env.File.<name> for each of the given environment's embedded
-// files. Task.Param.* is not in scope: environments are session-scoped and
-// entered once, not per task.
+// RawParam.<n> (job parameters, PATH ones mapped with [Session.paramRules]),
+// Session.WorkingDirectory, the path-mapping variables, and Env.File.<name>
+// for each of the given environment's embedded files. Task.Param.* is not in
+// scope: environments are session-scoped and entered once, not per task.
 //
 // It returns an error naming the offending file when an embedded filename is
 // invalid.
 func (s *Session) envScope(files []protocol.EmbeddedFile) (fmtstring.MapScope, error) {
 	scope := fmtres.EnvScope(s.jobParams, s.WorkDir, s.pathMapFile, s.hasPathMap.Load())
+	fmtres.MapPathParams(scope, "Param.", s.jobParams, s.msg.JobParameterTypes, s.paramRules())
 	if err := fmtres.AddFileVars(scope, "Env.File", files, s.WorkDir); err != nil {
 		return nil, err
 	}
@@ -1137,7 +1146,7 @@ func (s *Session) resolveEnvParts(
 	// comment. This function does not apply that block itself. Without the
 	// fold, an onExit action referencing a step-template binding is an
 	// unknown symbol.
-	syms, err := fmtres.EnvSymbols(ctx, s.msg, &env, s.WorkDir, s.pathMapFile, s.hasPathMap.Load(), budget())
+	syms, err := fmtres.EnvSymbols(ctx, s.msg, s.paramRules(), &env, s.WorkDir, s.pathMapFile, s.hasPathMap.Load(), budget())
 	if err != nil {
 		return nil, nil, nil, err
 	}

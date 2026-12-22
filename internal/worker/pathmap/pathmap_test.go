@@ -122,34 +122,10 @@ func TestParse_validatesSourcePathNotFormat(t *testing.T) {
 	})
 }
 
-// TestApply_keysOnSourcePathNotFormat verifies that substitution replaces the
-// SourcePath value and ignores SourcePathFormat entirely (the format enum must
-// never be substituted into the command string).
-func TestApply_keysOnSourcePathNotFormat(t *testing.T) {
-	rules := []protocol.PathMapRule{
-		{SourcePathFormat: "POSIX", SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-	}
-	l, err := pathmap.Parse(rules)
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	got := l.Apply("/nfs/projects/shot.ma")
-	if got != "/mnt/nas/projects/shot.ma" {
-		t.Errorf("Apply = %q; want %q", got, "/mnt/nas/projects/shot.ma")
-	}
-	// The format enum "POSIX" must not be substituted.
-	if got := l.Apply("POSIX-literal"); got != "POSIX-literal" {
-		t.Errorf("Apply(%q) = %q; want it unchanged (format enum must not match)", "POSIX-literal", got)
-	}
-}
-
-// ── Apply ─────────────────────────────────────────────────────────────────────
-
 // TestParse_bothFieldsEmpty verifies that a rule with both SourcePath
-// and DestinationPath empty is accepted by Parse (the empty DestinationPath is
-// not treated as an error because the source is also empty, meaning the rule
-// carries no usable mapping) and that Apply skips it without modifying the
-// input string.
+// and DestinationPath empty is accepted by Parse: the empty DestinationPath is
+// not treated as an error because the source is also empty, so the rule
+// carries no mapping.
 func TestParse_bothFieldsEmpty(t *testing.T) {
 	rules := []protocol.PathMapRule{
 		{SourcePath: "", DestinationPath: ""},
@@ -158,239 +134,27 @@ func TestParse_bothFieldsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: unexpected error for both-empty rule: %v", err)
 	}
-	// Apply should skip the empty-source rule and leave the string unchanged.
-	input := "/nfs/projects/shot.ma"
-	got := l.Apply(input)
-	if got != input {
-		t.Errorf("Apply(%q) = %q; want unchanged %q", input, got, input)
+	if l.Len() != 1 {
+		t.Errorf("Len = %d, want 1", l.Len())
 	}
 }
 
-// TestApply is the primary table-driven test for resolved-mode path
-// substitution.
-func TestApply(t *testing.T) {
-	tests := []struct {
-		name  string
-		rules []protocol.PathMapRule
-		input string
-		want  string
-	}{
-		{
-			name:  "no rules — input unchanged",
-			rules: nil,
-			input: "/nfs/projects/shot001/render.ma",
-			want:  "/nfs/projects/shot001/render.ma",
-		},
-		{
-			name: "simple prefix substitution",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-			},
-			input: "/nfs/projects/shot001/render.ma",
-			want:  "/mnt/nas/projects/shot001/render.ma",
-		},
-		{
-			name: "location appearing multiple times in one command",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-			},
-			input: "/nfs/projects/shot001/in.ma -output /nfs/projects/shot001/out/",
-			want:  "/mnt/nas/projects/shot001/in.ma -output /mnt/nas/projects/shot001/out/",
-		},
-		{
-			name: "location with no mapping — string unchanged",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "/nfs/renders", DestinationPath: "/mnt/nas/renders"},
-			},
-			input: "/nfs/projects/shot001/render.ma",
-			want:  "/nfs/projects/shot001/render.ma",
-		},
-		{
-			name: "multiple rules applied in order",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-				{SourcePath: "/nfs/renders", DestinationPath: "/mnt/nas/renders"},
-			},
-			input: "/nfs/projects/shot.ma -o /nfs/renders/out/shot.exr",
-			want:  "/mnt/nas/projects/shot.ma -o /mnt/nas/renders/out/shot.exr",
-		},
-		{
-			name: "S3 URI source path",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "s3://bucket/assets", DestinationPath: "/mnt/s3/assets"},
-			},
-			input: "s3://bucket/assets/scene.ma",
-			want:  "/mnt/s3/assets/scene.ma",
-		},
-		{
-			name: "empty source path format — skipped, no substitution",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "", DestinationPath: "/mnt/nas/projects"},
-			},
-			input: "some command /nfs/projects/shot.ma",
-			want:  "some command /nfs/projects/shot.ma",
-		},
-		{
-			name: "empty input string",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-			},
-			input: "",
-			want:  "",
-		},
-		{
-			name: "rules applied sequentially — earlier output can be matched by later rules",
-			rules: []protocol.PathMapRule{
-				{SourcePath: "/a", DestinationPath: "/b"},
-				{SourcePath: "/b", DestinationPath: "/c"},
-			},
-			// Rules are applied in declaration order via strings.ReplaceAll.
-			// /a → /b after rule 1; /b → /c after rule 2.  Callers should use
-			// non-overlapping source paths to avoid unintended chaining.
-			input: "/a/file.ma",
-			want:  "/c/file.ma",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			l, err := pathmap.Parse(tc.rules)
-			if err != nil {
-				t.Fatalf("Parse: %v", err)
-			}
-			got := l.Apply(tc.input)
-			if got != tc.want {
-				t.Errorf("Apply(%q) = %q; want %q", tc.input, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestApply_nilLookup verifies that calling Apply on a nil *Lookup is safe.
-func TestApply_nilLookup(t *testing.T) {
-	var l *pathmap.Lookup
-	got := l.Apply("/nfs/projects/shot.ma")
-	want := "/nfs/projects/shot.ma"
-	if got != want {
-		t.Errorf("nil Lookup.Apply() = %q; want %q", got, want)
-	}
-}
-
-// ── ApplyToAction ─────────────────────────────────────────────────────────────
-
-// TestApplyToAction verifies that path substitution is applied to both
-// Command and Args, and that the original action is not modified.
-func TestApplyToAction(t *testing.T) {
+// TestLookup_Rules returns the parsed rules in order, and nil for a nil Lookup.
+func TestLookup_Rules(t *testing.T) {
 	rules := []protocol.PathMapRule{
-		{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
+		{SourcePathFormat: "POSIX", SourcePath: "/b", DestinationPath: "/y"},
+		{SourcePathFormat: "POSIX", SourcePath: "/a", DestinationPath: "/x"},
 	}
 	l, err := pathmap.Parse(rules)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-
-	orig := &protocol.Action{
-		Command:        "/usr/bin/render",
-		Args:           []string{"/nfs/projects/shot.ma", "-o", "/nfs/projects/out/"},
-		TimeoutSeconds: 300,
+	if got := l.Rules(); !reflect.DeepEqual(got, rules) {
+		t.Errorf("Rules = %v, want %v", got, rules)
 	}
-	got := l.ApplyToAction(orig)
-
-	// Command unchanged (no source path prefix in it).
-	if got.Command != "/usr/bin/render" {
-		t.Errorf("Command = %q; want %q", got.Command, "/usr/bin/render")
-	}
-
-	// Args substituted.
-	wantArgs := []string{"/mnt/nas/projects/shot.ma", "-o", "/mnt/nas/projects/out/"}
-	if len(got.Args) != len(wantArgs) {
-		t.Fatalf("Args len = %d; want %d", len(got.Args), len(wantArgs))
-	}
-	for i, w := range wantArgs {
-		if got.Args[i] != w {
-			t.Errorf("Args[%d] = %q; want %q", i, got.Args[i], w)
-		}
-	}
-
-	// TimeoutSeconds preserved.
-	if got.TimeoutSeconds != 300 {
-		t.Errorf("TimeoutSeconds = %d; want 300", got.TimeoutSeconds)
-	}
-
-	// Original action not mutated.
-	if orig.Args[0] != "/nfs/projects/shot.ma" {
-		t.Errorf("original Args[0] was mutated to %q", orig.Args[0])
-	}
-}
-
-// TestApplyToAction_commandSubstitution verifies that the Command field is
-// also subject to substitution when it contains a source path.
-func TestApplyToAction_commandSubstitution(t *testing.T) {
-	rules := []protocol.PathMapRule{
-		{SourcePath: "/nfs/tools", DestinationPath: "/opt/dcc"},
-	}
-	l, err := pathmap.Parse(rules)
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	orig := &protocol.Action{
-		Command: "/nfs/tools/maya/bin/render",
-		Args:    []string{"-scene", "/nfs/tools/scenes/shot.ma"},
-	}
-	got := l.ApplyToAction(orig)
-	if got.Command != "/opt/dcc/maya/bin/render" {
-		t.Errorf("Command = %q; want %q", got.Command, "/opt/dcc/maya/bin/render")
-	}
-	if got.Args[1] != "/opt/dcc/scenes/shot.ma" {
-		t.Errorf("Args[1] = %q; want %q", got.Args[1], "/opt/dcc/scenes/shot.ma")
-	}
-}
-
-// TestApplyToAction_nilAction verifies that nil action returns nil.
-func TestApplyToAction_nilAction(t *testing.T) {
-	rules := []protocol.PathMapRule{
-		{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-	}
-	l, err := pathmap.Parse(rules)
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if got := l.ApplyToAction(nil); got != nil {
-		t.Errorf("ApplyToAction(nil) = %v; want nil", got)
-	}
-}
-
-// TestApplyToAction_emptyRules verifies that ApplyToAction with no rules
-// returns the original action pointer (no copy needed).
-func TestApplyToAction_emptyRules(t *testing.T) {
-	l, err := pathmap.Parse(nil)
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	orig := &protocol.Action{Command: "/usr/bin/render", Args: []string{"/nfs/scene.ma"}}
-	got := l.ApplyToAction(orig)
-	if got != orig {
-		t.Error("ApplyToAction with empty Lookup should return the original action pointer")
-	}
-}
-
-// TestApplyToAction_noArgs verifies that an action with no Args is handled
-// without panic.
-func TestApplyToAction_noArgs(t *testing.T) {
-	rules := []protocol.PathMapRule{
-		{SourcePath: "/nfs/projects", DestinationPath: "/mnt/nas/projects"},
-	}
-	l, err := pathmap.Parse(rules)
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	orig := &protocol.Action{Command: "/nfs/projects/render"}
-	got := l.ApplyToAction(orig)
-	if got.Command != "/mnt/nas/projects/render" {
-		t.Errorf("Command = %q; want %q", got.Command, "/mnt/nas/projects/render")
-	}
-	if len(got.Args) != 0 {
-		t.Errorf("Args = %v; want []", got.Args)
+	var nilLookup *pathmap.Lookup
+	if got := nilLookup.Rules(); got != nil {
+		t.Errorf("nil Lookup Rules = %v, want nil", got)
 	}
 }
 

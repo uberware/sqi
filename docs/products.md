@@ -620,8 +620,11 @@ Path translation lets a product specify how concrete paths reach the
 application. It uses the `SQI_PATH_TRANSLATION` extension and offers five
 delivery mechanisms:
 
-1. **`swap_in_place`** — String substitution of path parameters in the template
-   (sqi convenience, not in OpenJD spec).
+1. **`swap_in_place`** — Map the values of `PATH` parameters (`{{Param.<name>}}`
+   and `{{Task.Param.<name>}}`) wherever they are filled in. Nothing else in the
+   template is rewritten, and `{{RawParam.<name>}}` keeps the submitted path.
+   This is how OpenJD itself defines `Param` for a `PATH` parameter; leaving
+   the delivery out leaves `Param` unmapped.
 2. **`translation_file`** — Native OpenJD `pathmapping-1.0` file format, served
    via the `{{Session.PathMappingRulesFile}}` format string. Prefer this when your
    app can read a mapping file.
@@ -646,8 +649,12 @@ first two (`swap_in_place`, `translation_file`).
 `{{Session.PathMappingRulesFile}}` format string for apps that read a mapping
 file; use it through `translation_file`. `command_flags` and `environment`
 serve apps that need individual pairs, which native OpenJD cannot express.
-`swap_in_place` and `stage_locally` are sqi conveniences for applications that
-do not understand path mapping, and for worker-local staging.
+`swap_in_place` gives OpenJD's own `PATH`-parameter mapping, and
+`stage_locally` is a sqi convenience for worker-local staging.
+
+A path written into the template's own text (a command, an argument or a
+script) is not mapped. Pass it as a `PATH` parameter or a `loc://` reference
+instead.
 
 **Staging requirement:** Staging (`stage_locally`) applies only to job-level PATH
 parameters declared with `dataFlow: IN`, `OUT`, or `INOUT`. Step-level parameters

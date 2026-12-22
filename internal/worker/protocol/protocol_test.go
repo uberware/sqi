@@ -289,8 +289,8 @@ func TestHeartbeatMsg_AttemptFieldsWireKeys(t *testing.T) {
 }
 
 func TestAssignMsg_LogProgressRoundTrip(t *testing.T) {
-	if protocol.ProtocolVersion != "12" {
-		t.Errorf("ProtocolVersion = %q, want 12", protocol.ProtocolVersion)
+	if protocol.ProtocolVersion != "13" {
+		t.Errorf("ProtocolVersion = %q, want 13", protocol.ProtocolVersion)
 	}
 	in := protocol.AssignMsg{LogProgress: &protocol.LogProgress{
 		FrameParameter: "Frames",
@@ -332,12 +332,12 @@ func TestControlMsg_RoundTrip(t *testing.T) {
 		{
 			"sleep",
 			protocol.ControlMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlSleep},
-			`{"version":"12","type":"control","command":"sleep"}`,
+			`{"version":"13","type":"control","command":"sleep"}`,
 		},
 		{
 			"reregister",
 			protocol.ControlMsg{Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlReregister},
-			`{"version":"12","type":"control","command":"reregister"}`,
+			`{"version":"13","type":"control","command":"reregister"}`,
 		},
 		{
 			"wake",
@@ -345,7 +345,7 @@ func TestControlMsg_RoundTrip(t *testing.T) {
 				Version: protocol.ProtocolVersion, Type: protocol.TypeControl, Command: protocol.ControlWake,
 				MACs: []string{"aa:bb:cc:dd:ee:ff"}, Targets: []string{"192.168.1.255:9"},
 			},
-			`{"version":"12","type":"control","command":"wake","macs":["aa:bb:cc:dd:ee:ff"],"targets":["192.168.1.255:9"]}`,
+			`{"version":"13","type":"control","command":"wake","macs":["aa:bb:cc:dd:ee:ff"],"targets":["192.168.1.255:9"]}`,
 		},
 	}
 	for _, tt := range tests {
@@ -558,5 +558,25 @@ func TestHeartbeatMsg_UnhealthyWireKey(t *testing.T) {
 	}
 	if strings.Contains(string(old), "unhealthy") {
 		t.Errorf("zero heartbeat %s contains unhealthy, want it omitted", old)
+	}
+}
+
+// TestSwapInPlaceRules reads an empty delivery set as the default set, which
+// includes swap_in_place.
+func TestSwapInPlaceRules(t *testing.T) {
+	rules := []protocol.PathMapRule{{SourcePathFormat: "POSIX", SourcePath: "/a", DestinationPath: "/b"}}
+	tests := []struct {
+		name string
+		in   []protocol.PathDelivery
+		want bool
+	}{
+		{"empty is the default set", nil, true},
+		{"declared", []protocol.PathDelivery{{Kind: "translation_file"}, {Kind: "swap_in_place"}}, true},
+		{"left out", []protocol.PathDelivery{{Kind: "translation_file"}, {Kind: "stage_locally"}}, false},
+	}
+	for _, tc := range tests {
+		if got := protocol.SwapInPlaceRules(tc.in, rules); (got != nil) != tc.want {
+			t.Errorf("%s: SwapInPlaceRules = %v, want rules: %v", tc.name, got, tc.want)
+		}
 	}
 }

@@ -169,9 +169,9 @@ compatible — a product can declare all five):
 - **`translation_file`** (preferred): Native OpenJD `pathmapping-1.0` file
   written into each Session, served via `{{Session.PathMappingRulesFile}}`.
   Applications that support OpenJD path mapping natively consume it directly.
-- **`swap_in_place`**: String substitution of path parameters in the template.
-  Universal for applications with no path-mapping support. sqi convenience,
-  not in the OpenJD spec.
+- **`swap_in_place`**: The values of `PATH` parameters are mapped wherever
+  they are filled in, as OpenJD defines `Param` for a `PATH` parameter.
+  Universal for applications with no path-mapping support.
 - **`command_flags`**: Individual `src`/`dest` pairs appended as command-line
   flags (e.g., Maya workspace remapping).
 - **`environment`**: Path mappings delivered via an environment variable.

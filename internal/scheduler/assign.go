@@ -134,14 +134,16 @@ func buildAssignMsg(
 		msg.Isolation = spec
 	}
 
+	// ── Parameter types ─────────────────────────────────────────────────────
+	// Sent for every job: the worker maps PATH parameter values with them
+	// (swap_in_place), and EXPR evaluation types its symbols with them.
+	msg.ParameterTypes = buildParameterTypes(stepTmpl)
+	msg.JobParameterTypes = buildJobParameterTypes(tmpl)
+
 	// ── Expression evaluation (EXPR extension) ──────────────────────────────
 	// internal/openjd's validateLetExtension rejects any let: block unless
-	// the template declares EXPR, so a template without EXPR has no Let. The
-	// hasEXPR gate in populateEXPRFields keeps ParameterTypes and
-	// JobParameterTypes (which base-spec templates also populate, since typed
-	// parameterDefinitions are base-spec) off the wire for a base-spec
-	// assignment, so a template without EXPR carries none of the EXPR fields;
-	// see [protocol.AssignMsg.EXPR].
+	// the template declares EXPR, so a template without EXPR has no Let, and
+	// it carries none of the EXPR fields; see [protocol.AssignMsg.EXPR].
 	hasEXPR := populateEXPRFields(&msg, tmpl, stepTmpl, job.Name, step.Name)
 
 	// ── OnRun action and step-level embedded files ─────────────────────────
@@ -375,13 +377,12 @@ func convertEnvironment(e openjd.Environment, hasEXPR, isStepEnvironment bool, s
 }
 
 // populateEXPRFields sets msg's EXPR flag and, only when the template
-// declares the EXPR extension, its step-level let blocks, declared
-// parameter-type maps, and the job's/step's own declared names (jobName,
-// stepName — store.Job.Name and store.Step.Name at the caller, threaded
-// through rather than re-derived here since buildAssignMsg already has
-// both records). Returns hasEXPR so the caller can gate the EXPR-only
-// environment let blocks it assembles afterward without re-deriving the same
-// flag.
+// declares the EXPR extension, its step-level let blocks and the job's/step's
+// own declared names (jobName, stepName — store.Job.Name and store.Step.Name
+// at the caller, threaded through rather than re-derived here since
+// buildAssignMsg already has both records). Returns hasEXPR so the caller
+// can gate the EXPR-only environment let blocks it assembles afterward without
+// re-deriving the same flag.
 func populateEXPRFields(
 	msg *protocol.AssignMsg, tmpl *openjd.JobTemplate, stepTmpl *openjd.StepTemplate, jobName, stepName string,
 ) bool {
@@ -394,8 +395,6 @@ func populateEXPRFields(
 	if stepTmpl.Script != nil {
 		msg.StepScriptLet = stepTmpl.Script.Let
 	}
-	msg.ParameterTypes = buildParameterTypes(stepTmpl)
-	msg.JobParameterTypes = buildJobParameterTypes(tmpl)
 	msg.JobName = jobName
 	msg.StepName = stepName
 	return true
@@ -492,9 +491,7 @@ func buildPathMap(locs []store.StorageLocation, computeLocation string, exprJob 
 //
 // The label reaches path_mapping.json, for OpenJD-aware applications, and the
 // worker's EXPR path-mapping engine, which matches a URI source by string
-// prefix on a "/" boundary with no normalization. sqi's own substitution
-// (pathmap.Apply) is format-agnostic and keys solely on the literal SourcePath
-// string.
+// prefix on a "/" boundary with no normalization.
 func detectPathFormat(p string, exprJob bool) string {
 	if exprJob && expr.IsURIPath(p) {
 		return "URI"

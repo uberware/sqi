@@ -1,37 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package pathmap implements resolved-mode path substitution for sqi-worker.
+// Package pathmap holds the worker's path-mapping rules for a task.
 //
-// In resolved mode the server sends an ordered list of source→destination path
-// rules alongside a task assignment. The worker uses those rules to:
+// The server sends an ordered list of source→destination path rules alongside
+// a task assignment. The worker uses those rules to:
 //
 //  1. Validate that every rule has a concrete destination path.
-//  2. Apply string substitution to the task command and argument strings,
-//     replacing every occurrence of a source path with its destination path
-//     before launching the OS process.
+//  2. Render the command_flags and environment path deliveries.
 //  3. Write the standard OpenJD path_mapping.json file into the session
 //     working directory so that applications with native OpenJD path-mapping
 //     support can translate internally referenced paths without additional
 //     integration.
 //
-// # Lookup
-//
-// A [Lookup] wraps the ordered slice of [protocol.PathMapRule] values and
-// exposes [Lookup.Apply] for string substitution and [Lookup.ApplyToAction]
-// for substituting across a full [protocol.Action] (command + args).
-//
-// # Ordering
-//
-// Rules are applied in declaration order, each as a global string replacement
-// over the result of the rules before it, so a later rule can rewrite what an
-// earlier rule produced. Callers should keep rule source paths
-// non-overlapping to avoid chained substitutions.
+// PATH parameter values are mapped where they are filled in
+// (internal/worker/fmtres), with [Lookup.Rules].
 //
 // # Empty path map
 //
 // An empty or nil PathMap is valid; [Parse] returns a non-nil, empty [Lookup]
-// and nil error.  Calling [Lookup.Apply] or [Lookup.ApplyToAction] on an
-// empty Lookup is a no-op that returns the input unchanged.
+// and nil error.
 package pathmap
 
 import (
@@ -58,7 +45,7 @@ const PathMappingVersion = "pathmapping-1.0"
 // derived from an [protocol.AssignMsg]'s PathMap field.
 //
 // Create a Lookup via [Parse].  The zero value is safe to use and behaves
-// as an empty lookup (no substitutions).
+// as an empty lookup.
 type Lookup struct {
 	rules []protocol.PathMapRule
 }
@@ -70,7 +57,7 @@ type Lookup struct {
 // diagnose a misconfigured storage location.
 //
 // Rules where both SourcePath and DestinationPath are empty are accepted
-// silently — they carry no mapping information and [Lookup.Apply] skips them.
+// silently: they carry no mapping information.
 //
 // An empty or nil rules slice is valid; Parse returns a non-nil empty Lookup
 // and nil error.
@@ -106,48 +93,13 @@ func (l *Lookup) Len() int {
 	return len(l.rules)
 }
 
-// Apply performs resolved-mode path substitution on s.
-//
-// Each rule's SourcePath is replaced with its DestinationPath, globally, in
-// declaration order.  A source path that appears more than once in s is
-// replaced every time.  Rules with an empty SourcePath are skipped.
-//
-// If the Lookup is nil or empty, s is returned unchanged.
-func (l *Lookup) Apply(s string) string {
-	if l == nil || len(l.rules) == 0 {
-		return s
+// Rules returns the lookup's rules in order. The caller must not modify the
+// returned slice.
+func (l *Lookup) Rules() []protocol.PathMapRule {
+	if l == nil {
+		return nil
 	}
-	for _, r := range l.rules {
-		if r.SourcePath == "" {
-			// Skip rules with empty source path; they cannot appear in a command
-			// string and a global replace of "" would corrupt every character.
-			continue
-		}
-		s = strings.ReplaceAll(s, r.SourcePath, r.DestinationPath)
-	}
-	return s
-}
-
-// ApplyToAction returns a copy of action with [Apply] applied to
-// action.Command and each element of action.Args.
-//
-// The original action is not modified.  If action is nil or the Lookup
-// has no rules, action is returned unchanged.
-func (l *Lookup) ApplyToAction(action *protocol.Action) *protocol.Action {
-	if action == nil || l == nil || len(l.rules) == 0 {
-		return action
-	}
-	// Shallow-copy the action so we can replace Command and Args without
-	// touching the caller's fields (Cancelation, TimeoutSeconds, etc.).
-	out := *action
-	out.Command = l.Apply(action.Command)
-	if len(action.Args) > 0 {
-		out.Args = make([]string, len(action.Args))
-		for i, arg := range action.Args {
-			out.Args[i] = l.Apply(arg)
-		}
-	}
-	return &out
+	return l.rules
 }
 
 // CommandFlags renders pattern once per rule with a non-empty SourcePath,
