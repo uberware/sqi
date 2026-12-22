@@ -422,10 +422,12 @@ func TestConformance_JobFixtures(t *testing.T) {
 // (internal/scheduler/assign.go) makes one rule per storage location, from
 // its "default" root to its root for the worker's compute location, and
 // skips a location whose two roots are equal. detectPathFormat sets the
-// rule's source format: WINDOWS for a backslash or a drive letter, otherwise
-// POSIX, so a URI source reaches the worker labeled POSIX. Each fixture rule
-// becomes one storage location whose default root is the rule's source and
-// whose conformance root is its destination.
+// rule's source format from the root: URI for a URI root in a job that
+// declares EXPR, WINDOWS for a backslash or a drive letter, otherwise POSIX.
+// The harness does not store a fixture's source_path_format; the label
+// derived from the root matches it for every fixture. Each
+// fixture rule becomes one storage location whose default root is the rule's
+// source and whose conformance root is its destination.
 func (f conformanceFarm) withPathMapping(t *testing.T, rules []conformance.PathMappingRule, fn func()) {
 	t.Helper()
 	var ids []string

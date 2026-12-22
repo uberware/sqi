@@ -34,53 +34,30 @@ import (
 	"github.com/uberware/sqi/internal/worker/status"
 )
 
-// ── S3 path guard tests ───────────────────────────────────────────────────────
+// ── s3:// text in a task ──────────────────────────────────────────────────────
 
-// TestExecutor_Dispatch_S3PathWithoutStaging verifies that a resolved s3://
-// path with no stage_locally delivery fails the task pre-exec with a clear
-// reason, mirroring the other pre-exec failures.
-func TestExecutor_Dispatch_S3PathWithoutStaging(t *testing.T) {
+// TestExecutor_Dispatch_S3TextRuns verifies that an s3:// URI in a task's
+// arguments or environment does not stop it: the worker passes it to the
+// process like any other text. The server refuses the one case sqi makes
+// itself, a loc:// reference resolved to an s3:// root without stage_locally
+// (scheduler's unstagedObjectStoreError), before the task is assigned.
+func TestExecutor_Dispatch_S3TextRuns(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("subprocess test uses Unix-style exec")
 	}
 	exec, nc, _ := newTestExecutor(t, nil)
 
-	msg := makeAssign("stdout", nil)
-	msg.OnRun.Args = []string{"s3://studio-bucket/shows/scene.hip"}
+	msg := makeAssign("stdout", map[string]string{"SCENE": "s3://studio-bucket/shows/scene.hip"})
+	msg.OnRun.Args = append(msg.OnRun.Args, "s3://studio-bucket/shows/scene.hip")
 	// No PathDeliveries → default (no stage_locally).
 
 	if err := exec.Dispatch(context.Background(), msg); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
-	waitForStatus(t, nc, 1, 10*time.Second)
+	waitForStatus(t, nc, 2, 10*time.Second)
 
-	last := nc.lastStatus()
-	if last.Status != "failed" {
-		t.Fatalf("terminal status = %q, want failed", last.Status)
-	}
-	if !strings.Contains(last.Message, "stage_locally") ||
-		!strings.Contains(last.Message, "s3://studio-bucket/shows/scene.hip") {
-		t.Errorf("message = %q; want it to name the path and stage_locally", last.Message)
-	}
-	if statuses := nc.statuses(); !slices.Equal(statuses, []string{"failed"}) {
-		t.Errorf("statuses = %v, want [failed]: a pre-execution failure publishes only the terminal", statuses)
-	}
-}
-
-// TestExecutor_firstS3Path verifies that FirstS3Path finds the first s3:// URI
-// in a resolved action's command, args, and env-var values. With stage_locally
-// enabled the guard does not apply to an s3:// path before staging, which
-// rewrites it to a scratch path.
-func TestExecutor_firstS3Path(t *testing.T) {
-	action := &protocol.Action{Command: "/bin/echo", Args: []string{"--in", "s3://b/x"}}
-	if p, ok := executor.FirstS3Path(action, nil); !ok || p != "s3://b/x" {
-		t.Errorf("FirstS3Path args = (%q,%v), want (s3://b/x,true)", p, ok)
-	}
-	if p, ok := executor.FirstS3Path(&protocol.Action{Command: "/bin/echo"}, map[string]string{"IN": "s3://b/y"}); !ok || p != "s3://b/y" {
-		t.Errorf("FirstS3Path env = (%q,%v), want (s3://b/y,true)", p, ok)
-	}
-	if _, ok := executor.FirstS3Path(&protocol.Action{Command: "/bin/echo", Args: []string{"/mnt/nas/x"}}, nil); ok {
-		t.Error("FirstS3Path should not match a filesystem path")
+	if last := nc.lastStatus(); last.Status != "succeeded" {
+		t.Fatalf("terminal status = %q (%q), want succeeded", last.Status, last.Message)
 	}
 }
 

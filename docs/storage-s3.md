@@ -215,24 +215,38 @@ requires no wrapper.
 
 ---
 
-## `s3://` path without staging fails at run time
+## A `loc://` reference to an `s3://` root needs staging
 
-If a job resolves a `loc://` reference to an `s3://` path but does not
-enable `stage_locally`, the worker fails the task before the process is
-launched, with this message:
+If a job's `loc://` reference resolves to an `s3://` root for the worker's
+compute location and the job does not enable `stage_locally`, the server fails
+the attempt when it would assign the task, before any worker runs it, and the
+job's retry policy decides what follows. The task's error details say:
 
 ```
+server could not build the task's assignment: resolve loc:// URIs: onRun: arg[0]:
 resolved path "s3://..." is an object-store URI but stage_locally is not enabled
 for this job; enable the SQI_PATH_TRANSLATION stage_locally delivery or use a
 filesystem/mounted root
 ```
 
-There is no submit-time warning; the failure appears in the task's error
-details. Fix it by either:
+The part before `resolved path` names where the reference was (here the first
+`onRun` argument). There is no submit-time warning, because the root depends
+on the compute location of the worker the task goes to. Fix it by either:
 
 1. Adding `stage_locally` to the job's `SQI_PATH_TRANSLATION` deliveries, or
 2. Replacing the `s3://` root with a filesystem/mounted path for that compute
    location.
+
+Every job parameter is resolved for every task, so a job parameter whose
+`loc://` value resolves to an `s3://` root fails the tasks of every step,
+including steps that never use it.
+
+Only a `loc://` reference is checked. An `s3://` URI that the template or a
+parameter value spells out reaches the task unchanged, for a tool that reads
+object storage itself (for example `aws s3 cp`). That includes a PATH
+parameter whose value is an `s3://` URI that no path-mapping rule matches,
+which OpenJD passes through as is, and a filesystem path that a path-mapping
+rule maps to an `s3://` root.
 
 ---
 
