@@ -30,10 +30,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/uberware/sqi/internal/openjd"
+	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -204,7 +204,7 @@ func buildAssignMsg(
 	// path_mapping.json file in the session working directory so that
 	// applications with native OpenJD path-mapping support can translate paths
 	// themselves.
-	msg.PathMap = buildPathMap(allLocs, worker.ComputeLocation)
+	msg.PathMap = buildPathMap(allLocs, worker.ComputeLocation, hasEXPR)
 
 	// ── Path-translation deliveries ────────────────────────────────────────
 	msg.PathDeliveries = convertPathDeliveries(tmpl.PathTranslation)
@@ -214,12 +214,13 @@ func buildAssignMsg(
 	// and environment variables with concrete local paths for this worker.
 	// This ensures workers with no OpenJD path-mapping support see only
 	// concrete paths.
-	if err := resolveLocURIsInMsg(&msg, allLocs, worker.ComputeLocation); err != nil {
+	stagesLocally := hasDelivery(msg.PathDeliveries, string(openjd.DeliveryStageLocally))
+	if err := resolveLocURIsInMsg(&msg, allLocs, worker.ComputeLocation, stagesLocally); err != nil {
 		return protocol.AssignMsg{}, fmt.Errorf("resolve loc:// URIs: %w", err)
 	}
 
 	// ── Staging manifest (uses already-resolved job parameters) ────────────
-	if hasDelivery(msg.PathDeliveries, string(openjd.DeliveryStageLocally)) {
+	if stagesLocally {
 		msg.Staging = buildStagingManifest(tmpl, msg.JobParameters)
 	}
 
@@ -430,13 +431,14 @@ func buildParameterTypes(stepTmpl *openjd.StepTemplate) map[string]string {
 // specific root (and the two differ), a rule is emitted whose SourcePath is the
 // default root, DestinationPath is the compute-location-specific root, and
 // SourcePathFormat is the OpenJD enum derived from the source root via
-// [detectPathFormat] (WINDOWS for drive-letter/backslash paths, else POSIX).
+// [detectPathFormat] (URI for a URI root in a job that declares EXPR, WINDOWS
+// for drive-letter/backslash paths, else POSIX).
 // This allows workers on non-default compute locations to translate canonical
 // paths transparently.
 //
 // Locations that only have a "default" root are omitted — their canonical
 // paths are already correct and no translation is needed.
-func buildPathMap(locs []store.StorageLocation, computeLocation string) []protocol.PathMapRule {
+func buildPathMap(locs []store.StorageLocation, computeLocation string, exprJob bool) []protocol.PathMapRule {
 	var rules []protocol.PathMapRule
 	for _, loc := range locs {
 		defaultRoot, hasDefault := loc.Roots["default"]
@@ -458,7 +460,7 @@ func buildPathMap(locs []store.StorageLocation, computeLocation string) []protoc
 		}
 
 		rules = append(rules, protocol.PathMapRule{
-			SourcePathFormat: detectPathFormat(defaultRoot),
+			SourcePathFormat: detectPathFormat(defaultRoot, exprJob),
 			SourcePath:       defaultRoot,
 			DestinationPath:  destRoot,
 		})
@@ -467,25 +469,21 @@ func buildPathMap(locs []store.StorageLocation, computeLocation string) []protoc
 }
 
 // detectPathFormat returns the OpenJD pathmapping source-path-format enum for
-// p using a simple heuristic: a path that contains a backslash or begins with a
-// drive-letter specifier (e.g. "C:\\foo" or "C:/foo") is treated as "WINDOWS";
-// everything else (POSIX absolute paths, S3/loc URIs, etc.) is "POSIX".
+// p: "URI" for a path with a URI scheme (e.g. "s3://bucket/prefix" or
+// "https://host/path"; the EXPR path grammar's rule, [expr.IsURIPath]) in a
+// job that declares EXPR, because "URI" is a source_path_format only under the
+// EXPR extension; otherwise [protocol.DetectSourceFormat]'s WINDOWS or POSIX.
 //
-// This is a best-effort classification for OpenJD-aware applications reading
-// path_mapping.json; sqi's own substitution (pathmap.Apply) is format-agnostic
-// and keys solely on the literal SourcePath string.
-func detectPathFormat(p string) string {
-	if strings.Contains(p, `\`) {
-		return "WINDOWS"
+// The label reaches path_mapping.json, for OpenJD-aware applications, and the
+// worker's EXPR path-mapping engine, which matches a URI source by string
+// prefix on a "/" boundary with no normalization. sqi's own substitution
+// (pathmap.Apply) is format-agnostic and keys solely on the literal SourcePath
+// string.
+func detectPathFormat(p string, exprJob bool) string {
+	if exprJob && expr.IsURIPath(p) {
+		return "URI"
 	}
-	// Drive-letter prefix: a single ASCII letter followed by a colon, e.g. "C:".
-	if len(p) >= 2 && p[1] == ':' {
-		c := p[0]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
-			return "WINDOWS"
-		}
-	}
-	return "POSIX"
+	return protocol.DetectSourceFormat(p)
 }
 
 // resolveLocURIsInParamValue concretizes loc:// URIs in one job-parameter
@@ -528,21 +526,40 @@ func resolveLocURIsInParamValue(
 	return openjd.EncodeListParamValue(elems)
 }
 
-// resolveLocURIsInMsg rewrites all loc:// URI references inside msg in-place.
-// It covers the OnRun action command/args, all environment variables and
-// embedded-file data in every AssignEnvironment, and all task parameter values.
-func resolveLocURIsInMsg(
-	msg *protocol.AssignMsg,
-	locs []store.StorageLocation,
-	computeLocation string,
-) error {
-	// Build a quick lookup map by location name.
+// unstagedObjectStoreError is resolveLocURIsInMsg's error when a loc://
+// reference resolves to an s3:// root for the worker's compute location and the
+// job does not enable the stage_locally delivery. sqi never reads object
+// storage itself, so the task would be handed a URI its application cannot
+// open; failing the assignment says why instead. Only a reference sqi resolves
+// is refused: an s3:// URI the template or a parameter value spells out is
+// ordinary path text and passes through, as OpenJD passes an unmapped URI.
+//
+// The test is [openjd.IsS3Root], not the general URI test detectPathFormat
+// uses: s3:// is the only object-store scheme a storage location accepts as a
+// root (any other root is treated as a filesystem path).
+type unstagedObjectStoreError struct {
+	Path string // the s3:// path the reference resolved to
+}
+
+func (e *unstagedObjectStoreError) Error() string {
+	return fmt.Sprintf("resolved path %q is an object-store URI but stage_locally is not enabled for this job; "+
+		"enable the SQI_PATH_TRANSLATION stage_locally delivery or use a filesystem/mounted root", e.Path)
+}
+
+// locResolver returns the function that turns one loc:// reference (the
+// location name and the relative path after it) into a concrete path for a
+// worker in computeLocation. It fails for a location that does not exist, for
+// one with no root for computeLocation ([*openjd.NoRootError]) and, unless
+// stagesLocally, for one whose root there is an s3:// URI
+// ([*unstagedObjectStoreError]).
+func locResolver(
+	locs []store.StorageLocation, computeLocation string, stagesLocally bool,
+) func(name, relPath string) (string, error) {
 	locMap := make(map[string]store.StorageLocation, len(locs))
 	for _, loc := range locs {
 		locMap[loc.Name] = loc
 	}
-
-	resolve := func(name, relPath string) (string, error) {
+	return func(name, relPath string) (string, error) {
 		loc, ok := locMap[name]
 		if !ok {
 			return "", fmt.Errorf("storage location %q not found", name)
@@ -551,8 +568,27 @@ func resolveLocURIsInMsg(
 		if err != nil {
 			return "", err
 		}
-		return openjd.JoinPath(root, relPath), nil
+		path := openjd.JoinPath(root, relPath)
+		if openjd.IsS3Root(root) && !stagesLocally {
+			return "", &unstagedObjectStoreError{Path: path}
+		}
+		return path, nil
 	}
+}
+
+// resolveLocURIsInMsg rewrites all loc:// URI references inside msg in-place.
+// It covers the OnRun action command/args, all environment variables and
+// embedded-file data in every AssignEnvironment, and all task parameter values.
+// A reference that resolves to an s3:// root fails with an
+// [*unstagedObjectStoreError] unless stagesLocally (the job enables the
+// stage_locally delivery).
+func resolveLocURIsInMsg(
+	msg *protocol.AssignMsg,
+	locs []store.StorageLocation,
+	computeLocation string,
+	stagesLocally bool,
+) error {
+	resolve := locResolver(locs, computeLocation, stagesLocally)
 
 	// Resolve job parameters. A PATH job parameter whose value (or applied
 	// default) is a loc:// URI must be concretized here, server-side; otherwise

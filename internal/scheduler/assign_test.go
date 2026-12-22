@@ -611,6 +611,7 @@ func TestBuildPathMap(t *testing.T) {
 		name      string
 		locs      []store.StorageLocation
 		compute   string
+		exprJob   bool // the job declares EXPR, so a URI source is labeled URI
 		wantRules []protocol.PathMapRule
 	}{
 		{
@@ -653,6 +654,20 @@ func TestBuildPathMap(t *testing.T) {
 			},
 		},
 		{
+			name: "s3 URI source root",
+			locs: []store.StorageLocation{
+				{Name: "assets", Roots: map[string]string{
+					"default":   "s3://my-bucket/assets",
+					"cloud_aws": "/local/assets",
+				}},
+			},
+			compute: "cloud_aws",
+			exprJob: true,
+			wantRules: []protocol.PathMapRule{
+				{SourcePathFormat: "URI", SourcePath: "s3://my-bucket/assets", DestinationPath: "/local/assets"},
+			},
+		},
+		{
 			name: "no compute-specific root — omitted",
 			locs: []store.StorageLocation{
 				{Name: "proj", Roots: map[string]string{"default": "/mnt/shared/proj"}},
@@ -675,7 +690,7 @@ func TestBuildPathMap(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildPathMap(tc.locs, tc.compute)
+			got := buildPathMap(tc.locs, tc.compute, tc.exprJob)
 			if len(got) != len(tc.wantRules) {
 				t.Fatalf("buildPathMap returned %d rules; want %d (%+v)", len(got), len(tc.wantRules), got)
 			}
@@ -866,25 +881,76 @@ steps:
 	}
 }
 
-// TestDetectPathFormat verifies the WINDOWS-vs-POSIX heuristic directly.
+// TestDetectPathFormat verifies the URI, WINDOWS and POSIX classification
+// directly. A URI is a scheme of two or more characters followed by "://", the
+// EXPR path grammar's rule, so a drive letter followed by two slashes stays a
+// Windows path. "URI" is a source_path_format only under the EXPR extension, so
+// a job without EXPR gets "POSIX" for a URI source.
 func TestDetectPathFormat(t *testing.T) {
 	tests := []struct {
-		in   string
-		want string
+		in      string
+		exprJob string // the label for a job that declares EXPR
+		baseJob string // the label for a job that does not
 	}{
-		{"/mnt/shared/proj", "POSIX"},
-		{"s3://bucket/assets", "POSIX"},
-		{`C:\proj`, "WINDOWS"},
-		{"C:/proj", "WINDOWS"},
-		{`\\nas\share`, "WINDOWS"},
-		{`relative\path`, "WINDOWS"},
-		{"d:/lower/drive", "WINDOWS"},
-		{"", "POSIX"},
+		{"/mnt/shared/proj", "POSIX", "POSIX"},
+		{"s3://bucket/assets", "URI", "POSIX"},
+		{"s3://bucket", "URI", "POSIX"},
+		{"https://cdn.example.com/models", "URI", "POSIX"},
+		{"fsx://vol/data", "URI", "POSIX"},
+		{"C://scenes", "WINDOWS", "WINDOWS"},
+		{"s3:bucket", "POSIX", "POSIX"},
+		{"/mnt/s3://odd", "POSIX", "POSIX"},
+		{`C:\proj`, "WINDOWS", "WINDOWS"},
+		{"C:/proj", "WINDOWS", "WINDOWS"},
+		{`\\nas\share`, "WINDOWS", "WINDOWS"},
+		{`relative\path`, "WINDOWS", "WINDOWS"},
+		{"d:/lower/drive", "WINDOWS", "WINDOWS"},
+		{"", "POSIX", "POSIX"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.in, func(t *testing.T) {
-			if got := detectPathFormat(tc.in); got != tc.want {
-				t.Errorf("detectPathFormat(%q) = %q; want %q", tc.in, got, tc.want)
+			if got := detectPathFormat(tc.in, true); got != tc.exprJob {
+				t.Errorf("detectPathFormat(%q, EXPR) = %q; want %q", tc.in, got, tc.exprJob)
+			}
+			if got := detectPathFormat(tc.in, false); got != tc.baseJob {
+				t.Errorf("detectPathFormat(%q, no EXPR) = %q; want %q", tc.in, got, tc.baseJob)
+			}
+		})
+	}
+}
+
+// TestBuildAssignPayload_URISourceLabeledForEXPRJobs pins the wiring: the
+// assignment's path map labels a URI source root "URI" when the job declares
+// EXPR and "POSIX" when it does not.
+func TestBuildAssignPayload_URISourceLabeledForEXPRJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name, ext, want string
+	}{
+		{"EXPR job", "extensions: [ EXPR ]\n", "URI"},
+		{"base job", "", "POSIX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpl := "specificationVersion: jobtemplate-2023-09\nname: T\n" + tc.ext +
+				"steps:\n  - name: S\n    script: { actions: { onRun: { command: echo } } }\n"
+			st := newCheckedFake(t)
+			if _, err := st.CreateStorageLocation(t.Context(), store.StorageLocation{
+				ID: uuid.NewString(), Name: "assets",
+				Roots: map[string]string{"default": "s3://my-bucket/assets", "onprem": "/local/assets"},
+			}); err != nil {
+				t.Fatalf("CreateStorageLocation: %v", err)
+			}
+			task, worker, job, step, queue := buildFixture(t, tmpl, store.TemplateFormatYAML, "S")
+			data, err := BuildAssignPayload(t.Context(), task, worker, job, step, queue, uuid.NewString(), st)
+			if err != nil {
+				t.Fatalf("BuildAssignPayload: %v", err)
+			}
+			var msg protocol.AssignMsg
+			if err := json.Unmarshal(data, &msg); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			want := []protocol.PathMapRule{{SourcePathFormat: tc.want, SourcePath: "s3://my-bucket/assets", DestinationPath: "/local/assets"}}
+			if !slices.Equal(msg.PathMap, want) {
+				t.Errorf("PathMap = %+v, want %+v", msg.PathMap, want)
 			}
 		})
 	}

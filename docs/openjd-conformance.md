@@ -335,7 +335,7 @@ results:
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 235 / 240 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 213 / 240 pass, 27 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 220 / 240 pass, 20 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
 | `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
@@ -416,7 +416,10 @@ worker fault limit, a 2 s unschedulable grace and no request rate limit. None
 of these decides whether a template is accepted or what a task prints.
 
 A fixture's `pathMapping` rules become storage locations for the run. These
-fixtures run one at a time, after the others.
+fixtures run one at a time, after the others. A storage location carries no
+source format of its own: the path map labels a root with a URI scheme
+(`s3://`, `https://`) `URI` in a job that declares EXPR, a root with a
+backslash or a drive letter `WINDOWS`, and any other root `POSIX`.
 
 Not applicable:
 
@@ -437,13 +440,12 @@ cause. The main gaps:
 
 - PATH parameter defaults and values are not joined with a base directory
   (§2.2, §2.12).
-- The worker's unstaged-S3 check fails a task whose command line only prints
-  an `s3://` URI.
-- `swap_in_place` path delivery rewrites `RawParam` values.
+- `swap_in_place` path delivery rewrites `RawParam` values, and it replaces a
+  substring rather than a whole path segment. Path-mapping rules with a URI
+  source (`s3://`, `https://`) map correctly through the expression engine,
+  but their fixtures fail on this.
 - Host requirements on farm-defined `amount.custom.*` or `attr.custom.*`
   capabilities are never met.
-- Path-mapping rules with a URI source (`s3://`, `https://`) are untested:
-  the unstaged-S3 check fails those tasks first.
 
 CI runs the suite on Linux. The results above are for a POSIX worker; there
 are no Windows results.

@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"maps"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -194,12 +193,11 @@ func (e *Executor) runTask(
 		return
 	}
 
-	// ── Pre-exec validation: s3:// guard + embedded file write ─────────────────
-	// Guards the object-store path (see guardUnstagedS3) and materializes
-	// step-level embedded files before OnRun.
-	// It also compiles the step's SQI_LOG_CHECKS, if any, into the checker that
-	// watches the process's output.
-	checker, ok := e.preExecValidate(ctx, msg, sess, resolvedRun, resolvedEnvVars, resolvedFiles, &failed)
+	// ── Pre-exec validation: log checks + embedded file write ──────────────────
+	// Compiles the step's SQI_LOG_CHECKS, if any, into the checker that watches
+	// the process's output, and materializes step-level embedded files before
+	// OnRun.
+	checker, ok := e.preExecValidate(ctx, msg, sess, resolvedFiles, &failed)
 	if !ok {
 		return
 	}
@@ -1395,16 +1393,14 @@ func hasDelivery(ds []protocol.PathDelivery, kind string) bool {
 }
 
 // preExecValidate runs the pre-exec steps that sit between resolveAssignment
-// and the process launch: (1) compiling the step's SQI_LOG_CHECKS, (2) the s3://
-// path guard and (3) step embedded-file materialization. It returns the log
-// checker (nil when the step has no checks) and true when all steps pass; false
-// when any failed the task (caller must return).
+// and the process launch: (1) compiling the step's SQI_LOG_CHECKS and (2) step
+// embedded-file materialization. It returns the log checker (nil when the step
+// has no checks) and true when both pass; false when either failed the task
+// (caller must return).
 func (e *Executor) preExecValidate(
 	ctx context.Context,
 	msg *protocol.AssignMsg,
 	sess *session.Session,
-	resolvedRun *protocol.Action,
-	resolvedEnvVars map[string]string,
 	resolvedFiles []protocol.EmbeddedFile,
 	failed *bool,
 ) (*logChecker, bool) {
@@ -1419,9 +1415,6 @@ func (e *Executor) preExecValidate(
 			slog.Any("error", err),
 		)
 		e.failPreExec(msg, sess.ID, failed, fmt.Errorf("invalid SQI_LOG_CHECKS pattern: %w", err))
-		return nil, false
-	}
-	if e.guardUnstagedS3(ctx, msg, sess.ID, resolvedRun, resolvedEnvVars, failed) {
 		return nil, false
 	}
 	// Files are written into the session working directory before OnRun so the
@@ -1440,71 +1433,6 @@ func (e *Executor) preExecValidate(
 		return nil, false
 	}
 	return checker, true
-}
-
-// guardUnstagedS3 checks whether the resolved command/args/env contains an
-// s3:// URI without stage_locally enabled, and if so fails the task pre-exec
-// with a clear reason. It returns true when the task was failed (caller must
-// return), false otherwise.
-func (e *Executor) guardUnstagedS3(
-	ctx context.Context,
-	msg *protocol.AssignMsg,
-	sessID string,
-	resolvedRun *protocol.Action,
-	resolvedEnvVars map[string]string,
-	failed *bool,
-) bool {
-	if hasDelivery(msg.PathDeliveries, "stage_locally") {
-		return false
-	}
-	p, ok := FirstS3Path(resolvedRun, resolvedEnvVars)
-	if !ok {
-		return false
-	}
-	e.logger.ErrorContext(
-		ctx, "executor: object-store path without staging — failing task",
-		slog.String("task_id", msg.TaskID),
-		slog.String("attempt_id", msg.AttemptID),
-		slog.String("path", p),
-	)
-	e.failPreExec(msg, sessID, failed, fmt.Errorf(
-		"resolved path %q is an object-store URI but stage_locally is not enabled for this job; "+
-			"enable the SQI_PATH_TRANSLATION stage_locally delivery or use a filesystem/mounted root", p,
-	))
-	return true
-}
-
-// FirstS3Path returns the first s3:// URI found among the resolved action's
-// command, args, and env-var values, or ("", false) if none. It underpins the
-// pre-exec guard that rejects an object-store path which was not staged to local
-// scratch. Env iteration order is unspecified, so tests should place the token in
-// the command or args when they assert a specific value.
-func FirstS3Path(action *protocol.Action, env map[string]string) (string, bool) {
-	if action != nil {
-		if s, ok := s3Token(action.Command); ok {
-			return s, true
-		}
-		for _, a := range action.Args {
-			if s, ok := s3Token(a); ok {
-				return s, true
-			}
-		}
-	}
-	for _, v := range env {
-		if s, ok := s3Token(v); ok {
-			return s, true
-		}
-	}
-	return "", false
-}
-
-// s3Token returns the substring of s starting at the first lowercase "s3://"
-// occurrence, or ("", false) if absent.
-func s3Token(s string) (string, bool) {
-	if i := strings.Index(s, "s3://"); i >= 0 {
-		return s[i:], true
-	}
-	return "", false
 }
 
 // buildEffectiveLookup handles the staging + path-map phases of runTask.
