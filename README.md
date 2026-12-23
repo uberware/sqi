@@ -4,6 +4,8 @@
 
 📖 **[Documentation](https://uberware.github.io/sqi/)** — quickstart, architecture, configuration, and full reference.
 
+![How sqi works: a job from one machine goes to the sqi server, then to workers, local or cloud](sqi_flow.png)
+
 > **Status:** pre-1.0. `sqi` schedules OpenJD jobs (including the `EXPR` expression-language extension) on pull-based workers, with products and presets, DCC submitters, opt-in authentication (local accounts, API keys, RBAC, LDAP/AD, OAuth2/OIDC SSO), run-as-user task isolation on POSIX and Windows, SQLite or PostgreSQL state, an embedded or external NATS broker, and an optional high-availability scheduler. Auth is off by default. Contributions, feedback, and discussion welcome.
 
 ---
