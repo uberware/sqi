@@ -31,4 +31,10 @@ func (*defaultProbe) CPUCount() int {
 	return runtime.NumCPU()
 }
 
-// OSVersion, RAMMb, and GPUInfo are implemented in the platform-specific files.
+// GPUInfo returns what the platform's detectGPU finds, or a zero GPUInfo if it
+// has not finished within [gpuProbeTimeout].
+func (*defaultProbe) GPUInfo() GPUInfo {
+	return within("GPU detection", gpuProbeTimeout, detectGPU)
+}
+
+// OSVersion, RAMMb and detectGPU are implemented in the platform-specific files.

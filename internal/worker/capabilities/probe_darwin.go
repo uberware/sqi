@@ -24,11 +24,15 @@ func (*defaultProbe) RAMMb() int {
 	return darwinRAMMb()
 }
 
-// GPUInfo returns a zero GPUInfo on macOS. Detecting GPU details without
-// spawning an external process (e.g. system_profiler) requires CGo and IOKit,
-// which the worker does not use.
-func (*defaultProbe) GPUInfo() GPUInfo {
-	return GPUInfo{}
+// detectGPU reports the GPU of an Apple Silicon Mac from sysctl values; see
+// [appleGPU]. Intel Macs are not covered: describing their GPUs needs IOKit
+// through CGo, or an external process.
+func detectGPU() GPUInfo {
+	chip, err := syscall.Sysctl("machdep.cpu.brand_string")
+	if err != nil {
+		chip = ""
+	}
+	return appleGPU(sysctlFlag("hw.optional.arm64"), sysctlFlag("kern.hv_vmm_present"), chip, darwinRAMMb())
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────────
@@ -53,4 +57,10 @@ func darwinRAMMb() int {
 		return int(^uint(0) >> 1)
 	}
 	return int(mb)
+}
+
+// sysctlFlag reports whether the integer sysctl name exists and is not zero.
+func sysctlFlag(name string) bool {
+	v, err := unix.SysctlUint32(name)
+	return err == nil && v != 0
 }

@@ -10,5 +10,5 @@ func (*defaultProbe) OSVersion() string { return "" }
 // RAMMb returns 0 on platforms without explicit support.
 func (*defaultProbe) RAMMb() int { return 0 }
 
-// GPUInfo returns a zero GPUInfo on platforms without explicit support.
-func (*defaultProbe) GPUInfo() GPUInfo { return GPUInfo{} }
+// detectGPU returns a zero GPUInfo on platforms without explicit support.
+func detectGPU() GPUInfo { return GPUInfo{} }

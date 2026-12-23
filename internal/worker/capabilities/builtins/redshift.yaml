@@ -9,9 +9,8 @@
 # Linux. Other layouts, such as C:\ProgramData\Redshift, are found by the PATH
 # probe.
 #
-# This tags the install, not a usable GPU: sqi's GPU probe sees only NVIDIA on
-# Linux, and Redshift also renders on Windows and Apple Silicon. A host with
-# Redshift but no usable GPU can list redshift in capabilities.disable.
+# This tags the install, not a usable GPU. A host with Redshift but no usable
+# GPU can list redshift in capabilities.disable.
 tag: redshift
 checks:
   - exe: redshiftCmdLine

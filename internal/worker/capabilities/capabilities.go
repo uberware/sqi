@@ -28,7 +28,8 @@ import (
 type GPUInfo struct {
 	Vendor string
 	Model  string
-	// VRAMMb is the total VRAM of the first / primary GPU in mebibytes.
+	// VRAMMb is the memory of each GPU in mebibytes: the smallest GPU's when
+	// they differ, 0 when unknown.
 	VRAMMb int
 	Count  int
 }

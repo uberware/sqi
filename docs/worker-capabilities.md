@@ -90,20 +90,45 @@ covers:
 
 | Field | Description |
 |---|---|
-| `gpu.vendor` | GPU vendor string, e.g. `"NVIDIA"` |
-| `gpu.model` | GPU model name from the driver, e.g. `"RTX 4090"` |
-| `gpu.vram_mb` | Total VRAM of the primary GPU in MiB |
+| `gpu.vendor` | GPU vendor: `"NVIDIA"`, `"AMD"`, `"Intel"` or `"Apple"` |
+| `gpu.model` | GPU model name, e.g. `"NVIDIA GeForce RTX 4090"` or `"Apple M2 Max"` |
+| `gpu.vram_mb` | Memory of each GPU in MiB; `0` when unknown |
 | `gpu.count` | Number of GPUs detected |
 
 | Platform | Source |
 |---|---|
-| Linux | `/proc/driver/nvidia/gpus/`, the NVIDIA kernel driver's tree. Only NVIDIA GPUs are detected. |
-| macOS | Not detected. |
-| Windows | Not detected. |
+| Linux | `/proc/driver/nvidia/gpus/`, the NVIDIA kernel driver's tree, for the count and model, and `nvidia-smi` for the memory. Only NVIDIA GPUs are detected. |
+| macOS | The `hw.optional.arm64` and `machdep.cpu.brand_string` sysctls. Only Apple Silicon Macs are detected. |
+| Windows | The device tree and each display driver's registry key. Discrete NVIDIA, AMD and Intel GPUs are detected. |
 
-When no GPU is detected all GPU fields are zero/empty and the worker is not
-reported as GPU-capable. Use the manual tag `gpu` to mark a worker as
-GPU-capable on macOS or Windows.
+**Windows.** Integrated and virtual display adapters do not count, and neither
+does a card that is disabled, reports a problem, or runs on Microsoft's
+fallback display driver because its own is not installed. DXCore says which
+adapters are integrated. Windows versions without DXCore (before build 18936)
+cannot tell an integrated AMD GPU from a discrete one, so there it counts; set
+[`capabilities.gpu.count`](worker-configuration.md#capabilitiesgpucount) on such
+a host.
+
+**macOS.** An Apple Silicon Mac reports one GPU. The GPU uses the machine's RAM,
+so `gpu.vram_mb` is 75% of `ram_mb`, an approximation of what Metal recommends a
+process use. Intel Macs and macOS virtual machines report no GPU.
+
+**Linux.** Without `nvidia-smi` on the worker's `PATH`, `gpu.vram_mb` is `0` and
+a job that requires GPU memory does not match the worker.
+
+**Several GPUs.** `gpu.count` covers all of them. On Windows the other fields
+describe the GPU with the least memory, and on Linux `gpu.vram_mb` is the
+smallest GPU's, so a job matched on GPU memory fits any of them.
+
+Detection waits at most 10 seconds for a driver or `nvidia-smi` that does not
+answer, then logs a warning and starts the worker without the missing values.
+
+When no GPU is detected all GPU fields are zero/empty and a job that requires a
+GPU does not match the worker. To report a GPU `sqi` does not detect, or to hide
+one it does, set
+[`capabilities.gpu`](worker-configuration.md#capabilitiesgpucount) in the
+worker configuration. `sqi-worker start --dry-run` prints the values the worker
+would report.
 
 ---
 
@@ -199,7 +224,7 @@ Each standalone-renderer detector checks `PATH` for the command its preset
 runs, plus the install locations listed in the table. `husk` and `mantra` have
 their own tags, separate from `houdini`, because a worker can have `hython`
 without either renderer. The `redshift` tag marks the Redshift
-install, not a usable GPU; GPU detection covers only NVIDIA on Linux (see
+install, not a usable GPU; a detected GPU is reported separately (see
 [GPU fields](#gpu-fields)). On a host with Redshift but no usable GPU, list
 `redshift` under `capabilities.disable`.
 
@@ -283,7 +308,7 @@ capabilities summary.
 
 Custom detectors are configured under `capabilities.detect` in the worker
 config file (see
-[`docs/worker-configuration.md`](worker-configuration.md#capabilities--software-auto-detection)
+[`docs/worker-configuration.md`](worker-configuration.md#capabilities--software-and-gpu-detection)
 and
 [`config/sqi-worker.example.yaml`](https://github.com/uberware/sqi/blob/main/config/sqi-worker.example.yaml)).
 They use the same schema as the built-ins
@@ -495,7 +520,7 @@ job submissions readable and consistent.
 
 | Tag | Meaning |
 |---|---|
-| `gpu` | Host has a usable GPU (use on macOS/Windows where auto-detection is limited) |
+| `gpu` | Host has a GPU your jobs can use (operator-defined, separate from the detected GPU fields) |
 | `highram` | Host has significantly more RAM than typical (operator-defined threshold) |
 | `maya_<version>` | Maya is installed at the specified version, e.g. `maya_2025` |
 | `houdini_<version>` | Houdini is installed, e.g. `houdini_20_5` |
@@ -544,9 +569,12 @@ clear it, use `os_version=` (which sets `Tags["os_version"] = ""`). A bare
 
 **Hardware values** (`RAMMb`, `CPUCount` and the GPU fields) are reported as
 typed fields in the registration message, not as entries in the `Tags` map,
-and cannot be overridden or removed through `capability_tags`. To route work
-around a wrong value, add a manual tag such as `no-gpu` and write affinity
-rules against that tag instead of the detected field.
+and cannot be overridden or removed through `capability_tags`. The GPU count and
+memory have their own settings,
+[`capabilities.gpu.count`](worker-configuration.md#capabilitiesgpucount) and
+[`capabilities.gpu.memory_mb`](worker-configuration.md#capabilitiesgpumemory_mb).
+To route work around a wrong CPU or RAM value, add a manual tag such as `lowmem`
+and write affinity rules against that tag instead of the detected field.
 
 ---
 
