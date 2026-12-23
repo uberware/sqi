@@ -1161,7 +1161,7 @@ func hasPrefixFold(s, prefix string) bool {
 // time) or when an explicit min cannot be parsed as a positive number.
 func requiredCoresFromAmounts(amts []store.StepAmountRequirement) *int {
 	for _, a := range amts {
-		if !strings.EqualFold(a.Name, "amount.worker.vcpu") {
+		if !strings.EqualFold(a.Name, store.AmountVCPU) {
 			continue
 		}
 		if a.Min == nil {

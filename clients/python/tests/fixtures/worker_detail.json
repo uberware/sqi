@@ -32,5 +32,10 @@
       "status": "running",
       "assigned_at": "2026-01-15T10:02:00Z"
     }
-  ]
+  ],
+  "reserved": {
+    "cpu_count": 12,
+    "memory_mb": 49152,
+    "gpu_count": 1
+  }
 }

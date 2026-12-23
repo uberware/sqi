@@ -8,16 +8,19 @@
 // The policy, in order:
 //
 //  1. Absorb. Ready work that online, enabled, awake workers already have free
-//     cores for is taken off the demand first: workers in no group, then each
-//     group's online members, in group order. After them, each named group's
-//     waking members (asked to start, not registered yet, not disabled)
-//     absorb with all their cores, as pending capacity. Each worker's cores
-//     are spent once across all demand, and a retiring member absorbs nothing.
+//     cores, memory and GPUs for is taken off the demand first: workers in no
+//     group, then each group's online members, in group order. After them, each
+//     named group's waking members (asked to start, not registered yet, not
+//     disabled) absorb with all they have, as pending capacity. What a worker
+//     has free is spent once across all demand, and a retiring member absorbs
+//     nothing.
 //  2. Assign. What is left goes to the groups in priority order, each taking
 //     only work it could run, from queues it serves, up to the machines it
 //     could still add: a sized group's free slots, a named group's wakeable
 //     members. What one group cannot take passes to the next; work no group
-//     can run drives nothing.
+//     can run drives nothing. A group's room and demand are counted in cores: a
+//     task costs its cores or, when larger, the cores that go with its share of
+//     a machine's memory or GPUs.
 //  3. Retire. Online, awake members idle for at least the idle timeout that
 //     absorbed none of the demand are retire candidates, longest idle first,
 //     as many as can go without leaving fewer active members than min_machines
@@ -60,9 +63,9 @@ import (
 // worker in no group.
 type Member struct {
 	Worker store.Worker
-	// CommittedCores is the CPU the worker holds across its assigned and
-	// running tasks, an undeclared task counting as the whole machine.
-	CommittedCores int
+	// Committed is what the worker's assigned and running tasks hold, one
+	// declaring no cores counting as the whole machine.
+	Committed store.Resources
 	// IdleSince is when the worker was first seen holding no task; nil while
 	// it holds any.
 	IdleSince *time.Time
@@ -106,7 +109,9 @@ type Status struct {
 	GroupID, GroupName string
 	// DemandCores is the cores of ready work assigned to the group: work it
 	// could run that no idle worker absorbed and no higher-priority group
-	// took. It never exceeds what the group's free machine slots could hold.
+	// took. A task needing a larger share of a machine's memory or GPUs than of
+	// its cores counts for that share of the cores. It never exceeds what the
+	// group's free machine slots could hold.
 	DemandCores int
 	// DesiredMachines is the total the group should have, counting the
 	// machines present. While its demand calls for machines it is the active
@@ -318,45 +323,46 @@ func Wakeable(w store.Worker, bootTimeout time.Duration, now time.Time) bool {
 	}
 }
 
-// machineCores is what one task declaring no cores costs on w, as the lease
-// path's coresCost: the whole machine, or 1 for a worker that reports
-// no cores.
-func machineCores(w store.Worker) int64 { return max(int64(w.CPUCount), 1) }
-
-// taskCost is the cores one task of item costs on a machine of the given size.
-func taskCost(item DemandItem, machine int64) int64 {
-	if item.Demand.RequiredCores > 0 {
-		return int64(item.Demand.RequiredCores)
+// shareCost is the cores that go with the share of a machine one task takes
+// when it needs need of a resource the machine has total of: that share of
+// machine cores, rounded up and at most all of them.
+func shareCost(need, total, machine int64) int64 {
+	if need <= 0 {
+		return 0
 	}
-	return machine
+	if need >= total {
+		return machine
+	}
+	return ceilDiv(satMul(need, machine), total)
 }
 
-// absorber is a worker whose free cores can take demand.
+// absorber is a worker whose free cores, memory and GPUs can take demand.
 type absorber struct {
 	w    store.Worker
-	free int64
+	free store.Resources
 }
 
 // absorbers lists the workers that can take demand, in absorption order: the
 // online, enabled, awake workers (s.Others by ID, then each group's online
-// members by ID in group order) with their free cores, then each named group's
-// pending members by ID in group order with all their cores. A worker listed
-// more than once appears once, where first seen.
+// members by ID in group order) with what they have free, then each named
+// group's pending members by ID in group order with all they have. One with no
+// free cores is left out. A worker listed more than once appears once, where
+// first seen.
 func absorbers(s Snapshot, plans []*groupPlan) []*absorber {
 	var out []*absorber
 	seen := map[string]bool{}
-	add := func(w store.Worker, free int64) {
+	add := func(w store.Worker, free store.Resources) {
 		if seen[w.ID] {
 			return
 		}
 		seen[w.ID] = true
-		if free > 0 {
+		if free.Cores > 0 {
 			out = append(out, &absorber{w: w, free: free})
 		}
 	}
 	addOnline := func(m Member) {
 		if takesWork(m.Worker) {
-			add(m.Worker, machineCores(m.Worker)-int64(m.CommittedCores))
+			add(m.Worker, m.Worker.Resources().Sub(m.Committed))
 		}
 	}
 	for _, m := range sortedMembers(s.Others) {
@@ -369,34 +375,34 @@ func absorbers(s Snapshot, plans []*groupPlan) []*absorber {
 	}
 	for _, p := range plans {
 		for _, w := range p.pendingMembers {
-			add(w, machineCores(w))
+			add(w, w.Resources())
 		}
 	}
 	return out
 }
 
-// absorb takes off each item the tasks idle workers have free cores for, and
-// returns the tasks left per item and the IDs of the workers that took any.
+// absorb takes off each item the tasks idle workers have room for, and returns
+// the tasks left per item and the IDs of the workers that took any.
 func absorb(s Snapshot, items []DemandItem, plans []*groupPlan) (remaining []int64, absorbed map[string]bool) {
 	pool := absorbers(s, plans)
 	remaining = make([]int64, len(items))
 	absorbed = map[string]bool{}
 	for i, item := range items {
-		left := max(int64(item.Demand.Ready), 0)
+		left := max(item.Demand.Ready, 0)
 		for _, a := range pool {
 			if left == 0 {
 				break
 			}
-			cost := taskCost(item, machineCores(a.w))
-			if a.free < cost || !runs(s, a.w, item) {
+			cost := item.Demand.TaskCost(a.w.CPUCount)
+			took := min(left, a.free.Fits(cost))
+			if took == 0 || !runs(s, a.w, item) {
 				continue
 			}
-			took := min(left, a.free/cost)
-			a.free -= took * cost
+			a.free = a.free.Sub(cost.Times(took))
 			left -= took
 			absorbed[a.w.ID] = true
 		}
-		remaining[i] = left
+		remaining[i] = int64(left)
 	}
 	return remaining, absorbed
 }
@@ -496,24 +502,44 @@ func newGroupPlan(g store.CapacityGroup, members []Member, now time.Time) *group
 // take assigns up to want of item's tasks to the group, as many as fit the
 // cores it can still hold, and returns how many it took. A group takes none
 // of a queue it does not serve, nor of work no machine it could add can run.
+//
+// A task's share of memory and GPUs is taken against one machine that could run
+// it: a sized group's profile, or the mean of a named group's wakeable members
+// that could, so members without the GPUs it needs do not make the others look
+// smaller.
 func (p *groupPlan) take(s Snapshot, item DemandItem, want int64) int64 {
 	if !p.serves(item.Demand.QueueID) {
 		return 0
 	}
 	room := p.room
+	var machineMB, machineGPUs int64 // of one machine that could run it
 	if p.g.Kind == store.CapacityGroupNamed {
 		// Only the members that could run it can be woken for it.
-		capable := int64(0)
+		var capable int64
 		for _, w := range p.wakeable {
 			if runs(s, w, item) {
 				capable++
+				machineMB = satAdd(machineMB, int64(max(w.RAMMb, 0)))
+				machineGPUs = satAdd(machineGPUs, int64(max(w.GPUInfo.Count, 0)))
 			}
 		}
+		if capable == 0 {
+			return 0
+		}
 		room = min(room, satMul(capable, p.perMachine))
-	} else if !runs(s, p.profile, item) {
-		return 0
+		machineMB, machineGPUs = machineMB/capable, machineGPUs/capable
+	} else {
+		if !runs(s, p.profile, item) {
+			return 0
+		}
+		machineMB, machineGPUs = int64(p.profile.RAMMb), int64(p.profile.GPUInfo.Count)
 	}
-	cost := taskCost(item, p.perMachine)
+	task := item.Demand.TaskCost(int(p.perMachine))
+	cost := max(
+		int64(task.Cores),
+		shareCost(int64(task.MemoryMB), machineMB, p.perMachine),
+		shareCost(int64(task.GPUs), machineGPUs, p.perMachine),
+	)
 	took := min(want, room/cost)
 	p.room -= took * cost
 	p.demand += took * cost

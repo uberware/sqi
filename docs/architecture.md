@@ -364,10 +364,15 @@ handleLeaseRequest(workerID, queueID)
   │     disabled, or the request comes from a worker process whose registration has not
   │     landed (its instance_id differs from the stored one, both non-empty); the latter
   │     carries not_registered or worker_id_in_use when the row shows which it is
-  ├─ store.CommittedCores(workerID, worker.CPUCount) → committed (Σ required_cores of assigned+running
-  │     tasks; through index tasks_worker_open it reads only the worker's open tasks)
-  ├─ free = worker.CPUCount − committed
-  │     If free ≤ 0: park request in the per-queue waiter registry (~30 s hold)
+  ├─ store.GetWorkerCommitment(workerID) → what the worker's assigned and running tasks hold:
+  │     Σ required_cores (the whole CPUCount for a task declaring none), and the memory
+  │     and GPUs their steps state (StepHostRequirements.Reserves). One statement; through
+  │     index tasks_worker_open it reads only the worker's open tasks, then their steps by
+  │     primary key. Nothing is stored per task or kept in memory, so a task stops holding
+  │     them when its status leaves assigned/running, and a new leader reads the same ledger
+  ├─ free = the worker's cores, memory and GPUs − committed
+  │     If no core is free: park request in the per-queue waiter registry (~30 s hold).
+  │     No free memory or GPU does not end the walk: a task needing none can still run
   │
   ├─ store.ListReadySteps(farmID, worker.queue_ids, now, after, limit) → one row per
   │     (step, declared core reservation) holding leasable ready tasks, for up to
@@ -388,20 +393,20 @@ handleLeaseRequest(workerID, queueID)
   │  Walk over the rows (internal/scheduler/leasewalk.go):
   ├─ Judge each row once, without reading a task. Cheapest first:
   │     a recorded refusal covers the row's farm, queue, usage pool, job or step;
-  │     the declared cores (the worker's whole CPUCount when undeclared) do not fit
-  │     free; the step does not match the worker (capability/queue/farm/location/
+  │     the declared cores (the worker's whole CPUCount when undeclared), memory or
+  │     GPUs do not fit free; the step does not match the worker (capability/queue/farm/location/
   │     amounts); an EXPR or worker-enforced extension job meets a worker that cannot
   │     run it; the queue's or farm's MaxConcurrentTasks is reached; a requested usage
   │     pool is full or not configured. A job, queue, farm or pool refusal found
   │     here is recorded for the rest of the walk, keyed by what it is about, so it
   │     covers every later row of that farm, queue, pool or job with no further
-  │     read. A core misfit and a step that does not match the worker are not
-  │     recorded, because neither costs a read: free cores only fall, so the same
+  │     read. A resource misfit and a step that does not match the worker are not
+  │     recorded, because neither costs a read: what is free only falls, so the same
   │     arithmetic fails again, and the match is computed from the row alone
   ├─ Drain a passing row with store.ListReadyTasksInStep, in the order task
   │     created_at, id (index tasks_ready_step, each page starting at its
-  │     cursor in the index). The first page is what the worker's free cores
-  │     and the reply can still take; a later one, read only because tasks of
+  │     cursor in the index). The first page is what the worker's free
+  │     resources and the reply can still take; a later one, read only because tasks of
   │     the page before were not leased, doubles, up to 1024, so a step of
   │     skipped tasks costs a few reads. A job found paused, terminal, deleted or
   │     moved to another queue or farm when the drain reads it, or a paused or
@@ -529,7 +534,7 @@ four slots held keeps no pending hand-off at all.
 The woken request walks, and passes the chain on by what its walk found. A walk
 that leased tasks and ran out of free cores or reply room passes it to two more
 requests, since more work may be ready. A walk that passed over work for a
-reason of its own worker's (cores, OS, tags, attributes, queue affiliation, EXPR
+reason of its own worker's (cores, memory, GPUs, OS, tags, attributes, queue affiliation, EXPR
 or extension caps, a storage location with no root for it, a job that excludes
 it or is probing it) passes it to one, as does a walk that found the worker busy
 or failed. A walk that found no ready work, or only work held back for every

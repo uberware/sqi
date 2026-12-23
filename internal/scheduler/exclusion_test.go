@@ -120,7 +120,7 @@ func (f *exclusionFixture) lease(t *testing.T, w store.Worker) []string {
 // leaseAt runs one walk for w as if at now, and returns the leased task IDs.
 func (f *exclusionFixture) leaseAt(t *testing.T, w store.Worker, now time.Time) []string {
 	t.Helper()
-	walk := f.s.newLeaseWalk(w, w.CPUCount)
+	walk := f.s.newLeaseWalk(w, w.Resources())
 	walk.now = now
 	if err := walk.walk(t.Context(), "f1"); err != nil {
 		t.Fatalf("walk: %v", err)

@@ -677,7 +677,7 @@ func TestLeaseWalk_PausedJobDrainsNothing(t *testing.T) {
 		t.Fatalf("PauseJob: %v", err)
 	}
 
-	walk := s.newLeaseWalk(w, w.CPUCount)
+	walk := s.newLeaseWalk(w, w.Resources())
 	if _, err := walk.drainRow(ctx, rows[0]); err != nil {
 		t.Fatalf("drainRow: %v", err)
 	}
@@ -724,7 +724,7 @@ func jobNamesProjects(sub *store.JobSubmission) {
 // does, and returns it.
 func runWalk(t *testing.T, s *Scheduler, w store.Worker) *leaseWalk {
 	t.Helper()
-	walk := s.newLeaseWalk(w, w.CPUCount)
+	walk := s.newLeaseWalk(w, w.Resources())
 	if err := walk.walk(t.Context(), "f1"); err != nil {
 		t.Fatalf("walk: %v", err)
 	}

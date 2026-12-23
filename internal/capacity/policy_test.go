@@ -16,7 +16,8 @@ var now = time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 
 // canRun stands in for the scheduler's couldRun: the step's Name, when set,
 // names a tag the worker must carry; a worker with queue IDs runs only its
-// listed queues; declared cores must fit the machine.
+// listed queues; declared cores and the memory and GPUs needed must fit the
+// machine.
 func canRun(w store.Worker, item DemandItem) bool {
 	if tag := item.Demand.Step.Name; tag != "" {
 		if _, ok := w.Tags[tag]; !ok {
@@ -24,6 +25,10 @@ func canRun(w store.Worker, item DemandItem) bool {
 		}
 	}
 	if !w.ServesQueue(item.Demand.QueueID) {
+		return false
+	}
+	held := item.Demand.Step.HostRequirements.Reserves()
+	if held.MemoryMB > w.RAMMb || held.GPUs > w.GPUInfo.Count {
 		return false
 	}
 	req := item.Demand.RequiredCores
@@ -70,7 +75,7 @@ func disabled(w store.Worker) store.Worker {
 
 // busy is a member running work, committing the given cores.
 func busy(w store.Worker, committed int) Member {
-	return Member{Worker: w, CommittedCores: committed}
+	return Member{Worker: w, Committed: store.Resources{Cores: committed}}
 }
 
 // idle is a member that has been idle for d.

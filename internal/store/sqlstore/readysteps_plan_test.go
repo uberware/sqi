@@ -61,8 +61,8 @@ func TestReadyStepsQuery_WalksLeaseOrder(t *testing.T) {
 }
 
 // TestWorkerOpenTaskQueries_UseWorkerOpenIndex pins that the reads of one
-// worker's assigned and running tasks (the committed cores every lease request
-// sums, the offline reclaim and its job anchors) search tasks_worker_open
+// worker's assigned and running tasks (the commitment every lease request
+// reads, the offline reclaim and its job anchors) search tasks_worker_open
 // (migration 00051), not tasks_assigned_worker_id, which holds every task the
 // worker has ever run.
 func TestWorkerOpenTaskQueries_UseWorkerOpenIndex(t *testing.T) {
@@ -72,7 +72,7 @@ func TestWorkerOpenTaskQueries_UseWorkerOpenIndex(t *testing.T) {
 		name, query string
 		args        []any
 	}{
-		{"committed cores", sqlstore.SQLCommittedCores, []any{4, "w"}},
+		{"commitment", sqlstore.SQLGetWorkerCommitment, []any{"w"}},
 		{"in-flight jobs", sqlstore.SQLWorkerInFlightJobIDs, []any{"w"}},
 		{"reclaim", sqlstore.SQLReclaimWorkerTasks, []any{"now", "w"}},
 	} {
@@ -82,6 +82,17 @@ func TestWorkerOpenTaskQueries_UseWorkerOpenIndex(t *testing.T) {
 				t.Errorf("plan has no %q\nplan:\n  %s", want, strings.Join(plan, "\n  "))
 			}
 		})
+	}
+}
+
+// TestWorkerCommitmentQuery_SeeksSteps pins that the commitment read reaches
+// each open task's step by its primary key, so a lease request never scans
+// steps.
+func TestWorkerCommitmentQuery_SeeksSteps(t *testing.T) {
+	plan := queryPlan(t, openTestStoreWB(t).ReadDB(), sqlstore.SQLGetWorkerCommitment, "w")
+	const want = "SEARCH s USING INDEX sqlite_autoindex_steps_1 (id=?)"
+	if !slices.Contains(plan, want) {
+		t.Errorf("plan has no %q\nplan:\n  %s", want, strings.Join(plan, "\n  "))
 	}
 }
 

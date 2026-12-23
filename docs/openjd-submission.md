@@ -418,7 +418,9 @@ The optional `server_hint` field on a pool records a license server address
 
 ---
 
-## 5. CPU reservations
+## 5. CPU, memory and GPU reservations
+
+### CPU
 
 `amount.worker.vcpu` `min` is a per-task CPU-core reservation. The scheduler
 co-schedules tasks on a worker only while their combined reservations fit the
@@ -474,6 +476,60 @@ hostRequirements:
 > an omitted `min` defaults to the capability's reserved minimum, which is 1 for
 > `amount.worker.vcpu`. Only omitting `amount.worker.vcpu` entirely reserves the
 > whole machine. Declare an explicit `min` to reserve more than one core.
+
+### Memory and GPUs
+
+A task can reserve memory and GPUs the same way, and a worker is leased tasks
+only while their combined cores, memory and GPUs all fit what it reports:
+
+| Amount | Unit | Omitted | What it does |
+|---|---|---|---|
+| `amount.worker.vcpu` | cores | the whole machine | matched and reserved |
+| `amount.worker.memory` | MiB | nothing reserved | matched and reserved |
+| `amount.worker.gpu` | GPUs | nothing reserved | matched and reserved |
+| `amount.worker.gpu.memory` | MiB on each GPU | no requirement | matched only |
+
+```yaml
+hostRequirements:
+  amounts:
+    - name: amount.worker.vcpu
+      min: 4
+    - name: amount.worker.memory
+      min: 24576        # 24 GiB per task
+    - name: amount.worker.gpu
+      min: 1
+```
+
+On a worker with 32 cores, 64 GiB and 4 GPUs, two of these tasks run at once:
+memory runs out first. A third waits until one of them ends, while tasks that
+need less, or no memory, can still use what is left.
+
+- **State the cores too.** A step that omits `amount.worker.vcpu` still takes the
+  whole machine, whatever memory and GPUs it states.
+- **Only `min` reserves**, rounded up to a whole MiB or GPU. `max` limits which
+  workers match: `amount.worker.memory` with `max: 16384` runs only on workers
+  with 16 GiB or less.
+- **A worker that reports no memory or no GPU** is never leased a task needing
+  one. `GET /api/v1/workers/{id}` and the worker's page show what a worker reports
+  and what is reserved on it.
+- **To choose a memory figure**, run the job once and read the peak memory of its
+  tasks, shown with each attempt and on the job.
+
+Limits to know about:
+
+- A reservation is not enforced on the running process. A task that uses more
+  than it reserved is not stopped.
+- A task that needs much memory or many GPUs can wait a long time on a busy farm:
+  smaller tasks behind it take what is free as soon as it frees, and nothing is
+  held back for the larger one.
+- Tasks that state no memory reserve none, so they can still fill a worker's
+  memory between them.
+- The GPU count does not choose a device. Two one-GPU tasks on a two-GPU worker
+  can both use the first GPU unless their commands pick one.
+- On Apple Silicon, GPU memory is system memory. Reserve it under
+  `amount.worker.memory`.
+- Canceling a task frees its reservation at once, while its process may still be
+  stopping.
 
 ---
 

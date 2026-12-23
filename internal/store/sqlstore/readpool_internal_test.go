@@ -64,7 +64,7 @@ func TestPoolFor_RoutesEveryPreparedStatement(t *testing.T) {
 		"sqlListReadyTasks":               sqlListReadyTasks,
 		"sqlCountTasksByJob":              sqlCountTasksByJob,
 		"sqlCountUnschedulableTasksByJob": sqlCountUnschedulableTasksByJob,
-		"sqlCommittedCores":               sqlCommittedCores,
+		"sqlGetWorkerCommitment":          sqlGetWorkerCommitment,
 		"sqlActiveClaimCount":             sqlActiveClaimCount,
 		"sqlListPoolUsage":                sqlListPoolUsage,
 		"sqlGetSessionUserByTokenHash":    sqlGetSessionUserByTokenHash,

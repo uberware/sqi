@@ -72,7 +72,7 @@ func TestLeaseWalk_CountsLeaseOutcomes(t *testing.T) {
 			w := seedWalkFarm(t, inner, nil)
 			s := newMetricsScheduler(tc.setup(t, inner), &recordBus{}, "f1")
 
-			err := s.newLeaseWalk(w, w.CPUCount).walk(t.Context(), "f1")
+			err := s.newLeaseWalk(w, w.Resources()).walk(t.Context(), "f1")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("walk error = %v, want error %v", err, tc.wantErr)
 			}

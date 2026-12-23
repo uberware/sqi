@@ -112,9 +112,9 @@ nats:
 A worker that finds its server over mDNS uses the one broker URL the server
 advertises instead.
 
-A worker executes as many tasks concurrently as it has CPU cores; the server
-gates capacity by CPU-core fit, so there is no per-worker concurrency knob to
-set. On a multi-site farm you may also want to declare where this worker runs
+A worker executes as many tasks concurrently as fit its CPU cores, memory and
+GPUs, which the server accounts for, so there is no per-worker concurrency knob
+to set. On a multi-site farm you may also want to declare where this worker runs
 so the server can resolve storage paths and honour location affinity:
 
 ```yaml

@@ -975,6 +975,20 @@ out. The earliest `first_failed_at` is the `since` that retries every failure
 that led to the exclusions (see [Retry a worker's failed
 tasks](#retry-a-workers-failed-tasks)).
 
+`GET /workers/{id}` alone also carries `reserved`, what the worker's assigned and
+running tasks hold together against its `cpu_count`, `ram_mb` and `gpu.count`:
+
+```json
+"reserved": { "cpu_count": 12, "memory_mb": 49152, "gpu_count": 1 }
+```
+
+A task that declares no cores counts as the whole machine, and one that states no
+memory or GPUs counts as 0 of them (see [CPU, memory and GPU
+reservations](openjd-submission.md#5-cpu-memory-and-gpu-reservations)). It covers
+every task on the worker, including those of jobs a caller limited to its own jobs
+cannot see, and names none of them. It is left out when the server could not read
+it.
+
 A farm carries `failure_alert_reason` and `failure_alert_at` while the farm
 failure alert is raised, and is left without them otherwise (see [What the
 server does by itself](operations.md#what-the-server-does-by-itself)).

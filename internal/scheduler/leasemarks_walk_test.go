@@ -174,9 +174,9 @@ func TestLeaseWalk_DeferredTaskAfterOtherWalk(t *testing.T) {
 			s := newMetricsScheduler(gate, &recordBus{}, "f1")
 			s.leaseMarkWaitBudget = 10 * time.Second
 
-			aDone := startWalk(t.Context(), s.newLeaseWalk(a, a.CPUCount))
+			aDone := startWalk(t.Context(), s.newLeaseWalk(a, a.Resources()))
 			<-gate.entered
-			bWalk := s.newLeaseWalk(b, b.CPUCount)
+			bWalk := s.newLeaseWalk(b, b.Resources())
 			bDone := startWalk(t.Context(), bWalk)
 			waitMarkEvent(t, s, "deferred", 1)
 			close(gate.release)
@@ -211,7 +211,7 @@ func TestLeaseWalk_DeferredTaskAfterUnbuiltLease(t *testing.T) {
 	s.leaseMarkWaitBudget = 10 * time.Second
 
 	other, _ := s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp())
-	bWalk := s.newLeaseWalk(b, b.CPUCount)
+	bWalk := s.newLeaseWalk(b, b.Resources())
 	bDone := startWalk(t.Context(), bWalk)
 	waitMarkEvent(t, s, "deferred", 1)
 	other.resolve(false)
@@ -256,7 +256,7 @@ func TestLeaseWalk_OwnLeaseErrorResolvesMark(t *testing.T) {
 	submitReadyWith(t, inner, "q1", []*int{&one}, nil, nil)
 	s := newMetricsScheduler(errLeaseStore{Store: inner}, &recordBus{}, "f1")
 
-	if err := s.newLeaseWalk(w, w.CPUCount).walk(t.Context(), "f1"); err == nil {
+	if err := s.newLeaseWalk(w, w.Resources()).walk(t.Context(), "f1"); err == nil {
 		t.Fatal("walk succeeded, want the store's error")
 	}
 	if got := s.leaseMarks.len(); got != 0 {
@@ -313,7 +313,7 @@ func TestLeaseWalk_MarkWaitEndsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	start := time.Now()
-	done := startWalk(ctx, s.newLeaseWalk(w, w.CPUCount))
+	done := startWalk(ctx, s.newLeaseWalk(w, w.Resources()))
 	waitMarkEvent(t, s, "waited", 1) // the walk is parking on the other mark
 	cancel()
 	select {
@@ -348,7 +348,7 @@ func TestLeaseWalk_MarkWaitEndsOnResolve(t *testing.T) {
 	s.leaseMarkWaitBudget = budget
 	other, _ := s.leaseMarks.claim(ids[0], s.leaseMarks.pageStamp())
 
-	walk := s.newLeaseWalk(w, w.CPUCount)
+	walk := s.newLeaseWalk(w, w.Resources())
 	start := time.Now()
 	done := startWalk(t.Context(), walk)
 	waitMarkEvent(t, s, "waited", 1) // the walk is parking on the other mark
@@ -515,7 +515,7 @@ func TestLeaseWalk_DeferredTaskThenLaterRow(t *testing.T) {
 				// The other walk holds the first row's first task.
 				other, _ := s.leaseMarks.claim(firstRow[0], s.leaseMarks.pageStamp())
 
-				walk := s.newLeaseWalk(w, w.CPUCount)
+				walk := s.newLeaseWalk(w, w.Resources())
 				done := startWalk(t.Context(), walk)
 				waitMarkEvent(t, s, "waited", 1)
 				other.resolve(tc.taken)

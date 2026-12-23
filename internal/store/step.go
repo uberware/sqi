@@ -86,9 +86,9 @@ type Step struct {
 //   - "attr.worker.computelocation"  → worker compute location name
 //   - "attr.worker.tag.<key>"        → arbitrary worker tag value
 //   - "amount.worker.vcpu"           → worker CPU count
-//   - "amount.worker.memory.mb"      → worker RAM in MiB
-//   - "amount.worker.gpu.count"      → worker GPU count
-//   - "amount.worker.gpu.memory.mb"  → worker GPU VRAM in MiB
+//   - "amount.worker.memory"         → worker RAM in MiB
+//   - "amount.worker.gpu"            → worker GPU count
+//   - "amount.worker.gpu.memory"     → worker GPU VRAM in MiB
 //   - "amount.worker.usagepool.<name>" → named usage pool (capacity check)
 type StepHostRequirements struct {
 	// Amounts are quantifiable requirements such as CPUs, RAM, or GPU VRAM.

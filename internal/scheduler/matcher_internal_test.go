@@ -2,9 +2,8 @@
 
 package scheduler
 
-// White-box tests for matcher.go's firstBlockedPool and stepMatchesWorker and
-// lease.go's coresCost. The behavioral eligibility tests live in
-// matcher_test.go.
+// White-box tests for matcher.go's firstBlockedPool and stepMatchesWorker. The
+// behavioral eligibility tests live in matcher_test.go.
 
 import (
 	"testing"
@@ -121,27 +120,6 @@ func TestStepMatchesWorker_AgreesWithWorkerEligible(t *testing.T) {
 				if gotRej != wantRej || gotOK != wantOK {
 					t.Errorf("stepMatchesWorker = (%v, %v), workerEligible = (%v, %v)", gotRej, gotOK, wantRej, wantOK)
 				}
-			}
-		})
-	}
-}
-
-func TestCoresCost(t *testing.T) {
-	tests := []struct {
-		name     string
-		required int
-		cpus     int
-		want     int
-	}{
-		{name: "undeclared takes the whole machine", required: 0, cpus: 4, want: 4},
-		{name: "undeclared on a worker reporting no cores", required: 0, cpus: 0, want: 1},
-		{name: "declared", required: 2, cpus: 4, want: 2},
-		{name: "negative clamps to one", required: -3, cpus: 4, want: 1},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := coresCost(tc.required, store.Worker{CPUCount: tc.cpus}); got != tc.want {
-				t.Errorf("coresCost(%d, cpus=%d) = %d, want %d", tc.required, tc.cpus, got, tc.want)
 			}
 		})
 	}

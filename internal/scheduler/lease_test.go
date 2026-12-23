@@ -539,10 +539,7 @@ func TestHandleLeaseRequest_ConcurrentSameWorkerDoesNotOverLease(t *testing.T) {
 	wg.Wait()
 
 	// Sum cores across every task now committed to the worker.
-	committed, err := st.CommittedCores(t.Context(), w.ID, w.CPUCount)
-	if err != nil {
-		t.Fatalf("CommittedCores: %v", err)
-	}
+	committed := held(t, st, w.ID).Cores
 	if committed > w.CPUCount {
 		t.Fatalf("committed cores = %d, want ≤ %d (over-lease)", committed, w.CPUCount)
 	}

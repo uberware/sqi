@@ -496,7 +496,7 @@ var fenceReadOnly = []string{
 	"AcquireLeadership", "RenewLeadership", "ReleaseLeadership", "GetLeadership",
 	"UpsertServerMember", "ListServerMembers", "DeleteServerMembersUnseenFor",
 	"Close",
-	"ActiveClaimCount", "CommittedCores", "FailureReasonSummary", "LatestTaskAttempt",
+	"ActiveClaimCount", "GetWorkerCommitment", "FailureReasonSummary", "LatestTaskAttempt",
 	"ListReadyStepDemand", "ListReadySteps", "ListReadyTasksInStep", "ListWorkerCommitments",
 	"CountActiveTasksInFarm", "CountActiveTasksInQueue", "CountIdleWorkers", "CountReadyTasksByQueue",
 	"CountTasksByJob", "CountTasksByJobSteps", "CountUnschedulableTasksByJob", "CountUsers",

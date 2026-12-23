@@ -98,8 +98,8 @@ func TestHandleLeaseRequest_UndeliverableTaskIsFailedAndBatchContinues(t *testin
 	if job := mustJob(t, st, brokenJob); job.Status != store.JobStatusFailed {
 		t.Errorf("broken job = %q, want failed", job.Status)
 	}
-	if cores, err := st.CommittedCores(t.Context(), w.ID, w.CPUCount); err != nil || cores != 1 {
-		t.Errorf("CommittedCores = %d (err %v), want 1 (the healthy task only)", cores, err)
+	if got := held(t, st, w.ID); got != (store.Resources{Cores: 1}) {
+		t.Errorf("held = %+v, want 1 core (the healthy task only)", got)
 	}
 }
 

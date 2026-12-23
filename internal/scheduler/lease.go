@@ -4,8 +4,8 @@ package scheduler
 
 // lease.go implements worker-requested task leasing: a worker asks for work,
 // the scheduler selects a priority-ordered batch of ready tasks the worker is
-// eligible for that fits its free CPU cores, atomically leases them, and returns
-// the assignment payloads.
+// eligible for that fits its free CPU cores, memory and GPUs, atomically leases
+// them, and returns the assignment payloads.
 
 import (
 	"context"
@@ -673,12 +673,12 @@ func marshalLeaseReply(batch [][]byte, refusal *protocol.LeaseRefusal) []byte {
 }
 
 // selectLeaseBatch leases as many ready tasks to worker as fit its free cores,
-// at most [Config.AssignBatchSize], in the store's priority order. It walks the
-// ready steps of the worker's farm and queues ([leaseWalk]): a step the worker
-// cannot take is passed over whole, whatever its number of tasks, so work
-// behind it is still reached. Each leased task is transitioned ready->assigned,
-// given an open attempt, and has its usage-pool claims held; the returned slice
-// holds the marshaled AssignMsg payloads.
+// memory and GPUs, at most [Config.AssignBatchSize], in the store's priority
+// order. It walks the ready steps of the worker's farm and queues
+// ([leaseWalk]): a step the worker cannot take is passed over whole, whatever
+// its number of tasks, so work behind it is still reached. Each leased task is
+// transitioned ready->assigned, given an open attempt, and has its usage-pool
+// claims held; the returned slice holds the marshaled AssignMsg payloads.
 //
 // On a store error it returns the assignments already leased together with the
 // error: those tasks are committed as assigned, so they must reach the worker.
@@ -696,16 +696,12 @@ func (s *Scheduler) selectLeaseBatch(ctx context.Context, worker store.Worker) (
 // ([leaseVerdict]): busy when the worker has no free cores, failed with any
 // error.
 func (s *Scheduler) leaseBatch(ctx context.Context, worker store.Worker) ([][]byte, leaseVerdict, error) {
-	full := worker.CPUCount
-	if full <= 0 {
-		full = 1 // a worker advertising no cores can still run one undeclared task
-	}
-	committed, err := s.store.CommittedCores(ctx, worker.ID, full)
+	committed, err := s.store.GetWorkerCommitment(ctx, worker.ID)
 	if err != nil {
-		return nil, leaseVerdict{failed: true}, fmt.Errorf("lease: committed cores for %s: %w", worker.ID, err)
+		return nil, leaseVerdict{failed: true}, fmt.Errorf("lease: commitment of %s: %w", worker.ID, err)
 	}
-	free := full - committed
-	if free <= 0 {
+	free := worker.Resources().Sub(committed.Held(worker.CPUCount))
+	if free.Cores <= 0 {
 		return nil, leaseVerdict{busy: true}, nil
 	}
 
@@ -732,17 +728,6 @@ func (s *Scheduler) logLeaseRefused(ctx context.Context, taskID string, res stor
 		slog.String("task_id", taskID),
 		slog.String("pool", res.FullPool),
 	)
-}
-
-// coresCost returns the CPU cores one task costs on worker: its declared
-// reservation requiredCores, or the worker's full CPUCount when it is 0
-// (undeclared). A reservation below 1, or an undeclared one on a worker
-// reporting no cores, costs 1.
-func coresCost(requiredCores int, worker store.Worker) int {
-	if requiredCores == 0 && worker.CPUCount > 0 {
-		return worker.CPUCount
-	}
-	return max(requiredCores, 1)
 }
 
 // NoteWorkerRevoked records that workerID's broker credential was revoked, so

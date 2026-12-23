@@ -211,6 +211,18 @@ type workerDetailResponse struct {
 	// passed is probing: the worker may take one task of the job to show it
 	// is healthy again.
 	ExcludedJobs []excludedJobResponse `json:"excluded_jobs"`
+	// Reserved is what the worker's assigned and running tasks hold, whoever
+	// owns their jobs; absent when it could not be read.
+	Reserved *workerReservedResponse `json:"reserved,omitempty"`
+}
+
+// workerReservedResponse is what a worker's tasks hold of its cpu_count, ram_mb
+// and GPU count, as the scheduler counts it: a task declaring no cores takes the
+// whole machine, and one stating no memory or GPUs takes none.
+type workerReservedResponse struct {
+	CPUCount int `json:"cpu_count"`
+	MemoryMB int `json:"memory_mb"`
+	GPUCount int `json:"gpu_count"`
 }
 
 // excludedJobResponse is one job's exclusion of a worker. FirstFailedAt is
@@ -349,6 +361,15 @@ func (h *workerHandler) getWorker(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp.ExcludedJobs = h.excludedJobs(ctx, id)
+
+	if c, err := h.store.GetWorkerCommitment(ctx, id); err != nil {
+		h.logger.ErrorContext(ctx, "workers: read commitment failed",
+			slog.String("worker_id", id), slog.Any("error", err))
+		// Non-fatal, as the active tasks above.
+	} else {
+		held := c.Held(wk.CPUCount)
+		resp.Reserved = &workerReservedResponse{CPUCount: held.Cores, MemoryMB: held.MemoryMB, GPUCount: held.GPUs}
+	}
 
 	writeJSON(w, http.StatusOK, resp)
 }

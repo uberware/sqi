@@ -95,10 +95,10 @@ func (s *Scheduler) deferRestartRegistration(ctx context.Context, msg jetstream.
 		store.StaleRegistration(stored, store.Worker{RegistrationBrokerAt: stamp}) {
 		return false
 	}
-	// Every held task costs at least one core (a declared reservation is at
-	// least 1, and an undeclared one is charged the 1 passed here), so a
-	// positive sum means the previous process holds something to reclaim.
-	if held, err := s.store.CommittedCores(ctx, m.WorkerID, 1); err != nil || held <= 0 {
+	// Every held task either declared at least one core or counts as
+	// undeclared, so the zero value means the previous process holds nothing to
+	// reclaim.
+	if held, err := s.store.GetWorkerCommitment(ctx, m.WorkerID); err != nil || held == (store.WorkerCommitment{}) {
 		return false
 	}
 	return s.holdForTaskStatuses(ctx, msg, m.WorkerID,

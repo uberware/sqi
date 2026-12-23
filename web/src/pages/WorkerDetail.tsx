@@ -154,11 +154,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
             {worker.ram_mb !== undefined && (
               <div className={styles.capField}>
                 <dt>RAM</dt>
-                <dd>
-                  {worker.ram_mb >= 1024
-                    ? `${Math.round(worker.ram_mb / 1024)} GB`
-                    : `${worker.ram_mb} MB`}
-                </dd>
+                <dd>{formatMemory(worker.ram_mb)}</dd>
               </div>
             )}
             {worker.gpu?.vendor && (
@@ -176,11 +172,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
             {worker.gpu?.vram_mb !== undefined && worker.gpu.vram_mb > 0 && (
               <div className={styles.capField}>
                 <dt>GPU VRAM</dt>
-                <dd>
-                  {worker.gpu.vram_mb >= 1024
-                    ? `${Math.round(worker.gpu.vram_mb / 1024)} GB`
-                    : `${worker.gpu.vram_mb} MB`}
-                </dd>
+                <dd>{formatMemory(worker.gpu.vram_mb)}</dd>
               </div>
             )}
             {worker.gpu?.count !== undefined && worker.gpu.count > 0 && (
@@ -192,6 +184,8 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
           </dl>
         </div>
       )}
+
+      <ReservedGroup worker={worker} />
 
       {customTags.length > 0 && (
         <div className={styles.capGroup}>
@@ -224,6 +218,56 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
         )}
       </div>
     </section>
+  )
+}
+
+/** An amount of memory in MiB, as GB to one decimal from 1 GB up. */
+function formatMemory(mb: number): string {
+  return mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${mb} MB`
+}
+
+/**
+ * What the worker's tasks hold of its cores, memory and GPUs. A resource it
+ * neither reports nor has reserved is left out.
+ */
+function ReservedGroup({ worker }: { worker: WorkerDetailType }) {
+  const { reserved } = worker
+  if (!reserved) return null
+  const cores = worker.cpu_count ?? 0
+  const memory = worker.ram_mb ?? 0
+  const gpus = worker.gpu?.count ?? 0
+  const rows = [
+    {
+      label: 'CPU',
+      shown: cores > 0 || reserved.cpu_count > 0,
+      value: `${reserved.cpu_count} of ${cores} cores`,
+    },
+    {
+      label: 'Memory',
+      shown: memory > 0 || reserved.memory_mb > 0,
+      value: `${formatMemory(reserved.memory_mb)} of ${formatMemory(memory)}`,
+    },
+    {
+      label: 'GPUs',
+      shown: gpus > 0 || reserved.gpu_count > 0,
+      value: `${reserved.gpu_count} of ${gpus}`,
+    },
+  ].filter((row) => row.shown)
+  if (rows.length === 0) return null
+  return (
+    <div className={styles.capGroup} role="group" aria-labelledby="worker-reserved-title">
+      <h3 id="worker-reserved-title" className={styles.capGroupTitle}>
+        Reserved by running tasks
+      </h3>
+      <dl className={styles.capGrid}>
+        {rows.map((row) => (
+          <div key={row.label} className={styles.capField}>
+            <dt>{row.label}</dt>
+            <dd>{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   )
 }
 

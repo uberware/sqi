@@ -12,8 +12,8 @@ package scheduler
 // a storage location a task's own parameters name with no root for the worker,
 // found by building that task, which is refused by name for every later task
 // that names it ([leaseWalk.afterNoRoot]). Within one walk a refusal never
-// wears off (the walk's own leases only add to the counts, and the worker's
-// free cores only fall), so each is recorded and refuses every later step it
+// wears off (the walk's own leases only add to the counts, and what the worker
+// has free only falls), so each is recorded and refuses every later step it
 // covers without another store read. A pass is remembered too, which is safe
 // only because [store.TaskStore.LeaseTask] re-checks every cap and is the
 // decision.
@@ -116,7 +116,7 @@ type leaseWalk struct {
 	s      *Scheduler
 	worker store.Worker
 	now    time.Time
-	free   int // cores still free on the worker
+	free   store.Resources // still free on the worker
 	// replyCap is the most tasks one reply carries ([Config.AssignBatchSize]).
 	// settled counts the tasks leased only to be failed as undeliverable,
 	// which count against it with the batch, so a step whose assignment never
@@ -170,10 +170,12 @@ type rowRecords struct {
 	// stallTimeout is the task's resolved stall timeout ([ResolveStallTimeout]).
 	stallTimeout time.Duration
 	pools        map[string]store.UsagePool // nil when the step requests none
+	// cost is what each of the row's tasks takes of the worker.
+	cost store.Resources
 }
 
-// newLeaseWalk starts a walk for worker with free cores free.
-func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
+// newLeaseWalk starts a walk for worker with free still free on it.
+func (s *Scheduler) newLeaseWalk(worker store.Worker, free store.Resources) *leaseWalk {
 	return &leaseWalk{
 		s:      s,
 		worker: worker,
@@ -197,14 +199,15 @@ func (s *Scheduler) newLeaseWalk(worker store.Worker, free int) *leaseWalk {
 }
 
 // full reports whether the walk can take no more tasks: no core is free, or
-// the reply holds as many tasks as it may.
+// the reply holds as many tasks as it may. A worker out of memory or GPUs is
+// not full, because a task needing none of it can still run.
 func (w *leaseWalk) full() bool {
-	return w.free <= 0 || len(w.batch)+w.settled >= w.replyCap
+	return w.free.Cores <= 0 || len(w.batch)+w.settled >= w.replyCap
 }
 
-// room is how many more tasks costing cost cores each the walk can lease.
-func (w *leaseWalk) room(cost int) int {
-	return min(w.free/cost, w.replyCap-len(w.batch)-w.settled)
+// room is how many more tasks costing cost each the walk can lease.
+func (w *leaseWalk) room(cost store.Resources) int {
+	return min(w.free.Fits(cost), w.replyCap-len(w.batch)-w.settled)
 }
 
 // Ready-step page sizes, in steps. A lease usually ends inside its first page,
@@ -396,13 +399,13 @@ func stepPools(step store.Step) []string {
 }
 
 // judgeRow reports whether row may be drained, recording any keyed refusal.
-// The checks run cheapest first, so a recorded refusal, a core misfit or a
-// worker mismatch costs no store read.
+// The checks run cheapest first, so a recorded refusal, a resource misfit
+// or a worker mismatch costs no store read.
 func (w *leaseWalk) judgeRow(ctx context.Context, row store.ReadyStep) (bool, error) {
 	if w.covered(row) {
 		return false, nil
 	}
-	if !w.coresFit(ctx, row) {
+	if !w.fits(ctx, row) {
 		w.skipFor()
 		return false, nil
 	}
@@ -434,21 +437,21 @@ func (w *leaseWalk) judgeRow(ctx context.Context, row store.ReadyStep) (bool, er
 	return w.poolsAllow(ctx, row)
 }
 
-// coresFit reports whether one of row's tasks fits the worker's free cores. A
-// misfit is not recorded: free cores only fall, so a later row of the same
-// size fails the same arithmetic.
-func (w *leaseWalk) coresFit(ctx context.Context, row store.ReadyStep) bool {
-	// A declared reservation above the worker's total cores can never run here
+// fits reports whether one of row's tasks fits the worker's free cores, memory
+// and GPUs. A misfit is not recorded: what is free only falls, so a later row
+// of the same size fails the same arithmetic.
+func (w *leaseWalk) fits(ctx context.Context, row store.ReadyStep) bool {
+	cost, total := row.TaskCost(w.worker.CPUCount), w.worker.Resources()
+	// A task needing more than the worker has in total can never run here
 	// whatever its load; say so, once per row. Debug, because every request
 	// from this worker repeats it while the step waits. This does not change
 	// scheduling.
-	if row.RequiredCores > w.worker.CPUCount {
+	if total.Fits(cost) == 0 {
 		w.s.logger.DebugContext(ctx, "scheduler: task may be unschedulable on this worker",
 			slog.String("step_id", row.Step.ID),
-			slog.Int("required_cores", row.RequiredCores),
-			slog.Int("worker_cores", w.worker.CPUCount))
+			slog.Any("task_needs", cost), slog.Any("worker_has", total))
 	}
-	return coresCost(row.RequiredCores, w.worker) <= w.free
+	return w.free.Fits(cost) > 0
 }
 
 // compatJob returns the job record the cross-binary gates judge row by: one
@@ -564,13 +567,12 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 	}
 	w.rowLost = 0
 
-	cost := coresCost(row.RequiredCores, w.worker)
 	var (
 		after    store.TaskCursor
 		deferred []deferredTask
 	)
 	for limit := 0; ; {
-		room := w.room(cost)
+		room := w.room(rec.cost)
 		if room <= 0 {
 			return false, nil
 		}
@@ -590,7 +592,7 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 			return false, fmt.Errorf("lease: list ready tasks of step %s: %w", row.Step.ID, err)
 		}
 		for _, task := range tasks {
-			if w.outOfRoom(w.room(cost)) { // task remains, unleased
+			if w.outOfRoom(w.room(rec.cost)) { // task remains, unleased
 				return false, nil
 			}
 			if w.skipsRefusedLocation(task) {
@@ -616,7 +618,7 @@ func (w *leaseWalk) drainRow(ctx context.Context, row store.ReadyStep) (stop boo
 			}
 		}
 		if len(tasks) < limit {
-			return w.revisitDeferred(ctx, row, rec, cost, deferred)
+			return w.revisitDeferred(ctx, row, rec, deferred)
 		}
 		last := tasks[len(tasks)-1]
 		after = store.TaskCursor{CreatedAt: last.CreatedAt, ID: last.ID}
@@ -654,10 +656,10 @@ type deferredTask struct {
 // skipped before any wait, since it would not be built whatever that lease's
 // outcome.
 func (w *leaseWalk) revisitDeferred(
-	ctx context.Context, row store.ReadyStep, rec rowRecords, cost int, deferred []deferredTask,
+	ctx context.Context, row store.ReadyStep, rec rowRecords, deferred []deferredTask,
 ) (stop bool, err error) {
 	for _, d := range deferred {
-		if w.outOfRoom(w.room(cost)) { // task remains, unleased
+		if w.outOfRoom(w.room(rec.cost)) { // task remains, unleased
 			return false, nil
 		}
 		if w.skipsRefusedLocation(d.task) {
@@ -727,8 +729,9 @@ func (w *leaseWalk) awaitMark(ctx context.Context, d deferredTask) (*leaseMark, 
 
 // outOfRoom reports whether room, the tasks of a row the walk can still
 // lease, is none, with a ready task of the row known to remain. A walk that is
-// not full has run out of room because that task needs more cores than are
-// left: a misfit specific to this worker, as in [leaseWalk.coresFit].
+// not full has run out of room because that task needs more cores, memory
+// or GPUs than are left: a misfit specific to this worker, as in
+// [leaseWalk.fits].
 func (w *leaseWalk) outOfRoom(room int) bool {
 	if room > 0 {
 		return false
@@ -770,6 +773,7 @@ func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowR
 	rec := rowRecords{
 		job: job, queue: queue,
 		stallTimeout: ResolveStallTimeout(queue, farm, w.s.cfg.DefaultStallTimeout),
+		cost:         row.TaskCost(w.worker.CPUCount),
 	}
 	if len(stepPools(row.Step)) > 0 {
 		if rec.pools, err = w.usagePools(ctx); err != nil {
@@ -781,7 +785,7 @@ func (w *leaseWalk) drainRecords(ctx context.Context, row store.ReadyStep) (rowR
 
 // leaseTask builds one task's assignment and leases it: the only production
 // caller of buildAssignMsg on the lease path. A leased task's payload joins the
-// batch and its cores leave the free count. Its callers skip a task naming a
+// batch and its cost leaves what is free. Its callers skip a task naming a
 // refused location first ([leaseWalk.skipsRefusedLocation]).
 //
 // mark is the walk's claim on the task in [Scheduler.leaseMarks] (nil for
@@ -858,7 +862,7 @@ func (w *leaseWalk) leaseTask(
 		return leaseWalkStopped, fmt.Errorf("lease: marshal payload for %s: %w", task.ID, err)
 	}
 	w.batch = append(w.batch, payload)
-	w.free -= coresCost(row.RequiredCores, w.worker)
+	w.free = w.free.Sub(rec.cost)
 	if w.endProbe(row) {
 		return leaseRowRefused, nil
 	}

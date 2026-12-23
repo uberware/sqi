@@ -353,8 +353,10 @@ A `Worker` also carries `health_reason` (what the worker reports as wrong with
 itself, else `None`), `disabled_reason`, `disabled_auto` (the server disabled it
 after it failed several jobs) and `disabled_at`, and, from `get_worker`,
 `excluded_jobs` (`ExcludedJob`: `job_id`, `job_name`, `failures`,
-`excluded_until`, `first_excluded_at`, `first_failed_at`). A `Farm` carries `failure_alert_reason`
-and `failure_alert_at` while its failure alert is raised.
+`excluded_until`, `first_excluded_at`, `first_failed_at`) and `reserved`
+(`WorkerReserved`: the `cpu_count`, `memory_mb` and `gpu_count` its tasks hold).
+A `Farm` carries `failure_alert_reason` and `failure_alert_at` while its failure
+alert is raised.
 
 It also carries `name` (its display label; fall back to `hostname` when empty),
 `arch`, `cloud_instance_id` and `has_wake_address`; its capacity-group power

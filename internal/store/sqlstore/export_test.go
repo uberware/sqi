@@ -40,7 +40,7 @@ const (
 	SQLCancelJobTasks            = sqlCancelJobTasks
 	SQLNextAttemptNumber         = sqlNextAttemptNumber
 	SQLWorkerInFlightJobIDs      = sqlWorkerInFlightJobIDs
-	SQLCommittedCores            = sqlCommittedCores
+	SQLGetWorkerCommitment       = sqlGetWorkerCommitment
 	SQLListProbingJobs           = sqlListProbingJobs
 	SQLListJobExclusions         = sqlListJobExclusions
 	SQLListWorkerExclusions      = sqlListWorkerExclusions

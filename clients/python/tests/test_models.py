@@ -35,6 +35,7 @@ from sqi_client.models import (
     TaskStatus,
     UsagePool,
     Worker,
+    WorkerReserved,
     WorkerStatus,
 )
 
@@ -545,6 +546,22 @@ def test_worker_detail_current_tasks() -> None:
     assert current.name == "Render-1001"
     assert current.status is TaskStatus.RUNNING
     assert current.assigned_at == datetime(2026, 1, 15, 10, 2, 0, tzinfo=timezone.utc)
+
+
+def test_worker_detail_reserved() -> None:
+    worker = Worker.from_dict(load("worker_detail"))
+    assert worker.reserved == WorkerReserved(cpu_count=12, memory_mb=49152, gpu_count=1)
+
+
+@pytest.mark.parametrize("value", [None, "lots", []])
+def test_worker_reserved_none_when_not_an_object(value: object) -> None:
+    raw = load("worker_detail")
+    raw["reserved"] = value
+    assert Worker.from_dict(raw).reserved is None
+
+
+def test_worker_reserved_none_on_a_list_level_worker() -> None:
+    assert Worker.from_dict(load("worker")).reserved is None
 
 
 def test_worker_missing_gpu_yields_empty_gpuinfo() -> None:

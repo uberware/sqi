@@ -425,6 +425,18 @@ export interface CurrentTask {
   assigned_at?: string
 }
 
+/**
+ * What a worker's assigned and running tasks hold together. A task that declares
+ * no cores counts as the whole machine; one that states no memory or GPUs counts
+ * as 0 of them.
+ */
+export interface WorkerReserved {
+  cpu_count: number
+  /** Memory in MiB. */
+  memory_mb: number
+  gpu_count: number
+}
+
 /** Wire shape returned by GET /api/v1/workers/{id}. */
 export interface WorkerDetail extends Worker {
   /** The network interfaces reported at registration (what a wake-on-LAN packet is addressed with). */
@@ -433,6 +445,8 @@ export interface WorkerDetail extends Worker {
   current_tasks: CurrentTask[]
   /** The unfinished jobs that have excluded this worker after its repeated failures; empty when none. */
   excluded_jobs: ExcludedJob[]
+  /** What the worker's tasks hold; absent when the server could not read it. */
+  reserved?: WorkerReserved
 }
 
 /**
