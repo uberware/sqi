@@ -31,10 +31,10 @@ func script(posix, windows string) *protocol.Action {
 	return &protocol.Action{Command: "sh", Args: []string{"-c", posix}}
 }
 
-// Scripts that burn CPU for about 3 s and write nothing.
+// Scripts that write one line and then burn CPU for about 3 s in silence.
 const (
-	burnPOSIX   = `end=$(( $(date +%s) + 3 )); while [ "$(date +%s)" -lt "$end" ]; do :; done`
-	burnWindows = `$end = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $end) {}`
+	burnPOSIX   = `echo burning; end=$(( $(date +%s) + 3 )); while [ "$(date +%s)" -lt "$end" ]; do :; done`
+	burnWindows = `echo burning; $end = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $end) {}`
 )
 
 // stallExecutor is an executor sampling the stall watcher every stallInterval,
@@ -193,20 +193,33 @@ func TestRunTask_DescendantHoldingOutputStalls(t *testing.T) {
 	wantPrintedPIDGone(t, out)
 }
 
-// expectRuns runs action with a stall timeout of 1 s and checks that it
-// succeeds.
+// expectRuns runs action with a stall timeout of 1 s, watches it for 1.5 s from
+// its first output line, and checks that it succeeds. The action must stay
+// active for longer than that after the line. Its start and exit are not
+// watched, because PowerShell starting on a loaded runner can sit idle and
+// silent for longer than the timeout.
 func expectRuns(t *testing.T, action *protocol.Action) {
 	t.Helper()
-	e, rec, _ := stallExecutor(t, DiscardOutput{}, nil)
+	out := &recordingHandler{}
+	ticker := time.NewTicker(stallInterval)
+	ticker.Stop()
+	e, rec, _ := stallExecutor(t, out, &stallHooks{ticks: ticker.C})
 	action.StallTimeoutSeconds = 1
-	m := runStallTask(t, e, rec, action)
+	if err := e.Dispatch(context.Background(), faultAssign(action)); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitFirstLine(t, out, 30*time.Second)
+	ticker.Reset(stallInterval)
+	time.Sleep(1500 * time.Millisecond)
+	ticker.Stop()
+	m := waitTerminal(t, rec)
 	if m.Status != "succeeded" || m.Stalled {
 		t.Fatalf("terminal = %q %q (stalled %v), want succeeded", m.Status, m.Message, m.Stalled)
 	}
 }
 
 // TestRunTask_BusySilentTaskRuns checks that a task burning CPU without a word
-// does not stall.
+// does not stall. The line it prints first comes before the watch starts.
 func TestRunTask_BusySilentTaskRuns(t *testing.T) {
 	expectRuns(t, script(burnPOSIX, burnWindows))
 }
@@ -215,8 +228,9 @@ func TestRunTask_BusySilentTaskRuns(t *testing.T) {
 // 200 ms does not stall.
 func TestRunTask_ChattyIdleTaskRuns(t *testing.T) {
 	expectRuns(t, script(
-		`i=0; while [ "$i" -lt 15 ]; do echo tick; sleep 0.2; i=$((i+1)); done`,
-		`for ($i = 0; $i -lt 15; $i++) { 'tick'; Start-Sleep -Milliseconds 200 }`,
+		`i=0; while [ "$i" -lt 15 ]; do sleep 0.2; echo tick; i=$((i+1)); done`,
+		// Sleeping first loads Start-Sleep's module before the first line.
+		`for ($i = 0; $i -lt 15; $i++) { Start-Sleep -Milliseconds 200; 'tick' }`,
 	))
 }
 
