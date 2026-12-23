@@ -548,10 +548,9 @@ presets:
         scene-pattern substitution; the windows-path case shows a native
         C:\... pattern reaching the renderer intact. A bad pattern is rejected
         at submission. Scheduling gates on the redshift install tag, not on a
-        detected GPU: sqi's GPU probe sees only NVIDIA on Linux, and Redshift
-        also renders on Windows and Apple Silicon. The operator excludes a host
-        with no usable GPU (capabilities.disable). Unverified: licensing,
-        device selection and exit codes.
+        detected GPU. The operator excludes a host with no usable GPU
+        (capabilities.disable). Unverified: licensing, device selection and
+        exit codes.
     tier3:
       case: TestPresetTier3/redshift-standalone-render/default
       required_on: [linux, darwin, windows]

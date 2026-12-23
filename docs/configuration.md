@@ -2998,7 +2998,7 @@ above for the pairings and what an operator sees, and
 [Worker configuration → `expr`](worker-configuration.md#expr--expr-expression-limits)
 for the keys themselves.
 
-### Capability auto-detection (`capabilities.detect` / `capabilities.disable`)
+### Capability auto-detection (`capabilities.*`)
 
 Controls the worker's software capability auto-detection. Built-in detectors
 for Maya, Nuke, Houdini, Blender, Cinema 4D, 3ds Max, After Effects,
@@ -3016,6 +3016,8 @@ tags relate to the reference DCC products/presets.
 |---|---|---|---|---|
 | `capabilities.detect` | `[]Detector` | `[]` | — (config file only) | Custom detectors for in-house tools, same schema as the built-ins. |
 | `capabilities.disable` | `[]string` | `[]` | `SQI_WORKER_CAPABILITIES_DISABLE` (comma-separated, appended) | Turn off a built-in detector by tag name, e.g. `[blender]`. |
+| `capabilities.gpu.count` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_COUNT` | Number of GPUs to report in place of the detected number; `0` reports none. |
+| `capabilities.gpu.memory_mb` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB` | Memory of each GPU in MiB, in place of the detected value. |
 
 ```yaml
 capabilities:

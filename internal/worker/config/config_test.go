@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -784,6 +785,70 @@ capabilities:
 	// Env-provided disable appends to file-provided disable.
 	if got := strings.Join(cfg.Capabilities.Disable, ","); got != "blender,nuke" {
 		t.Errorf("disable merge: got %q, want blender,nuke", got)
+	}
+}
+
+func TestLoad_CapabilitiesGPU(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sqi-worker.yaml")
+	if err := os.WriteFile(path, []byte("capabilities:\n  gpu:\n    count: 2\n    memory_mb: 8192\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	load := func(t *testing.T, path string) capabilities.GPUConfig {
+		t.Helper()
+		cfg, err := Load(path, FlagOverrides{})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg.Capabilities.GPU
+	}
+	check := func(t *testing.T, name string, got *int, want int) {
+		t.Helper()
+		if got == nil || *got != want {
+			t.Errorf("%s = %v, want %d", name, got, want)
+		}
+	}
+
+	t.Run("unset", func(t *testing.T) {
+		if got := load(t, ""); got.Count != nil || got.MemoryMb != nil {
+			t.Errorf("GPU = %+v, want both unset", got)
+		}
+	})
+	t.Run("file", func(t *testing.T) {
+		got := load(t, path)
+		check(t, "count", got.Count, 2)
+		check(t, "memory_mb", got.MemoryMb, 8192)
+	})
+	t.Run("environment wins over the file", func(t *testing.T) {
+		t.Setenv("SQI_WORKER_CAPABILITIES_GPU_COUNT", "0")
+		got := load(t, path)
+		check(t, "count", got.Count, 0)
+		check(t, "memory_mb", got.MemoryMb, 8192)
+	})
+	t.Run("environment alone", func(t *testing.T) {
+		t.Setenv("SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB", "16384")
+		got := load(t, "")
+		if got.Count != nil {
+			t.Errorf("count = %d, want it unset", *got.Count)
+		}
+		check(t, "memory_mb", got.MemoryMb, 16384)
+	})
+	t.Run("malformed environment", func(t *testing.T) {
+		t.Setenv("SQI_WORKER_CAPABILITIES_GPU_COUNT", "two")
+		if _, err := Load("", FlagOverrides{}); err == nil || !strings.Contains(err.Error(), "SQI_WORKER_CAPABILITIES_GPU_COUNT") {
+			t.Errorf("Load error = %v, want one naming the variable", err)
+		}
+	})
+}
+
+func TestValidate_RejectsNegativeGPU(t *testing.T) {
+	cfg := Default()
+	cfg.Capabilities.GPU = capabilities.GPUConfig{Count: new(-1), MemoryMb: new(-1)}
+	var got []string
+	for _, e := range Validate(cfg) {
+		got = append(got, e.Field)
+	}
+	if want := []string{"capabilities.gpu.count", "capabilities.gpu.memory_mb"}; !slices.Equal(got, want) {
+		t.Errorf("Validate fields = %v, want %v", got, want)
 	}
 }
 

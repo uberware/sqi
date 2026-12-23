@@ -516,6 +516,14 @@ diagnostics:
 #         from: "mytool(?P<v>[0-9.]+)"
 #   disable: [blender]      # turn off a built-in that misfires on this host
 #                           # (also: SQI_WORKER_CAPABILITIES_DISABLE=blender,nuke)
+#   # Override the detected GPU. Leave both out to report what is detected.
+#   gpu:
+#     # Number of GPUs to report; 0 keeps GPU jobs off this machine.
+#     # Type: int   Env: SQI_WORKER_CAPABILITIES_GPU_COUNT
+#     count: 1
+#     # Memory of each GPU in MiB; the smallest one's if they differ.
+#     # Type: int   Env: SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB
+#     memory_mb: 16384
 
 # ── Run-as-user isolation ──────────────────────────────────────────────────────
 # Runs job-supplied task and environment actions as the OS user configured on

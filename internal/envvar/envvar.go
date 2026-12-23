@@ -51,6 +51,15 @@ func Int(dst *int, key string) error {
 	return set(dst, key, "integer", "", strconv.Atoi)
 }
 
+// OptionalInt sets dst from an integer-valued variable, for a setting where
+// unset differs from 0.
+func OptionalInt(dst **int, key string) error {
+	return set(dst, key, "integer", "", func(s string) (*int, error) {
+		n, err := strconv.Atoi(s)
+		return &n, err
+	})
+}
+
 // Int64 sets dst from an int64-valued variable.
 func Int64(dst *int64, key string) error {
 	return set(dst, key, "integer", "", func(s string) (int64, error) {

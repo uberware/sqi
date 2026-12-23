@@ -367,6 +367,9 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 		slog.String("os", caps.OS),
 		slog.Int("cpu_count", caps.CPUCount),
 		slog.Int("ram_mb", caps.RAMMb),
+		slog.Int("gpu_count", caps.GPU.Count),
+		slog.String("gpu_model", caps.GPU.Model),
+		slog.Int("gpu_memory_mb", caps.GPU.VRAMMb),
 	)
 
 	<-ctx.Done()

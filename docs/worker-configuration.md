@@ -1689,9 +1689,9 @@ expr:
 
 ---
 
-## `capabilities` — Software auto-detection
+## `capabilities` — Software and GPU detection
 
-Configures software detection. Twenty-six built-in detectors (Maya, Nuke,
+Configures software detection and overrides the detected GPU. Twenty-six built-in detectors (Maya, Nuke,
 Houdini, Blender, Cinema 4D, 3ds Max, After Effects, Mistika Boutique/Ultima,
 Mistika VR, Mistika Workflows, ffmpeg, the standalone renderers Arnold kick,
 V-Ray, husk, Redshift, RenderMan, 3Delight and Mantra, Katana, Fusion, Silhouette, VRED, KeyShot, Modo, Unreal Engine 5, and oiiotool) run at
@@ -1754,6 +1754,42 @@ SQI_WORKER_CAPABILITIES_DISABLE=blender,nuke sqi-worker start
 Run `sqi-worker capabilities` to print every tag the worker would advertise,
 with its source (`auto`, `builtin:<tag>`, `custom`, or `manual`), to check
 whether a detector fires.
+
+### `capabilities.gpu.count`
+
+| | |
+|---|---|
+| **Type** | `int` |
+| **Default** | unset (report the detected GPUs) |
+| **Env var** | `SQI_WORKER_CAPABILITIES_GPU_COUNT` |
+| **Since** | v0.7.0 |
+
+The number of GPUs the worker reports, in place of the detected number. `0`
+reports no GPU, which keeps jobs that require one off the machine. Set it
+together with `capabilities.gpu.memory_mb` to report a GPU `sqi` does not
+detect, such as an AMD GPU on Linux or the GPU of an Intel Mac. See [GPU
+fields](worker-capabilities.md#gpu-fields) for what is detected on each
+platform.
+
+```yaml
+capabilities:
+  gpu:
+    count: 1
+    memory_mb: 16384
+```
+
+### `capabilities.gpu.memory_mb`
+
+| | |
+|---|---|
+| **Type** | `int` (MiB) |
+| **Default** | unset (report the detected memory) |
+| **Env var** | `SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB` |
+| **Since** | v0.7.0 |
+
+The memory of each GPU, in place of the detected value. On a machine with
+different GPUs, use the smallest one's. It has no effect on a worker that
+reports no GPU.
 
 ---
 
@@ -2275,6 +2311,8 @@ log_streamer:
 | `expr.let_retained_bytes` | int | `10000000` | `SQI_WORKER_EXPR_LET_RETAINED_BYTES` | — | |
 | `capabilities.detect` | `[]Detector` | `[]` | — (config file only) | — | |
 | `capabilities.disable` | `[]string` | `[]` | `SQI_WORKER_CAPABILITIES_DISABLE` | — | |
+| `capabilities.gpu.count` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_COUNT` | — | v0.7.0 |
+| `capabilities.gpu.memory_mb` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB` | — | v0.7.0 |
 | `staging.scratch_dir` | string | `""` | — (config file only) | — | |
 | `staging.sync_command` | string | `""` | — (config file only) | — | |
 | `staging.defaults` | bool | `true` | `SQI_STAGING_DEFAULTS` | — | |

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // OSVersion reads /etc/os-release and returns the VERSION_ID value (e.g.
@@ -25,11 +26,20 @@ func (*defaultProbe) RAMMb() int {
 	return linuxRAMMb()
 }
 
-// GPUInfo attempts to detect NVIDIA GPUs via the kernel driver's sysfs tree at
+// nvidiaSMITimeout is short enough that a hung nvidia-smi costs only the GPUs'
+// memory: the rest is still reported within [gpuProbeTimeout].
+const nvidiaSMITimeout = 5 * time.Second
+
+// detectGPU attempts to detect NVIDIA GPUs via the kernel driver's tree at
 // /proc/driver/nvidia/gpus/. Returns a zero GPUInfo when no NVIDIA GPUs are
-// found, when the driver is not loaded, or when reads fail.
-func (*defaultProbe) GPUInfo() GPUInfo {
-	return linuxGPUInfo()
+// found, when the driver is not loaded, or when reads fail. The tree does not
+// give the GPUs' memory, so that comes from nvidia-smi and is 0 without it.
+func detectGPU() GPUInfo {
+	gpu := nvidiaProcGPU("/proc/driver/nvidia/gpus")
+	if gpu.Count > 0 {
+		gpu.VRAMMb = nvidiaSMIMemory("nvidia-smi", nvidiaSMITimeout)
+	}
+	return gpu
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────────
@@ -90,9 +100,10 @@ func linuxRAMMb() int {
 	return 0
 }
 
-func linuxGPUInfo() GPUInfo {
-	const nvidiaGPUDir = "/proc/driver/nvidia/gpus"
-	entries, err := os.ReadDir(nvidiaGPUDir)
+// nvidiaProcGPU describes the GPUs in dir, the NVIDIA kernel driver's gpus
+// tree, apart from their memory.
+func nvidiaProcGPU(dir string) GPUInfo {
+	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) == 0 {
 		return GPUInfo{}
 	}
@@ -102,33 +113,13 @@ func linuxGPUInfo() GPUInfo {
 		Count:  len(entries),
 	}
 
-	// Attempt to parse the first GPU's information file for Model and Memory.
-	infoPath := filepath.Join(nvidiaGPUDir, entries[0].Name(), "information")
-	data, err := os.ReadFile(infoPath)
+	data, err := os.ReadFile(filepath.Join(dir, entries[0].Name(), "information"))
 	if err != nil {
 		return gpu
 	}
-
-	sc := bufio.NewScanner(strings.NewReader(string(data)))
-	for sc.Scan() {
-		line := sc.Text()
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		switch k {
-		case "Model":
-			gpu.Model = v
-		case "GPU Memory":
-			// Format: "4096 MB" or similar.
-			fields := strings.Fields(v)
-			if len(fields) >= 1 {
-				if mb, err := strconv.Atoi(fields[0]); err == nil {
-					gpu.VRAMMb = mb
-				}
-			}
+	for line := range strings.Lines(string(data)) {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "Model" {
+			gpu.Model = strings.TrimSpace(v)
 		}
 	}
 	return gpu

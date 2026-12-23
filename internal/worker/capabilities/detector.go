@@ -73,6 +73,7 @@ type Detector struct {
 type CapabilitiesConfig struct {
 	Detect  []Detector `yaml:"detect"`
 	Disable []string   `yaml:"disable"`
+	GPU     GPUConfig  `yaml:"gpu"`
 }
 
 var validOS = map[string]bool{"": true, "linux": true, "darwin": true, "windows": true}

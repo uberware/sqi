@@ -24,10 +24,14 @@ func (*defaultProbe) RAMMb() int {
 	return windowsRAMMb()
 }
 
-// GPUInfo returns a zero GPUInfo on Windows: GPU detection via WMI or
-// Direct3D is not implemented.
-func (*defaultProbe) GPUInfo() GPUInfo {
-	return GPUInfo{}
+// detectGPU reports the host's discrete GPUs; see [discreteGPU]. Returns a zero
+// GPUInfo when there are none or the device list cannot be read.
+func detectGPU() GPUInfo {
+	adapters, err := displayAdapters()
+	if err != nil {
+		return GPUInfo{}
+	}
+	return discreteGPU(adapters, integratedAdapters())
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────────

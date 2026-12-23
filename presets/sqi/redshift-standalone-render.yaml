@@ -33,10 +33,9 @@ readme: |
   Output paths come from the scene files.
 
   Redshift renders on the GPU. Work goes to any worker with Redshift installed,
-  whether or not sqi has detected a GPU on it: sqi detects GPUs only on Linux
-  hosts with NVIDIA drivers, and Redshift also renders on Windows and on Apple
-  Silicon Macs. To keep Redshift work off a worker that has no usable GPU, list
-  `redshift` under `capabilities.disable` in that worker's configuration.
+  whether or not sqi has detected a GPU on it. To keep Redshift work off a
+  worker that has no usable GPU, list `redshift` under `capabilities.disable` in
+  that worker's configuration.
 
   ## Requirements
 

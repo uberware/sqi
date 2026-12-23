@@ -69,7 +69,8 @@ type WorkerConfig struct {
 	Staging StagingConfig `yaml:"staging"`
 
 	// Capabilities configures software capability auto-detection (built-in DCC
-	// detectors plus custom detectors and a disable list).
+	// detectors plus custom detectors and a disable list) and overrides the
+	// detected GPU.
 	Capabilities capabilities.CapabilitiesConfig `yaml:"capabilities"`
 
 	// Isolation controls running tasks as a queue-configured OS user
@@ -1034,7 +1035,7 @@ func applyEnv(cfg *WorkerConfig) error {
 	applyLogStreamerEnv(&cfg.LogStreamer, collect)
 	collect(envvar.Bool(&cfg.Diagnostics.Enabled, "SQI_DIAGNOSTICS_ENABLED"))
 	collect(envvar.Bool(&cfg.Staging.Defaults, "SQI_STAGING_DEFAULTS"))
-	applyCapabilitiesEnv(&cfg.Capabilities)
+	applyCapabilitiesEnv(&cfg.Capabilities, collect)
 	applyIsolationEnv(&cfg.Isolation, collect)
 	applyExprEnv(&cfg.Expr, collect)
 	applyHealthEnv(&cfg.Health, collect)
@@ -1067,10 +1068,12 @@ func applyIsolationEnv(c *IsolationConfig, collect func(error)) {
 	envvar.StringSlice(&c.EnvPassthrough, "SQI_WORKER_ISOLATION_ENV_PASSTHROUGH")
 }
 
-func applyCapabilitiesEnv(c *capabilities.CapabilitiesConfig) {
+func applyCapabilitiesEnv(c *capabilities.CapabilitiesConfig, collect func(error)) {
 	var disable []string
 	envvar.StringSlice(&disable, "SQI_WORKER_CAPABILITIES_DISABLE")
 	c.Disable = append(c.Disable, disable...)
+	collect(envvar.OptionalInt(&c.GPU.Count, "SQI_WORKER_CAPABILITIES_GPU_COUNT"))
+	collect(envvar.OptionalInt(&c.GPU.MemoryMb, "SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB"))
 }
 
 func applyNATSEnv(c *NATSConfig, collect func(error)) {
@@ -1240,12 +1243,7 @@ func Validate(cfg WorkerConfig) []ValidationError {
 	errs = append(errs, validateLogFile(cfg.Log)...)
 	errs = append(errs, validateLogStreamer(cfg.LogStreamer)...)
 
-	for i, d := range cfg.Capabilities.Detect {
-		if err := d.Validate(); err != nil {
-			errs = append(errs, ValidationError{Field: fmt.Sprintf("capabilities.detect[%d]", i), Message: err.Error()})
-		}
-	}
-
+	errs = append(errs, validateCapabilities(cfg.Capabilities)...)
 	errs = append(errs, validateIsolation(cfg)...)
 	errs = append(errs, validatePreemption(cfg.Worker.Preemption)...)
 	errs = append(errs, validateCloudInstanceID(cfg.Worker.CloudInstanceID)...)
@@ -1257,6 +1255,27 @@ func Validate(cfg WorkerConfig) []ValidationError {
 	errs = append(errs, validateNATSTLSMode(cfg.NATS)...)
 	errs = append(errs, validateMetricsTLS(cfg.Metrics)...)
 
+	return errs
+}
+
+func validateCapabilities(c capabilities.CapabilitiesConfig) []ValidationError {
+	var errs []ValidationError
+	for i, d := range c.Detect {
+		if err := d.Validate(); err != nil {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("capabilities.detect[%d]", i), Message: err.Error()})
+		}
+	}
+	for _, f := range []struct {
+		field string
+		value *int
+	}{
+		{"capabilities.gpu.count", c.GPU.Count},
+		{"capabilities.gpu.memory_mb", c.GPU.MemoryMb},
+	} {
+		if f.value != nil && *f.value < 0 {
+			errs = append(errs, ValidationError{Field: f.field, Message: "must not be negative"})
+		}
+	}
 	return errs
 }
 

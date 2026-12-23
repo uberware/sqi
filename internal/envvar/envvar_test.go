@@ -61,6 +61,22 @@ func TestTypedSetters_UnsetOrEmptyKeepsLowerLayer(t *testing.T) {
 	}
 }
 
+func TestOptionalInt(t *testing.T) {
+	var n *int
+	t.Setenv(key, "")
+	if err := envvar.OptionalInt(&n, key); err != nil || n != nil {
+		t.Errorf("empty: %v, %v; want nil", n, err)
+	}
+	t.Setenv(key, "0")
+	if err := envvar.OptionalInt(&n, key); err != nil || n == nil || *n != 0 {
+		t.Errorf("0: %v, %v; want a pointer to 0", n, err)
+	}
+	t.Setenv(key, "x")
+	if err := envvar.OptionalInt(&n, key); err == nil || n == nil || *n != 0 {
+		t.Errorf("malformed: %v, %v; want an error and the value kept", n, err)
+	}
+}
+
 // TestTypedSetters_TrimWhitespace pins that surrounding whitespace, which a
 // unit or Compose file can carry, does not make a value fail.
 func TestTypedSetters_TrimWhitespace(t *testing.T) {
