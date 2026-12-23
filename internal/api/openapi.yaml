@@ -807,8 +807,9 @@ components:
           description: >-
             Set when a ready task cannot currently be satisfied by any online
             worker (e.g. no worker matches its required capabilities or core
-            reservation). Empty/absent means schedulable. An annotation on the
-            task, not a status.
+            reservation), or, when the server sets `scheduler.hold_worker_after`,
+            while it waits for room on a worker that could run it. Empty/absent
+            means schedulable. An annotation on the task, not a status.
         failure_reason:
           type: string
           description: >-

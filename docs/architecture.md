@@ -403,6 +403,11 @@ handleLeaseRequest(workerID, queueID)
   │     read. A resource misfit and a step that does not match the worker are not
   │     recorded, because neither costs a read: what is free only falls, so the same
   │     arithmetic fails again, and the match is computed from the row alone
+  ├─ Worker holds (internal/scheduler/holdwalk.go), only when
+  │     scheduler.hold_worker_after is set: a row passed over for lack of room
+  │     starts a clock, and once it is overdue the walk may hold its worker for it.
+  │     A held worker's walk subtracts what the row's task needs from free where it
+  │     meets the row, so later rows get only what is left. See Worker holds below
   ├─ Drain a passing row with store.ListReadyTasksInStep, in the order task
   │     created_at, id (index tasks_ready_step, each page starting at its
   │     cursor in the index). The first page is what the worker's free
@@ -501,13 +506,15 @@ chain is kept pending as below. **New work of
 unknown size** is a broadcast that wakes every request parked on the queue and
 on the wildcard key: a job resumed or released from its dependencies, or a queue
 unpaused. **Freed capacity** starts a hand-off chain on the queue, which wakes
-one request at a time. Two events start one: a task's terminal report, which
-frees the worker's cores and the attempt's usage-pool slots, and the heartbeat
-sweep, which starts one chain on every queue with leasable ready tasks. A
+one request at a time. Three events start one: a task's terminal report, which
+frees the worker's cores and the attempt's usage-pool slots; the heartbeat
+sweep, which starts one chain on every queue with leasable ready tasks; and the
+end of a worker hold by the sweep or a takeover. A
 terminal report's chain wakes the finishing worker's own parked request first,
 on whichever key it is parked, since that worker's cores just freed; so does a
 failed report whose task is not requeued (a cancel landed first), since its
-cores are free all the same. Otherwise, and for the sweep and new work, a chain
+cores are free all the same. The chain for an ended hold wakes the held worker's
+own parked request first. Otherwise, and for the sweep and new work, a chain
 wakes the longest-parked request on the queue's key or the wildcard key whose
 worker is not busy. A request is busy when its walk found the worker with no
 free cores; a chain passes over it, because its cores free only through its own
@@ -534,7 +541,7 @@ four slots held keeps no pending hand-off at all.
 The woken request walks, and passes the chain on by what its walk found. A walk
 that leased tasks and ran out of free cores or reply room passes it to two more
 requests, since more work may be ready. A walk that passed over work for a
-reason of its own worker's (cores, memory, GPUs, OS, tags, attributes, queue affiliation, EXPR
+reason of its own worker's (a hold on it, cores, memory, GPUs, OS, tags, attributes, queue affiliation, EXPR
 or extension caps, a storage location with no root for it, a job that excludes
 it or is probing it) passes it to one, as does a walk that found the worker busy
 or failed. A walk that found no ready work, or only work held back for every
@@ -586,6 +593,55 @@ lease transactions the walks made, and `sqi_scheduler_lease_marks_total` and
 `sqi_scheduler_lease_mark_wait_seconds_total` how walks met each other's marks
 ([observability](observability.md#lease-wake-metrics)).
 
+**Worker holds.** A worker passes over a task that does not fit what it has free,
+so smaller tasks behind a large one can keep it waiting without end. With
+[`scheduler.hold_worker_after`](configuration.md#schedulerhold_worker_after) above
+`0`, the scheduler holds a worker for a row (a step and its declared core count)
+that has been passed over that long. The state is in memory on the server that
+schedules (`internal/scheduler/workerholds.go`), so a restart or a new leader
+starts every wait again. Holds only steer walks: `LeaseTask` still decides, so a
+wrong hold can leave cores idle but never overbooks a worker.
+
+- **The clock** starts when a walk passes over a row only for lack of free cores,
+  memory or GPUs, on a worker that has enough in total and matches the row in
+  every other way that costs no store read. It keeps running when one of the row's
+  tasks starts. At most 10,000 rows have a clock. A row no walk has passed over
+  for an hour is looked up by the heartbeat sweep, at most 100 per tick, and loses
+  its clock when it has no leasable ready task.
+- **Taking a hold.** A walk that passes over an overdue row holds its worker for
+  it when the worker is online and may take new work, the worker is held for no
+  other row, no other worker is held for this one, the farm is below its limit
+  (one in ten of its online workers that may take new work, rounded down, and at
+  least one; a worker in no farm counts for each), and the job is not probing the
+  worker. Then it reads the store, for one row per walk at most, to check that
+  nothing but room stops the row: the job and queue are leasable, the queue, farm
+  and usage-pool limits have room, the worker passes the EXPR and extension gates
+  and has a storage root for one of the row's first 16 ready tasks, and it runs no
+  task of the row already. A failed check is remembered for a minute, and so is
+  the cause of a hold that ended as `blocked`.
+- **On a held worker** the walk keeps its order. Rows ahead of the held row lease
+  as usual. At the held row, a task that fits is leased and the hold ends; one that
+  does not has its need subtracted from what is free. The part the task is
+  short of goes below zero, so later rows can use only what the task does not
+  need. After subtracting, the walk starts no clock and takes no hold. When other
+  workers have leased all of the row's tasks by the time the walk drains it,
+  nothing is subtracted, and the next walk ends the hold unless the row has ready
+  tasks again.
+- **Takeover.** A hold older than one hour, or than `hold_worker_after` when that
+  is longer, can be taken over by another worker that passes over the row, or by
+  another overdue row when the farm is at its limit. Each takeover doubles that
+  time for the row that lost its worker.
+- **The end.** The held worker's own walk ends a hold when it leases a task of the
+  row, when something other than room stops the row, when the worker no longer has
+  enough in total, or when it passes the row's place in the order without meeting
+  it. `sweepWorkerHolds` (`internal/scheduler/holdsweep.go`), a step of the
+  heartbeat-sweep tick, ends the hold of a worker that is offline or may not take
+  new work, or whose walks have not met the row for five minutes. The row keeps
+  its clock, so a worker can be held for it again.
+
+The outcomes are listed under
+[Worker hold metrics](observability.md#worker-hold-metrics).
+
 **Compute-location registry.** sqi maintains a curated, auto-populated catalog
 of named compute locations (`compute_locations` table; served at
 `GET /api/v1/compute-locations`). The catalog is informational only; it does
@@ -615,6 +671,11 @@ so a task leased between the sweep's read and its write is never stamped. See
 for the operator-facing view and
 [`scheduler.unschedulable_grace`](configuration.md#schedulerunschedulable_grace)
 for the config knob.
+
+While worker holds are on, a task that has waited longer than the grace period,
+has an eligible worker, and whose row has a clock (see Worker holds above) is
+flagged as waiting for room, with what it needs. That reason depends on the row
+alone, so a hold taken or ended rewrites no task.
 
 **Attempt reconciliation.** On the same tick, after the stale-assignment
 reaper, `reconcileAttempts` (`internal/scheduler/attemptreconcile.go`) reclaims
@@ -2840,7 +2901,8 @@ Each tick it:
    database, once per tick and never per lease; the rows and job reads follow the number of steps
    with ready work, never their tasks; and,
    when any group is a sized script group, the launch records
-   (`ListCapacityGroupStates`), held under a lock to the end of the tick;
+   (`ListCapacityGroupStates`), held under a lock to the end of the tick.
+   What a held worker's waiting task needs is added to that worker's commitments;
 5. runs the pure policy in `internal/capacity` (`Evaluate`), whose
    `couldRun` check is the lease path's static eligibility and nothing that
    varies with load, and fills each sized group's profile mismatches;

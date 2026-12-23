@@ -233,3 +233,28 @@ func TestNew_ServesLeaseWakeMetrics(t *testing.T) {
 		}
 	}
 }
+
+// TestNew_ServesWorkerHoldMetrics pins the worker-hold metrics' names, and that
+// each outcome's series is served from the start.
+func TestNew_ServesWorkerHoldMetrics(t *testing.T) {
+	m := metrics.New()
+	m.SchedulerWorkerHolds.Set(2)
+	m.SchedulerWorkerHoldsEnded.WithLabelValues("leased").Add(3)
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`sqi_scheduler_worker_holds 2`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="leased"} 3`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="blocked"} 0`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="unbuildable"} 0`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="gone"} 0`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="taken_over"} 0`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="worker"} 0`,
+		`sqi_scheduler_worker_holds_ended_total{outcome="expired"} 0`,
+	} {
+		if !strings.Contains(body, want+"\n") {
+			t.Errorf("exposition missing %q", want)
+		}
+	}
+}

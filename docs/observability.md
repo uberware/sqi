@@ -465,7 +465,10 @@ never gets picked up. It means no online worker can satisfy that task's
 requirements (a farm, queue or compute-location mismatch, an unmet hardware
 amount or capability-attribute requirement, or a usage pool at capacity), and
 the task has waited longer than the grace period below, which rules out a
-worker that has not polled since the task became ready.
+worker that has not polled since the task became ready. When
+[`scheduler.hold_worker_after`](configuration.md#schedulerhold_worker_after) is
+set, it can also mean that a worker could run the task but has no room for it
+(see [Waiting for room](#waiting-for-room)).
 
 The scheduler's **unschedulable sweep** runs on every heartbeat-sweep tick
 (the same tick as the stale-assigned reaper above) and reuses the same
@@ -473,7 +476,8 @@ worker-eligibility check the assignment path uses to hand out leases. It is
 read-only and changes only the annotation described below, never scheduling.
 A `ready` task is flagged once it has waited longer than
 `scheduler.unschedulable_grace` (default 30 s) with no eligible online
-worker; setting the grace period to `0` disables the sweep entirely. See
+worker, or while it waits for room; setting the grace period to `0` disables the
+sweep entirely. See
 [`scheduler.unschedulable_grace`](configuration.md#schedulerunschedulable_grace)
 for the config knob.
 
@@ -493,7 +497,9 @@ Where it surfaces:
   provider acts could bring a machine that runs the task, the reason is
   `waiting for capacity group <name> to wake a machine` (a named group) or
   `… to launch a machine` (a sized group) instead; see
-  [Waiting tasks](capacity.md#waiting-tasks). Empty/absent means schedulable.
+  [Waiting tasks](capacity.md#waiting-tasks). A task waiting for room shows
+  `waiting for room on a worker: needs <what it needs>`; see
+  [Waiting for room](#waiting-for-room). Empty/absent means schedulable.
 - **Job**: `task_counts.unschedulable`, the number of `ready` tasks currently
   flagged. It is a subset of `ready`, not a separate task status.
 - **Web UI**: an "Unschedulable" badge on the job detail page (per affected
@@ -505,7 +511,9 @@ reason string clears once a matching worker comes online or the task leaves
 job's badge won't clear, check the [Worker diagnostics panel](#worker-diagnostics-panel)
 and the task's reason string together: a `queue affinity` or
 `compute location mismatch` reason usually points at a worker configuration
-mismatch rather than a capacity shortfall.
+mismatch rather than a capacity shortfall. When a matching worker is online but
+has no room for the task, the reason can change to
+[waiting for room](#waiting-for-room) instead of clearing.
 
 The `worker EXPR limits are tighter…` reason is a configuration mismatch,
 not a capacity one. The scheduler withholds EXPR work from any worker whose
@@ -533,6 +541,30 @@ under, and it names both numbers and both config keys. Three things to know:
   Find it under [Admin → Server log](#admin--server-log) (component `server`),
   not in that worker's diagnostics panel: the record is the scheduler's, so it
   never travels on `worker.diag.<id>`.
+
+#### Waiting for room
+
+`waiting for room on a worker: needs the whole machine` and
+`waiting for room on a worker: needs 8 cores, 48 GB memory` mean that an online
+worker could run the task, but a worker that asked for work passed it over
+because too few of its cores, or too little of its memory or GPUs, were free. The
+amounts are what the task states; a task that states no core count needs the whole
+machine.
+
+- The reason is written only while
+  [`scheduler.hold_worker_after`](configuration.md#schedulerhold_worker_after) is
+  above `0`. With the setting off, such a task waits `ready` with nothing written
+  on it.
+- It appears after `scheduler.unschedulable_grace`, not after
+  `hold_worker_after`, so it does not say that a worker is held. The
+  [server log and metrics](#worker-hold-metrics) do.
+- It belongs to the step and the core count, and stays while any task of that
+  step with that core count is ready. It can therefore still say
+  "waiting for room" when the task waits because its queue or farm is at its
+  concurrency limit. To tell, compare `max_concurrent_tasks` of the queue and of
+  the farm with the number of their assigned and running tasks.
+- A worker with no free core passes over nothing. While every worker that could
+  run the task is full, a task that has not been passed over yet shows no reason.
 
 ### Why did my task fail?
 
@@ -586,7 +618,8 @@ resumed job or queue, a released job, a retry of a worker's failed tasks
 (`POST /workers/{id}/retry-failed-tasks`) that hit an error after its write may
 have committed, and the tasks reclaimed from an offline or restarted worker when
 one of their jobs cannot be read (then every request on every queue). A hand-off
-wakes one request (cores freed by a finished or failed task, or the heartbeat
+wakes one request (cores freed by a finished or failed task, a
+[worker hold](#worker-hold-metrics) taken over or ended by the sweep, or the heartbeat
 sweep), or one per task made ready (new work: a submission, a promotion, a
 retry, a reclaim), and each woken request passes the wake on to zero, one or two
 more by what its walk found. See
@@ -602,11 +635,56 @@ other's marks and how long they waited on them.
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `sqi_scheduler_lease_walks_total` | counter | `trigger`, `outcome` | Lease walks. `trigger` is `fresh` (a new request), `broadcast` (a request woken by a broadcast, as listed above, or a disabled worker's request woken by its enable), `handoff` (woken by a hand-off for freed cores: a finished task, or a failed attempt whether or not its task was requeued), `sweep` (woken by a hand-off from the heartbeat sweep) or `new_work` (woken by a hand-off for tasks made ready: a submission, a dependency promotion, a retry, a requeue or a reclaim). `outcome` is `leased` (the walk leased tasks), `blocked` (it found nothing any worker could take: no ready work, or work held back by a full usage pool, a paused or full queue, a full farm or a paused job), `worker_specific` (it passed over work for a reason of this worker's own, such as its OS, tags, free cores, memory or GPUs, or an exclusion), `busy` (the worker had no free cores) or `error` (a store error, or a write refused because another server has taken over scheduling under high availability; this includes a walk woken by a hand-off that leased tasks and then could not read the worker's exclusions, whose tasks are still delivered). Only a walk woken by a hand-off reads the worker's exclusions, since only it has a chain to pass on, so a `fresh` or `broadcast` walk whose worker a job excludes, and which passed over nothing else for the worker's sake, is counted `blocked`. |
+| `sqi_scheduler_lease_walks_total` | counter | `trigger`, `outcome` | Lease walks. `trigger` is `fresh` (a new request), `broadcast` (a request woken by a broadcast, as listed above, or a disabled worker's request woken by its enable), `handoff` (woken by a hand-off for freed cores: a finished task, or a failed attempt whether or not its task was requeued), `sweep` (woken by a hand-off from the heartbeat sweep, or for a worker hold the sweep ended or another took over) or `new_work` (woken by a hand-off for tasks made ready: a submission, a dependency promotion, a retry, a requeue or a reclaim). `outcome` is `leased` (the walk leased tasks), `blocked` (it found nothing any worker could take: no ready work, or work held back by a full usage pool, a paused or full queue, a full farm or a paused job), `worker_specific` (it passed over work for a reason of this worker's own, such as its OS, tags, free cores, memory or GPUs, a hold on it, or an exclusion), `busy` (the worker had no free cores) or `error` (a store error, or a write refused because another server has taken over scheduling under high availability; this includes a walk woken by a hand-off that leased tasks and then could not read the worker's exclusions, whose tasks are still delivered). Only a walk woken by a hand-off reads the worker's exclusions, since only it has a chain to pass on, so a `fresh` or `broadcast` walk whose worker a job excludes, and which passed over nothing else for the worker's sake, is counted `blocked`. |
 | `sqi_scheduler_lease_handoffs_total` | counter | `event` | Hand-off wakes. `started` counts chains started, `passed` the parked requests a woken request passed its wake on to, `stopped` the chains a woken request ended because its walk found nothing another waiter could take (including a walk that leased all the ready work there was), `exhausted` the chains that ended because a hand-off found parked on its keys only requests it may not wake (busy requests, requests it had already woken, requests of another farm, or of a worker the chain skips) and was not kept pending, `pending_recorded` the hand-offs kept for the next request to park because none was parked, or, for a new-work chain's first wake, because it woke no one, whatever was parked, `pending_consumed` those a request took as it parked, and `pending_dropped` those dropped because the queue already held four, or because no request took them within one heartbeat-sweep interval (15 s by default; the heartbeat sweep starts a new chain by then). An expired hand-off is counted when a request next parks on one of its keys or a hand-off is next recorded there, so the count can lag, and one on a key nothing touches again is never counted. A queue with ready work and no request parked at all records about one pending hand-off, and later drops it, per heartbeat tick. `started` need not equal the sum of the events that end a chain: a request that read the store before a chain reached for it and parks after resumes that chain, which may then end a second time, and a chain still running, or held pending, has not ended yet. |
 | `sqi_scheduler_lease_outcomes_total` | counter | `outcome` | Lease transactions: one per task a lease walk tried to lease. `leased` took the task; `lost` found it no longer ready (another walk took it, or it was canceled, deleted or backing off) or its job, queue or worker no longer leasable; `queue_full`, `farm_full` and `pool_full` were refused by that cap; `error` failed in the store or was refused because another server has taken over scheduling under high availability. |
 | `sqi_scheduler_lease_marks_total` | counter | `event` | Tasks a lease walk met marked by another walk. `deferred`: another walk was leasing it, so the walk set it aside until the end of the step's ready tasks. `passed_over`: another walk had leased it since the walk read it, so the walk made no lease transaction for it. `waited`: a task set aside was still being leased when the walk came back to it, so the walk waited for that lease. `budget_spent`: the walk leased a task set aside while the other walk's lease was still in flight, because its wait budget (250 ms in all per walk) was spent. A task set aside and never revisited, because the walk ran out of room first, counts only as `deferred`. |
 | `sqi_scheduler_lease_mark_wait_seconds_total` | counter | | Seconds lease walks spent waiting for other walks' leases of tasks they set aside. Divided by `waited`, the mean wait. |
+
+---
+
+## Worker hold metrics
+
+When [`scheduler.hold_worker_after`](configuration.md#schedulerhold_worker_after)
+is set, a task passed over that long for lack of room has a worker held for it.
+Two metrics (subsystem `scheduler`, served at `GET /metrics`) show the holds:
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `sqi_scheduler_worker_holds` | gauge | | Workers currently held. |
+| `sqi_scheduler_worker_holds_ended_total` | counter | `outcome` | Holds that ended, by how. |
+
+| `outcome` | The hold ended because |
+|---|---|
+| `leased` | a task it was held for was leased to the worker |
+| `blocked` | something other than room stops the task, such as a full queue, farm or usage pool, or requirements the worker no longer matches |
+| `unbuildable` | there is room, but the worker has no root for a storage location the task names |
+| `gone` | the worker no longer finds the task at its place in line: other workers took the step's tasks, they were canceled or wait for a retry, the job or its queue was paused, the job's priority was lowered, or the job stopped using this worker after failures |
+| `taken_over` | the hold was past its time limit and moved to another worker or gave its place to another step |
+| `worker` | the worker went offline, was disabled, is unhealthy, retiring or asleep, or registered again with too few cores, too little memory or too few GPUs |
+| `expired` | the worker did not reach the task for five minutes, because work ahead of it filled the worker |
+
+A step that still has ready tasks keeps its wait when a hold ends, so a worker can
+be held for it again.
+
+`leased` and `gone` are both normal. `gone` is common when several large tasks
+wait at once: a worker that is already empty takes the task before the held worker
+has room, so the hold is no longer needed.
+
+A hold that lasts long without ending can mean that work ahead of the waiting task
+(higher priority, or older at the same priority) keeps arriving and fills only
+part of the held worker. The waiting task then does not start and the rest of the
+worker stays idle. Raise the large job's priority above that work, or use
+dedicated workers.
+
+Many `taken_over` mean that running tasks last longer than the time limit of a
+hold, so held workers stay partly idle for long. Dedicated workers suit such a
+farm better ([Large tasks on a mixed farm](openjd-submission.md#large-tasks-on-a-mixed-farm)).
+
+The server logs each hold at Info, as
+`scheduler: worker held for a task waiting for room` (with `worker_id`, `job_id`,
+`step_id` and `need`) and `scheduler: hold ended` (with the same fields,
+`held_for` and `outcome`).
 
 ---
 

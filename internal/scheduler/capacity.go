@@ -345,19 +345,37 @@ type capacityInputs struct {
 	idleSince map[string]time.Time
 }
 
+// workerUse is what workers cannot give to other ready work, by worker ID.
+type workerUse struct {
+	commitments map[string]store.WorkerCommitment // what each worker's tasks hold
+	held        map[string]store.Resources        // what the task each is held for needs
+}
+
+// of is how much of w is used. A held worker refuses other work the room its
+// hold needs, so that counts as well as what its tasks hold.
+func (u workerUse) of(w store.Worker) store.Resources {
+	return u.commitments[w.ID].Held(w.CPUCount).Add(u.held[w.ID])
+}
+
 // capacityInputs reads the other online workers, what every worker holds and
 // the ready work, and builds the members of groups from workers.
 func (s *Scheduler) capacityInputs(
 	ctx context.Context, now time.Time, groups []store.CapacityGroup, workers map[string][]store.Worker,
 ) (capacityInputs, error) {
+	// The holds are read before the commitments, so a task leased to its held
+	// worker in between is counted twice instead of missed.
+	use := workerUse{held: map[string]store.Resources{}}
+	for _, h := range s.holds.list() {
+		use.held[h.workerID] = h.need
+	}
+	var err error
 	// Every farm, as the lease path's GetWorkerCommitment sums a worker's tasks.
-	commitments, err := s.store.ListWorkerCommitments(ctx, "")
-	if err != nil {
+	if use.commitments, err = s.store.ListWorkerCommitments(ctx, ""); err != nil {
 		return capacityInputs{}, fmt.Errorf("list worker commitments: %w", err)
 	}
 	in := capacityInputs{idleSince: map[string]time.Time{}}
-	in.members = s.capacityMembers(now, groups, workers, commitments, in.idleSince)
-	if in.others, err = s.capacityOthers(ctx, in.members, commitments); err != nil {
+	in.members = s.capacityMembers(now, groups, workers, use, in.idleSince)
+	if in.others, err = s.capacityOthers(ctx, in.members, use); err != nil {
 		return capacityInputs{}, err
 	}
 	if in.demand, in.pools, err = s.capacityDemand(ctx, now); err != nil {
@@ -370,19 +388,20 @@ func (s *Scheduler) capacityInputs(
 // workers (by group ID), and records in idle when each online member holding
 // nothing was first seen so. A member's power state changing restarts its idle
 // time: one put back to awake by a refused or overrun retirement is not
-// retired again before another idle timeout.
+// retired again before another idle timeout. A held member's idle time is
+// recorded but not given to the policy: the room it is held for counts as used
+// and absorbs no demand, so one holding no task could be retired before the task
+// it waits for starts.
 func (s *Scheduler) capacityMembers(
 	now time.Time, groups []store.CapacityGroup, workers map[string][]store.Worker,
-	commitments map[string]store.WorkerCommitment, idle map[string]time.Time,
+	use workerUse, idle map[string]time.Time,
 ) map[string][]capacity.Member {
 	out := make(map[string][]capacity.Member, len(groups))
 	for _, g := range groups {
 		members := make([]capacity.Member, 0, len(workers[g.ID]))
 		for _, w := range workers[g.ID] {
-			m := capacity.Member{Worker: w}
-			if c, busy := commitments[w.ID]; busy {
-				m.Committed = c.Held(w.CPUCount)
-			} else if w.Status == store.WorkerStatusOnline {
+			m := capacity.Member{Worker: w, Committed: use.of(w)}
+			if _, busy := use.commitments[w.ID]; !busy && w.Status == store.WorkerStatusOnline {
 				since, seen := s.capState.idleSince[w.ID]
 				if !seen {
 					since = now
@@ -391,7 +410,9 @@ func (s *Scheduler) capacityMembers(
 					since = *at
 				}
 				idle[w.ID] = since
-				m.IdleSince = &since
+				if _, held := use.held[w.ID]; !held {
+					m.IdleSince = &since
+				}
 			}
 			members = append(members, m)
 		}
@@ -404,7 +425,7 @@ func (s *Scheduler) capacityMembers(
 // that are in no enabled group. A member of a disabled group is an ordinary
 // worker here: its free cores absorb demand like any other's.
 func (s *Scheduler) capacityOthers(
-	ctx context.Context, members map[string][]capacity.Member, commitments map[string]store.WorkerCommitment,
+	ctx context.Context, members map[string][]capacity.Member, use workerUse,
 ) ([]capacity.Member, error) {
 	workers, err := s.onlineWorkers(ctx)
 	if err != nil {
@@ -415,7 +436,7 @@ func (s *Scheduler) capacityOthers(
 		if _, grouped := members[w.CapacityGroupID]; grouped {
 			continue
 		}
-		out = append(out, capacity.Member{Worker: w, Committed: commitments[w.ID].Held(w.CPUCount)})
+		out = append(out, capacity.Member{Worker: w, Committed: use.of(w)})
 	}
 	return out, nil
 }
