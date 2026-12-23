@@ -61,7 +61,7 @@ func TestClassify(t *testing.T) {
 		{"registered official extension 2 job template", "REDACTED_ENV_VARS", "job_templates", conformance.StateLive},
 		{"EXPR job template is live because EXPR is supported", "EXPR", "job_templates", conformance.StateLive},
 		{"unregistered extension job template", "WRAP_ACTIONS", "job_templates", conformance.StateNotApplicable},
-		{"unregistered extension 2 job template", "FEATURE_BUNDLE_1", "job_templates", conformance.StateNotApplicable},
+		{"unregistered extension 2 job template", "ENV_PARAMS", "job_templates", conformance.StateNotApplicable},
 		{"base env template is not applicable", "base", "env_templates", conformance.StateNotApplicable},
 		{"registered extension env template is still not applicable", "TASK_CHUNKING", "env_templates", conformance.StateNotApplicable},
 		// EXPR is supported and its job_templates row above is live, so this

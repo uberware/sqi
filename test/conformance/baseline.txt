@@ -19,45 +19,9 @@
 # The EXPR/job_templates entries below are scored by TestConformance_Templates
 # like every other live directory.
 #
-# The three FEATURE_BUNDLE_1 entries fail for the same underlying reason, and it
-# is not EXPR's: each declares FEATURE_BUNDLE_1, a separate official OpenJD
-# extension (RFC 0004) that sqi does not register, so validateExtensions rejects
-# the template on the extension name alone. Each also uses that extension's
-# `bash:` SimpleAction in place of `script:` — the element FEATURE_BUNDLE_1
-# defines and sqi does not model — so the same fixtures additionally report a
-# missing required `script`.
-# Both errors are one gap, counted twice. All three fixtures are VALID (no
-# ".invalid" suffix): the spec says accept them, sqi rejects them, so they fail.
-# They come off this list when sqi implements FEATURE_BUNDLE_1, or not at all.
-#
 # The per-fixture errors below were MEASURED through openjd.Parse +
 # openjd.ValidateWithOptions(EnforceLimits: true), not inferred from the
 # filenames.
-#
-# 3.6--let-bindings.yaml's LIST[INT] job parameter parses (RFC 0007 parameter
-# types are implemented); only the FEATURE_BUNDLE_1 gap remains. The five
-# 3.6--let-comprehension-shadows*.invalid.yaml fixtures are NOT baselined: four
-# of them are rejected by section 1.3.7's loop-variable-shadowing rule. See
-# TestConformance_ComprehensionAndCallFixtures.
-
-# Rejected on `/extensions/1: unsupported extension "FEATURE_BUNDLE_1"` and
-# `/steps/2/script: required` — its third step, StepWithSimpleAction, is a
-# `bash:` SimpleAction. Nothing to do with `let`: the fixture's own subject,
-# let bindings at all four scoping levels, is implemented and exercised by the
-# eleven fixtures TestConformance_LetBindingFixtures pins.
-EXPR/job_templates/3.6--let-bindings.yaml
-
-# Rejected on `/extensions/1: unsupported extension "FEATURE_BUNDLE_1"` plus
-# `/steps/1/script: required` and `/steps/2/script: required` — two of its three
-# steps (SimpleActionLet, EnvLet) use `bash:`. The host-context symbols it
-# exists to test (Session.*, Task.Param.*, Task.File.*) are never reached.
-EXPR/job_templates/3.6--let-host-context-symbols.yaml
-
-# Rejected on `/extensions/1: unsupported extension "FEATURE_BUNDLE_1"` and
-# `/steps/1/script: required` — its second step, Package, uses `bash:`. Its
-# first step, which references Job.Name and Step.Name from <StepTemplate>.let
-# and <StepScript>.let, is accepted; only the SimpleAction half is unreachable.
-EXPR/job_templates/7.3.1--job-step-name-in-step-let.yaml
 
 # openjd-specifications#245 ("Errors that Every Run Reports") changed
 # §1.3.7: a union member that cannot be iterated contributes nothing to the loop

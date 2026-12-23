@@ -508,6 +508,23 @@ func resolveRangeListEntry(
 	return fmtstring.Resolve(entry, scope)
 }
 
+// evalLoneRef evaluates body, the expression of a format string that is one
+// whole {{ }} reference, at target. An unresolved result is an error.
+func evalLoneRef(body string, syms expr.MapSymbols, target expr.Type, opts ...expr.Option) (expr.Value, error) {
+	e, err := expr.Parse(body)
+	if err != nil {
+		return expr.Value{}, err
+	}
+	v, err := e.Eval(syms, target, opts...)
+	if err != nil {
+		return expr.Value{}, err
+	}
+	if v.IsUnresolved() {
+		return expr.Value{}, errUnresolvedRangeValue(v)
+	}
+	return v, nil
+}
+
 // resolveFormatStringExpr resolves one EXPR-aware format-string field against
 // syms: either a RangeList entry (loneTarget rangeExprElemType(typ): TInt,
 // TFloat, TString or TPath; see resolveRangeListEntry) or a whole-field
@@ -522,16 +539,9 @@ func resolveRangeListEntry(
 // result as the empty string (RFC 0005), concatenated with the literal text.
 func resolveFormatStringExpr(s string, syms expr.MapSymbols, loneTarget expr.Type, opts ...expr.Option) (string, error) {
 	if body, ok := fmtstring.LoneRef(s); ok {
-		e, err := expr.Parse(body)
+		v, err := evalLoneRef(body, syms, loneTarget, opts...)
 		if err != nil {
 			return "", err
-		}
-		v, err := e.Eval(syms, loneTarget, opts...)
-		if err != nil {
-			return "", err
-		}
-		if v.IsUnresolved() {
-			return "", errUnresolvedRangeValue(v)
 		}
 		// Value.String(), not v.AsStr(): AsStr panics (Value.mustBe) for any
 		// payload other than string, and loneTarget may be TInt/TFloat/TPath

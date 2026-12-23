@@ -16,6 +16,7 @@ import (
 
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 	"github.com/uberware/sqi/internal/worker/envutil"
+	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/protocol"
@@ -680,6 +681,25 @@ func TestWriteEmbeddedFiles_DuplicateNameLastWins_Isolated(t *testing.T) {
 
 // ── EOL conversion ────────────────────────────────────────────────────────────
 
+// TestWriteEmbeddedFile_NameTooLongIsAmbiguous pins that a filename the
+// host's filesystem refuses as too long is marked ambiguous, which the
+// worker's own fault count ignores. FEATURE_BUNDLE_1 allows 256 characters,
+// one more than a 255-byte name limit, and the same template fails the same
+// way on every worker with that limit.
+func TestWriteEmbeddedFile_NameTooLongIsAmbiguous(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX name limit")
+	}
+	f := protocol.EmbeddedFile{Name: "f", Filename: strings.Repeat("a", 256), Data: "x"}
+	err := writeEmbeddedFile(t.TempDir(), f, nil)
+	if err == nil {
+		t.Fatal("writeEmbeddedFile(256-byte name) = nil, want the filesystem's refusal")
+	}
+	if !fault.IsAmbiguous(err) {
+		t.Errorf("writeEmbeddedFile error %v: IsAmbiguous = false, want true", err)
+	}
+}
+
 func TestApplyEOL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -688,16 +708,18 @@ func TestApplyEOL(t *testing.T) {
 		want string
 	}{
 		{
-			name: "AUTO passthrough",
+			// No endOfLine: the base spec writes the data exactly as given.
+			name: "unset passthrough",
 			data: "a\r\nb\nc\rd",
 			eol:  "",
 			want: "a\r\nb\nc\rd",
 		},
 		{
-			name: "AUTO explicit",
+			// FEATURE_BUNDLE_1's AUTO: the host's own line endings.
+			name: "AUTO is the host's line ending",
 			data: "a\r\nb\nc\rd",
 			eol:  "AUTO",
-			want: "a\r\nb\nc\rd",
+			want: map[bool]string{true: "a\r\nb\r\nc\r\nd", false: "a\nb\nc\nd"}[runtime.GOOS == "windows"],
 		},
 		{
 			name: "LF normalise CRLF",

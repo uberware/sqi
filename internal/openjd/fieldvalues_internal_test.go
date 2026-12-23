@@ -13,6 +13,7 @@ import (
 var leafKeysWithoutValueRule = map[string]string{
 	"/$schema":                                 "ignored by the specification",
 	"action/timeout":                           "a number or format string",
+	"simple action/timeout":                    "a number or format string",
 	"amount requirement/min":                   "a number or format string",
 	"amount requirement/max":                   "a number or format string",
 	"cancelation method/notifyPeriodInSeconds": "a number or format string",

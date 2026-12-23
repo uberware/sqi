@@ -78,6 +78,12 @@ type Extension struct {
 //   - EXPR: the OpenJD expression language; implemented across internal/openjd
 //     (scope model, checker, resolver), internal/openjd/expr and
 //     internal/worker/fmtres. See that entry's own comment.
+//   - FEATURE_BUNDLE_1: raised limits, format-string timeouts, cancelations
+//     and amount bounds, endOfLine and the SimpleAction sugar; implemented in
+//     featurebundle1.go, simpleaction.go and actiontiming.go. The sugar is
+//     expanded into an ordinary script when the template is parsed and every
+//     format string is resolved before a task is assigned; the worker applies
+//     endOfLine AUTO (internal/worker/session), so it is worker-enforced.
 //
 // Read-only after initialisation.
 var registry = map[string]Extension{
@@ -138,6 +144,17 @@ var registry = map[string]Extension{
 		Summary: "Python-subset expression language in format strings.",
 		DocPath: "docs/openjd-extensions/expr.md",
 	},
+	ExtensionFeatureBundle1: {
+		Name:    ExtensionFeatureBundle1,
+		Origin:  OriginOfficial,
+		Status:  StatusSupported,
+		Summary: "Raised limits, format-string timeouts and amounts, endOfLine, and python/bash/cmd/powershell/node actions.",
+		DocPath: "docs/openjd-extensions/feature-bundle-1.md",
+		// An embedded file's endOfLine AUTO, the extension's default, is the
+		// worker host's own line ending; a worker without the extension writes
+		// the data unchanged.
+		WorkerEnforced: true,
+	},
 }
 
 // ExtensionEXPR is the registry name of the OpenJD expression-language
@@ -151,6 +168,10 @@ var registry = map[string]Extension{
 // bytes, a heuristic whose two error directions are described in that
 // package's exprcaps.go.
 const ExtensionEXPR = "EXPR"
+
+// ExtensionFeatureBundle1 is the registry name of the OpenJD FEATURE_BUNDLE_1
+// extension (RFC 0004).
+const ExtensionFeatureBundle1 = "FEATURE_BUNDLE_1"
 
 // ExtensionLogChecks is the registry name of the sqi-defined step-level
 // log-check extension.

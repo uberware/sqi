@@ -59,7 +59,8 @@ version: 1.0.0
 template:
   specificationVersion: jobtemplate-2023-09
   name: FFmpeg Segment Transcode
-  extensions: [EXPR]
+  # The join script's endOfLine requires FEATURE_BUNDLE_1.
+  extensions: [EXPR, FEATURE_BUNDLE_1]
   parameterDefinitions:
     - name: SourceFile
       type: PATH

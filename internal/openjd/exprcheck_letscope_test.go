@@ -37,7 +37,9 @@ type letScopeCase struct {
 
 // runLetScopeCases builds a template from tmplFmt (exactly one "%s", filled
 // with each case's binding) for every case in cases, and asserts
-// checkTemplateExpressions accepts a granted symbol with zero errors and
+// checkTemplateExpressions, with its pointers remapped from a SimpleAction's
+// generated script to the SimpleAction (remapSimpleActionPointers, as its
+// callers do), accepts a granted symbol with zero errors and
 // rejects a withheld one with exactly one error at wantPtr, the let
 // binding's own pointer (checkLetBindings' doc comment: a failed binding
 // "reports at its own pointer").
@@ -46,7 +48,7 @@ func runLetScopeCases(t *testing.T, tmplFmt, wantPtr string, cases []letScopeCas
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tmpl := mustParseEXPR(t, fmt.Sprintf(tmplFmt, c.binding))
-			errs := checkTemplateExpressions(tmpl, nil)
+			errs := tmpl.remapSimpleActionPointers(checkTemplateExpressions(tmpl, nil))
 			if c.wantErr {
 				if len(errs) != 1 {
 					t.Fatalf("checkTemplateExpressions(%s) = %v, want exactly one error",
@@ -319,18 +321,44 @@ steps:
 	})
 }
 
-// TestLetScope_SimpleAction is section 3.6.2's third row, which sqi cannot
-// test because SimpleAction (a step's bash:/powershell: shorthand) is a
-// FEATURE_BUNDLE_1 element that sqi does not model.
+// TestLetScope_SimpleAction is section 3.6.2's third row: a SimpleAction's
+// (FEATURE_BUNDLE_1's bash:/python:/... shorthand) own let.
 //
-// The row, for reference:
-//
-//	<SimpleAction>.let may reference: Param.*, RawParam.*, Task.Param.*,
-//	Task.RawParam.*, Session.*, Job.Name, Step.Name, step-level bindings, and
-//	earlier bindings in the same block.
-//	It may not reference Task.File.*, the one place it differs from
-//	<StepScript>.let.
-//	Bound names are visible in: script, args.
+// Grants: Param.*, RawParam.*, Task.Param.*, Task.RawParam.*, Session.*,
+// Job.Name, Step.Name, and the step template's let-bound names.
+// Withholds: Task.File.*, the one place it differs from <StepScript>.let,
+// including the file the action's script is written to.
 func TestLetScope_SimpleAction(t *testing.T) {
-	t.Skip("SimpleAction is a FEATURE_BUNDLE_1 element and is not modeled; see the doc comment")
+	const tmplFmt = `specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, FEATURE_BUNDLE_1]
+name: TestJob
+parameterDefinitions:
+- name: X
+  type: STRING
+  default: hello
+steps:
+- name: Step1
+  let:
+  - outer = 1
+  parameterSpace:
+    taskParameterDefinitions:
+    - name: F
+      type: INT
+      range: "1-3"
+  bash:
+    let:
+    - result = %s
+    script: echo hi
+`
+	runLetScopeCases(t, tmplFmt, "/steps/0/bash/let/0", []letScopeCase{
+		{name: "grant/Param.X", binding: "Param.X"},
+		{name: "grant/RawParam.X", binding: "RawParam.X"},
+		{name: "grant/Task.Param.F", binding: "Task.Param.F"},
+		{name: "grant/Task.RawParam.F", binding: "Task.RawParam.F"},
+		{name: "grant/Session.WorkingDirectory", binding: "Session.WorkingDirectory"},
+		{name: "grant/Job.Name", binding: "Job.Name"},
+		{name: "grant/Step.Name", binding: "Step.Name"},
+		{name: "grant/step-level binding", binding: "outer"},
+		{name: "withhold/Task.File.SimpleAction", binding: "Task.File.SimpleAction", wantErr: true},
+	})
 }

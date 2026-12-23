@@ -92,7 +92,8 @@ func submitHostReqTemplate(t *testing.T, ext, hr string, params map[string]strin
 // attribute values alike. A bound left as "{{Param.Min}}" could never parse,
 // so the step could never be scheduled.
 func TestSubmit_HostRequirementFormatStringsAreResolved(t *testing.T) {
-	for _, ext := range []string{"", "extensions: [EXPR]"} {
+	// A format-string amount bound needs FEATURE_BUNDLE_1 (§3.3.1).
+	for _, ext := range []string{"extensions: [FEATURE_BUNDLE_1]", "extensions: [EXPR, FEATURE_BUNDLE_1]"} {
 		t.Run(fmt.Sprintf("ext=%q", ext), func(t *testing.T) {
 			res, err := submitHostReqTemplate(t, ext,
 				"      amounts: [{name: \"{{Param.AmountName}}\", min: \"{{Param.Min}}\"}]\n"+

@@ -918,13 +918,3 @@ elsewhere still matches), and an obfuscated declaration escapes it.
   server never learns the task finished, so it is reclaimed and retried. That
   message carries the outcome, and writing a misread outcome to a task is
   worse than a re-run. `LogChunkMsg` and `DeregisterMsg` are not checked.
-- **Three of the six baselined `EXPR/job_templates` fixtures are not EXPR
-  shortfalls.** `3.6--let-bindings.yaml`,
-  `3.6--let-host-context-symbols.yaml` and
-  `7.3.1--job-step-name-in-step-let.yaml` are valid templates that sqi
-  rejects, because all three declare `FEATURE_BUNDLE_1` (RFC 0004) alongside
-  `EXPR` and use that extension's `bash:` `SimpleAction` in place of
-  `script:`. sqi does not register `FEATURE_BUNDLE_1`, so `validateExtensions`
-  refuses the template at its other extension and its `let:` subject matter is
-  never reached. These three stay baselined, with that reason recorded in
-  `test/conformance/baseline.txt`, while sqi does not implement RFC 0004.

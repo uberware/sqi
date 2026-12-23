@@ -49,7 +49,7 @@ func TestConformance_ValidFixturesHaveNoUnknownKeys(t *testing.T) {
 }
 
 // declaresUnsupported reports whether tmpl declares an extension sqi does not
-// support (FEATURE_BUNDLE_1's bash: action, say), whose keys are rightly unknown.
+// support (WRAP_ACTIONS, say), whose keys are rightly unknown.
 func declaresUnsupported(tmpl *openjd.JobTemplate) bool {
 	for _, name := range tmpl.Extensions {
 		if ext, ok := openjd.LookupExtension(name); !ok || ext.Status != openjd.StatusSupported {

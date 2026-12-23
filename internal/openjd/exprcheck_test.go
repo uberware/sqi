@@ -463,18 +463,11 @@ func TestCheckFormatString_ArgItemShapes(t *testing.T) {
 	}
 }
 
-// TestCheckFormatString_TimeoutTarget pins the target-type contract
-// checkActionExpressions applies at the "action timeout" position (TargetInt).
-//
-// It calls checkFormatString directly rather than going through
-// checkTemplateExpressions and a YAML round trip, because decodeAction
-// (parse.go) decodes "timeout" as a strict integer for every template, EXPR
-// or not: scalarToInt has no case for a "{{ ... }}" string, so parsing fails
-// with "timeout must be an integer" before ValidateWithOptions runs. No
-// Action field can carry an unresolved format string at this position, so
-// checkActionExpressions' strconv.Itoa(a.TimeoutSeconds) call is wired but
-// has no effect on a real template (see checkActionExpressions' doc
-// comment). This test pins the contract that call applies.
+// TestCheckFormatString_TimeoutTarget pins checkFormatString's TargetInt
+// contract: a list value is refused and a plain decimal is accepted. A
+// FEATURE_BUNDLE_1 action timeout's format string is checked against an
+// optional int (targetTimeout, in checkActionTimingExpressions), which
+// TestActionTiming_* in featurebundle1_test.go cover end to end.
 func TestCheckFormatString_TimeoutTarget(t *testing.T) {
 	tmpl := &JobTemplate{
 		Name:                 "T",

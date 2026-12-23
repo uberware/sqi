@@ -78,6 +78,7 @@ nav:
           - Extensions Overview: openjd-extensions.md
           - Extension Details:
               - Expressions (EXPR): openjd-extensions/expr.md
+              - Feature Bundle 1: openjd-extensions/feature-bundle-1.md
               - Task Chunking: openjd-extensions/task-chunking.md
               - Chunk Bounds: openjd-extensions/sqi-chunk-bounds.md
               - Log Checks: openjd-extensions/sqi-log-checks.md

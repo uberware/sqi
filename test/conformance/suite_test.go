@@ -164,22 +164,19 @@ func protectedFixtureResults(t *testing.T, protected map[string]string) map[stri
 // while ten others start passing would leave the aggregate score unchanged, so
 // these are checked individually.
 //
-// Four of the `let-comprehension-shadows` fixtures are rejected by section
+// The five `let-comprehension-shadows` fixtures are rejected by section
 // 1.3.7's rule at the position that carries it (`col 8: the loop variable "x"
-// shadows an existing binding`). The fifth is not; its entry says why.
+// shadows an existing binding`).
 func TestConformance_ComprehensionAndCallFixtures(t *testing.T) {
 	protected := map[string]string{
-		// Rejected by the comprehension shadowing check (section 1.3.7).
-		"EXPR/job_templates/3.6--let-comprehension-shadows.invalid.yaml":            "shadowing check",
-		"EXPR/job_templates/3.6--let-comprehension-shadows-env.invalid.yaml":        "shadowing check",
-		"EXPR/job_templates/3.6--let-comprehension-shadows-step-let.invalid.yaml":   "shadowing check",
-		"EXPR/job_templates/3.6--let-comprehension-shadows-script-let.invalid.yaml": "shadowing check",
-		// Not the shadowing check: this one puts its `let:` on a `bash:`
-		// SimpleAction, an unmodeled FEATURE_BUNDLE_1 element, so it is rejected
-		// on `/extensions/1: unsupported extension "FEATURE_BUNDLE_1"` and
-		// `/steps/0/script: required` before any expression is checked. It is
-		// listed as a rejection floor.
-		"EXPR/job_templates/3.6--let-comprehension-shadows-simple-action.invalid.yaml": "unregistered FEATURE_BUNDLE_1 extension, not the shadowing check",
+		// Rejected by the comprehension shadowing check (section 1.3.7). The
+		// simple-action one binds x in a FEATURE_BUNDLE_1 `bash:` action's let
+		// and is rejected at `/steps/0/bash/script`.
+		"EXPR/job_templates/3.6--let-comprehension-shadows.invalid.yaml":               "shadowing check",
+		"EXPR/job_templates/3.6--let-comprehension-shadows-env.invalid.yaml":           "shadowing check",
+		"EXPR/job_templates/3.6--let-comprehension-shadows-step-let.invalid.yaml":      "shadowing check",
+		"EXPR/job_templates/3.6--let-comprehension-shadows-script-let.invalid.yaml":    "shadowing check",
+		"EXPR/job_templates/3.6--let-comprehension-shadows-simple-action.invalid.yaml": "shadowing check",
 		// Rejected by the parser or the lexer: unsupported comprehension forms.
 		"EXPR/job_templates/expr1.1--reject-dict-comp.invalid.yaml":       "lexer, no brace token",
 		"EXPR/job_templates/expr1.1--reject-set-comp.invalid.yaml":        "lexer, no brace token",
@@ -465,18 +462,14 @@ func TestConformance_PathFunctionFixtures(t *testing.T) {
 //
 // Two categories:
 //
-//   - 12 entries are the 7.3/7.3.1-numbered ones. Eleven are the scope
-//     model's own rules: a host-context-only function (apply_path_mapping)
-//     used outside @fmtstring[host] in the job name field, a submission-time
-//     reference (Job.Name, Step.Name, Session.*, Task.Param.*) used in a
-//     scope that does not carry it, a circular Job.Name self-reference in the
-//     name field, and a complex expression or Job.Name/Step.Name reference
-//     that requires the EXPR extension and appears without it. The twelfth,
-//     7.3--apply-path-mapping-in-timeout.invalid.yaml, is rejected by
-//     decodeAction's strict integer parse of "timeout" at parse time, and the
-//     scope model never sees it; the timeout position the host-context gate
-//     would check is unreachable from any template (see the comment above
-//     checkActionExpressions in internal/openjd/exprcheck.go).
+//   - 12 entries are the 7.3/7.3.1-numbered ones, all the scope model's own
+//     rules: a host-context-only function (apply_path_mapping) used outside
+//     @fmtstring[host] in the job name field or a FEATURE_BUNDLE_1 action
+//     timeout, a submission-time reference (Job.Name, Step.Name, Session.*,
+//     Task.Param.*) used in a scope that does not carry it, a circular
+//     Job.Name self-reference in the name field, and a complex expression or
+//     Job.Name/Step.Name reference that requires the EXPR extension and
+//     appears without it.
 //   - 40 entries (the 2.9-2.16-numbered ones) plus expr-extension-missing are
 //     section 2's job-parameter shape validation (BOOL/RANGE_EXPR default
 //     shape, LIST[*] length/item bounds/allowed-values/item-type) and the
@@ -489,14 +482,8 @@ func TestConformance_ScopeModelFixtures(t *testing.T) {
 		// --- Scope model: host-context gating and submission-time scope
 		// restrictions on Job.Name, Step.Name, Session.*, Task.Param.*, and the
 		// "requires the EXPR extension" gate. ---
-		"EXPR/job_templates/7.3--apply-path-mapping-in-job-name.invalid.yaml": "apply_path_mapping is host-context-only; the job name field is not a host context",
-		// Not the scope model: decodeAction (parse.go) decodes "timeout" with a
-		// strict integer parse, so openjd.Parse fails with "timeout must be an
-		// integer" before the expression walk runs. checkActionExpressions
-		// carries a timeout position at TargetInt, but no template can reach
-		// it. The entry keeps this fixture's passing state from flipping
-		// unnoticed.
-		"EXPR/job_templates/7.3--apply-path-mapping-in-timeout.invalid.yaml":               "rejected at parse time: timeout must be an integer (decodeAction), not by the host-context gate",
+		"EXPR/job_templates/7.3--apply-path-mapping-in-job-name.invalid.yaml":              "apply_path_mapping is host-context-only; the job name field is not a host context",
+		"EXPR/job_templates/7.3--apply-path-mapping-in-timeout.invalid.yaml":               "apply_path_mapping is host-context-only; a FEATURE_BUNDLE_1 timeout is resolved at job creation",
 		"EXPR/job_templates/7.3--complex-expr-in-env-action-requires-expr.invalid.yaml":    "a complex expression in an environment script action requires the EXPR extension to be declared",
 		"EXPR/job_templates/7.3--complex-expr-in-env-variables-requires-expr.invalid.yaml": "a complex expression in environment variables requires the EXPR extension to be declared",
 		"EXPR/job_templates/7.3--session-in-host-requirements.invalid.yaml":                "Session.WorkingDirectory is not available in host requirements (submission-time scope)",

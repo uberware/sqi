@@ -216,7 +216,7 @@ func TestLogChecks_Validate(t *testing.T) {
 			name:        "bash action without FEATURE_BUNDLE_1",
 			stepExtra:   "    bash: {}",
 			wantPointer: "/steps/0/bash",
-			wantMessage: "unknown field; the step template schema defines no such key",
+			wantMessage: "the bash action requires declaring the FEATURE_BUNDLE_1 extension",
 		},
 		{
 			name:        "unregistered SQI_ step block",

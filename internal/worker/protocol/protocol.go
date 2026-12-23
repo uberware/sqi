@@ -383,6 +383,13 @@ const (
 	ControlRefusalAlreadyRetiring = "already retiring"
 )
 
+// ExtensionFeatureBundle1 is the name of the official OpenJD FEATURE_BUNDLE_1
+// extension, as a worker advertises it in [RegisterMsg.Extensions]: this
+// worker writes an embedded file whose endOfLine is AUTO with the host's own
+// line endings. Duplicated from internal/openjd for the reason
+// [ExtensionLogChecks] is.
+const ExtensionFeatureBundle1 = "FEATURE_BUNDLE_1"
+
 // ExtensionLogChecks is the name of the sqi-defined step-level log-check
 // extension, as a worker advertises it in [RegisterMsg.Extensions].
 //
@@ -398,7 +405,7 @@ const ExtensionLogChecks = "SQI_LOG_CHECKS"
 // openjd's registry compares the two in order. It returns a new slice on each
 // call.
 func WorkerEnforcedExtensions() []string {
-	return []string{ExtensionLogChecks}
+	return []string{ExtensionFeatureBundle1, ExtensionLogChecks}
 }
 
 // ExprLimits is a worker's self-reported OpenJD EXPR evaluation caps.
@@ -800,7 +807,9 @@ type EmbeddedFile struct {
 	Data string `json:"data"`
 	// Runnable, when true, sets the file's execute permission.
 	Runnable bool `json:"runnable,omitempty"`
-	// EndOfLine is "AUTO", "LF", or "CRLF".  Empty means "AUTO".
+	// EndOfLine is "AUTO" (the host's own line endings), "LF" or "CRLF", from
+	// a FEATURE_BUNDLE_1 template. Empty means the data is written exactly as
+	// given, the base specification's rule.
 	EndOfLine string `json:"end_of_line,omitempty"`
 }
 

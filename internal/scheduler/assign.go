@@ -101,31 +101,12 @@ func buildAssignMsg(
 	queue store.Queue,
 	stallTimeout time.Duration,
 	locs *storageLocations,
+	exprLimits openjd.ExprLimits,
 ) (protocol.AssignMsg, error) {
 	// ── Parse the raw OpenJD template ─────────────────────────────────────
-	format := openjd.FormatYAML
-	if job.TemplateFormat == store.TemplateFormatJSON {
-		format = openjd.FormatJSON
-	}
-
-	tmpl, err := openjd.Parse([]byte(job.RawTemplate), format)
+	tmpl, stepTmpl, jobParams, err := parseAssignTemplate(job, step.Name, exprLimits)
 	if err != nil {
-		return protocol.AssignMsg{}, fmt.Errorf("re-parse template for job %s: %w", job.ID, err)
-	}
-
-	// ── Find the matching StepTemplate by step name ───────────────────────
-	var stepTmpl *openjd.StepTemplate
-	for i := range tmpl.Steps {
-		if tmpl.Steps[i].Name == step.Name {
-			stepTmpl = &tmpl.Steps[i]
-			break
-		}
-	}
-	if stepTmpl == nil {
-		return protocol.AssignMsg{}, fmt.Errorf(
-			"step %q not found in template for job %s",
-			step.Name, job.ID,
-		)
+		return protocol.AssignMsg{}, err
 	}
 
 	// ── Build the protocol message ─────────────────────────────────────────
@@ -138,7 +119,7 @@ func buildAssignMsg(
 		TaskName:      task.Name,
 		WorkerID:      worker.ID,
 		Parameters:    maps.Clone(task.Parameters),
-		JobParameters: buildJobParameters(tmpl, job),
+		JobParameters: jobParams,
 	}
 
 	// ── Isolation (queue run-as-user) ──────────────────────────────────────
@@ -230,6 +211,41 @@ func buildAssignMsg(
 }
 
 // ── Template → protocol conversion helpers ────────────────────────────────────
+
+// parseAssignTemplate re-parses job's stored template and returns it, its
+// step named stepName, and the job's parameters. The FEATURE_BUNDLE_1
+// format-string timeouts and cancelations of the job environments and that
+// step are resolved with those parameters, as Submit resolved and checked
+// them, so each action the assignment carries has the number of seconds the
+// worker applies. lim must be the limits Submit enforced, so a template it
+// accepted resolves here too.
+func parseAssignTemplate(
+	job store.Job, stepName string, lim openjd.ExprLimits,
+) (*openjd.JobTemplate, *openjd.StepTemplate, map[string]string, error) {
+	format := openjd.FormatYAML
+	if job.TemplateFormat == store.TemplateFormatJSON {
+		format = openjd.FormatJSON
+	}
+	tmpl, err := openjd.Parse([]byte(job.RawTemplate), format)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("re-parse template for job %s: %w", job.ID, err)
+	}
+	stepIdx := -1
+	for i := range tmpl.Steps {
+		if tmpl.Steps[i].Name == stepName {
+			stepIdx = i
+			break
+		}
+	}
+	if stepIdx < 0 {
+		return nil, nil, nil, fmt.Errorf("step %q not found in template for job %s", stepName, job.ID)
+	}
+	jobParams := buildJobParameters(tmpl, job)
+	if err := openjd.ResolveActionTimings(tmpl, stepIdx, jobParams, job.Name, lim); err != nil {
+		return nil, nil, nil, fmt.Errorf("resolve action timing for job %s: %w", job.ID, err)
+	}
+	return tmpl, &tmpl.Steps[stepIdx], jobParams, nil
+}
 
 // buildJobParameters returns the job-parameter values to carry in the
 // assignment message so the worker can resolve {{Param.*}} format strings.

@@ -53,6 +53,7 @@ top-level `extensions: [...]` array. `sqi` validates that array unconditionally
 | `TASK_CHUNKING` | official | Chunked integer task parameters (`CHUNK[INT]`). See [`docs/openjd-extensions/task-chunking.md`](openjd-extensions/task-chunking.md). |
 | `REDACTED_ENV_VARS` | official | The `openjd_redacted_env` stdout directive that redacts a variable's value from logs. See [`docs/openjd-extensions/redacted-env-vars.md`](openjd-extensions/redacted-env-vars.md). |
 | `EXPR` | official | The expression language: a Python subset in format strings, `let` bindings, the RFC 0006 function library, and the RFC 0007 parameter types. See [EXPR](#expr) below and [`docs/openjd-extensions/expr.md`](openjd-extensions/expr.md). |
+| `FEATURE_BUNDLE_1` | official | Raised name and parameter limits, format-string action timing and host-requirement amounts, embedded-file `endOfLine`, and `python`/`bash`/`cmd`/`powershell`/`node` simple actions; worker-enforced, because `endOfLine: AUTO` is the worker host's line ending. See [`docs/openjd-extensions/feature-bundle-1.md`](openjd-extensions/feature-bundle-1.md). |
 | `SQI_PATH_TRANSLATION` | vendor | Per-product path-delivery checklist (`swap_in_place`/`translation_file`/`command_flags`/`environment`/`stage_locally`). See [`docs/openjd-extensions/path-translation.md`](openjd-extensions/path-translation.md). |
 | `SQI_CHUNK_BOUNDS` | vendor | Exposes a `CHUNK[INT]` chunk's first/last integer as `Task.Param.<name>.Start`/`.End`. See [`docs/openjd-extensions/sqi-chunk-bounds.md`](openjd-extensions/sqi-chunk-bounds.md). |
 | `SQI_LOG_CHECKS` | vendor | A step-level block that fails a task on a log pattern (`failOn`) or a missing success line (`requireLine`); enforced by the worker, and jobs declaring it are only given to workers that advertise support. See [`docs/openjd-extensions/sqi-log-checks.md`](openjd-extensions/sqi-log-checks.md). |
@@ -99,36 +100,22 @@ scope-checked, expression-checked at submission with concrete parameters, and
 resolved on the worker at run time. `EXPR/job_templates` is scored by
 `TestConformance_Templates` through the same `openjd.Parse` +
 `openjd.ValidateWithOptions` path as every other live directory. It scores
-235 / 240 pass, 5 baselined.
+238 / 240 pass, 2 baselined.
 
-Two of the baselined fixtures are EXPR gaps.
+Both baselined fixtures are EXPR gaps.
 `expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml` (rejected)
 and `expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml`
 (accepted) follow §1.3.7 as revised by openjd-specifications#245, which `sqi`
 does not implement; see the
 [EXPR known gaps](openjd-extensions/expr.md#known-gaps).
 
-The other three are not EXPR failures. All three are valid
-templates that `sqi` rejects for the same reason:
-they declare `FEATURE_BUNDLE_1` — a separate official OpenJD extension
-([RFC 0004][rfc0004]) `sqi` does not register — and use that extension's `bash:`
-`SimpleAction` in place of `script:`, so each reports both an unsupported
-extension name and a missing required `script`. They are
-`3.6--let-bindings.yaml`, `3.6--let-host-context-symbols.yaml` and
-`7.3.1--job-step-name-in-step-let.yaml`; per-fixture errors are in
-`test/conformance/baseline.txt`. They leave the list only if `sqi` implements
-`FEATURE_BUNDLE_1`. `<SimpleAction>.let` — the fourth `let`
-location — is unreachable for the same reason; the other three
-(`<StepTemplate>.let`, `<StepScript>.let`, `<EnvironmentScript>.let`) are
-implemented and enforce section 3.6's rules.
-
-`3.6--let-bindings.yaml` declares a `LIST[INT]` job parameter, which parses
-(the RFC 0007 parameter types are implemented), so only the `FEATURE_BUNDLE_1`
-gap blocks it. Of the five `3.6--let-comprehension-shadows*.invalid.yaml`
-fixtures, which pass and are not baselined, four are rejected by section
-1.3.7's loop-variable-shadowing rule at the position that carries it; the fifth
-uses a `bash:` `SimpleAction` and is a `FEATURE_BUNDLE_1` rejection. A
-protected-fixture test (below) records which is which.
+Several EXPR fixtures also declare [`FEATURE_BUNDLE_1`](#feature_bundle_1) and
+use its `bash:` simple action, which is how they reach `<SimpleAction>.let`,
+the fourth `let` location. All four (`<StepTemplate>.let`, `<StepScript>.let`,
+`<EnvironmentScript>.let`, `<SimpleAction>.let`) enforce section 3.6's rules.
+The five `3.6--let-comprehension-shadows*.invalid.yaml` fixtures are each
+rejected by section 1.3.7's loop-variable-shadowing rule at the position that
+carries it; a protected-fixture test (below) pins them.
 
 Two other fixtures pass for a reason narrower than the rule they name; the
 aggregate score cannot show it:
@@ -147,16 +134,10 @@ String repetition itself is implemented (`ops.go`'s `OpMul` table registers
 per-operation ceiling is not a memory budget, so this is not a section 1.3.9
 pass.
 
-`7.3--apply-path-mapping-in-timeout.invalid.yaml` is rejected by `decodeAction`
-(`internal/openjd/parse.go`), which decodes `timeout` with a strict integer
-parse, so `openjd.Parse` fails with `openjd: timeout must be an integer` before
-validation — and therefore before the scope model — runs at all.
-`checkActionExpressions` does carry a timeout position, but it is
-wired-and-unreachable for any real template; see the standing comment above that
-function in `internal/openjd/exprcheck.go`. Its sibling
-`7.3--apply-path-mapping-in-job-name.invalid.yaml` is rejected by the scope model:
-`apply_path_mapping` is host-context-only and the job name field is not a host
-context.
+`7.3--apply-path-mapping-in-timeout.invalid.yaml` and its sibling
+`7.3--apply-path-mapping-in-job-name.invalid.yaml` are rejected by the scope
+model: `apply_path_mapping` is host-context-only, and neither a
+`FEATURE_BUNDLE_1` action timeout nor the job name field is a host context.
 
 Protected-fixture tests. An aggregate score cannot show one fixture regressing
 while another starts passing for an unrelated reason. Seven `TestConformance_*Fixtures` tests in
@@ -174,14 +155,14 @@ This is why the portability claim in `README.md` and `ROADMAP.md` carries a
 caveat. The gaps fall into three classes:
 
 - **Unimplemented extensions**, rejected by name at submission time, as
-  described above. A template hits this only by opting in explicitly. This is
-  what three of the six baselined `EXPR/job_templates` fixtures are: valid
-  templates turned away because they also declare `FEATURE_BUNDLE_1`.
+  described above. A template hits this only by opting in explicitly.
 - **Over-permissiveness**: templates the spec says are invalid that `sqi`
   accepts. Two template-validation fixtures are accepted:
   `7.3--task-rawparam-path-property.invalid.yaml` and
   `expr1.3.7--comprehension-over-non-iterable-unknown-function.invalid.yaml`
-  (see [EXPR](#expr)).
+  (see [EXPR](#expr)). Outside the fixtures, a quoted number with no `{{ }}`
+  (`timeout: "30"`, an amount's `min: "2"`) is accepted without
+  FEATURE_BUNDLE_1, which the spec allows only with it (§5, §5.3.2).
 - **Over-strictness**: valid templates `sqi` rejects for an EXPR reason. One
   fixture, `expr1.3.7--comprehension-over-union-with-non-iterable-member.yaml`,
   is rejected (see [EXPR](#expr)).
@@ -238,6 +219,26 @@ It supplements this suite and does not replace it. The reference is Beta, so
 the spec outranks it. Setup, the baseline format, and the
 accepted divergences are documented in
 [`docs/development.md`](development.md#differential-testing-expr-against-the-reference-implementation).
+
+### FEATURE_BUNDLE_1
+
+[`FEATURE_BUNDLE_1`](openjd-extensions/feature-bundle-1.md) ([RFC 0004][rfc0004])
+is supported. Its 42 `job_templates` fixtures all pass. Of its 17 `jobs`
+fixtures, the three with `runOn: windows` (`cmd` and `powershell` simple
+actions, `endOfLine: AUTO` on Windows) are not run on CI's Linux workers, and
+one is baselined: `3.3.1--amount-format-string-white-space` asks for
+`amount.custom.licenses`, which no `sqi` worker can advertise (the
+`amount.custom.*` gap below), so the job is created and never runs.
+
+`EXPR/jobs/3.6--let-in-host-requirements` is baselined for a host reason: its
+step needs `amount.worker.gpu` of at least 1, and the harness's workers have no
+GPU. A run on a host with a GPU `sqi` detects reports the entry stale.
+
+The specification leaves the name of a simple action's script file to the
+implementation. `sqi` names the embedded file `SimpleAction` and writes it as
+the step name, with characters other than letters, digits, `_` and `-`
+replaced by `_` and cut so that, with the interpreter's extension added, the
+name stays within 64 characters.
 
 ## Known divergence: sqi names under the reserved `worker` scope
 
@@ -334,11 +335,12 @@ results:
 | `base/jobs` | 163 / 184 pass, 21 baselined, 27 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
-| `EXPR/job_templates` | 235 / 240 pass, 5 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 225 / 240 pass, 15 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/job_templates` | 238 / 240 pass, 2 baselined — see [EXPR](#expr) |
+| `EXPR/jobs` | 226 / 240 pass, 14 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
-| `FEATURE_BUNDLE_1/job_templates` | not applicable — extension not registered (42 tests) |
-| `FEATURE_BUNDLE_1/env_templates` | not applicable — extension not registered (10 tests) |
+| `FEATURE_BUNDLE_1/job_templates` | 42 / 42 pass — see [FEATURE_BUNDLE_1](#feature_bundle_1) |
+| `FEATURE_BUNDLE_1/jobs` | 13 / 14 pass, 1 baselined, 3 not applicable (`runOn: windows`) — see [FEATURE_BUNDLE_1](#feature_bundle_1) |
+| `FEATURE_BUNDLE_1/env_templates` | not applicable — standalone environment templates unsupported (10 tests) |
 | `WRAP_ACTIONS/env_templates` | not applicable — extension not registered (9 tests) |
 | `ENV_PARAMS/job_templates` | not applicable — extension not registered (214 tests) |
 | `ENV_PARAMS/env_templates` | not applicable — extension not registered (50 tests) |
@@ -359,11 +361,11 @@ The six `EXPR/env_templates` fixtures are `environment-2023-09` documents, a
 top-level format `sqi` does not implement, so they are not applicable whichever
 extension they declare.
 
-1,087 template fixtures collected in total: 706 live passes, 5 baselined
-failures, 376 not applicable.
+1,087 template fixtures collected in total: 751 live passes, 2 baselined
+failures, 334 not applicable.
 
 **Scope.** Template-validation tests run for every directory. Job-execution
-tests run only for `TASK_CHUNKING`, `base` and `EXPR`.
+tests run only for `TASK_CHUNKING`, `base`, `EXPR` and `FEATURE_BUNDLE_1`.
 
 `env_templates`: `sqi` does not implement standalone `environment-2023-09`
 templates at all — every fixture under any `env_templates/` directory,
@@ -385,15 +387,16 @@ They are reported separately and never counted as passes.
 
 Known template failures are listed in `test/conformance/baseline.txt`, the
 two `TASK_CHUNKING/jobs` divergences in `chunkingJobDivergences`
-(`test/conformance/chunkingjobs_test.go`), and the `base/jobs` and `EXPR/jobs`
-failures in `test/conformance/baseline-jobs.txt`. CI fails all three when an
+(`test/conformance/chunkingjobs_test.go`), and the `base/jobs`, `EXPR/jobs` and
+`FEATURE_BUNDLE_1/jobs` failures in `test/conformance/baseline-jobs.txt`. CI fails all three when an
 unlisted test breaks and when a listed test starts passing.
 
 ### Job-execution fixtures
 
 `TestConformance_JobFixtures` (`test/integration/conformance_jobs_test.go`, run
-by `make test-conformance-jobs`) runs every `base/jobs` and `EXPR/jobs` fixture
-through a real `sqi-server` and two real `sqi-worker` processes on one farm.
+by `make test-conformance-jobs`) runs every `base/jobs`, `EXPR/jobs` and
+`FEATURE_BUNDLE_1/jobs` fixture through a real `sqi-server` and two real
+`sqi-worker` processes on one farm.
 It submits the fixture's template with its parameters over the REST API, waits
 for the job to finish, and scores the tasks' logs by the rules of the spec's own
 runner (`conformance-tests/run_openjd_cli_tests.py`):

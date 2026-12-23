@@ -300,10 +300,11 @@ type Config struct {
 
 	// ExprLimits are the OpenJD EXPR limits this server enforces when it
 	// accepts a template (internal/config's openjd.expr_* keys). The scheduler
-	// does not evaluate expressions; it uses them to compare against each
-	// worker's advertised caps before dispatching an EXPR job (see
-	// exprcaps.go). It must be the same value the submitter is built with, so
-	// internal/server sets both from one field.
+	// compares them against each worker's advertised caps before dispatching
+	// an EXPR job (see exprcaps.go), and resolves the FEATURE_BUNDLE_1 timing
+	// fields under them when it builds an assignment (parseAssignTemplate). It
+	// must be the same value the submitter is built with, so internal/server
+	// sets both from one field.
 	//
 	// Zero fields normalize to the defaults in [New].
 	ExprLimits openjd.ExprLimits
