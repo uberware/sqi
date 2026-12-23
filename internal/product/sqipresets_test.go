@@ -322,7 +322,7 @@ func TestSQIReferencePresets(t *testing.T) {
 		"ffmpeg-segment-transcode-bash": {
 			category:   "Transcoding",
 			params:     []string{"SourceFile", "OutputFile", "DurationSeconds", "SegmentSeconds"},
-			extensions: []string{"EXPR", "FEATURE_BUNDLE_1"},
+			extensions: []string{"EXPR"},
 		},
 		"ffmpeg-segment-transcode-powershell": {
 			category:   "Transcoding",
