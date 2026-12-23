@@ -361,9 +361,17 @@ scheduler:
   job_retention_include_failed: false
 
   # How long a ready task may wait with no eligible online worker before it is
-  # flagged "unschedulable" (surfaced in the API/UI). 0 disables the sweep.
+  # flagged "unschedulable" (surfaced in the API/UI). With hold_worker_after set,
+  # a task waiting for room on a worker is flagged too. 0 disables the sweep.
   # Type: duration   Env: SQI_SCHEDULER_UNSCHEDULABLE_GRACE
   unschedulable_grace: "30s"
+
+  # How long a ready task may be passed over for lack of free cores, memory or
+  # GPUs before one worker is held for it: the room its running tasks free is
+  # kept for that task instead of going to smaller ones behind it in line. 0 is
+  # off; 10m is a reasonable start.
+  # Type: duration   Env: SQI_SCHEDULER_HOLD_WORKER_AFTER
+  hold_worker_after: "0s"
 
   # Reclaim a task whose live worker has stopped reporting it in its heartbeats
   # for this long (a lost completion report, a restored database). The task

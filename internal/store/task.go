@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"time"
 )
@@ -89,8 +90,8 @@ type Task struct {
 	RequiredCores *int
 
 	// UnschedulableReason is set when a ready task cannot be satisfied by any
-	// online worker (empty = schedulable). An annotation on the task, not a
-	// status.
+	// online worker, or, with scheduler.hold_worker_after set, waits for room on
+	// one (empty = schedulable). An annotation on the task, not a status.
 	UnschedulableReason string
 
 	// FailureReason is the human-readable reason the task reached a terminal
@@ -179,6 +180,20 @@ type ReadyStepCursor struct {
 	JobID        string
 	StepOrder    int
 	StepID       string
+}
+
+// Compare orders positions as [TaskStore.ListReadySteps] does: job priority
+// descending, then job CreatedAt, job ID, step order and step ID ascending. It
+// is negative when c comes before o, positive when it comes after, and 0 when
+// they are the same position.
+func (c ReadyStepCursor) Compare(o ReadyStepCursor) int {
+	return cmp.Or(
+		cmp.Compare(o.JobPriority, c.JobPriority),
+		c.JobCreatedAt.Compare(o.JobCreatedAt),
+		cmp.Compare(c.JobID, o.JobID),
+		cmp.Compare(c.StepOrder, o.StepOrder),
+		cmp.Compare(c.StepID, o.StepID),
+	)
 }
 
 // StepDemand is a [ReadyStep] with the number of its leasable ready tasks, as

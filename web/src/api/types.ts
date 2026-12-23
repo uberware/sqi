@@ -199,7 +199,7 @@ export interface Task {
   status: TaskStatus
   assigned_worker_id?: string
   assigned_at?: string
-  /** Set while the task cannot currently be scheduled (e.g. no online workers with matching capabilities); absent when schedulable. */
+  /** Set while the task cannot currently be scheduled (e.g. no online workers with matching capabilities, or no room on one that could run it); absent when schedulable. */
   unschedulable_reason?: string
   created_at: string
   updated_at: string

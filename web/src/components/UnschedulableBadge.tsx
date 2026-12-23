@@ -11,9 +11,9 @@ interface UnschedulableBadgeProps {
 /**
  * Small warning pill shown next to a task's {@link StatusBadge} while the task
  * is blocked from scheduling (e.g. no online workers with matching
- * capabilities). Separate from `StatusBadge`, which is a closed union keyed
- * by lifecycle status: "unschedulable" is a transient condition, not a status
- * value.
+ * capabilities, or no room on one that could run it). Separate from
+ * `StatusBadge`, which is a closed union keyed by lifecycle status:
+ * "unschedulable" is a transient condition, not a status value.
  */
 export default function UnschedulableBadge({ reason, className }: UnschedulableBadgeProps) {
   return (

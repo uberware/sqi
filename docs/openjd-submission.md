@@ -454,7 +454,9 @@ cores committed). A 4-core worker runs one task at a time (4 × 1 = 4 cores).
 **Omitting `amount.worker.vcpu` reserves the whole machine.** A step with no
 `amount.worker.vcpu` amount is treated as requiring all of the worker's cores —
 one such task runs per worker at a time. This is the safe default: jobs that
-do not declare CPU requirements never oversubscribe a host.
+do not declare CPU requirements never oversubscribe a host. The task starts only
+on a worker that is running nothing else; see
+[Large tasks on a mixed farm](#large-tasks-on-a-mixed-farm).
 
 Example — a 4-core worker running one undeclared task vs. four 1-core tasks:
 
@@ -519,9 +521,9 @@ Limits to know about:
 
 - A reservation is not enforced on the running process. A task that uses more
   than it reserved is not stopped.
-- A task that needs much memory or many GPUs can wait a long time on a busy farm:
-  smaller tasks behind it take what is free as soon as it frees, and nothing is
-  held back for the larger one.
+- A task that needs many cores, much memory or many GPUs can wait a long time on
+  a busy farm: smaller tasks behind it take what is free as soon as it frees. See
+  the next section.
 - Tasks that state no memory reserve none, so they can still fill a worker's
   memory between them.
 - The GPU count does not choose a device. Two one-GPU tasks on a two-GPU worker
@@ -530,6 +532,30 @@ Limits to know about:
   `amount.worker.memory`.
 - Canceling a task frees its reservation at once, while its process may still be
   stopping.
+
+### Large tasks on a mixed farm
+
+A worker passes over a task that needs more than it has free and takes smaller
+work behind it in line. A task that states no cores needs a worker that is running
+nothing else. On a farm where other jobs ask for one or two cores, workers are
+rarely empty, so such a task can wait indefinitely, whatever its priority. The
+built-in products and the presets state no core count, so their jobs are affected.
+
+There are three ways to deal with this:
+
+- **State the cores the task needs.** A task that asks for 8 cores of a 32-core
+  worker can start beside other work, once 8 are free at the same time. It can
+  still wait while smaller tasks take each core that frees.
+- **Have the server hold a worker.** With
+  [`scheduler.hold_worker_after`](configuration.md#schedulerhold_worker_after)
+  set, a task passed over that long has one worker held for it until there is
+  room. This suits a farm where large tasks are occasional. The setting is off by
+  default, and a held worker is partly idle while it empties.
+- **Dedicate workers to large tasks.** For steady large work, create a queue for
+  it, list only that queue in
+  [`worker.queue_ids`](worker-configuration.md#workerqueue_ids) on some workers,
+  and submit the large jobs there. Small work in other queues never reaches those
+  workers, and they are idle while the queue is empty.
 
 ---
 

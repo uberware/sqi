@@ -578,7 +578,7 @@ func (s *Store) ListReadySteps(
 	var out []store.ReadyStep
 	steps := 0
 	for _, d := range s.readyStepDemandLocked(farmID, queueIDs, now, s.mayLeaseLocked(workerID, now)) {
-		if after.JobID != "" && cmpStepCursor(d.Cursor(), after) <= 0 {
+		if after.JobID != "" && d.Cursor().Compare(after) <= 0 {
 			continue
 		}
 		if len(out) == 0 || out[len(out)-1].Step.ID != d.Step.ID {
@@ -656,21 +656,9 @@ func (s *Store) readyStepDemandLocked(farmID string, queueIDs []string, now time
 		out = append(out, *g)
 	}
 	slices.SortFunc(out, func(a, b store.StepDemand) int {
-		return cmp.Or(cmpStepCursor(a.Cursor(), b.Cursor()), cmp.Compare(a.RequiredCores, b.RequiredCores))
+		return cmp.Or(a.Cursor().Compare(b.Cursor()), cmp.Compare(a.RequiredCores, b.RequiredCores))
 	})
 	return out
-}
-
-// cmpStepCursor orders step positions as the SQL store does: job priority
-// descending, then job CreatedAt, job ID, step order and step ID ascending.
-func cmpStepCursor(a, b store.ReadyStepCursor) int {
-	return cmp.Or(
-		cmp.Compare(b.JobPriority, a.JobPriority),
-		a.JobCreatedAt.Compare(b.JobCreatedAt),
-		cmp.Compare(a.JobID, b.JobID),
-		cmp.Compare(a.StepOrder, b.StepOrder),
-		cmp.Compare(a.StepID, b.StepID),
-	)
 }
 
 // ListReadyTasksInStep implements [store.TaskStore], with the eligibility

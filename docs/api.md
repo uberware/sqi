@@ -222,10 +222,14 @@ priority first, then the oldest job, then the earliest step, and leases each
 task the worker can run whose cores fit what is free and whose queue, farm and
 usage-pool limits have room. A job submitted while a queue, farm or pool limit
 is full therefore waits behind the older jobs of its priority that are waiting
-on the same limit. A task that does not fit is skipped rather than waited for,
+on the same limit. A task that does not fit is skipped,
 so a newer job's smaller task, or one that needs no full pool, can be leased
 first. To run a job ahead of older work, raise its priority (`PATCH /jobs/{id}`
 with `{"priority": N}`; see [Pause and resume a job](#pause-and-resume-a-job)).
+While smaller tasks keep arriving, a task that needs more room can wait
+indefinitely. The server setting
+[`scheduler.hold_worker_after`](configuration.md#schedulerhold_worker_after)
+holds a worker for a task that has been passed over for the time it sets.
 
 `note` sets the job's note: free text for keeping track of a submission, shown
 in the web UI's job list and job page and editable later with
@@ -512,7 +516,10 @@ The worker that took the task is `assigned_worker_id`. The bare name
 `jobs/{job-id}/tasks` push payload and on each entry of
 `GET /tasks/{id}/attempts` — but never on this response.
 `unschedulable_reason` is non-empty only while a `ready` task cannot be
-satisfied by any online worker. `failure_reason` is the task-level reason for a
+satisfied by any online worker or, when the server sets
+`scheduler.hold_worker_after`, is waiting for room on one (see
+[Unschedulable tasks](observability.md#why-isnt-my-job-running--unschedulable-tasks)).
+`failure_reason` is the task-level reason for a
 terminal non-success and is cleared on retry — the per-attempt `message`
 from `GET /tasks/{id}/attempts` is the durable record. `retry_after`, when set
 and in the future, holds a `ready` task as a retry backoff. `parameters`,

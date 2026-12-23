@@ -111,6 +111,9 @@ func TestResources_Arithmetic(t *testing.T) {
 	if got, want := a.Sub(b), (store.Resources{Cores: 5, MemoryMB: 60, GPUs: 1}); got != want {
 		t.Errorf("Sub = %+v, want %+v", got, want)
 	}
+	if got, want := a.Add(b), (store.Resources{Cores: 11, MemoryMB: 140, GPUs: 3}); got != want {
+		t.Errorf("Add = %+v, want %+v", got, want)
+	}
 	if got, want := b.Times(3), (store.Resources{Cores: 9, MemoryMB: 120, GPUs: 3}); got != want {
 		t.Errorf("Times = %+v, want %+v", got, want)
 	}

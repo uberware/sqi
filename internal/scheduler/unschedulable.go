@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +19,9 @@ import (
 // sweepUnschedulable flags each ready task that has waited longer than
 // UnschedulableGrace and that no online worker can satisfy, and clears the
 // flag on tasks that have become schedulable (e.g. a matching worker joined,
-// or the job/step's requirements no longer apply). A no-op when
+// or the job/step's requirements no longer apply). With [Config.HoldWorkerAfter]
+// set, a task lease walks pass over for lack of room is flagged too
+// ([Scheduler.roomReason]). A no-op when
 // UnschedulableGrace <= 0, which is the "off" setting and is not replaced by a
 // default (see [Config.UnschedulableGrace]).
 func (s *Scheduler) sweepUnschedulable(ctx context.Context) {
@@ -159,7 +162,8 @@ func (s *Scheduler) applySchedulability(ctx context.Context, task store.Task, re
 }
 
 // evaluateSchedulability returns "" if at least one online worker in workers
-// is eligible to run task, otherwise a human-readable reason suitable for
+// is eligible to run task and the task is not waiting for room on one
+// ([Scheduler.roomReason]), otherwise a human-readable reason suitable for
 // [store.Task.UnschedulableReason]. A store lookup failure returns ""
 // (schedulable), so a likely transient error does not flag the task.
 //
@@ -234,9 +238,42 @@ func (s *Scheduler) evaluateSchedulabilityWith(
 		ctx, workers, job, step, pools, activeCounts, roots, excluded, avoid,
 	)
 	if found {
-		return "" // at least one eligible worker — schedulable
+		return s.roomReason(step, cores)
 	}
 	return wait(heldBackReason(lastReason, nextProbe, avoided, avoid))
+}
+
+// roomReason is why step's tasks declaring cores (0 for none) wait although a
+// worker is eligible: lease walks pass them over for lack of room, and this is
+// what each needs. It is "" for a row with no clock ([workerHolds.waiting]), and
+// always when holds are off. It does not say whether a worker is held, so a hold
+// taken or ended rewrites no task's reason.
+func (s *Scheduler) roomReason(step store.Step, cores int) string {
+	if !s.holds.waiting(rowKey{stepID: step.ID, cores: cores}) {
+		return ""
+	}
+	needs := []string{"the whole machine"}
+	if cores > 0 {
+		needs[0] = counted(cores, "core")
+	}
+	held := step.HostRequirements.Reserves()
+	if mb := held.MemoryMB; mb > 0 && mb%1024 == 0 {
+		needs = append(needs, strconv.Itoa(mb/1024)+" GB memory")
+	} else if mb > 0 {
+		needs = append(needs, strconv.Itoa(mb)+" MB memory")
+	}
+	if held.GPUs > 0 {
+		needs = append(needs, counted(held.GPUs, "GPU"))
+	}
+	return "waiting for room on a worker: needs " + strings.Join(needs, ", ")
+}
+
+// counted is n and noun, in the plural unless n is 1.
+func counted(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return strconv.Itoa(n) + " " + noun
 }
 
 // heldBackReason is why no worker may take a task: its job's exclusions

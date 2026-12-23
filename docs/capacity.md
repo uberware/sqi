@@ -197,7 +197,11 @@ Work is then taken off the demand before any group sees it:
    to spare and no free memory does not hide the need for another machine. What
    it has free is spent once, across all demand, in the order the lease path
    would offer the work (job priority, then job creation, then step order). A
-   member that is being retired absorbs nothing.
+   member that is being retired absorbs nothing. A worker
+   [held for a waiting task](configuration.md#schedulerhold_worker_after) counts
+   what that task needs as used, because it refuses other work that room. The
+   waiting task itself is still demand, so a group that can add a machine for it
+   may do so.
 2. **Groups take what is left, by priority.** The highest-priority group able to
    run a piece of work takes it, up to the machines it could still add; what it
    cannot take passes to the next group. This gives "local before cloud" as
@@ -299,7 +303,9 @@ the server logs a warning once per member and reason. sqi compares:
 A member is a retire candidate when it is online, awake, not disabled, holds
 no task, has been idle for at least `idle_timeout_seconds`, and absorbed none of
 this evaluation's demand. The list is longest idle first, and retiring all of it
-never leaves fewer active members than `min_machines`.
+never leaves fewer active members than `min_machines`. A member
+[held for a waiting task](configuration.md#schedulerhold_worker_after) is not a
+candidate.
 
 Idle time is sampled once per sweep tick and kept in memory. After a server
 restart or a high-availability failover the new leader starts counting again, so
@@ -307,7 +313,7 @@ no machine is offered for retirement sooner than `idle_timeout_seconds` after
 the leader first sees it idle. The same loss applies to machines still booting
 (see below). A change of power state restarts it too, so a member whose
 retirement was refused or ran out of time is retried at most once per
-`idle_timeout_seconds`.
+`idle_timeout_seconds`. A hold does not restart it.
 
 ### Wake candidates
 

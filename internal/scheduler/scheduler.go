@@ -112,6 +112,7 @@ func DefaultConfig() Config {
 		JobRetention:              7 * 24 * time.Hour,
 		JobRetentionIncludeFailed: false,
 		UnschedulableGrace:        30 * time.Second,
+		HoldWorkerAfter:           0,
 		ReconcileGrace:            2 * time.Minute,
 		DefaultMaxAttempts:        3,
 		RetryDelay:                30 * time.Second,
@@ -233,6 +234,11 @@ type Config struct {
 	// duration knobs above, it is not coerced up to the default in [New], since
 	// 0 is a legitimate "off" setting. Default: 30 s.
 	UnschedulableGrace time.Duration
+
+	// HoldWorkerAfter is how long a ready task may be passed over for lack of
+	// free cores, memory or GPUs before one worker is held for it. 0 never
+	// holds a worker and is not coerced in [New]. Default: 0.
+	HoldWorkerAfter time.Duration
 
 	// ReconcileGrace is how long a live worker may go without reporting an
 	// attempt it holds before the sweep reclaims that attempt (see
@@ -441,6 +447,10 @@ type Scheduler struct {
 	leaseMarks          *leaseMarks
 	leaseMarkWaitBudget time.Duration
 
+	// holds is what lease walks know of the rows they keep passing over for
+	// lack of room, and the workers held for them (see workerholds.go).
+	holds *workerHolds
+
 	// exprCapWarned de-duplicates the registration-time EXPR-limit warning:
 	// workerID -> the last shortfall text logged for it. See
 	// [Scheduler.warnOnExprCapShortfall]. Entries are cleared when a worker
@@ -581,8 +591,8 @@ type Scheduler struct {
 	workerGaugeEvery time.Duration
 
 	// now is the clock of the marker loop, the heartbeat sweep, the
-	// stuck-assigned reap, attempt reconciliation, the ingest gauges and the
-	// reregister rate limit. Overridable in tests.
+	// stuck-assigned reap, attempt reconciliation, the ingest gauges, the
+	// reregister rate limit and worker holds. Overridable in tests.
 	now func() time.Time
 }
 
@@ -696,6 +706,7 @@ func New(cfg Config, st store.Store, busClient busClient, m *metrics.Metrics, lo
 		attemptCache:        newAttemptOwnerCache(),
 		leaseMarks:          newLeaseMarks(),
 		leaseMarkWaitBudget: leaseMarkWaitBudget,
+		holds:               newWorkerHolds(cfg.HoldWorkerAfter, m.SchedulerWorkerHolds.Set),
 		leaseHoldTimeout:    defaultLeaseHoldTimeout,
 		leaseRefusalDelay:   time.Second,
 		// About half a minute of refusals at leaseRefusalDelay on one queue:
@@ -753,6 +764,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		slog.Duration("job_retention", s.cfg.JobRetention),
 		slog.Bool("job_retention_include_failed", s.cfg.JobRetentionIncludeFailed),
 		slog.Duration("unschedulable_grace", s.cfg.UnschedulableGrace),
+		slog.Duration("hold_worker_after", s.cfg.HoldWorkerAfter),
 		slog.Duration("reconcile_grace", s.cfg.ReconcileGrace),
 	)
 
@@ -1977,9 +1989,11 @@ func processStart(stamp *time.Time, uptimeSeconds float64) *time.Time {
 // On the same tick it reaps tasks stranded in 'assigned' on still-live workers,
 // reclaims attempts a live worker has stopped reporting ([reconcileAttempts]),
 // demotes stalled jobs, releases the worker exclusions a changed retry policy
-// no longer supports ([Scheduler.reconcileExclusions]), flags/clears ready
-// tasks no online worker can satisfy ([sweepUnschedulable]), evaluates the
-// enabled capacity groups ([Scheduler.sweepCapacity]), finalizes live jobs whose steps are all terminal
+// no longer supports ([Scheduler.reconcileExclusions]), ends the worker holds
+// that no walk will and sets how many each farm may have
+// ([Scheduler.sweepWorkerHolds]), flags/clears ready tasks no online worker can
+// satisfy or has room for ([sweepUnschedulable]), evaluates the enabled capacity
+// groups ([Scheduler.sweepCapacity]), finalizes live jobs whose steps are all terminal
 // ([Scheduler.finalizeSettledJobs]), re-evaluates cross-job dependencies for any job
 // stuck blocked ([sweepBlockedJobs], the backstop for
 // [Scheduler.ReconcileDependents]), and refreshes the queue-depth, idle-worker
@@ -2023,6 +2037,7 @@ func (s *Scheduler) sweepOnce(ctx context.Context) {
 		// Before the unschedulable sweep, so a job whose exclusions a policy
 		// change released is not reported as excluding every worker.
 		s.reconcileExclusions,
+		s.sweepWorkerHolds,
 		s.sweepUnschedulable,
 		s.sweepCapacity,
 		s.sweepFarmFailureAlerts,

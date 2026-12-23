@@ -89,8 +89,7 @@ Configuration cascades: farm defaults → queue overrides, with retry policy (ma
     survives a restart.
  - *Memory and GPUs:* `amount.worker.memory` and `amount.worker.gpu` `min` are
     reserved the same way; omitting one reserves none of it.
- - *Deferred:* worker drain/headroom signal, head-of-line reservation for
-    large tasks, `amount.worker.vcpu.max`.
+ - *Deferred:* worker drain/headroom signal, `amount.worker.vcpu.max`.
 
 ---
 

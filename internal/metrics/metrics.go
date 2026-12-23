@@ -130,6 +130,15 @@ type Metrics struct {
 	// waiting for other walks' leases of tasks they set aside.
 	SchedulerLeaseMarkWait prometheus.Counter
 
+	// SchedulerWorkerHolds is the number of workers held now for a task that
+	// lease walks kept passing over for lack of room
+	// (scheduler.hold_worker_after).
+	SchedulerWorkerHolds prometheus.Gauge
+
+	// SchedulerWorkerHoldsEnded counts the holds that ended, by outcome:
+	// leased, blocked, unbuildable, gone, taken_over, worker or expired.
+	SchedulerWorkerHoldsEnded *prometheus.CounterVec
+
 	// ── Workers ───────────────────────────────────────────────────────────────
 
 	// WorkersTotal is the current number of registered workers, partitioned by
@@ -385,6 +394,25 @@ func New() *Metrics {
 				Name:      "lease_mark_wait_seconds_total",
 				Help:      "Seconds lease walks spent waiting for other walks' leases of tasks they set aside.",
 			},
+		),
+
+		SchedulerWorkerHolds: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "worker_holds",
+				Help:      "Workers held now for a task passed over for lack of room.",
+			},
+		),
+
+		SchedulerWorkerHoldsEnded: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sqi",
+				Subsystem: "scheduler",
+				Name:      "worker_holds_ended_total",
+				Help:      "Worker holds that ended, partitioned by outcome (leased, blocked, unbuildable, gone, taken_over, worker, expired).",
+			},
+			[]string{"outcome"},
 		),
 
 		SchedulerAssignmentDuration: prometheus.NewHistogramVec(
@@ -655,6 +683,8 @@ func New() *Metrics {
 		m.SchedulerLeaseOutcomes,
 		m.SchedulerLeaseMarks,
 		m.SchedulerLeaseMarkWait,
+		m.SchedulerWorkerHolds,
+		m.SchedulerWorkerHoldsEnded,
 		m.WorkersTotal,
 		m.NATSPublishedTotal,
 		m.NATSConsumedTotal,
@@ -689,7 +719,7 @@ func New() *Metrics {
 		m.SchedulerWorkerReregisterRequests.WithLabelValues(outcome)
 	}
 	// And each lease walk trigger and outcome, each hand-off event, each
-	// lease outcome and each lease-mark event.
+	// lease outcome, each lease-mark event and each way a worker hold ends.
 	for _, trigger := range []string{"fresh", "broadcast", "handoff", "sweep", "new_work"} {
 		for _, outcome := range []string{"leased", "blocked", "worker_specific", "busy", "error"} {
 			m.SchedulerLeaseWalks.WithLabelValues(trigger, outcome)
@@ -703,6 +733,9 @@ func New() *Metrics {
 	}
 	for _, event := range []string{"deferred", "passed_over", "waited", "budget_spent"} {
 		m.SchedulerLeaseMarks.WithLabelValues(event)
+	}
+	for _, outcome := range []string{"leased", "blocked", "unbuildable", "gone", "taken_over", "worker", "expired"} {
+		m.SchedulerWorkerHoldsEnded.WithLabelValues(outcome)
 	}
 
 	return m

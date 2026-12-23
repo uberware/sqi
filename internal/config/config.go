@@ -523,6 +523,12 @@ type SchedulerConfig struct {
 	// Default: 30s. Env: SQI_SCHEDULER_UNSCHEDULABLE_GRACE
 	UnschedulableGrace time.Duration `yaml:"unschedulable_grace"`
 
+	// HoldWorkerAfter is how long a ready task may be passed over for lack of
+	// free cores, memory or GPUs before one worker is held for it, so that the
+	// room freed there is kept for that task. 0 never holds a worker.
+	// Default: 0. Env: SQI_SCHEDULER_HOLD_WORKER_AFTER
+	HoldWorkerAfter time.Duration `yaml:"hold_worker_after"`
+
 	// ReconcileGrace is how long a live worker may go without reporting, in
 	// its heartbeats, an attempt it holds before the heartbeat sweep reclaims
 	// that attempt and the task runs again (a lost completion report, a
@@ -1283,6 +1289,7 @@ func DefaultConfig() Config {
 			JobRetention:              7 * 24 * time.Hour,
 			JobRetentionIncludeFailed: false,
 			UnschedulableGrace:        30 * time.Second,
+			HoldWorkerAfter:           0,
 			ReconcileGrace:            2 * time.Minute,
 			DefaultMaxAttempts:        3,
 			RetryDelay:                30 * time.Second,

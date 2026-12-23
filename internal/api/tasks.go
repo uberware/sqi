@@ -64,7 +64,8 @@ type taskResponse struct {
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 	// UnschedulableReason is set when a ready task cannot currently be
-	// satisfied by any online worker; empty means schedulable.
+	// satisfied by any online worker, or is waiting for room on one; empty
+	// means schedulable.
 	UnschedulableReason string `json:"unschedulable_reason,omitempty"`
 	// FailureReason is the human-readable reason the task reached a terminal
 	// non-success (failed or canceled). Empty for non-terminal tasks.

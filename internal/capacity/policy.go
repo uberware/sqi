@@ -13,7 +13,7 @@
 //     named group's waking members (asked to start, not registered yet, not
 //     disabled) absorb with all they have, as pending capacity. What a worker
 //     has free is spent once across all demand, and a retiring member absorbs
-//     nothing.
+//     nothing. The room the scheduler holds a worker for counts as used.
 //  2. Assign. What is left goes to the groups in priority order, each taking
 //     only work it could run, from queues it serves, up to the machines it
 //     could still add: a sized group's free slots, a named group's wakeable
@@ -24,8 +24,8 @@
 //  3. Retire. Online, awake members idle for at least the idle timeout that
 //     absorbed none of the demand are retire candidates, longest idle first,
 //     as many as can go without leaving fewer active members than min_machines
-//     or than the members kept (busy, idle too briefly, disabled, or absorbing
-//     demand).
+//     or than the members kept (busy, held for a waiting task, idle too
+//     briefly, disabled, or absorbing demand).
 //  4. Size. The desired size counts the active members, those online and not
 //     retiring, and a named group's pending members as well: with demand to
 //     add machines for, the active members (retire candidates included), the
@@ -64,10 +64,11 @@ import (
 type Member struct {
 	Worker store.Worker
 	// Committed is what the worker's assigned and running tasks hold, one
-	// declaring no cores counting as the whole machine.
+	// declaring no cores counting as the whole machine, and what a task the
+	// worker is held for needs.
 	Committed store.Resources
 	// IdleSince is when the worker was first seen holding no task; nil while
-	// it holds any.
+	// it holds any, or is held for one.
 	IdleSince *time.Time
 }
 

@@ -600,6 +600,65 @@ func TestValidate_UnschedulableGraceZeroAllowed(t *testing.T) {
 	}
 }
 
+// ── Scheduler: hold_worker_after ─────────────────────────────────────────────
+
+func TestDefaultConfig_HoldWorkerAfter(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if cfg.Scheduler.HoldWorkerAfter != 0 {
+		t.Fatalf("HoldWorkerAfter default = %v, want 0", cfg.Scheduler.HoldWorkerAfter)
+	}
+}
+
+func TestLoad_HoldWorkerAfterEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SQI_SCHEDULER_HOLD_WORKER_AFTER", "10m")
+	cfg, err := config.Load("", config.FlagOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Scheduler.HoldWorkerAfter != 10*time.Minute {
+		t.Errorf("got %v, want 10m", cfg.Scheduler.HoldWorkerAfter)
+	}
+}
+
+func TestLoad_HoldWorkerAfterFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, "sqi-server.yaml")
+	body := "scheduler:\n  hold_worker_after: \"10m\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, config.FlagOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Scheduler.HoldWorkerAfter != 10*time.Minute {
+		t.Errorf("got %v, want 10m", cfg.Scheduler.HoldWorkerAfter)
+	}
+}
+
+func TestValidate_HoldWorkerAfterNegativeRejected(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Scheduler.HoldWorkerAfter = -1 * time.Second
+	for _, e := range config.Validate(cfg) {
+		if e.Field == "scheduler.hold_worker_after" {
+			return
+		}
+	}
+	t.Fatal("negative hold_worker_after should be a validation error on scheduler.hold_worker_after")
+}
+
+func TestValidate_HoldWorkerAfterZeroAllowed(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Scheduler.HoldWorkerAfter = 0
+	for _, e := range config.Validate(cfg) {
+		if e.Field == "scheduler.hold_worker_after" {
+			t.Fatalf("zero hold_worker_after (off) should be valid, got %v", e)
+		}
+	}
+}
+
 // ── Scheduler: reconcile_grace ───────────────────────────────────────────────
 
 // TestReconcileGrace covers scheduler.reconcile_grace end to end through
@@ -3037,6 +3096,7 @@ func TestLoad_RejectsAMalformedFileDuration(t *testing.T) {
 		{"scheduler:\n", "offline_worker_retention"},
 		{"scheduler:\n", "job_retention"},
 		{"scheduler:\n", "unschedulable_grace"},
+		{"scheduler:\n", "hold_worker_after"},
 		{"scheduler:\n", "reconcile_grace"},
 		{"scheduler:\n", "retry_delay"},
 		{"scheduler:\n", "default_stall_timeout"},

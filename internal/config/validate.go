@@ -391,6 +391,15 @@ func validateScheduler(cfg SchedulerConfig) []ValidationError {
 			),
 		})
 	}
+	if cfg.HoldWorkerAfter < 0 {
+		errs = append(errs, ValidationError{
+			Field: "scheduler.hold_worker_after",
+			Message: fmt.Sprintf(
+				"must be >= 0 (0 never holds a worker), got %s; set SQI_SCHEDULER_HOLD_WORKER_AFTER or scheduler.hold_worker_after",
+				cfg.HoldWorkerAfter,
+			),
+		})
+	}
 	if cfg.ReconcileGrace < 0 || (cfg.ReconcileGrace > 0 && cfg.ReconcileGrace < cfg.HeartbeatTimeout) {
 		errs = append(errs, ValidationError{
 			Field: "scheduler.reconcile_grace",

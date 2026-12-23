@@ -89,6 +89,11 @@ func (w Worker) Resources() Resources {
 	return Resources{Cores: max(w.CPUCount, 1), MemoryMB: w.RAMMb, GPUs: w.GPUInfo.Count}
 }
 
+// Add returns r and o together.
+func (r Resources) Add(o Resources) Resources {
+	return Resources{Cores: r.Cores + o.Cores, MemoryMB: r.MemoryMB + o.MemoryMB, GPUs: r.GPUs + o.GPUs}
+}
+
 // Sub returns r less o.
 func (r Resources) Sub(o Resources) Resources {
 	return Resources{Cores: r.Cores - o.Cores, MemoryMB: r.MemoryMB - o.MemoryMB, GPUs: r.GPUs - o.GPUs}

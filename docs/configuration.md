@@ -1455,7 +1455,9 @@ scheduler:
 
 How long a `ready` task may wait with no eligible online worker before it is
 flagged "unschedulable", which the API and UI surface so operators can spot
-stuck work. Set to `0` to disable the sweep.
+stuck work. While [`scheduler.hold_worker_after`](#schedulerhold_worker_after) is
+set, a task that a worker with free cores passed over for lack of room is flagged
+after the same time. Set to `0` to disable the sweep.
 
 ```yaml
 scheduler:
@@ -1466,6 +1468,63 @@ See
 [Why isn't my job running? — Unschedulable tasks](observability.md#why-isnt-my-job-running--unschedulable-tasks)
 for what the flag means, where it surfaces (task `unschedulable_reason`, job
 `task_counts.unschedulable`, the job-detail badge), and how it clears.
+
+---
+
+### `scheduler.hold_worker_after`
+
+| | |
+|---|---|
+| **Type** | `duration` |
+| **Default** | `0` (off) |
+| **Env var** | `SQI_SCHEDULER_HOLD_WORKER_AFTER` |
+
+A worker passes over a task that needs more cores, memory or GPUs than it has
+free, and takes smaller work behind it in line. While smaller tasks keep
+arriving, the larger task may never start. A task that states no core count
+needs the whole machine, so it is affected too.
+
+With this setting, a task passed over this long for lack of room has one worker
+held for it. As that worker's running tasks end, the freed room is kept for the
+waiting task, and tasks behind it in line use only what it does not need. Tasks
+ahead of it (higher priority, or the same priority and older) still go first.
+
+The ready tasks of one step that state the same core count wait as one. Their
+time counts from the first time a worker passes one of them over, and keeps
+counting while any of them is ready. They hold at most one worker at a time. When
+one of them starts, the next worker can be held for the others without a new
+wait. The waits are kept in memory, so they start again when the server restarts
+or another server takes over.
+
+The number of workers held at a time is limited to one in ten of a farm's online
+workers, rounded down, and at least one. Only workers that may take new work
+count: not one that is disabled, unhealthy, retiring or asleep. A worker that
+belongs to no farm counts for every farm.
+
+A hold older than one hour, or than this setting when that is longer, can move to
+another worker, or give its place to another waiting step when the farm is at its
+limit. Each move doubles that time for the step that lost its worker.
+
+A held worker may sit partly idle while it empties. When work ahead of the waiting
+task keeps arriving but fills only part of the worker, the waiting task does not
+start and the rest of the worker stays idle, for as long as that lasts or until
+the hold moves. The limit on held workers bounds how much is idle. To avoid it,
+raise the large job's priority above that work, or use
+[dedicated workers](openjd-submission.md#large-tasks-on-a-mixed-farm).
+
+No worker is held for a task that waits on a full queue, farm or usage-pool
+limit, so the setting does not help such a task.
+
+A waiting task shows [what it needs](observability.md#waiting-for-room), and
+[metrics](observability.md#worker-hold-metrics) count the holds.
+
+Set to `0`, the default, to never hold a worker. `10m` is a reasonable start. A
+negative value fails startup.
+
+```yaml
+scheduler:
+  hold_worker_after: "10m"
+```
 
 ---
 
@@ -3096,6 +3155,7 @@ for the detector schema reference.
 | `scheduler.job_retention` | duration | `168h` | `SQI_SCHEDULER_JOB_RETENTION` | — |
 | `scheduler.job_retention_include_failed` | bool | `false` | `SQI_SCHEDULER_JOB_RETENTION_INCLUDE_FAILED` | — |
 | `scheduler.unschedulable_grace` | duration | `30s` | `SQI_SCHEDULER_UNSCHEDULABLE_GRACE` | — |
+| `scheduler.hold_worker_after` | duration | `0` (off) | `SQI_SCHEDULER_HOLD_WORKER_AFTER` | — |
 | `scheduler.reconcile_grace` | duration | `2m` (or `heartbeat_timeout` if longer, when unset) | `SQI_SCHEDULER_RECONCILE_GRACE` | — |
 | `scheduler.default_max_attempts` | int | `3` | `SQI_SCHEDULER_DEFAULT_MAX_ATTEMPTS` | — |
 | `scheduler.retry_delay` | duration | `30s` | `SQI_SCHEDULER_RETRY_DELAY` | — |

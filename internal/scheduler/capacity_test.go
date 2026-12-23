@@ -355,6 +355,116 @@ func TestCapacitySweep_FullMemoryDoesNotAbsorb(t *testing.T) {
 	}
 }
 
+// TestCapacity_HoldCountsAsUsed checks that the sweep counts what a worker is
+// held for as used. An 8-core worker has 3 cores free and three 1-core tasks
+// wait. The group adds a machine for those the worker cannot absorb, whether the
+// worker is in the group or in none.
+func TestCapacity_HoldCountsAsUsed(t *testing.T) {
+	tests := []struct {
+		name   string
+		need   store.Resources // what w1 is held for; zero is not held
+		demand int             // the cores of the tasks it does not absorb
+	}{
+		{"not held", store.Resources{}, 0},
+		{"held for the whole machine", store.Resources{Cores: 8}, 3},
+		{"held for two cores", store.Resources{Cores: 2}, 2},
+		{"held for memory the tasks do not need", store.Resources{MemoryMB: 4096}, 0},
+	}
+	for _, member := range []bool{false, true} {
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("%s, member %v", tc.name, member), func(t *testing.T) {
+				f := newHoldFixture(t, holdWait, nil)
+				g := createGroup(t, f.st, sizedGroup("burst", func(g *store.CapacityGroup) { g.FarmID = "f1" }))
+				desired := 0
+				if member {
+					desired = 1
+					if _, err := f.st.SetWorkerCapacityGroup(t.Context(), f.w.ID, g.ID, true); err != nil {
+						t.Fatalf("SetWorkerCapacityGroup: %v", err)
+					}
+				}
+				if tc.demand > 0 {
+					desired++
+				}
+				f.busy(t, f.w.ID, 5)
+				f.submit(t, 10, nil, 1, 1, 1)
+				if tc.need != (store.Resources{}) {
+					c := holdOf("big", f.w.ID, "f1")
+					c.need = tc.need
+					mustTake(t, f.s.holds, c, f.s.now())
+				}
+
+				f.s.sweepCapacity(t.Context())
+
+				if v := statusFor(t, f.s, g.ID); v.demand != tc.demand || v.desired != desired {
+					t.Errorf("status = %+v, want demand %d, desired %d", v, tc.demand, desired)
+				}
+			})
+		}
+	}
+}
+
+// TestCapacity_HeldTaskAndRefusedWorkAreDemand checks that a whole-machine task a
+// worker is held for is still demand, with the 1-core tasks the hold makes the
+// worker refuse: the large task needs one 4-core machine of the group and the
+// three small ones most of another. Without the hold the worker absorbs the small
+// ones.
+func TestCapacity_HeldTaskAndRefusedWorkAreDemand(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		held            bool
+		demand, desired int
+	}{
+		{"held", true, 4 + 3, 2},
+		{"not held", false, 4, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHoldFixture(t, holdWait, nil)
+			g := createGroup(t, f.st, sizedGroup("burst", func(g *store.CapacityGroup) { g.FarmID = "f1" }))
+			f.busy(t, f.w.ID, 5)
+			big := f.submit(t, 90, nil, 0)[0]
+			if tc.held {
+				f.mustHold(t, f.w, big)
+			}
+			f.small(t, 3)
+
+			f.s.sweepCapacity(t.Context())
+
+			if v := statusFor(t, f.s, g.ID); v.demand != tc.demand || v.desired != tc.desired {
+				t.Errorf("status = %+v, want demand %d, desired %d", v, tc.demand, tc.desired)
+			}
+			if tc.held {
+				wantLeased(t, f.lease(t, f.w)) // it does refuse the small tasks
+			}
+		})
+	}
+}
+
+// TestCapacity_HeldMemberIsNotRetired checks that an empty member is not retired
+// while it is held, though it absorbs nothing, and that the hold leaves its idle
+// time running.
+func TestCapacity_HeldMemberIsNotRetired(t *testing.T) {
+	st, s, _ := newCapacityFixture(t, nil)
+	s.holds = unmeteredHolds(holdWait)
+	g := createGroup(t, st, sizedGroup("burst", nil))
+	addMember(t, st, g.ID, store.Worker{ID: "m1", CPUCount: 4, OS: "linux", Arch: "amd64"})
+	t0 := time.Now().UTC()
+	s.sweepCapacityAt(t.Context(), t0)
+	h := holdOf("big", "m1", capFarm)
+	h.need = store.Resources{Cores: 4}
+	mustTake(t, s.holds, h, t0)
+
+	s.sweepCapacityAt(t.Context(), t0.Add(2*time.Minute))
+	if v := statusFor(t, s, g.ID); len(v.retire) != 0 || v.desired != 1 {
+		t.Fatalf("status while held = %+v, want desired 1 and none to retire", v)
+	}
+
+	s.holds.end("m1", h.row)
+	s.sweepCapacityAt(t.Context(), t0.Add(2*time.Minute+time.Second))
+	if v := statusFor(t, s, g.ID); !slices.Equal(v.retire, []string{"m1"}) {
+		t.Errorf("retire once the hold ended = %v, want [m1]", v.retire)
+	}
+}
+
 // Once the work is taken, the signal falls to zero rather than keeping its
 // last value.
 func TestCapacitySweep_DemandFallsToZero(t *testing.T) {

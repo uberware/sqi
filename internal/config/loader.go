@@ -302,6 +302,7 @@ type fileConfig struct {
 		JobRetention              *fileDuration `yaml:"job_retention"`
 		JobRetentionIncludeFailed *bool         `yaml:"job_retention_include_failed"`
 		UnschedulableGrace        *fileDuration `yaml:"unschedulable_grace"`
+		HoldWorkerAfter           *fileDuration `yaml:"hold_worker_after"`
 		ReconcileGrace            *fileDuration `yaml:"reconcile_grace"`
 		DefaultMaxAttempts        *int          `yaml:"default_max_attempts"`
 		RetryDelay                *fileDuration `yaml:"retry_delay"`
@@ -661,12 +662,13 @@ func mergeSchedulerFile(cfg *Config, fc fileConfig) {
 	mergeSchedulerWorkerFailureFile(cfg, fc)
 }
 
-// mergeSchedulerGraceFile overlays the sweep grace periods
-// (unschedulable_grace, reconcile_grace) from fc onto cfg. Split out of
-// [mergeSchedulerFile] to keep its cyclomatic complexity under the lint
-// threshold.
+// mergeSchedulerGraceFile overlays the scheduler's waiting periods
+// (unschedulable_grace, hold_worker_after, reconcile_grace) from fc onto cfg.
+// Split out of [mergeSchedulerFile] to keep its cyclomatic complexity under
+// the lint threshold.
 func mergeSchedulerGraceFile(cfg *Config, fc fileConfig) {
 	setIfNotNilDuration(&cfg.Scheduler.UnschedulableGrace, fc.Scheduler.UnschedulableGrace)
+	setIfNotNilDuration(&cfg.Scheduler.HoldWorkerAfter, fc.Scheduler.HoldWorkerAfter)
 	setIfNotNilDuration(&cfg.Scheduler.ReconcileGrace, fc.Scheduler.ReconcileGrace)
 }
 
@@ -1027,6 +1029,7 @@ func applyEnv(cfg *Config) error {
 	collect(envvar.Duration(&cfg.Scheduler.JobRetention, "SQI_SCHEDULER_JOB_RETENTION"))
 	collect(envvar.Bool(&cfg.Scheduler.JobRetentionIncludeFailed, "SQI_SCHEDULER_JOB_RETENTION_INCLUDE_FAILED"))
 	collect(envvar.Duration(&cfg.Scheduler.UnschedulableGrace, "SQI_SCHEDULER_UNSCHEDULABLE_GRACE"))
+	collect(envvar.Duration(&cfg.Scheduler.HoldWorkerAfter, "SQI_SCHEDULER_HOLD_WORKER_AFTER"))
 	collect(envvar.Duration(&cfg.Scheduler.ReconcileGrace, "SQI_SCHEDULER_RECONCILE_GRACE"))
 	collect(envvar.Int(&cfg.Scheduler.DefaultMaxAttempts, "SQI_SCHEDULER_DEFAULT_MAX_ATTEMPTS"))
 	collect(envvar.Duration(&cfg.Scheduler.RetryDelay, "SQI_SCHEDULER_RETRY_DELAY"))
