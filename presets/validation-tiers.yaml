@@ -1373,7 +1373,7 @@ presets:
         Transcode step writes, at 3 slices and at 4 (uneven-tail, 7s in 2s
         slices, the shape a truncating division would get wrong). The goldens
         show the computed file body, not the bytes the worker writes, so they
-        do not prove that endOfLine LF reaches a Windows worker's disk, and the
+        do not prove that LF line endings reach a Windows worker's disk, and the
         tier2 case is not required on windows, so no enforced test runs the
         join script under bash on Windows. Neither tier proves the concat
         list's quoting: slice paths are written as file '<path>', unescaped,
