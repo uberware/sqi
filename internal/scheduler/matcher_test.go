@@ -187,7 +187,7 @@ func TestEligible_AmountRAM_Sufficient(t *testing.T) {
 	s := baseStep()
 	s.HostRequirements = &store.StepHostRequirements{
 		Amounts: []store.StepAmountRequirement{
-			{Name: "amount.worker.memory.mb", Min: new("32768")},
+			{Name: "amount.worker.memory", Min: new("32768")},
 		},
 	}
 	if !scheduler.WorkerEligible(w, baseJob(), s, nil, nil) {
@@ -201,7 +201,7 @@ func TestEligible_AmountRAM_Insufficient(t *testing.T) {
 	s := baseStep()
 	s.HostRequirements = &store.StepHostRequirements{
 		Amounts: []store.StepAmountRequirement{
-			{Name: "amount.worker.memory.mb", Min: new("32768")},
+			{Name: "amount.worker.memory", Min: new("32768")},
 		},
 	}
 	if scheduler.WorkerEligible(w, baseJob(), s, nil, nil) {
@@ -215,7 +215,7 @@ func TestEligible_AmountGPUCount_Sufficient(t *testing.T) {
 	s := baseStep()
 	s.HostRequirements = &store.StepHostRequirements{
 		Amounts: []store.StepAmountRequirement{
-			{Name: "amount.worker.gpu.count", Min: new("2")},
+			{Name: "amount.worker.gpu", Min: new("2")},
 		},
 	}
 	if !scheduler.WorkerEligible(w, baseJob(), s, nil, nil) {
@@ -229,11 +229,56 @@ func TestEligible_AmountGPUVRAM_Insufficient(t *testing.T) {
 	s := baseStep()
 	s.HostRequirements = &store.StepHostRequirements{
 		Amounts: []store.StepAmountRequirement{
-			{Name: "amount.worker.gpu.memory.mb", Min: new("24576")},
+			{Name: "amount.worker.gpu.memory", Min: new("24576")},
 		},
 	}
 	if scheduler.WorkerEligible(w, baseJob(), s, nil, nil) {
 		t.Error("worker with 8 GiB VRAM should not satisfy min=24 GiB")
+	}
+}
+
+// TestEligible_AmountMemoryAndGPUMax pins that a max on memory or GPUs excludes a
+// bigger worker, as it does for vCPUs.
+func TestEligible_AmountMemoryAndGPUMax(t *testing.T) {
+	w := baseWorker()
+	w.RAMMb = 65536
+	w.GPUInfo = store.GPUInfo{Count: 2, VRAMMb: 8192}
+	for _, tc := range []struct {
+		name, limit string
+		want        bool
+	}{
+		{"amount.worker.memory", "16384", false},
+		{"amount.worker.memory", "65536", true},
+		{"amount.worker.gpu", "1", false},
+		{"amount.worker.gpu", "2", true},
+		{"amount.worker.gpu.memory", "4096", false},
+		{"amount.worker.gpu.memory", "8192", true},
+	} {
+		s := baseStep()
+		s.HostRequirements = &store.StepHostRequirements{
+			Amounts: []store.StepAmountRequirement{{Name: tc.name, Max: &tc.limit}},
+		}
+		if got := scheduler.WorkerEligible(w, baseJob(), s, nil, nil); got != tc.want {
+			t.Errorf("%s max %s: eligible = %v, want %v", tc.name, tc.limit, got, tc.want)
+		}
+	}
+}
+
+// TestEligible_AmountUnreported pins that a worker reporting no memory or GPU
+// takes no step needing one, and still takes a step needing none.
+func TestEligible_AmountUnreported(t *testing.T) {
+	w := baseWorker()
+	w.RAMMb, w.GPUInfo = 0, store.GPUInfo{}
+	for _, name := range []string{"amount.worker.memory", "amount.worker.gpu", "amount.worker.gpu.memory"} {
+		for minVal, want := range map[string]bool{"1": false, "0": true} {
+			s := baseStep()
+			s.HostRequirements = &store.StepHostRequirements{
+				Amounts: []store.StepAmountRequirement{{Name: name, Min: &minVal}},
+			}
+			if got := scheduler.WorkerEligible(w, baseJob(), s, nil, nil); got != want {
+				t.Errorf("%s min %s: eligible = %v, want %v", name, minVal, got, want)
+			}
+		}
 	}
 }
 
@@ -738,7 +783,7 @@ func TestEligible_AllRequirements_Satisfied(t *testing.T) {
 	s.HostRequirements = &store.StepHostRequirements{
 		Amounts: []store.StepAmountRequirement{
 			{Name: "amount.worker.vcpu", Min: new("8")},
-			{Name: "amount.worker.memory.mb", Min: new("32768")},
+			{Name: "amount.worker.memory", Min: new("32768")},
 		},
 		Attributes: []store.StepAttributeRequirement{
 			{Name: "attr.worker.os.family", AnyOf: []string{"linux"}},

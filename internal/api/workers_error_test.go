@@ -25,13 +25,14 @@ import (
 // ── workerErrStore: thin wrapper for worker store errors ──────────────────────
 
 // workerErrStore wraps a store.Store to inject errors into ListWorkers,
-// GetWorker, and DeleteWorkerIfRemovable. It is a separate type to avoid
-// conflicts with storeErr's method set for other store methods.
+// GetWorker, GetWorkerCommitment, and DeleteWorkerIfRemovable. It is a separate
+// type to avoid conflicts with storeErr's method set for other store methods.
 type workerErrStore struct {
 	store.Store
 
 	listWorkersErr error
 	getWorkerErr   error
+	commitmentErr  error
 	// deleteIfRemovableErr, when set, is what DeleteWorkerIfRemovable returns
 	// instead of deleting. removeWorker's delete goes through that guarded
 	// method, so this is the delete-failure injection point.
@@ -50,6 +51,13 @@ func (e *workerErrStore) GetWorker(ctx context.Context, id string) (store.Worker
 		return store.Worker{}, e.getWorkerErr
 	}
 	return e.Store.GetWorker(ctx, id)
+}
+
+func (e *workerErrStore) GetWorkerCommitment(ctx context.Context, id string) (store.WorkerCommitment, error) {
+	if e.commitmentErr != nil {
+		return store.WorkerCommitment{}, e.commitmentErr
+	}
+	return e.Store.GetWorkerCommitment(ctx, id)
 }
 
 func (e *workerErrStore) DeleteWorkerIfRemovable(ctx context.Context, id string) error {

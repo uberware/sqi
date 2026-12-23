@@ -13,12 +13,12 @@ package scheduler
 // Amount requirements (quantifiable, compared as float64):
 //
 //	amount.worker.vcpu            → worker.CPUCount
-//	amount.worker.memory.mb       → worker.RAMMb
-//	amount.worker.gpu.count       → worker.GPUInfo.Count
-//	amount.worker.gpu.memory.mb   → worker.GPUInfo.VRAMMb (per-device; all GPUs assumed identical)
+//	amount.worker.memory          → worker.RAMMb
+//	amount.worker.gpu             → worker.GPUInfo.Count
+//	amount.worker.gpu.memory      → worker.GPUInfo.VRAMMb (per-device; all GPUs assumed identical)
 //	amount.worker.usagepool.<n>   → usage pool named n must have capacity
 //
-// gpu.memory.mb matches against the per-device VRAM of a worker's homogeneous
+// gpu.memory matches against the per-device VRAM of a worker's homogeneous
 // GPU pool (see [store.GPUInfo]). A worker with mixed GPU models should
 // advertise the lowest per-device VRAM to avoid over-scheduling. Per-device
 // heterogeneous matching is not supported.
@@ -180,10 +180,10 @@ func stepMatchesWorker(
 // Names not present in this map resolve to zero (treated as unsatisfied if a
 // non-zero minimum is required).
 var workerAmountValue = map[string]func(store.Worker) int{
-	"amount.worker.vcpu":          func(w store.Worker) int { return w.CPUCount },
-	"amount.worker.memory.mb":     func(w store.Worker) int { return w.RAMMb },
-	"amount.worker.gpu.count":     func(w store.Worker) int { return w.GPUInfo.Count },
-	"amount.worker.gpu.memory.mb": func(w store.Worker) int { return w.GPUInfo.VRAMMb },
+	store.AmountVCPU:      func(w store.Worker) int { return w.CPUCount },
+	store.AmountMemory:    func(w store.Worker) int { return w.RAMMb },
+	store.AmountGPU:       func(w store.Worker) int { return w.GPUInfo.Count },
+	store.AmountGPUMemory: func(w store.Worker) int { return w.GPUInfo.VRAMMb },
 }
 
 // checkAmounts evaluates all amount requirements against the worker's hardware

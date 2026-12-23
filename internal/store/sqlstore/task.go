@@ -361,24 +361,22 @@ SELECT ` + taskColsT + `
 ORDER BY t.created_at ASC, t.id ASC
 LIMIT ?`
 
-	// sqlWorkerCommitments is sqlCommittedCores for every worker of a farm at
-	// once: the declared cores summed and the undeclared tasks counted, so the
-	// caller prices the undeclared ones at each worker's machine size. The
-	// assigned_worker_id test is implied by the status test and does not
-	// narrow the scan: a finished task keeps its assigned_worker_id. On
-	// SQLite, with no ANALYZE statistics, the planner reads the tasks through
-	// the tasks_status index (status = ?), so the cost is in the number of
-	// assigned and running tasks. Binds: farm ID twice ('' = all farms).
+	// sqlWorkerCommitments is sqlGetWorkerCommitment for every worker of a farm
+	// at once, one row per worker and step. The assigned_worker_id test is
+	// implied by the status test and does not narrow the scan: a finished task
+	// keeps its assigned_worker_id. On SQLite, with no ANALYZE statistics, the
+	// planner reads the tasks through the tasks_status index (status = ?), so
+	// the cost is in the number of assigned and running tasks. Binds: farm ID
+	// twice ('' = all farms).
 	sqlWorkerCommitments = `
-SELECT t.assigned_worker_id,
-       COALESCE(SUM(t.required_cores), 0),
-       SUM(CASE WHEN t.required_cores IS NULL THEN 1 ELSE 0 END)
-FROM   tasks t
-JOIN   jobs  j ON t.job_id = j.id
-WHERE  t.assigned_worker_id IS NOT NULL
-  AND  t.status IN ('assigned', 'running')
+SELECT ` + commitmentCols + `
+FROM   tasks
+JOIN   jobs  j ON tasks.job_id = j.id
+JOIN   steps s ON tasks.step_id = s.id
+WHERE  tasks.assigned_worker_id IS NOT NULL
+  AND  tasks.status IN ('assigned', 'running')
   AND  (? = '' OR j.farm_id = ?)
-GROUP BY t.assigned_worker_id`
+GROUP BY tasks.assigned_worker_id, s.id`
 
 	// Counts tasks for a given job grouped by status.
 	// Used by the REST layer to include aggregate task counts in job detail responses.
@@ -430,11 +428,23 @@ SET    status = ?, updated_at = ?, unschedulable_reason = '',
 WHERE  step_id = ? AND status = 'pending'
 RETURNING ` + taskCols
 
-	sqlCommittedCores = `
-SELECT COALESCE(SUM(COALESCE(required_cores, ?)), 0)
+	// commitmentCols are the worker and what one step's open tasks hold on it,
+	// for workerCommitments: the step's host requirements, the tasks, the cores
+	// they declared and how many declared none.
+	commitmentCols = `tasks.assigned_worker_id, s.host_requirements, COUNT(*),
+       COALESCE(SUM(tasks.required_cores), 0),
+       SUM(CASE WHEN tasks.required_cores IS NULL THEN 1 ELSE 0 END)`
+
+	// sqlGetWorkerCommitment reads what one worker's open tasks hold, one row
+	// per step. Being one statement, it reads cores, memory and GPUs at one
+	// moment. Binds: worker ID.
+	sqlGetWorkerCommitment = `
+SELECT ` + commitmentCols + `
 FROM   tasks
-WHERE  assigned_worker_id = ?
-  AND  status IN ('assigned', 'running')`
+JOIN   steps s ON tasks.step_id = s.id
+WHERE  tasks.assigned_worker_id = ?
+  AND  tasks.status IN ('assigned', 'running')
+GROUP BY tasks.assigned_worker_id, s.id`
 
 	// sqlLeaseTaskWrite is the ready → assigned write that sqlLeaseTaskGuarded
 	// (lease.go) appends its guard to. The target is aliased t so the guard can
@@ -1203,7 +1213,13 @@ func (s *Store) ListReadyTasksInStep(
 
 // ListWorkerCommitments implements [store.TaskStore].
 func (s *Store) ListWorkerCommitments(ctx context.Context, farmID string) (map[string]store.WorkerCommitment, error) {
-	rows, err := s.r.QueryContext(ctx, sqlWorkerCommitments, farmID, farmID)
+	return s.workerCommitments(ctx, sqlWorkerCommitments, farmID, farmID)
+}
+
+// workerCommitments runs a query of commitmentCols and returns the commitments
+// it reads, keyed by worker ID.
+func (s *Store) workerCommitments(ctx context.Context, query string, args ...any) (map[string]store.WorkerCommitment, error) {
+	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -1211,12 +1227,16 @@ func (s *Store) ListWorkerCommitments(ctx context.Context, farmID string) (map[s
 
 	out := make(map[string]store.WorkerCommitment)
 	for rows.Next() {
-		var workerID string
-		var c store.WorkerCommitment
-		if err := rows.Scan(&workerID, &c.DeclaredCores, &c.UndeclaredTasks); err != nil {
+		var workerID, hostReqJSON string
+		var tasks, declaredCores, undeclared int
+		if err := rows.Scan(&workerID, &hostReqJSON, &tasks, &declaredCores, &undeclared); err != nil {
 			return nil, mapErr(err)
 		}
-		out[workerID] = c
+		req, err := unmarshalJSON(hostReqJSON, (*store.StepHostRequirements)(nil))
+		if err != nil {
+			return nil, err
+		}
+		out[workerID] = out[workerID].AddStep(req, tasks, declaredCores, undeclared)
 	}
 	return out, mapErr(rows.Err())
 }
@@ -1429,11 +1449,10 @@ func (s *Store) FailureReasonSummary(ctx context.Context, jobID string) (store.F
 	return sum, mapErr(rows.Err())
 }
 
-// CommittedCores implements [store.TaskStore].
-func (s *Store) CommittedCores(ctx context.Context, workerID string, fullMachineCost int) (int, error) {
-	var n int
-	err := s.r.QueryRowContext(ctx, sqlCommittedCores, fullMachineCost, workerID).Scan(&n)
-	return n, mapErr(err)
+// GetWorkerCommitment implements [store.TaskStore].
+func (s *Store) GetWorkerCommitment(ctx context.Context, workerID string) (store.WorkerCommitment, error) {
+	held, err := s.workerCommitments(ctx, sqlGetWorkerCommitment, workerID)
+	return held[workerID], err
 }
 
 // closeFailedAttemptTx closes attemptID as failed if it is still running,

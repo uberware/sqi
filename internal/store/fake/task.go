@@ -523,26 +523,29 @@ func (s *Store) FailureReasonSummary(_ context.Context, jobID string) (store.Fai
 	return sum, nil
 }
 
-// CommittedCores implements [store.TaskStore].
-func (s *Store) CommittedCores(_ context.Context, workerID string, fullMachineCost int) (int, error) {
+// GetWorkerCommitment implements [store.TaskStore].
+func (s *Store) GetWorkerCommitment(_ context.Context, workerID string) (store.WorkerCommitment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	total := 0
+	var c store.WorkerCommitment
+	held := inFlightOn(workerID)
 	for _, t := range s.tasks {
-		if t.AssignedWorkerID != workerID {
-			continue
-		}
-		if t.Status != store.TaskStatusAssigned && t.Status != store.TaskStatusRunning {
-			continue
-		}
-		if t.RequiredCores != nil {
-			total += *t.RequiredCores
-		} else {
-			total += fullMachineCost
+		if held(t) {
+			c = s.addCommitmentLocked(c, t)
 		}
 	}
-	return total, nil
+	return c, nil
+}
+
+// addCommitmentLocked returns c with what t, an assigned or running task, holds
+// on its worker added. The caller holds s.mu.
+func (s *Store) addCommitmentLocked(c store.WorkerCommitment, t store.Task) store.WorkerCommitment {
+	req := s.steps[t.StepID].HostRequirements
+	if t.RequiredCores != nil {
+		return c.AddStep(req, 1, *t.RequiredCores, 0)
+	}
+	return c.AddStep(req, 1, 0, 1)
 }
 
 // queuePausedLocked returns every queue keyed by ID to whether it is paused,
@@ -718,19 +721,13 @@ func (s *Store) ListWorkerCommitments(_ context.Context, farmID string) (map[str
 
 	out := make(map[string]store.WorkerCommitment)
 	for _, t := range s.tasks {
-		if t.AssignedWorkerID == "" || (t.Status != store.TaskStatusAssigned && t.Status != store.TaskStatusRunning) {
+		if t.AssignedWorkerID == "" || !inFlightTask(t.Status) {
 			continue
 		}
 		if farmID != "" && s.jobs[t.JobID].FarmID != farmID {
 			continue
 		}
-		c := out[t.AssignedWorkerID]
-		if t.RequiredCores != nil {
-			c.DeclaredCores += *t.RequiredCores
-		} else {
-			c.UndeclaredTasks++
-		}
-		out[t.AssignedWorkerID] = c
+		out[t.AssignedWorkerID] = s.addCommitmentLocked(out[t.AssignedWorkerID], t)
 	}
 	return out, nil
 }

@@ -1265,6 +1265,30 @@ components:
           format: date-time
           nullable: true
 
+    WorkerReserved:
+      type: object
+      required: [cpu_count, memory_mb, gpu_count]
+      description: >-
+        What a worker's assigned and running tasks hold together, as the
+        scheduler counts it: the worker is leased no task that would take a sum
+        past what it reports. It covers every task on the worker, including
+        those of jobs the caller may not see.
+      properties:
+        cpu_count:
+          type: integer
+          description: >-
+            CPU cores (`amount.worker.vcpu`). A task that declares none counts
+            as the worker's whole `cpu_count`.
+        memory_mb:
+          type: integer
+          description: >-
+            Memory in MiB (`amount.worker.memory`). A task that states none
+            counts as 0.
+        gpu_count:
+          type: integer
+          description: >-
+            GPUs (`amount.worker.gpu`). A task that states none counts as 0.
+
     WorkerDetail:
       allOf:
         - $ref: "#/components/schemas/Worker"
@@ -1289,6 +1313,12 @@ components:
                 when it reported none. A worker leaves out the host side of
                 container and VM networking (veth, docker, br-, cni and the
                 like).
+            reserved:
+              allOf:
+                - $ref: "#/components/schemas/WorkerReserved"
+              description: >-
+                What the worker's tasks hold, against its `cpu_count`, `ram_mb`
+                and `gpu.count`. Absent when the server could not read it.
             current_tasks:
               type: array
               description: >-
@@ -2804,7 +2834,9 @@ components:
           type: integer
           description: >-
             Cores of ready work the group could run that no idle worker
-            absorbed and no higher-priority group took.
+            absorbed and no higher-priority group took. A task needing a larger
+            share of a machine's memory or GPUs than of its cores counts for
+            that share of the machine's cores.
         desired_machines:
           type: integer
           description: >-

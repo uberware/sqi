@@ -21,14 +21,14 @@ import (
 	"time"
 )
 
-// twoStepJobYAML is an OpenJD job with two independent steps (no
-// dependency between them), each with one echo task. The failure-limit park
-// test uses it: with one worker and full-machine task cost (no declared
-// required_cores; see coresCost in internal/scheduler/lease.go), a lease
-// request leases only one of the two ready tasks, so the other stays "ready"
-// (non-terminal) after the leased one trips the failure limit. That keeps the
-// step/job completion cascade from finishing the job before the park (see
-// internal/scheduler/taskstatus.go checkStepCompletion/checkJobCompletion).
+// twoStepJobYAML is an OpenJD job with two independent steps (no dependency
+// between them), each with one echo task. The failure-limit park test uses it:
+// with one worker and full-machine task cost (no declared required_cores; see
+// [store.ReadyStep.TaskCost]), a lease request leases only one of the two
+// ready tasks, so the other stays "ready" (non-terminal) after the leased one
+// trips the failure limit. That keeps the step/job completion cascade from
+// finishing the job before the park (see internal/scheduler/taskstatus.go
+// checkStepCompletion/checkJobCompletion).
 const twoStepJobYAML = `specificationVersion: "jobtemplate-2023-09"
 name: Park Test Job
 

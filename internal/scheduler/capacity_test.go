@@ -333,6 +333,28 @@ func TestCapacitySweep_ExportsDemandForEligibleWork(t *testing.T) {
 	}
 }
 
+// TestCapacitySweep_FullMemoryDoesNotAbsorb pins that a worker with free cores
+// whose memory its tasks hold does not hide the need for another machine.
+func TestCapacitySweep_FullMemoryDoesNotAbsorb(t *testing.T) {
+	st, s, _ := newCapacityFixture(t, nil)
+	g := createGroup(t, st, sizedGroup("burst", func(g *store.CapacityGroup) { g.Profile.RAMMb = 1000 }))
+	registerOnline(t, st, store.Worker{ID: "outsider", FarmID: capFarm, CPUCount: 64, RAMMb: 1000})
+	one := 1
+	seed := storetest.NewJob(uuid.NewString(), capFarm, capQueue).StepRow(store.Step{
+		ID: "s1", Name: "Render", Status: store.StepStatusReady, HostRequirements: needs(800, 0),
+	})
+	seed.TaskRow(store.Task{ID: "t1", StepID: "s1", Status: store.TaskStatusReady, RequiredCores: &one})
+	seed.TaskRow(store.Task{ID: "t2", StepID: "s1", Status: store.TaskStatusReady, RequiredCores: &one})
+	seed.Submit(t, st)
+	storetest.Lease(t, st, store.LeaseRequest{TaskID: "t1", WorkerID: "outsider"})
+
+	s.sweepCapacity(t.Context())
+	// 800 of 1000 MB is four fifths of the 4 cores, rounded up.
+	if v := statusFor(t, s, g.ID); v.demand != 4 || v.desired != 1 {
+		t.Errorf("status = %+v, want demand 4, desired 1", v)
+	}
+}
+
 // Once the work is taken, the signal falls to zero rather than keeping its
 // last value.
 func TestCapacitySweep_DemandFallsToZero(t *testing.T) {

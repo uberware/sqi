@@ -19,9 +19,6 @@
 # Not listed, because they are not scored: fixtures with standalone
 # `environments:` (sqi does not implement environment-2023-09 templates).
 
-# D29: a fixture whose host requirements ask for hardware the harness's workers do not have; sqi's workers match host requirements, `openjd run` ignores them. A host with a GPU sqi detects would report the entry stale.
-EXPR/jobs/3.6--let-in-host-requirements.test.yaml  # amount.worker.gpu min 1, from a let binding, resolves at job creation, but the harness host has no GPU, so the job never runs
-
 # D38: a multi-line <ArgString> in a template without EXPR: sqi rejects the U+000A that Template Schemas §5.2 forbids (Cc); the fixtures assume the EXPR relaxation.
 base/jobs/1.1--validation-valid-path-default-walkup-within-template-dir.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)
 base/jobs/1.1--validation-valid-path-default-within-template-dir.test.yaml  # multi-line onRun argument without EXPR, refused for U+000A (§5.2)

@@ -8,8 +8,8 @@
 //  1. Lease subscriber: a core-NATS request/reply subscriber on work.lease.>
 //     ([handleLeaseRequest]). Idle workers ask for work; the scheduler selects a
 //     priority-ordered batch of ready tasks the worker is eligible for that fits
-//     its free CPU cores ([selectLeaseBatch]), atomically leases each
-//     ([store.TaskStore.LeaseTask]), and replies with the assignment
+//     its free CPU cores, memory and GPUs ([selectLeaseBatch]), atomically
+//     leases each ([store.TaskStore.LeaseTask]), and replies with the assignment
 //     payloads. When no work is available the request parks in the waiter
 //     registry until new work appears or the hold elapses, then replies.
 //

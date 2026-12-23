@@ -19,8 +19,9 @@
 //
 // # Concurrency
 //
-// The server gates how many tasks a worker receives via CPU-core accounting;
-// the worker runs whatever it is leased without an additional local cap.
+// The server gates how many tasks a worker receives by accounting for its CPU
+// cores, memory and GPUs; the worker runs whatever it is leased without an
+// additional local cap.
 // Multiple leases are dispatched in separate goroutines and run concurrently.
 //
 // # Output handling

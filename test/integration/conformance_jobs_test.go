@@ -101,12 +101,15 @@ func newConformanceFarm(t *testing.T) conformanceFarm {
 	farmID, queueID := seedFarmAndQueue(t, ts)
 
 	// Fixtures run `command: python`. The worker's own command table maps it
-	// to the host's interpreter, which on macOS is often only python3.
+	// to the host's interpreter, which on macOS is often only python3. One
+	// fixture requires a GPU without using it; declaring one scores it the same
+	// on hosts with and without.
 	cfgFile := filepath.Join(t.TempDir(), "worker.yaml")
 	body, err := yaml.Marshal(map[string]any{
 		"worker": map[string]any{
 			"commands": map[string]any{"python": map[string]any{"path": filepath.ToSlash(python)}},
 		},
+		"capabilities": map[string]any{"gpu": map[string]any{"count": 1}},
 	})
 	if err != nil {
 		t.Fatal(err)

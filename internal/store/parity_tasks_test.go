@@ -119,40 +119,74 @@ func TestParity_CountTasksByJob(t *testing.T) {
 	}
 }
 
-func TestParity_CommittedCores(t *testing.T) {
+// TestParity_WorkerCommitment pins what a worker holds: the cores, memory and
+// GPUs of its assigned and running tasks over every step they belong to, read
+// for one worker or for all of them.
+func TestParity_WorkerCommitment(t *testing.T) {
 	for name, st := range newStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			g := seedGraph(t, st, graphOpts{})
 			two, one, four := 2, 1, 4
-			seed := jobIn(g).Step("s-"+uuid.NewString(), store.StepStatusReady)
-			step := seed.Sub.Steps[0].ID
+			memory, gpu := "1000.5", "1"
+			// render states memory and a GPU, plain states nothing.
+			render, plain := "s-"+uuid.NewString(), "s-"+uuid.NewString()
+			seed := jobIn(g).StepRow(store.Step{
+				ID: render, Name: "render", Status: store.StepStatusReady,
+				HostRequirements: &store.StepHostRequirements{Amounts: []store.StepAmountRequirement{
+					{Name: "amount.worker.memory", Min: &memory}, {Name: "amount.worker.gpu", Min: &gpu},
+				}},
+			}).Step(plain, store.StepStatusReady)
 			ids := map[string]string{}
-			for _, k := range []string{"assigned2", "runningNil", "otherWorker1", "done4", "ready4"} {
-				ids[k] = uuid.NewString()
+			for _, row := range []struct {
+				key, step string
+				cores     *int
+			}{
+				{"assigned2", render, &two},
+				{"assigned1", render, &one},
+				{"runningNil", render, nil},
+				{"plainNil", plain, nil},
+				{"otherWorker1", render, &one},
+				{"otherWorkerPlain", plain, &one},
+				{"done4", render, &four},
+				{"ready4", render, &four},
+			} {
+				ids[row.key] = uuid.NewString()
+				seed.TaskRow(store.Task{ID: ids[row.key], StepID: row.step, Status: store.TaskStatusReady, RequiredCores: row.cores})
 			}
-			seed.TaskRow(store.Task{ID: ids["assigned2"], StepID: step, Status: store.TaskStatusReady, RequiredCores: &two})
-			seed.TaskRow(store.Task{ID: ids["runningNil"], StepID: step, Status: store.TaskStatusReady})
-			seed.TaskRow(store.Task{ID: ids["otherWorker1"], StepID: step, Status: store.TaskStatusReady, RequiredCores: &one})
-			seed.TaskRow(store.Task{ID: ids["done4"], StepID: step, Status: store.TaskStatusReady, RequiredCores: &four})
-			seed.TaskRow(store.Task{ID: ids["ready4"], StepID: step, Status: store.TaskStatusReady, RequiredCores: &four})
 			seed.Submit(t, st)
 
 			storetest.Lease(t, st, store.LeaseRequest{TaskID: ids["assigned2"], WorkerID: fixtureWorkerID})
+			storetest.Lease(t, st, store.LeaseRequest{TaskID: ids["assigned1"], WorkerID: fixtureWorkerID})
 			storetest.Running(t, st, store.LeaseRequest{TaskID: ids["runningNil"], WorkerID: fixtureWorkerID})
+			storetest.Lease(t, st, store.LeaseRequest{TaskID: ids["plainNil"], WorkerID: fixtureWorkerID})
 			storetest.Lease(t, st, store.LeaseRequest{TaskID: ids["otherWorker1"], WorkerID: "w2"})
+			storetest.Lease(t, st, store.LeaseRequest{TaskID: ids["otherWorkerPlain"], WorkerID: "w2"})
 			done := storetest.Running(t, st, store.LeaseRequest{TaskID: ids["done4"], WorkerID: fixtureWorkerID})
 			storetest.Complete(t, st, done, store.TaskStatusSucceeded)
 
-			// 2 declared + 8 for the undeclared task; the finished and ready tasks hold nothing.
-			if n, err := st.CommittedCores(ctx, fixtureWorkerID, 8); err != nil || n != 10 {
-				t.Fatalf("CommittedCores(w1, 8) = (%d, %v), want 10", n, err)
+			// w3 holds work in another farm, so it is not this farm's.
+			other := seedGraph(t, st, graphOpts{}, stepSpec{name: "a", status: store.StepStatusReady, tasks: []store.TaskStatus{store.TaskStatusReady}})
+			storetest.Lease(t, st, store.LeaseRequest{TaskID: other.Tasks["a"][0].ID, WorkerID: "w3"})
+
+			// The finished and ready tasks hold nothing.
+			want := map[string]store.WorkerCommitment{
+				fixtureWorkerID: {DeclaredCores: 3, UndeclaredTasks: 2, MemoryMB: 3003, GPUs: 3},
+				"w2":            {DeclaredCores: 2, MemoryMB: 1001, GPUs: 1},
 			}
-			if n, err := st.CommittedCores(ctx, "w2", 8); err != nil || n != 1 {
-				t.Fatalf("CommittedCores(w2, 8) = (%d, %v), want 1", n, err)
+			for _, id := range []string{fixtureWorkerID, "w2", "idle"} {
+				if got, err := st.GetWorkerCommitment(ctx, id); err != nil || got != want[id] {
+					t.Errorf("GetWorkerCommitment(%s) = (%+v, %v), want %+v", id, got, err, want[id])
+				}
 			}
-			if n, err := st.CommittedCores(ctx, "idle", 8); err != nil || n != 0 {
-				t.Fatalf("CommittedCores(idle) = (%d, %v), want 0", n, err)
+			if got, err := st.ListWorkerCommitments(ctx, g.Farm.ID); err != nil || !maps.Equal(got, want) {
+				t.Errorf("ListWorkerCommitments = (%+v, %v), want %+v", got, err, want)
+			}
+			if got, err := st.ListWorkerCommitments(ctx, ""); err != nil || len(got) != 3 {
+				t.Errorf("all farms = (%+v, %v), want 3 workers", got, err)
+			}
+			if got, err := st.ListWorkerCommitments(ctx, uuid.NewString()); err != nil || len(got) != 0 {
+				t.Errorf("unknown farm = (%+v, %v), want none", got, err)
 			}
 		})
 	}

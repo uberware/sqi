@@ -79,16 +79,18 @@ Configuration cascades: farm defaults → queue overrides, with retry policy (ma
 
 **Scheduling considers:** job priority, task dependencies, queue and farm policy (concurrency limits, scheduling mode), compute location affinity, worker capability tags (OS, GPU, installed software), and usage pool availability.
  - *Design:* ready tasks remain `ready` until a worker sends a core-NATS
-    request to `work.lease.<worker>.<queue>`. The server computes free cores
-    (`CPUCount − Σ committed`), selects a priority-ordered batch that fits,
-    atomically transitions the batch `ready → assigned` (stamping `assigned_at`
-    at that moment), and replies.
+    request to `work.lease.<worker>.<queue>`. The server computes what the
+    worker has free (cores, memory and GPUs, less what its tasks hold), selects
+    a priority-ordered batch that fits, atomically transitions the batch
+    `ready → assigned` (stamping `assigned_at` at that moment), and replies.
  - *CPU capacity:* `amount.worker.vcpu` `min` is a consumable per-task
     reservation; omitting it reserves the whole machine (one task per worker).
-    The server tracks committed cores in the database, so the ledger survives
-    a restart.
+    The server reads what a worker's tasks hold from the database, so the ledger
+    survives a restart.
+ - *Memory and GPUs:* `amount.worker.memory` and `amount.worker.gpu` `min` are
+    reserved the same way; omitting one reserves none of it.
  - *Deferred:* worker drain/headroom signal, head-of-line reservation for
-    large tasks, `amount.worker.vcpu.max`, memory/GPU dimensions.
+    large tasks, `amount.worker.vcpu.max`.
 
 ---
 

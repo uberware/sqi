@@ -512,6 +512,74 @@ describe('WorkerDetail', () => {
     })
   })
 
+  describe('Reserved by running tasks', () => {
+    const findReserved = () => screen.findByRole('group', { name: 'Reserved by running tasks' })
+
+    it('shows what is reserved against what the worker has', async () => {
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            cpu_count: 16,
+            ram_mb: 65536,
+            gpu: { count: 2 },
+            reserved: { cpu_count: 12, memory_mb: 50688, gpu_count: 1 },
+          }),
+        ),
+      )
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await findReserved()
+      expect(within(group).getByText('12 of 16 cores')).toBeInTheDocument()
+      expect(within(group).getByText('49.5 GB of 64 GB')).toBeInTheDocument()
+      expect(within(group).getByText('1 of 2')).toBeInTheDocument()
+    })
+
+    it('leaves out a resource the worker neither reports nor has reserved', async () => {
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            cpu_count: 16,
+            reserved: { cpu_count: 0, memory_mb: 0, gpu_count: 0 },
+          }),
+        ),
+      )
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await findReserved()
+      expect(within(group).getByText('0 of 16 cores')).toBeInTheDocument()
+      expect(within(group).queryByText('Memory')).not.toBeInTheDocument()
+      expect(within(group).queryByText('GPUs')).not.toBeInTheDocument()
+    })
+
+    it('shows a reservation on a resource the worker no longer reports', async () => {
+      fetchMock.mockResolvedValue(
+        okJson(
+          makeWorker({
+            cpu_count: 16,
+            reserved: { cpu_count: 1, memory_mb: 512, gpu_count: 1 },
+          }),
+        ),
+      )
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const group = await findReserved()
+      expect(within(group).getByText('512 MB of 0 MB')).toBeInTheDocument()
+      expect(within(group).getByText('1 of 0')).toBeInTheDocument()
+    })
+
+    it('is absent when the server did not report it', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ cpu_count: 16 })))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      await screen.findByRole('group', { name: 'EXPR limits' })
+      expect(screen.queryByText('Reserved by running tasks')).not.toBeInTheDocument()
+    })
+  })
+
   describe('EXPR limits and extensions', () => {
     it("shows the worker's EXPR limits", async () => {
       fetchMock.mockResolvedValue(

@@ -1659,57 +1659,6 @@ func TestDemoteStalledJobs(t *testing.T) {
 	}
 }
 
-func TestCommittedCores(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	insertFarm(t, s, "f1", "F1")
-	insertQueue(t, s, "q1", "f1", "Q1")
-	insertWorker(t, s, "w1", "f1")
-	insertWorker(t, s, "w2", "f1")
-
-	one, two := 1, 2
-	cases := []struct {
-		id     string
-		status store.TaskStatus
-		cores  *int
-		worker string
-	}{
-		{"a", store.TaskStatusRunning, &two, "w1"},   // 2 cores
-		{"b", store.TaskStatusAssigned, &one, "w1"},  // 1 core
-		{"c", store.TaskStatusRunning, nil, "w1"},    // undeclared -> fullMachineCost (4)
-		{"d", store.TaskStatusSucceeded, &two, "w1"}, // terminal -> not counted
-		{"e", store.TaskStatusRunning, &one, "w2"},   // other worker -> not counted
-	}
-	seed := storetest.NewJob("j1", "f1", "q1").Step("s1", store.StepStatusPending)
-	for _, c := range cases {
-		seed.TaskRow(store.Task{ID: c.id, StepID: "s1", Name: c.id, Status: store.TaskStatusReady, RequiredCores: c.cores})
-	}
-	seed.Submit(t, s)
-	for _, c := range cases {
-		switch c.status {
-		case store.TaskStatusAssigned:
-			leaseTask(t, s, c.id, c.worker)
-		case store.TaskStatusRunning:
-			runTask(t, s, c.id, c.worker)
-		case store.TaskStatusSucceeded:
-			storetest.Complete(t, s, leaseTask(t, s, c.id, c.worker), store.TaskStatusSucceeded)
-		}
-	}
-
-	got, err := s.CommittedCores(ctx, "w1", 4)
-	if err != nil {
-		t.Fatalf("CommittedCores: %v", err)
-	}
-	if got != 2+1+4 { // 7
-		t.Errorf("CommittedCores(w1, full=4) = %d, want 7", got)
-	}
-
-	zero, err := s.CommittedCores(ctx, "idle", 4)
-	if err != nil || zero != 0 {
-		t.Errorf("CommittedCores(idle) = %d, %v, want 0, nil", zero, err)
-	}
-}
-
 func TestTask_RequiredCoresRoundTrip(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

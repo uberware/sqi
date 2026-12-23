@@ -230,10 +230,6 @@ one is baselined: `3.3.1--amount-format-string-white-space` asks for
 `amount.custom.licenses`, which no `sqi` worker can advertise (the
 `amount.custom.*` gap below), so the job is created and never runs.
 
-`EXPR/jobs/3.6--let-in-host-requirements` is baselined for a host reason: its
-step needs `amount.worker.gpu` of at least 1, and the harness's workers have no
-GPU. A run on a host with a GPU `sqi` detects reports the entry stale.
-
 The specification leaves the name of a simple action's script file to the
 implementation. `sqi` names the embedded file `SimpleAction` and writes it as
 the step name, with characters other than letters, digits, `_` and `-`
@@ -336,7 +332,7 @@ results:
 | `TASK_CHUNKING/jobs` | 16 / 18 pass, 2 baselined — see below |
 | `REDACTED_ENV_VARS` | no template fixtures — the suite ships only `jobs/` (8 job-execution tests), which are not run; see Scope below |
 | `EXPR/job_templates` | 238 / 240 pass, 2 baselined — see [EXPR](#expr) |
-| `EXPR/jobs` | 226 / 240 pass, 14 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
+| `EXPR/jobs` | 227 / 240 pass, 13 baselined, 12 not applicable — see [Job-execution fixtures](#job-execution-fixtures) |
 | `EXPR/env_templates` | not applicable — standalone environment templates unsupported (6 tests) |
 | `FEATURE_BUNDLE_1/job_templates` | 42 / 42 pass — see [FEATURE_BUNDLE_1](#feature_bundle_1) |
 | `FEATURE_BUNDLE_1/jobs` | 13 / 14 pass, 1 baselined, 3 not applicable (`runOn: windows`) — see [FEATURE_BUNDLE_1](#feature_bundle_1) |
@@ -415,8 +411,10 @@ The server validates templates as a default server does: OpenJD's limit
 checks on, and the default expression limits and submission deadline. Its
 other settings suit a farm that runs hundreds of short jobs, many of them meant
 to fail: one attempt per task, no worker-failure limit or quarantine, no
-worker fault limit, a 2 s unschedulable grace and no request rate limit. None
-of these decides whether a template is accepted or what a task prints.
+worker fault limit, a 2 s unschedulable grace and no request rate limit. Both
+workers declare one GPU, whatever the host has, so a fixture that requires one
+runs everywhere. None of these decides whether a template is accepted or what a
+task prints.
 
 A fixture's `pathMapping` rules become storage locations for the run. These
 fixtures run one at a time, after the others. A storage location carries no

@@ -793,7 +793,7 @@ func TestHandoffScenario_WorkerFaultWakesTheFaultingWorkerForItsCoresOnly(t *tes
 }
 
 // gatedWalk is a walk-counting store that, once armed, holds one read by
-// worker's walk: its next CommittedCores call when cores is set, otherwise its
+// worker's walk: its next GetWorkerCommitment call when cores is set, otherwise its
 // next ListReadySteps call. The held read has completed; it closes read and
 // returns once release is closed.
 type gatedWalk struct {
@@ -820,10 +820,10 @@ func (g *gatedWalk) hold(workerID string, cores bool) {
 	}
 }
 
-func (g *gatedWalk) CommittedCores(ctx context.Context, workerID string, full int) (int, error) {
-	n, err := g.walkCounter.CommittedCores(ctx, workerID, full)
+func (g *gatedWalk) GetWorkerCommitment(ctx context.Context, workerID string) (store.WorkerCommitment, error) {
+	c, err := g.walkCounter.GetWorkerCommitment(ctx, workerID)
 	g.hold(workerID, true)
-	return n, err
+	return c, err
 }
 
 func (g *gatedWalk) ListReadySteps(

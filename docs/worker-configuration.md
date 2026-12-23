@@ -1765,7 +1765,9 @@ whether a detector fires.
 | **Since** | v0.7.0 |
 
 The number of GPUs the worker reports, in place of the detected number. `0`
-reports no GPU, which keeps jobs that require one off the machine. Set it
+reports no GPU, which keeps jobs that require one off the machine. The tasks
+running on the machine never [reserve more
+GPUs](openjd-submission.md#memory-and-gpus) than this together. Set it
 together with `capabilities.gpu.memory_mb` to report a GPU `sqi` does not
 detect, such as an AMD GPU on Linux or the GPU of an Intel Mac. See [GPU
 fields](worker-capabilities.md#gpu-fields) for what is detected on each
@@ -2373,9 +2375,10 @@ metrics:
 ## Running multiple workers on one host
 
 A single worker runs tasks in parallel: the server leases it as many tasks as
-fit its CPU cores (see [CPU reservations in OpenJD
-templates](openjd-submission.md#5-cpu-reservations)). Concurrency is set by the
-server's CPU-core accounting (`amount.worker.vcpu`); the worker has no local
+fit its CPU cores, memory and GPUs (see [reservations in OpenJD
+templates](openjd-submission.md#5-cpu-memory-and-gpu-reservations)). Concurrency
+is set by the server's accounting of `amount.worker.vcpu`,
+`amount.worker.memory` and `amount.worker.gpu`; the worker has no local
 task-count cap.
 
 Run separate worker processes when you want distinct worker identities, each

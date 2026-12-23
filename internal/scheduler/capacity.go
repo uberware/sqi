@@ -350,7 +350,7 @@ type capacityInputs struct {
 func (s *Scheduler) capacityInputs(
 	ctx context.Context, now time.Time, groups []store.CapacityGroup, workers map[string][]store.Worker,
 ) (capacityInputs, error) {
-	// Every farm, as the lease path's CommittedCores sums a worker's tasks.
+	// Every farm, as the lease path's GetWorkerCommitment sums a worker's tasks.
 	commitments, err := s.store.ListWorkerCommitments(ctx, "")
 	if err != nil {
 		return capacityInputs{}, fmt.Errorf("list worker commitments: %w", err)
@@ -381,7 +381,7 @@ func (s *Scheduler) capacityMembers(
 		for _, w := range workers[g.ID] {
 			m := capacity.Member{Worker: w}
 			if c, busy := commitments[w.ID]; busy {
-				m.CommittedCores = committedCores(c, w)
+				m.Committed = c.Held(w.CPUCount)
 			} else if w.Status == store.WorkerStatusOnline {
 				since, seen := s.capState.idleSince[w.ID]
 				if !seen {
@@ -415,15 +415,9 @@ func (s *Scheduler) capacityOthers(
 		if _, grouped := members[w.CapacityGroupID]; grouped {
 			continue
 		}
-		out = append(out, capacity.Member{Worker: w, CommittedCores: committedCores(commitments[w.ID], w)})
+		out = append(out, capacity.Member{Worker: w, Committed: commitments[w.ID].Held(w.CPUCount)})
 	}
 	return out, nil
-}
-
-// committedCores is the cores c holds on w, a task declaring none costing the
-// whole machine as the lease path counts it.
-func committedCores(c store.WorkerCommitment, w store.Worker) int {
-	return c.DeclaredCores + c.UndeclaredTasks*max(w.CPUCount, 1)
 }
 
 // capacityDemand reads the leasable ready work per step, each row carrying

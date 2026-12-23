@@ -829,6 +829,13 @@ func (w *mockWorker) register() {
 // cores, so it can lease that many one-core tasks at once.
 func (w *mockWorker) registerCPUs(cpuCount int) {
 	w.t.Helper()
+	w.registerWith(func(m *protocol.RegisterMsg) { m.CPUCount = cpuCount })
+}
+
+// registerWith is [mockWorker.register] with mutate applied to the
+// registration before it is sent.
+func (w *mockWorker) registerWith(mutate func(*protocol.RegisterMsg)) {
+	w.t.Helper()
 
 	msg := protocol.RegisterMsg{
 		Version:            protocol.ProtocolVersion,
@@ -839,10 +846,11 @@ func (w *mockWorker) registerCPUs(cpuCount int) {
 		QueueIDs:           queueList(w.queueID),
 		Hostname:           "test-worker",
 		OS:                 "linux",
-		CPUCount:           cpuCount,
+		CPUCount:           4,
 		RAMMb:              8192,
 		MaxConcurrentTasks: 1,
 	}
+	mutate(&msg)
 	data, err := json.Marshal(msg)
 	if err != nil {
 		w.t.Fatalf("mockWorker.register: marshal: %v", err)

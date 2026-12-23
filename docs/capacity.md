@@ -191,9 +191,11 @@ Work is then taken off the demand before any group sees it:
 
 1. **Idle workers absorb first.** Workers outside any group are consulted
    first, then each group's online members, then each named group's members
-   that are waking (asked to start and not registered yet), with all their
-   cores, so a machine already on its way is not asked for twice. A worker's
-   free cores are spent once, across all demand, in the order the lease path
+   that are waking (asked to start and not registered yet), with everything
+   they have, so a machine already on its way is not asked for twice. A worker
+   takes only what its free cores, memory and GPUs all hold, so one with cores
+   to spare and no free memory does not hide the need for another machine. What
+   it has free is spent once, across all demand, in the order the lease path
    would offer the work (job priority, then job creation, then step order). A
    member that is being retired absorbs nothing.
 2. **Groups take what is left, by priority.** The highest-priority group able to
@@ -203,6 +205,18 @@ Work is then taken off the demand before any group sees it:
 
 A step that declares no per-task core count reserves a whole machine, as the
 lease path does.
+
+Demand is counted in cores, whatever limits a machine. A task that needs a
+larger share of a machine's memory or GPUs than of its cores counts for that
+share of the cores, rounded up and at most one machine: on a machine with 64
+cores and 128 GiB, a task of 4 cores and 64 GiB counts for 32 cores, because two
+of them fill the machine. The machine is a sized group's profile. In a named
+group it is the average of the offline members that could run the task, so
+members without a GPU do not make the ones with GPUs look smaller. A group can
+ask for more machines than the work fills: a share is rounded up to whole cores,
+which counts most on machines with few cores, and tasks short of different
+resources are charged as if they could not share a machine. `max_machines` and
+`max_step_up` still bound its growth.
 
 ### The desired size
 

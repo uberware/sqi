@@ -14,9 +14,11 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -416,6 +418,62 @@ func TestGetWorker(t *testing.T) {
 		r.ServeHTTP(rr, req)
 		if rr.Code != http.StatusNotFound {
 			t.Fatalf("expected 404, got %d", rr.Code)
+		}
+	})
+}
+
+// TestGetWorker_Reserved pins what a worker's tasks hold as the detail reports
+// it: a task declaring no cores as the whole machine, and memory and GPUs from
+// the steps that state them.
+func TestGetWorker_Reserved(t *testing.T) {
+	seed := func(t *testing.T) (*fake.Store, store.Worker) {
+		t.Helper()
+		st := fake.New()
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+		farm, queue := seedFarmQueue(t, st)
+		two, memory, gpu := 2, "3000", "1"
+		job := storetest.NewJob(uuid.NewString(), farm.ID, queue.ID).StepRow(store.Step{
+			ID: "render", Name: "render", Status: store.StepStatusReady,
+			HostRequirements: &store.StepHostRequirements{Amounts: []store.StepAmountRequirement{
+				{Name: "amount.worker.memory", Min: &memory}, {Name: "amount.worker.gpu", Min: &gpu},
+			}},
+		}).Step("plain", store.StepStatusReady)
+		job.TaskRow(store.Task{ID: "t1", StepID: "render", Status: store.TaskStatusReady, RequiredCores: &two})
+		job.TaskRow(store.Task{ID: "t2", StepID: "render", Status: store.TaskStatusReady, RequiredCores: &two})
+		job.TaskRow(store.Task{ID: "t3", StepID: "plain", Status: store.TaskStatusReady})
+		job.Submit(t, st)
+		storetest.Lease(t, st, store.LeaseRequest{TaskID: "t1", WorkerID: w.ID})
+		storetest.Running(t, st, store.LeaseRequest{TaskID: "t2", WorkerID: w.ID})
+		storetest.Lease(t, st, store.LeaseRequest{TaskID: "t3", WorkerID: w.ID})
+		return st, w
+	}
+
+	t.Run("holding tasks", func(t *testing.T) {
+		st, w := seed(t)
+		want := fmt.Sprintf(`{"cpu_count":%d,"memory_mb":6000,"gpu_count":2}`, 4+w.CPUCount)
+		if got := string(getJSON(t, newWorkerRouter(st), "/api/v1/workers/"+w.ID)["reserved"]); got != want {
+			t.Errorf("reserved = %s, want %s", got, want)
+		}
+	})
+	t.Run("idle", func(t *testing.T) {
+		st := fake.New()
+		w := seedWorker(t, st, store.WorkerStatusOnline)
+		want := `{"cpu_count":0,"memory_mb":0,"gpu_count":0}`
+		if got := string(getJSON(t, newWorkerRouter(st), "/api/v1/workers/"+w.ID)["reserved"]); got != want {
+			t.Errorf("reserved = %s, want %s", got, want)
+		}
+	})
+	t.Run("left out when the read fails", func(t *testing.T) {
+		st, w := seed(t)
+		got := getJSON(t, newWorkerRouter(&workerErrStore{Store: st, commitmentErr: errInjected}), "/api/v1/workers/"+w.ID)
+		if v, ok := got["reserved"]; ok || string(got["id"]) != strconv.Quote(w.ID) {
+			t.Errorf("reserved = %s (present %v), id = %s; want the worker without it", v, ok, got["id"])
+		}
+	})
+	t.Run("left out of the list", func(t *testing.T) {
+		st, w := seed(t)
+		if items := string(getJSON(t, newWorkerRouter(st), "/api/v1/workers")["items"]); !strings.Contains(items, w.ID) || strings.Contains(items, `"reserved"`) {
+			t.Errorf("items = %s, want the worker without reserved", items)
 		}
 	})
 }

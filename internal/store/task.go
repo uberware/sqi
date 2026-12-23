@@ -158,7 +158,7 @@ type ReadyStep struct {
 	ExtensionsRecorded bool
 	Step               Step
 	// RequiredCores is the tasks' declared reservation; 0 means undeclared,
-	// which costs a whole machine (as the scheduler's coresCost).
+	// which costs a whole machine ([ReadyStep.TaskCost]).
 	RequiredCores int
 }
 
@@ -198,13 +198,38 @@ type TaskCursor struct {
 	ID        string
 }
 
-// WorkerCommitment is the CPU a worker holds across its assigned and running
-// tasks, as [TaskStore.ListWorkerCommitments] reports it: the declared
-// reservations summed, and the tasks that declared none, each of which costs
-// the whole machine.
+// WorkerCommitment is what a worker holds across its assigned and running
+// tasks. Cores are the declared reservations summed, and the tasks that declared
+// none, each of which costs the whole machine. Memory and GPUs are what each
+// task's step reserves (see [StepHostRequirements.Reserves]); a task whose step
+// states neither holds none.
 type WorkerCommitment struct {
 	DeclaredCores   int
 	UndeclaredTasks int
+	MemoryMB        int
+	GPUs            int
+}
+
+// Held returns the commitment on a machine with the given number of cores,
+// which each undeclared task takes all of. A worker reporting no cores counts
+// as having one.
+func (c WorkerCommitment) Held(machineCores int) Resources {
+	return Resources{
+		Cores:    c.DeclaredCores + c.UndeclaredTasks*max(machineCores, 1),
+		MemoryMB: c.MemoryMB,
+		GPUs:     c.GPUs,
+	}
+}
+
+// AddStep returns c with tasks of one step added: declaredCores is the sum over the ones
+// that declared cores, and undeclared counts the ones that did not.
+func (c WorkerCommitment) AddStep(req *StepHostRequirements, tasks, declaredCores, undeclared int) WorkerCommitment {
+	held := req.Reserves().Times(tasks)
+	c.DeclaredCores += declaredCores
+	c.UndeclaredTasks += undeclared
+	c.MemoryMB += held.MemoryMB
+	c.GPUs += held.GPUs
+	return c
 }
 
 // TaskSortField is a column by which [TaskStore.ListTasks] results can be ordered.
@@ -651,18 +676,14 @@ type TaskStore interface {
 	// gives CountTasksByJob. An unknown job returns an empty map.
 	CountTasksByJobSteps(ctx context.Context, jobID string) (map[string]map[TaskStatus]int, error)
 
-	// CommittedCores returns the sum of CPU-core reservations held by the worker
-	// across its assigned and running tasks: Σ COALESCE(required_cores,
-	// fullMachineCost). Callers pass the worker's CPUCount as fullMachineCost so
-	// an undeclared task (required_cores NULL) counts as the whole machine.
-	CommittedCores(ctx context.Context, workerID string, fullMachineCost int) (int, error)
+	// GetWorkerCommitment returns what the worker's assigned and running tasks
+	// hold, all read at one moment. A worker holding nothing, or an unknown
+	// one, gives the zero value.
+	GetWorkerCommitment(ctx context.Context, workerID string) (WorkerCommitment, error)
 
-	// ListWorkerCommitments is [CommittedCores] for every worker at once: per
-	// worker holding any assigned or running task of the farm ("" = every
-	// farm), the sum of those tasks' RequiredCores and the count of tasks with
-	// none. For each worker, DeclaredCores + UndeclaredTasks*fullMachineCost
-	// equals CommittedCores(ctx, id, fullMachineCost). A worker holding
-	// nothing has no entry.
+	// ListWorkerCommitments is GetWorkerCommitment for every worker holding any
+	// assigned or running task of the farm ("" = every farm), counting only that
+	// farm's tasks. A worker holding nothing has no entry.
 	ListWorkerCommitments(ctx context.Context, farmID string) (map[string]WorkerCommitment, error)
 
 	// LeaseTask leases one ready task to a worker in a single transaction

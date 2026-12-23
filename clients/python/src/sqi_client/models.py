@@ -979,6 +979,35 @@ class CurrentTask:
 
 
 @dataclass(frozen=True)
+class WorkerReserved:
+    """What a worker's assigned and running tasks hold together (OpenAPI ``WorkerReserved``).
+
+    The scheduler leases the worker no task that would take a sum past what it
+    reports. A task that declares no cores counts as the whole machine; one
+    that states no memory or GPUs counts as 0 of them.
+    """
+
+    cpu_count: int
+    memory_mb: int
+    """Memory in MiB."""
+    gpu_count: int
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WorkerReserved:
+        """Build an instance from a decoded JSON response object.
+
+        Unknown fields are ignored and missing or mistyped fields fall back to
+        type-appropriate defaults; see the module docstring for the full
+        tolerant-parsing contract.
+        """
+        return cls(
+            cpu_count=_as_int(data.get("cpu_count")),
+            memory_mb=_as_int(data.get("memory_mb")),
+            gpu_count=_as_int(data.get("gpu_count")),
+        )
+
+
+@dataclass(frozen=True)
 class ExcludedJob:
     """A job that has excluded a worker after its repeated failures (OpenAPI ``ExcludedJob``).
 
@@ -1144,6 +1173,12 @@ class Worker:
     extensions: list[str] = field(default_factory=list)
     """The worker-enforced OpenJD extensions it advertised (such as
     ``SQI_LOG_CHECKS``). A job declaring one it lacks is not offered to it."""
+    reserved: WorkerReserved | None = None
+    """What the worker's tasks hold of its ``cpu_count``, ``ram_mb`` and
+    ``gpu.count``. Populated only by
+    :meth:`~sqi_client.client.SqiClient.get_worker` (the ``WorkerDetail``
+    response); ``None`` on a list-level worker, from a server too old to report
+    it, and when the server could not read it."""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Worker:
@@ -1161,6 +1196,7 @@ class Worker:
         )
         power_state = data.get("power_state")
         raw_expr = data.get("expr_limits")
+        raw_reserved = data.get("reserved")
         return cls(
             id=_as_str(data.get("id")),
             farm_id=_as_str(data.get("farm_id")),
@@ -1208,6 +1244,9 @@ class Worker:
             expr_limits_reported=_as_bool(data.get("expr_limits_reported")),
             expr_withheld_reason=_opt_str(data.get("expr_withheld_reason")),
             extensions=_str_list(data.get("extensions")),
+            reserved=(
+                WorkerReserved.from_dict(raw_reserved) if isinstance(raw_reserved, dict) else None
+            ),
         )
 
 

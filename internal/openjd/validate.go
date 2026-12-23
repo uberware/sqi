@@ -17,6 +17,7 @@ import (
 
 	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/openjd/fmtstring"
+	"github.com/uberware/sqi/internal/store"
 )
 
 // ─── Validation errors ────────────────────────────────────────────────────────
@@ -780,10 +781,10 @@ var reservedCapabilityScopes = map[string]bool{
 // specDefinedCapabilities are the full capability names the OpenJD 2023-09
 // spec defines under a reserved scope. Read-only after initialization.
 var specDefinedCapabilities = map[string]bool{
-	"amount.worker.vcpu":         true,
-	"amount.worker.memory":       true,
-	"amount.worker.gpu":          true,
-	"amount.worker.gpu.memory":   true,
+	store.AmountVCPU:             true,
+	store.AmountMemory:           true,
+	store.AmountGPU:              true,
+	store.AmountGPUMemory:        true,
 	"amount.worker.disk.scratch": true,
 	"attr.worker.os.family":      true,
 	"attr.worker.cpu.arch":       true,
