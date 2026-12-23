@@ -105,6 +105,11 @@ type attemptState struct {
 	timer    *time.Timer // trailing-send timer, armed while pending
 	finished bool        // no further snapshots may be sent
 
+	// sends counts the snapshots being published outside mu. It is added to
+	// only under mu while finished is false, so once finished is set a Wait
+	// covers every send there will be.
+	sends sync.WaitGroup
+
 	// matcher is the attempt's SQI_LOG_PROGRESS matcher, nil when the step
 	// declares none. directiveProgress and directiveStatus record that the
 	// attempt printed an openjd_progress or openjd_status line, after which the
@@ -232,11 +237,11 @@ func (st *attemptState) finishLocked() {
 }
 
 // FinishProgress refuses all later sends for attemptID and returns the last
-// progress, as [Interceptor.LastProgress] does. A change still waiting for its
-// trailing send is published before it returns, so the final progress and
-// status reach the server. The executor calls it before publishing the
-// terminal status, so that snapshot precedes the terminal message and no late
-// snapshot can follow it.
+// progress, as [Interceptor.LastProgress] does. Before returning it waits for a
+// snapshot another goroutine is publishing, then publishes a change still
+// waiting for its trailing send, so the final progress and status reach the
+// server. The executor calls it before publishing the terminal status, so every
+// snapshot precedes the terminal message.
 func (i *Interceptor) FinishProgress(attemptID string) *int {
 	i.mu.Lock()
 	st := i.attempts[attemptID]
@@ -252,6 +257,7 @@ func (i *Interceptor) FinishProgress(attemptID string) *int {
 	}
 	st.finishLocked()
 	st.mu.Unlock()
+	st.sends.Wait()
 	if flush {
 		i.publish(context.Background(), attemptID, msg)
 	}
@@ -521,12 +527,14 @@ func (i *Interceptor) sendTrailing(attemptID string, st *attemptState) {
 }
 
 // sendLockedThenPublish records a send at now, then publishes the snapshot. It
-// is called with st.mu held and returns with it released: the publish itself
-// runs outside the lock.
+// is called with st.mu held and st not finished, and returns with st.mu
+// released: the publish itself runs outside the lock, counted in st.sends.
 func (i *Interceptor) sendLockedThenPublish(ctx context.Context, attemptID string, st *attemptState, now time.Time) {
 	st.lastSent = now
 	st.pending = false
 	msg := i.snapshotLocked(attemptID, st, now)
+	st.sends.Add(1)
+	defer st.sends.Done()
 	st.mu.Unlock()
 	i.publish(ctx, attemptID, msg)
 }

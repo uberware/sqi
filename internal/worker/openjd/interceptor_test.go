@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -463,6 +465,100 @@ func TestFinishProgress_NothingPendingDoesNotPublish(t *testing.T) {
 			t.Errorf("got %d messages, want 1", got)
 		}
 	})
+}
+
+// gatedNATS is a mockNATS that, once hold is set, makes the next Publish wait
+// for gate, so a test can keep one snapshot in the middle of being published.
+type gatedNATS struct {
+	mockNATS
+
+	hold atomic.Bool
+	gate chan struct{}
+}
+
+func (g *gatedNATS) Publish(subj string, data []byte) error {
+	if g.hold.CompareAndSwap(true, false) {
+		<-g.gate
+	}
+	return g.mockNATS.Publish(subj, data)
+}
+
+// TestFinishProgress_WaitsForSnapshotBeingPublished verifies that
+// FinishProgress does not return while a snapshot is still being published,
+// since the terminal status its caller sends next would overtake it, and that
+// a flushed change is published after that snapshot.
+func TestFinishProgress_WaitsForSnapshotBeingPublished(t *testing.T) {
+	const interval = openjd.DefaultProgressInterval
+	for _, tc := range []struct {
+		name string
+		// publish leaves one snapshot held at the gate.
+		publish func(line func(string))
+		want    []int // progress of every snapshot, in order
+	}{
+		{
+			name: "trailing send",
+			publish: func(line func(string)) {
+				line("openjd_progress: 2")
+				time.Sleep(interval)
+			},
+			want: []int{1, 2},
+		},
+		{
+			name: "line handler send",
+			publish: func(line func(string)) {
+				time.Sleep(interval)
+				go line("openjd_progress: 2")
+			},
+			want: []int{1, 2},
+		},
+		{
+			name: "trailing send with a newer change pending",
+			publish: func(line func(string)) {
+				line("openjd_progress: 2")
+				time.Sleep(interval)
+				synctest.Wait()
+				line("openjd_progress: 3")
+			},
+			want: []int{1, 2, 3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				nc := &gatedNATS{gate: make(chan struct{})}
+				i := openjd.New(&mockDownstream{}, nc, "test-worker", discardLogger())
+				i.RegisterTask("attempt-1", "task-1", "job-1", "sess-1", func() {})
+				line := func(l string) { i.HandleLine(t.Context(), "task-1", "attempt-1", "sess-1", "stdout", l) }
+
+				line("openjd_progress: 1")
+				nc.hold.Store(true)
+				tc.publish(line)
+				synctest.Wait()
+
+				var returned atomic.Bool
+				go func() {
+					i.FinishProgress("attempt-1")
+					returned.Store(true)
+				}()
+				synctest.Wait()
+				if returned.Load() {
+					t.Error("FinishProgress returned while a snapshot was still being published")
+				}
+
+				close(nc.gate)
+				synctest.Wait()
+				if !returned.Load() {
+					t.Error("FinishProgress did not return once the snapshot was published")
+				}
+				var got []int
+				for _, m := range nc.snapshot() {
+					got = append(got, *decodeStatus(t, m.data).LastProgress)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("published progress = %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
 }
 
 func TestDeregister_StopsTrailingSend(t *testing.T) {
