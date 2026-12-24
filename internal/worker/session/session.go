@@ -877,6 +877,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 		// exprBudget field.
 		exprBudget: fmtres.NewAssignmentBudget(m.exprLimits),
 	}
+	co.meter.WatchContainers(workDir)
 	s.hasPathMap.Store(hasPathMap)
 
 	// Enter environments in declaration order.

@@ -3,8 +3,10 @@
 package memwatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 
@@ -22,7 +24,8 @@ type fakeSource struct {
 	tokens  map[int]string
 	listErr error
 	memErr  map[int]error
-	onToken func() // called before each token read, outside the lock
+	onToken func()       // called before each token read, outside the lock
+	reused  map[int]bool // PIDs whose listed record is of an exited process
 }
 
 func newFake() *fakeSource {
@@ -87,6 +90,12 @@ func (f *fakeSource) token(pid int) (string, bool, error) {
 	return f.tokens[pid], true, nil
 }
 
+func (f *fakeSource) current(p proctree.Proc) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.reused[p.PID]
+}
+
 // fakeJob is a Windows job object's reading.
 type fakeJob struct {
 	cur, peak uint64
@@ -115,7 +124,7 @@ func peakOf(t *testing.T, m *Meter) uint64 {
 
 func TestMembers_GroupMembers(t *testing.T) {
 	table := []proctree.Proc{{PID: 10, PPID: 1, PGID: 10, Start: 5}, {PID: 11, PPID: 10, PGID: 10, Start: 6}, {PID: 12, PPID: 1, PGID: 12, Start: 7}}
-	got := members(newProcIndex(table), 10, nil)
+	got := members(newProcIndex(table), 10, nil, listed)
 	if len(got) != 2 || !got[procKey{10, 5}] || !got[procKey{11, 6}] {
 		t.Errorf("members = %v, want pids 10 and 11", got)
 	}
@@ -125,7 +134,7 @@ func TestMembers_ChildAndGrandchildSameTick(t *testing.T) {
 	// 20 left the group (setsid) and started 30, which did the same; both
 	// appear for the first time in one listing, grandchild listed first.
 	table := []proctree.Proc{{PID: 30, PPID: 20, PGID: 30, Start: 9}, {PID: 20, PPID: 10, PGID: 20, Start: 8}, {PID: 10, PPID: 1, PGID: 10, Start: 5}}
-	got := members(newProcIndex(table), 10, nil)
+	got := members(newProcIndex(table), 10, nil, listed)
 	if len(got) != 3 {
 		t.Errorf("members = %v, want 10, 20 and 30", got)
 	}
@@ -134,7 +143,7 @@ func TestMembers_ChildAndGrandchildSameTick(t *testing.T) {
 func TestMembers_ReusedPIDWithNewStartIsNotKnown(t *testing.T) {
 	known := map[procKey]bool{{40, 3}: true}
 	table := []proctree.Proc{{PID: 40, PPID: 1, PGID: 40, Start: 99}}
-	if got := members(newProcIndex(table), 10, known); len(got) != 0 {
+	if got := members(newProcIndex(table), 10, known, listed); len(got) != 0 {
 		t.Errorf("members = %v, want none: pid 40 was reused", got)
 	}
 }
@@ -435,5 +444,127 @@ func TestMeter_AddRetainsJobOnlyWhileOpen(t *testing.T) {
 	}
 	if late.retained {
 		t.Error("job added after Close was retained: nothing would close it")
+	}
+}
+
+func TestReusedPID_StaleRecordIsNotCounted(t *testing.T) {
+	f := newFake()
+	f.run(100, 1, 100, 1, 10)
+	f.run(101, 100, 100, 2, 20)
+	m := newTestSampler(f).NewMeter()
+	m.addGroup(taskKey, 100, "")
+
+	// PID 101 now belongs to an unrelated process with a child, while the
+	// listing still carries the record of the process that exited.
+	f.mem[101] = 500 * mib
+	f.run(102, 101, 101, 9, 700)
+	f.reused = map[int]bool{101: true}
+
+	m.s.tick()
+	if got, want := peakOf(t, m), uint64(30*mib); got != want {
+		t.Errorf("peak = %d MiB, want %d", got/mib, want/mib)
+	}
+}
+
+func TestJob_PartialReadStillCounts(t *testing.T) {
+	j := &fakeJob{cur: 30 * mib, peak: 40 * mib, err: fmt.Errorf("process 7: %w", proctree.ErrPartial)}
+	m := newTestSampler(newFake()).NewMeter()
+	m.addJob(taskKey, j)
+	if got, want := peakOf(t, m), uint64(40*mib); got != want {
+		t.Errorf("peak = %d MiB, want %d", got/mib, want/mib)
+	}
+}
+
+// listed accepts every record of a listing.
+func listed(proctree.Proc) bool { return true }
+
+func TestCurrent_IsTheLastSample(t *testing.T) {
+	f := newFake()
+	m := newTestSampler(f).NewMeter()
+	if _, ok := m.Current(); ok {
+		t.Error("Current before anything was measured reports a value")
+	}
+	f.run(100, 1, 100, 1, 50)
+	m.addGroup(taskKey, 100, "")
+	for _, mb := range []uint64{80, 20} {
+		f.mem[100] = mb * mib
+		m.s.tick()
+		if got, ok := m.Current(); !ok || got != int64(mb*mib) {
+			t.Errorf("Current = %d, %v; want %d MiB", got, ok, mb)
+		}
+	}
+	var none *Meter
+	if _, ok := none.Current(); ok {
+		t.Error("Current of a nil meter reports a value")
+	}
+}
+
+// fakeContainers answers one figure per directory.
+type fakeContainers map[string]uint64
+
+func (f fakeContainers) Memory(_ context.Context, dir string) uint64 { return f[dir] }
+
+func TestContainers_AreAddedToTheAttempt(t *testing.T) {
+	f := newFake()
+	f.run(100, 1, 100, 1, 10)
+	containers := fakeContainers{"work": 200 * mib}
+	s := newSampler(Config{Containers: containers}, f)
+	m := s.NewMeter()
+	m.addGroup(taskKey, 100, "")
+	m.WatchContainers("work")
+	s.pollContainers(context.Background())
+	if got, ok := m.Current(); !ok || got != 210*mib {
+		t.Errorf("Current = %d MiB, %v; want 210", got/mib, ok)
+	}
+	// The container goes away; the peak keeps it.
+	delete(containers, "work")
+	s.pollContainers(context.Background())
+	s.tick()
+	if got, _ := m.Current(); got != 10*mib {
+		t.Errorf("Current after the container left = %d MiB, want 10", got/mib)
+	}
+	if got := peakOf(t, m); got != 210*mib {
+		t.Errorf("peak = %d MiB, want 210", got/mib)
+	}
+}
+
+func TestContainers_AloneAreAMeasurement(t *testing.T) {
+	s := newSampler(Config{Containers: fakeContainers{"work": 5 * mib}}, newFake())
+	m := s.NewMeter()
+	m.WatchContainers("work")
+	s.pollContainers(context.Background())
+	if got := peakOf(t, m); got != 5*mib {
+		t.Errorf("peak = %d MiB, want 5", got/mib)
+	}
+	var none *Meter
+	none.WatchContainers("work")
+}
+
+func TestCurrent_DropsTreesThatHaveExited(t *testing.T) {
+	f := newFake()
+	f.run(100, 1, 100, 1, 10)
+	containers := fakeContainers{"work": 5 * mib}
+	s := newSampler(Config{Containers: containers}, f)
+	m := s.NewMeter()
+	m.addGroup(taskKey, 100, "")
+	m.WatchContainers("work")
+	f.exit(100)
+	s.tick()
+	s.pollContainers(context.Background())
+	if got, _ := m.Current(); got != 5*mib {
+		t.Errorf("Current = %d MiB, want the container's 5", got/mib)
+	}
+}
+
+func TestContainers_HugeReadingsDoNotWrap(t *testing.T) {
+	f := newFake()
+	f.run(100, 1, 100, 1, 10)
+	s := newSampler(Config{Containers: fakeContainers{"work": math.MaxUint64}}, f)
+	m := s.NewMeter()
+	m.addGroup(taskKey, 100, "")
+	m.WatchContainers("work")
+	s.pollContainers(context.Background())
+	if got, _ := m.Current(); got != math.MaxInt64 {
+		t.Errorf("Current = %d, want it clamped to MaxInt64", got)
 	}
 }

@@ -21,6 +21,7 @@ import { useLiveNow } from '@/hooks/useLiveNow'
 import { formatTimespan, formatUptime } from '@/lib/time'
 import { truncateId } from '@/lib/id'
 import { exclusionSummary } from '@/lib/exclusion'
+import { formatBytes, formatMiB } from '@/lib/bytes'
 import { formatInteger } from '@/lib/number'
 import styles from './WorkerDetail.module.css'
 
@@ -154,7 +155,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
             {worker.ram_mb !== undefined && (
               <div className={styles.capField}>
                 <dt>RAM</dt>
-                <dd>{formatMemory(worker.ram_mb)}</dd>
+                <dd>{formatMiB(worker.ram_mb)}</dd>
               </div>
             )}
             {worker.gpu?.vendor && (
@@ -172,7 +173,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
             {worker.gpu?.vram_mb !== undefined && worker.gpu.vram_mb > 0 && (
               <div className={styles.capField}>
                 <dt>GPU VRAM</dt>
-                <dd>{formatMemory(worker.gpu.vram_mb)}</dd>
+                <dd>{formatMiB(worker.gpu.vram_mb)}</dd>
               </div>
             )}
             {worker.gpu?.count !== undefined && worker.gpu.count > 0 && (
@@ -221,11 +222,6 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
   )
 }
 
-/** An amount of memory in MiB, as GB to one decimal from 1 GB up. */
-function formatMemory(mb: number): string {
-  return mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${mb} MB`
-}
-
 /**
  * What the worker's tasks hold of its cores, memory and GPUs. A resource it
  * neither reports nor has reserved is left out.
@@ -245,7 +241,7 @@ function ReservedGroup({ worker }: { worker: WorkerDetailType }) {
     {
       label: 'Memory',
       shown: memory > 0 || reserved.memory_mb > 0,
-      value: `${formatMemory(reserved.memory_mb)} of ${formatMemory(memory)}`,
+      value: `${formatMiB(reserved.memory_mb)} of ${formatMiB(memory)}`,
     },
     {
       label: 'GPUs',
@@ -384,6 +380,12 @@ function AssignedTasksSection({ worker, now }: { worker: WorkerDetailType; now: 
                   {formatTimespan(task.assigned_at, undefined, now)}
                 </span>
               </div>
+              {task.memory_bytes !== undefined && (
+                <div className={styles.taskCardRow}>
+                  <span className={styles.taskCardLabel}>Memory</span>
+                  <span className={styles.taskCardValue}>{formatBytes(task.memory_bytes)}</span>
+                </div>
+              )}
             </li>
           ))}
         </ul>

@@ -46,6 +46,9 @@ type workerHandler struct {
 	// scheduler wired): the worker is then leased work when its parked request
 	// times out instead.
 	waker workerWaker
+	// memory is what each worker last reported its tasks hold. Nil when no
+	// scheduler is wired; current tasks then carry no memory_bytes.
+	memory taskMemoryReader
 	// retrier retries the tasks a worker failed. Nil when no scheduler is
 	// wired; the retry endpoint then answers 503.
 	retrier workerRetrier
@@ -111,6 +114,14 @@ type currentTaskResponse struct {
 	Name       string     `json:"name"`
 	Status     string     `json:"status"`
 	AssignedAt *time.Time `json:"assigned_at,omitempty"`
+	// MemoryBytes is the memory the task holds now, as of the worker's last
+	// heartbeat; omitted when the worker reported none.
+	MemoryBytes *int64 `json:"memory_bytes,omitempty"`
+}
+
+// taskMemoryReader is the scheduler's record of running tasks' memory.
+type taskMemoryReader interface {
+	TaskMemory(workerID, taskID string) (bytes int64, ok bool)
 }
 
 // workerResponse is the JSON representation of a worker returned by the list
@@ -405,13 +416,19 @@ func (h *workerHandler) visibleCurrentTasks(ctx context.Context, tasks []store.T
 				continue
 			}
 		}
-		out = append(out, currentTaskResponse{
+		cur := currentTaskResponse{
 			ID:         t.ID,
 			JobID:      t.JobID,
 			Name:       t.Name,
 			Status:     string(t.Status),
 			AssignedAt: t.AssignedAt,
-		})
+		}
+		if h.memory != nil {
+			if n, ok := h.memory.TaskMemory(t.AssignedWorkerID, t.ID); ok {
+				cur.MemoryBytes = &n
+			}
+		}
+		out = append(out, cur)
 	}
 	return out
 }

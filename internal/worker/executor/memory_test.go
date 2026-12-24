@@ -5,6 +5,7 @@ package executor_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +126,62 @@ func TestExecutor_NoSamplerNoPeak(t *testing.T) {
 	waitForTerminal(t, nc, 30*time.Second)
 	if last := nc.lastStatus(); last.PeakMemoryBytes != nil {
 		t.Errorf("PeakMemoryBytes = %d, want nil without a sampler", *last.PeakMemoryBytes)
+	}
+}
+
+func TestExecutor_TaskMemoryWhileRunning(t *testing.T) {
+	exec, nc := newMeteredExecutor(t)
+	if got := exec.TaskMemory(); len(got) != 0 {
+		t.Errorf("TaskMemory with no task = %v, want empty", got)
+	}
+	msg := memhogAssign(memhogAction(memhog.EnvMB+"=128", memhog.EnvHold+"=4s"))
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for exec.TaskMemory()[msg.TaskID] < 128*mib {
+		if time.Now().After(deadline) {
+			t.Fatalf("TaskMemory = %v, want ≥ 128 MiB for %s", exec.TaskMemory(), msg.TaskID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	waitForTerminal(t, nc, 60*time.Second)
+}
+
+// recordingContainers answers 4 GiB for any directory it is asked about.
+type recordingContainers struct{ dirs chan string }
+
+func (c recordingContainers) Memory(_ context.Context, dir string) uint64 {
+	select {
+	case c.dirs <- dir:
+	default:
+	}
+	return 4096 * mib
+}
+
+func TestExecutor_ContainersOfTheSessionDirectoryAreCounted(t *testing.T) {
+	containers := recordingContainers{dirs: make(chan string, 1)}
+	sampler := memwatch.New(memwatch.Config{Containers: containers})
+	if sampler == nil {
+		t.Skip("no memory sampler on this platform")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go sampler.Run(ctx)
+	exec, nc, _ := newTestExecutorConfig(t, executor.Config{Memory: sampler})
+	msg := memhogAssign(memhogAction(memhog.EnvMB+"=1", memhog.EnvHold+"=3s"))
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if _, peak := terminalPeak(t, nc); peak < 4096 {
+		t.Errorf("peak = %d MiB, want the containers' 4096 in it", peak)
+	}
+	select {
+	case dir := <-containers.dirs:
+		if !strings.Contains(dir, "sessions") {
+			t.Errorf("asked about %q, want the session directory", dir)
+		}
+	default:
+		t.Error("the containers were never asked about")
 	}
 }

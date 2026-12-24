@@ -620,6 +620,22 @@ func (e *Executor) ActiveAttemptIDs() []string {
 	return e.statusPub.WithPending(ids)
 }
 
+// TaskMemory returns the memory each measured run holds now, in bytes, by task
+// ID. Implements [heartbeat.MemorySource].
+func (e *Executor) TaskMemory() map[string]int64 {
+	e.mu.Lock()
+	runs := slices.Collect(maps.Values(e.activeTasks))
+	e.mu.Unlock()
+	// Read outside the lock: a meter's own lock is held while it samples.
+	out := make(map[string]int64, len(runs))
+	for _, run := range runs {
+		if n, ok := run.meter.Current(); ok {
+			out[run.taskID] = n
+		}
+	}
+	return out
+}
+
 // ── heartbeat.StateSource ─────────────────────────────────────────────────────
 
 // ActiveTaskCount returns the number of runs in progress, from Dispatch

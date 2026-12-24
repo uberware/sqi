@@ -438,8 +438,8 @@ describe('WorkerDetail', () => {
 
       render(<WorkerDetail />, { wrapper: Wrapper })
 
-      await waitFor(() => screen.getByText('64 GB'))
-      expect(screen.getByText('64 GB')).toBeInTheDocument()
+      await waitFor(() => screen.getByText('64.0 GB'))
+      expect(screen.getByText('64.0 GB')).toBeInTheDocument()
     })
 
     it('renders RAM in MB when < 1024 MB', async () => {
@@ -447,8 +447,8 @@ describe('WorkerDetail', () => {
 
       render(<WorkerDetail />, { wrapper: Wrapper })
 
-      await waitFor(() => screen.getByText('512 MB'))
-      expect(screen.getByText('512 MB')).toBeInTheDocument()
+      await waitFor(() => screen.getByText('512.0 MB'))
+      expect(screen.getByText('512.0 MB')).toBeInTheDocument()
     })
 
     it('renders GPU model in the system section', async () => {
@@ -467,8 +467,8 @@ describe('WorkerDetail', () => {
 
       render(<WorkerDetail />, { wrapper: Wrapper })
 
-      await waitFor(() => screen.getByText('48 GB'))
-      expect(screen.getByText('48 GB')).toBeInTheDocument()
+      await waitFor(() => screen.getByText('48.0 GB'))
+      expect(screen.getByText('48.0 GB')).toBeInTheDocument()
     })
 
     it('renders custom tags in a separate Tags section', async () => {
@@ -490,7 +490,7 @@ describe('WorkerDetail', () => {
       render(<WorkerDetail />, { wrapper: Wrapper })
 
       await waitFor(() => screen.getByText('GPU VRAM'))
-      expect(screen.getByText('8 GB')).toBeInTheDocument()
+      expect(screen.getByText('8.0 GB')).toBeInTheDocument()
     })
 
     it('shows "No system information or tags reported" when worker has no system or tag info', async () => {
@@ -531,7 +531,7 @@ describe('WorkerDetail', () => {
 
       const group = await findReserved()
       expect(within(group).getByText('12 of 16 cores')).toBeInTheDocument()
-      expect(within(group).getByText('49.5 GB of 64 GB')).toBeInTheDocument()
+      expect(within(group).getByText('49.5 GB of 64.0 GB')).toBeInTheDocument()
       expect(within(group).getByText('1 of 2')).toBeInTheDocument()
     })
 
@@ -566,7 +566,7 @@ describe('WorkerDetail', () => {
       render(<WorkerDetail />, { wrapper: Wrapper })
 
       const group = await findReserved()
-      expect(within(group).getByText('512 MB of 0 MB')).toBeInTheDocument()
+      expect(within(group).getByText('512.0 MB of 0 B')).toBeInTheDocument()
       expect(within(group).getByText('1 of 0')).toBeInTheDocument()
     })
 
@@ -693,6 +693,29 @@ describe('WorkerDetail', () => {
 
       await waitFor(() => screen.getByText('render-frame-001'))
       expect(screen.getByText('render-frame-001')).toBeInTheDocument()
+    })
+
+    it("shows a running task's memory, and no row when the worker reports none", async () => {
+      const worker = makeWorker({
+        current_tasks: [
+          {
+            id: 'task-1',
+            job_id: 'job-1',
+            name: 'measured',
+            status: 'running',
+            memory_bytes: 1536 * 1024 ** 2,
+          },
+          { id: 'task-2', job_id: 'job-2', name: 'unmeasured', status: 'running' },
+        ],
+      })
+      fetchMock.mockResolvedValue(okJson(worker))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      const [measured, unmeasured] = (await screen.findByRole('list', { name: /active tasks/i }))
+        .children as unknown as HTMLElement[]
+      expect(measured).toHaveTextContent('Memory1.5 GB')
+      expect(unmeasured).not.toHaveTextContent('Memory')
     })
 
     it('renders one card per task when several are active', async () => {

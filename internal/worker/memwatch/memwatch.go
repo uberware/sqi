@@ -23,6 +23,10 @@
 // taken before a tree's last update is not applied to it. On Windows a tree
 // is its job object, which holds every descendant.
 //
+// A task's Docker containers are outside every tree. A meter watching a working
+// directory ([Meter.WatchContainers]) adds what [Config.Containers] reads for
+// it, on a loop of its own.
+//
 // The meter's value is its highest per-tick total, raised to any kernel-kept
 // peak of a single tree: a Windows job's peak commit, or the largest lifetime
 // footprint of a member on macOS. Spikes shorter than a tick are otherwise
@@ -31,6 +35,7 @@ package memwatch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"math"
@@ -51,11 +56,21 @@ type Config struct {
 	// Logger receives debug lines about trees that cannot be read and job
 	// objects that cannot be closed. Nil means slog.Default.
 	Logger *slog.Logger
+	// Containers measures the containers a task named in its working
+	// directory ([Meter.WatchContainers]). Nil means they are not measured.
+	Containers ContainerSource
+}
+
+// ContainerSource is the memory, in bytes, of the containers named in a
+// working directory: 0 when there are none or none could be read.
+type ContainerSource interface {
+	Memory(ctx context.Context, workDir string) (bytes uint64)
 }
 
 // source reads the operating system's process table.
 type source interface {
 	list() ([]proctree.Proc, error)
+	current(p proctree.Proc) bool // false for a stale record of a reused PID
 	memory(pid int) (cur, lifetimePeak uint64, err error)
 	token(pid int) (token string, readable bool, err error)
 }
@@ -101,30 +116,65 @@ func (s *Sampler) Run(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	if s.cfg.Containers != nil {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		// Its own loop: a slow daemon must not stall the sampling of processes.
+		wg.Go(func() { s.runContainers(ctx) })
+	}
 	ticks := s.cfg.Ticks
 	if ticks == nil {
 		t := time.NewTicker(Interval)
 		defer t.Stop()
 		ticks = t.C
 	}
+	every(ctx, ticks, s.tick)
+}
+
+// every calls f on each tick until ctx ends.
+func every(ctx context.Context, ticks <-chan time.Time, f func()) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			s.tick()
+			f()
 		}
 	}
 }
 
-// tick lists the processes once and samples every open meter.
-func (s *Sampler) tick() {
+// runContainers reads the containers of every open meter each [Interval].
+func (s *Sampler) runContainers(ctx context.Context) {
+	t := time.NewTicker(Interval)
+	defer t.Stop()
+	every(ctx, t.C, func() { s.pollContainers(ctx) })
+}
+
+func (s *Sampler) pollContainers(ctx context.Context) {
+	for _, m := range s.openMeters() {
+		m.mu.Lock()
+		dir := m.workDir
+		m.mu.Unlock()
+		if dir == "" {
+			continue
+		}
+		m.setContainers(s.cfg.Containers.Memory(ctx, dir))
+	}
+}
+
+func (s *Sampler) openMeters() []*Meter {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	meters := make([]*Meter, 0, len(s.meters))
 	for m := range s.meters {
 		meters = append(meters, m)
 	}
-	s.mu.Unlock()
+	return meters
+}
+
+// tick lists the processes once and samples every open meter.
+func (s *Sampler) tick() {
+	meters := s.openMeters()
 	if len(meters) == 0 {
 		return
 	}
@@ -194,12 +244,17 @@ func (s *Sampler) NewMeter() *Meter {
 type Meter struct {
 	s *Sampler
 
-	mu       sync.Mutex
-	trees    map[*proctree.Tree]*tree
-	peak     uint64
-	floor    uint64
-	measured bool
-	closed   bool
+	mu    sync.Mutex
+	trees map[*proctree.Tree]*tree
+	// treeTotal and containers are the two parts of the current total, read on
+	// separate loops.
+	treeTotal  uint64
+	containers uint64
+	workDir    string // where the task names its containers; "" for none
+	peak       uint64
+	floor      uint64
+	measured   bool
+	closed     bool
 }
 
 // tree is one process tree in a meter: a process group on POSIX, a job object
@@ -327,7 +382,7 @@ func (m *Meter) tokenScan(snap *snapshot, leader int, leaderStart uint64, token 
 		return nil
 	}
 	procs := snap.procs
-	set := members(snap.index(), leader, known)
+	set := members(snap.index(), leader, known, m.s.src.current)
 	for _, p := range procs {
 		k := procKey{p.PID, p.Start}
 		if set[k] || p.Start < leaderStart {
@@ -364,10 +419,57 @@ func (m *Meter) sampleLocked(snap *snapshot) {
 			readAny = true
 		}
 	}
-	if readAny {
-		m.measured = true
-		m.peak = max(m.peak, total)
+	switch {
+	case readAny:
+		m.treeTotal = total
+		m.recordLocked()
+	case !m.anyLiveLocked():
+		m.treeTotal = 0
 	}
+}
+
+func (m *Meter) anyLiveLocked() bool {
+	for _, t := range m.trees {
+		if !t.done {
+			return true
+		}
+	}
+	return false
+}
+
+// recordLocked takes the sum of the two parts as the meter's current total.
+func (m *Meter) recordLocked() {
+	m.measured = true
+	m.peak = max(m.peak, m.totalLocked())
+}
+
+// totalLocked adds the two parts, clamped to what an int64 holds: a daemon's
+// figure is not trusted to be a sane one.
+func (m *Meter) totalLocked() uint64 {
+	tree := min(m.treeTotal, math.MaxInt64)
+	return tree + min(m.containers, math.MaxInt64-tree)
+}
+
+// WatchContainers measures the containers the task names in workDir, beside
+// its process trees ([Config.Containers]).
+func (m *Meter) WatchContainers(workDir string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workDir = workDir
+}
+
+// setContainers records the containers' memory as last read.
+func (m *Meter) setContainers(bytes uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || (bytes == 0 && m.containers == 0) {
+		return
+	}
+	m.containers = bytes
+	m.recordLocked()
 }
 
 // readTree returns tree t's memory in snap and its kernel-kept floor; ok is
@@ -377,7 +479,9 @@ func (m *Meter) readTree(t *tree, snap *snapshot) (cur, floor uint64, ok bool) {
 		c, p, err := t.job.JobMemory()
 		if err != nil {
 			m.warnOnce(t, err)
-			return 0, 0, false
+			if !errors.Is(err, proctree.ErrPartial) {
+				return 0, 0, false
+			}
 		}
 		return c, p, true
 	}
@@ -385,7 +489,7 @@ func (m *Meter) readTree(t *tree, snap *snapshot) (cur, floor uint64, ok bool) {
 		return 0, 0, false
 	}
 	t.seen = snap.seq
-	set := members(snap.index(), t.leader, t.known)
+	set := members(snap.index(), t.leader, t.known, m.s.src.current)
 	if len(set) == 0 {
 		if !t.scanPending {
 			t.done = true // empty: dropped for good
@@ -417,11 +521,12 @@ func (m *Meter) warnOnce(t *tree, err error) {
 
 // members returns the processes of idx that belong to the tree led by leader:
 // its process group, the processes in known, and every descendant of either.
-func members(idx *procIndex, leader int, known map[procKey]bool) map[procKey]bool {
+// A record current refuses is neither a member nor a parent.
+func members(idx *procIndex, leader int, known map[procKey]bool, current func(proctree.Proc) bool) map[procKey]bool {
 	set := map[procKey]bool{}
 	var queue []proctree.Proc
 	visit := func(p proctree.Proc) {
-		if k := (procKey{p.PID, p.Start}); !set[k] {
+		if k := (procKey{p.PID, p.Start}); !set[k] && current(p) {
 			set[k] = true
 			queue = append(queue, p)
 		}
@@ -442,6 +547,17 @@ func members(idx *procIndex, leader int, known map[procKey]bool) map[procKey]boo
 		}
 	}
 	return set
+}
+
+// Current returns what the last readings add up to, in bytes. ok is false when
+// nothing has been measured.
+func (m *Meter) Current() (bytes int64, ok bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return int64(m.totalLocked()), m.measured //nolint:gosec // G115: clamped
 }
 
 // Close takes a last reading, closes any job objects the meter held, stops

@@ -982,6 +982,10 @@ out. The earliest `first_failed_at` is the `since` that retries every failure
 that led to the exclusions (see [Retry a worker's failed
 tasks](#retry-a-workers-failed-tasks)).
 
+Each entry of `current_tasks` carries `memory_bytes`, the memory the task holds
+now, as of the worker's last heartbeat (see [Task memory](observability.md#task-memory)).
+It is left out when the worker reported none.
+
 `GET /workers/{id}` alone also carries `reserved`, what the worker's assigned and
 running tasks hold together against its `cpu_count`, `ram_mb` and `gpu.count`:
 

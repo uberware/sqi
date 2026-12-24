@@ -659,12 +659,18 @@ func detectorLeadingArgs(t *testing.T, command string) []string {
 	return nil
 }
 
-// materializedFileNames returns the on-disk basenames of every embedded file in
-// snap.
+// materializedFileNames returns the basenames of every file in snap that lives
+// in the session directory: each embedded file, and each argument that is a path
+// there, such as the container product's ID file.
 func materializedFileNames(snap presettest.Snapshot) map[string]bool {
 	out := map[string]bool{}
 	for _, step := range snap.Steps {
 		for _, task := range step.Tasks {
+			for _, a := range task.Args {
+				if filepath.IsAbs(a) && strings.Contains(a, "presettest-sessions-") {
+					out[filepath.Base(a)] = true
+				}
+			}
 			for _, f := range task.Files {
 				name := f.Filename
 				if name == "" {

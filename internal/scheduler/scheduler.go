@@ -535,6 +535,9 @@ type Scheduler struct {
 	retryWakeMu     sync.Mutex
 	retryWakeTimers map[*time.Timer]struct{}
 
+	// memory is each worker's last reported task memory ([Scheduler.TaskMemory]).
+	memory liveMemory
+
 	// reconciler remembers which attempts each live worker's heartbeats
 	// report, so the sweep can reclaim one a worker stopped reporting. Nil
 	// when Config.ReconcileGrace is 0 (reconciliation disabled).
@@ -1843,6 +1846,7 @@ func (s *Scheduler) handleWorkerHeartbeat(ctx context.Context, msg jetstream.Msg
 		s.ackMsg(ctx, msg)
 		return
 	}
+	s.memory.record(m.WorkerID, m.TaskMemoryBytes, seen)
 	s.maybeAskReregister(ctx, m.WorkerID, out)
 	if healthChanged {
 		s.noteWorkerHealthChange(ctx, m.WorkerID, unhealthy)

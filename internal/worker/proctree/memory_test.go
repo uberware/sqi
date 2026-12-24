@@ -5,9 +5,12 @@
 package proctree
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,5 +62,26 @@ func startMemhog(t *testing.T, mb int, extra ...string) (*Tree, *exec.Cmd) {
 func TestMemorySupported(t *testing.T) {
 	if !MemorySupported {
 		t.Fatal("MemorySupported is false on a supported platform")
+	}
+}
+
+func TestSumCommit_ReportsAProcessItCannotRead(t *testing.T) {
+	cur, err := sumCommit([]uint32{1, 2, 3}, func(pid uint32) (uint64, error) {
+		switch pid {
+		case 2:
+			return 0, fmt.Errorf("open: %w", ErrGone)
+		case 3:
+			return 0, errors.New("access is denied")
+		}
+		return 10, nil
+	})
+	if cur != 10 {
+		t.Errorf("cur = %d, want 10", cur)
+	}
+	if !errors.Is(err, ErrPartial) || !strings.Contains(err.Error(), "process 3") {
+		t.Errorf("err = %v, want ErrPartial naming process 3", err)
+	}
+	if _, err := sumCommit([]uint32{2}, func(uint32) (uint64, error) { return 0, ErrGone }); err != nil {
+		t.Errorf("err for an exited process = %v, want nil", err)
 	}
 }

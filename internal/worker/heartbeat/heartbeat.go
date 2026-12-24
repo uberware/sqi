@@ -83,6 +83,13 @@ type AttemptSource interface {
 	ActiveAttemptIDs() []string
 }
 
+// MemorySource is implemented by a StateSource that measures running tasks
+// (the executor). TaskMemory is the memory each holds now, in bytes, by task
+// ID.
+type MemorySource interface {
+	TaskMemory() map[string]int64
+}
+
 // HealthSource is implemented by a StateSource that reports the worker's
 // health (the worker's health monitor). HealthReason is "" while the worker is
 // healthy; a source without it leaves unhealthy unset.
@@ -249,6 +256,9 @@ func (p *Publisher) publish(ctx context.Context) {
 	if as, ok := p.state.(AttemptSource); ok {
 		msg.AttemptsReported = true
 		msg.ActiveAttemptIDs = as.ActiveAttemptIDs()
+	}
+	if ms, ok := p.state.(MemorySource); ok {
+		msg.TaskMemoryBytes = ms.TaskMemory()
 	}
 	if hs, ok := p.state.(HealthSource); ok {
 		msg.Unhealthy = hs.HealthReason()

@@ -272,7 +272,9 @@ Uses `hostRequirements.attributes` to gate tasks to workers tagged
 `docker=true`: the step requires `attr.worker.tag.docker` with `anyOf: ["true"]`,
 which a worker satisfies via `capability_tags: ["docker=true"]` in its
 configuration (see [worker-capabilities.md](worker-capabilities.md)). Runs
-`docker run --rm {{Param.Image}}`.
+`docker run --rm --cidfile {{Session.WorkingDirectory}}/sqi-container.cid {{Param.Image}}`.
+The ID file lets the worker count the container's memory in the task's (see
+[Task memory](observability.md#task-memory)).
 
 **DCC reference presets and auto-detection.** The DCC reference products in
 `presets/sqi/*.yaml` (see

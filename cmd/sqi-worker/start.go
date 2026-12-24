@@ -26,6 +26,7 @@ import (
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
 	"github.com/uberware/sqi/internal/worker/diaglog"
 	workerdiscovery "github.com/uberware/sqi/internal/worker/discovery"
+	"github.com/uberware/sqi/internal/worker/dockermem"
 	"github.com/uberware/sqi/internal/worker/enroll"
 	"github.com/uberware/sqi/internal/worker/executor"
 	"github.com/uberware/sqi/internal/worker/heartbeat"
@@ -276,8 +277,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	//
 	// One sampler measures every attempt's peak memory (see
 	// internal/worker/memwatch); nil where this OS cannot read memory.
-	mem := memwatch.New(memwatch.Config{Logger: logger})
-	go mem.Run(ctx)
+	mem := memwatch.New(memwatch.Config{Logger: logger, Containers: dockermem.New(logger)})
 
 	// ── Session manager, and the task executor with its publishers ──
 	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, logger)
@@ -333,6 +333,9 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	hbCtx, hbStop := context.WithCancel(context.Background())
 	defer hbStop()
 	go hbPublisher.Run(hbCtx)
+	// The memory sampler outlives ctx with the heartbeat, so tasks finishing in
+	// the drain are still measured.
+	go mem.Run(hbCtx)
 
 	// ── Work-lease loop ─────────────────────────────────────────
 	//

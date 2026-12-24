@@ -476,6 +476,12 @@ def test_job_progress_percent_null_and_bool_become_none() -> None:
 # ── Worker, GPUInfo, CurrentTask ────────────────────────────────────
 
 
+def test_current_task_memory() -> None:
+    raw = {"id": "t", "job_id": "j", "name": "n", "status": "running"}
+    assert CurrentTask.from_dict(raw).memory_bytes is None
+    assert CurrentTask.from_dict(dict(raw, memory_bytes=4096)).memory_bytes == 4096
+
+
 def test_worker_queue_ids() -> None:
     raw = dict(load("worker"), queue_ids=["q1", "q2"])
     assert Worker.from_dict(raw).queue_ids == ["q1", "q2"]

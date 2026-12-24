@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { truncateId } from '@/lib/id'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -2887,14 +2888,16 @@ describe('JobDetail peak memory', () => {
     expect(field).toHaveTextContent('render[Frame=7]')
   })
 
-  it("falls back to the task's ID when the task is not loaded", async () => {
-    routeFetch(makeJob({ peak_memory_bytes: PEAK, peak_memory_task_id: 't-elsewhere' }), [])
+  it("falls back to the task's shortened ID when the task is not loaded", async () => {
+    const id = '0f9a1c2e-4b7d-4e8a-9c31-6d5e2f7a8b90'
+    routeFetch(makeJob({ peak_memory_bytes: PEAK, peak_memory_task_id: id }), [])
 
     render(<JobDetail />, { wrapper: Wrapper })
 
     const field = (await screen.findByText('Peak memory', { selector: 'dt' }))
       .parentElement as HTMLElement
-    expect(field).toHaveTextContent('t-elsewhere')
+    expect(field).toHaveTextContent(`task ${truncateId(id)}`)
+    expect(field).not.toHaveTextContent(id)
   })
 
   it('hides the header field while no peak is known', async () => {
@@ -2930,6 +2933,7 @@ describe('JobDetail peak memory', () => {
         {
           attempt_number: 1,
           status: 'failed',
+          exit_code: 1,
           started_at: '2026-07-11T19:00:00Z',
           ended_at: '2026-07-11T19:00:01Z',
           peak_memory_bytes: 200 * 1024 ** 2,
@@ -2940,6 +2944,7 @@ describe('JobDetail peak memory', () => {
     render(<JobDetail />, { wrapper: Wrapper })
     fireEvent.click(await screen.findByRole('button', { name: /attempts for render\[Frame=2\]/i }))
 
-    expect(await screen.findByText(/peak 200\.0 MB/)).toBeInTheDocument()
+    const peak = await screen.findByText(/peak 200\.0 MB/)
+    expect(peak.className).not.toBe(screen.getByText('exit 1').className)
   })
 })

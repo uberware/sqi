@@ -21,6 +21,7 @@ type osSource struct{ lister *proctree.Lister }
 func newOSSource() source { return osSource{lister: proctree.NewLister()} }
 
 func (s osSource) list() ([]proctree.Proc, error)             { return s.lister.List() }
+func (s osSource) current(p proctree.Proc) bool               { return s.lister.Current(p) }
 func (osSource) memory(pid int) (cur, peak uint64, err error) { return proctree.ProcMemory(pid) }
 func (osSource) token(pid int) (token string, ok bool, err error) {
 	return proctree.ProcToken(pid)

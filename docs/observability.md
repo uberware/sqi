@@ -202,6 +202,14 @@ The figure is exposed as:
 All of them are omitted while unknown: a worker older than 0.7.0, a platform
 the worker cannot measure, or an attempt that ended before any sample.
 
+**While a task runs**, the worker page's "Active tasks" cards show the memory it
+holds now, and `GET /api/v1/workers/{id}` returns it as
+`current_tasks[].memory_bytes`. It is the last sample, not a running peak, sent
+on the worker's heartbeat (`worker.heartbeat_interval`, 15 s by default), so a
+task shows none until its first one. The server keeps it in memory only: it is
+blank after a restart or a failover until the next heartbeat, and once the
+heartbeat is older than `scheduler.heartbeat_timeout`.
+
 What is counted depends on the operating system:
 
 | OS | Memory of each process | Floor |
@@ -231,6 +239,8 @@ Known gaps:
 - On Linux a spike shorter than a sample is missed. On macOS and Windows the
   floor catches a spike of one process (macOS) or one tree (Windows), but not a
   combined spike of several trees between two samples.
+- On macOS a process's floor is read only while it is alive, so a spike in the
+  last second before it exits can be missed.
 - On macOS 27 an Apple-signed program hides its environment, so the token scan
   cannot adopt one that left the group with its launcher gone within a second
   (Apple's `/usr/bin/python3` stub starting a daemon, say); a daemon seen being
@@ -242,9 +252,34 @@ Known gaps:
   being started are adopted.
 - A process started by a system service at the task's request (Task Scheduler,
   launchd, systemd, WMI) is outside every tree and is not counted.
-- Container tasks (the built-in `container` product): the workload runs under
-  the container runtime, outside every tree, so the attempt reports only the
-  memory of the `docker` client.
+- A Docker container is counted only when the task names it, as below. A
+  container shorter than a second may be missed, and memory it has swapped out
+  is not counted.
+
+**Containers.** `docker run` hands the workload to the Docker daemon (containerd,
+or a virtual machine under Docker Desktop and colima), outside every tree. The
+worker therefore asks the daemon about each container the task names, once a
+second, and adds its private memory to the attempt's total. A container is named
+by an ID file in the session's working directory, `sqi-*.cid`, as `docker run
+--cidfile` writes it:
+
+```sh
+docker run --rm --cidfile {{Session.WorkingDirectory}}/sqi-render.cid <image>
+```
+
+The built-in `container` product does this. A custom product or template without
+the option reports only the memory of the `docker` client.
+
+- The daemon is the one the **worker's** environment names: `DOCKER_HOST`, else
+  its current Docker context. A task that points `docker` at another daemon is
+  not measured.
+- Only a local socket or named pipe is used. A remote daemon (`tcp://`,
+  `ssh://`) is not measured.
+- The worker needs access to the daemon. When it cannot reach it, it logs one
+  warning and the figure counts the client alone.
+- Podman is not covered.
+- The worker does not check that a container named in the file is the task's
+  own: a task that names another container by its full ID is charged its memory.
 
 **Overhead.** One sampler serves the whole worker. Each sample lists the
 machine's processes once and reads the memory of the attempts' processes only.
