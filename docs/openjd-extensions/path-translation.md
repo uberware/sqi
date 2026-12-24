@@ -53,7 +53,10 @@ Deliveries run in fixed order: stage_locally → swap_in_place → translation_f
 command_flags → environment. Staging copies job-level PATH parameters
 (`dataFlow` IN/INOUT) to worker-local scratch before the run and copies OUT/INOUT
 back after, via `staging.sync_command` when the operator has configured one.
-The other deliveries advertise the effective (post-staging) mappings.
+The other deliveries advertise the effective (post-staging) mappings. A staged
+source's rule is labeled as a storage-location rule is (see
+[Storage locations](../storage-locations.md#translation-mechanisms)): an `s3://`
+source is `URI` in a job that declares EXPR.
 `command_flags` appends `pattern` rendered per pair; `environment` sets
 `variable` to `src=dest` pairs joined by the OS path-list separator. When the
 extension is absent, the default is `swap_in_place` + `translation_file`.
@@ -63,7 +66,8 @@ in: `{{Param.<name>}}` and `{{Task.Param.<name>}}` in a task's command,
 arguments, embedded files and environment variables, and `{{Param.<name>}}` in
 an environment's actions and variables. It uses the OpenJD path-mapping
 algorithm: the longest matching source wins, and a source matches whole path
-components (a URI source matches at `/` boundaries), so a rule for
+components (a URI source matches at `/` boundaries, its scheme and host
+compared case-insensitively), so a rule for
 `/projects` does not map `/projects2`. A task maps with the effective rules,
 staging rules first; an environment is entered before staging and maps with
 the storage-location rules only. Nothing else is rewritten:

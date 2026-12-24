@@ -136,6 +136,48 @@ func TestMapPath(t *testing.T) {
 			dst:   PathWindows,
 			want:  `Z:\renders\shot01\render.exr`,
 		},
+		{
+			name:  "uri scheme and authority match case-insensitively, the remainder kept as written",
+			s:     "S3://Bucket/assets/Tex/wood.png",
+			rules: []PathMapRule{{PathMapURI, "s3://bucket/assets", "/mnt/assets"}},
+			dst:   PathPOSIX,
+			want:  "/mnt/assets/Tex/wood.png",
+		},
+		{
+			name:  "uri rule with a differently-cased scheme and authority still matches",
+			s:     "s3://bucket/assets",
+			rules: []PathMapRule{{PathMapURI, "S3://BUCKET/assets/", "/mnt/assets"}},
+			dst:   PathPOSIX,
+			want:  "/mnt/assets",
+		},
+		{
+			name:  "uri path is case-sensitive",
+			s:     "s3://bucket/Assets/wood.png",
+			rules: []PathMapRule{{PathMapURI, "s3://bucket/assets", "/mnt/assets"}},
+			dst:   PathPOSIX,
+			want:  "s3://bucket/Assets/wood.png",
+		},
+		{
+			name:  "uri authority-only source matches a differently-cased authority",
+			s:     "https://CDN.Example.com/models/a.obj",
+			rules: []PathMapRule{{PathMapURI, "https://cdn.example.com", "/mnt/cdn"}},
+			dst:   PathPOSIX,
+			want:  "/mnt/cdn/models/a.obj",
+		},
+		{
+			name:  "uri authority matches whole, not by prefix",
+			s:     "s3://bucket2/a.png",
+			rules: []PathMapRule{{PathMapURI, "S3://Bucket", "/mnt"}},
+			dst:   PathPOSIX,
+			want:  "s3://bucket2/a.png",
+		},
+		{
+			name:  "uri source with an empty authority compares its scheme case-insensitively",
+			s:     "FILE:///srv/a.png",
+			rules: []PathMapRule{{PathMapURI, "file:///", "/mnt"}},
+			dst:   PathPOSIX,
+			want:  "/mnt///srv/a.png",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

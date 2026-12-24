@@ -126,6 +126,9 @@ func (s *Stager) Configured() bool {
 // without it the task writes to the real path and copy-out fails on a missing
 // scratch file. On any failure the partial scratch directory is removed.
 //
+// exprJob reports whether the job declares EXPR, under which a URI source's
+// rule is labeled "URI" ([protocol.DetectSourceFormat]).
+//
 // cred is the run-as-user credential for the task that will read and write
 // these paths, or nil when the assignment carries no isolation. Staging
 // always runs as the worker (the sync command is operator-configured, not job
@@ -147,7 +150,7 @@ func (s *Stager) Configured() bool {
 // ancestors must be traversable because Go's forkAndExecInChild sets the
 // process credentials before chdir; otherwise the isolated task cannot reach
 // its staged inputs even though scratchDir itself is chowned to it.
-func (s *Stager) StageIn(ctx context.Context, jobID, attemptID string, entries []protocol.StageEntry, cred *isolation.Credential) ([]protocol.PathMapRule, string, error) {
+func (s *Stager) StageIn(ctx context.Context, jobID, attemptID string, entries []protocol.StageEntry, cred *isolation.Credential, exprJob bool) ([]protocol.PathMapRule, string, error) {
 	base := s.effectiveScratch()
 	jobDir := filepath.Join(base, jobID)
 	scratchDir := filepath.Join(jobDir, attemptID)
@@ -172,7 +175,7 @@ func (s *Stager) StageIn(ctx context.Context, jobID, attemptID string, entries [
 	if err := os.MkdirAll(scratchDir, 0o750); err != nil {
 		return nil, "", fmt.Errorf("staging: create scratch dir %q: %w", scratchDir, err)
 	}
-	rules, err := s.prepareEntries(ctx, scratchDir, entries)
+	rules, err := s.prepareEntries(ctx, scratchDir, entries, exprJob)
 	if err != nil {
 		s.Cleanup(scratchDir)
 		return nil, "", err
@@ -191,7 +194,7 @@ func (s *Stager) StageIn(ctx context.Context, jobID, attemptID string, entries [
 // entries are produced by the task, so only their scratch directory is
 // created. The per-index layout (so same-basename entries never collide)
 // matches what StageOut uses for copy-back.
-func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries []protocol.StageEntry) ([]protocol.PathMapRule, error) {
+func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries []protocol.StageEntry, exprJob bool) ([]protocol.PathMapRule, error) {
 	var rules []protocol.PathMapRule
 	for i, e := range entries {
 		if e.Direction != "IN" && e.Direction != "INOUT" && e.Direction != "OUT" {
@@ -209,7 +212,7 @@ func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries 
 			}
 		}
 		rules = append(rules, protocol.PathMapRule{
-			SourcePathFormat: protocol.DetectSourceFormat(e.Path),
+			SourcePathFormat: protocol.DetectSourceFormat(e.Path, exprJob),
 			SourcePath:       e.Path,
 			DestinationPath:  dest,
 		})

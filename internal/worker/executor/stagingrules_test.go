@@ -90,3 +90,64 @@ func TestExecutor_StagingRulesSetHasPathMappingRules(t *testing.T) {
 		t.Fatalf("rules file has no rules, want the staging rule — raw: %s", data)
 	}
 }
+
+// TestExecutor_StagedURISourceFormat pins the wiring from the assignment's EXPR
+// flag to the label a staged URI source carries in the session's rules file, and
+// to the matching that label selects: under EXPR a PATH value whose scheme and
+// host differ in case from the staged source still maps to the scratch copy.
+func TestExecutor_StagedURISourceFormat(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell commands")
+	}
+	for _, tc := range []struct {
+		name    string
+		exprJob bool
+		want    string
+		value   string // the PATH parameter value, naming the staged source
+	}{
+		{"EXPR job", true, "URI", "S3://Bucket/scene.ma"},
+		{"base job", false, "POSIX", "s3://bucket/scene.ma"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rulesFile := filepath.Join(t.TempDir(), "rules.json")
+			valueFile := filepath.Join(t.TempDir(), "value.txt")
+			msg := faultAssign(script(
+				"cp {{Session.PathMappingRulesFile}} "+rulesFile+" && echo {{Param.Scene}} > "+valueFile, "",
+			))
+			msg.JobParameters = map[string]string{"Scene": tc.value}
+			msg.JobParameterTypes = map[string]string{"Scene": "PATH"}
+			msg.EXPR = tc.exprJob
+			msg.PathDeliveries = []protocol.PathDelivery{
+				{Kind: "stage_locally"}, {Kind: "swap_in_place"}, {Kind: "translation_file"},
+			}
+			msg.Staging = []protocol.StageEntry{{Path: "s3://bucket/scene.ma", Direction: "IN"}}
+
+			// The sync command stands in for the S3 download.
+			scratch := t.TempDir()
+			e, rec := faultTestExecutor(t, Config{
+				StagingScratchDir: scratch, StagingSyncCommand: "true {src} {dest}",
+			}, DiscardOutput{})
+			if err := e.Dispatch(context.Background(), msg); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			if m := waitTerminal(t, rec); m.Status != "succeeded" {
+				t.Fatalf("terminal = %q (%q), want succeeded", m.Status, m.Message)
+			}
+
+			data, err := os.ReadFile(rulesFile)
+			if err != nil {
+				t.Fatalf("read rules.json: %v", err)
+			}
+			if want := `"source_path_format": "` + tc.want + `"`; !strings.Contains(string(data), want) {
+				t.Errorf("rules file lacks %s: %s", want, data)
+			}
+			value, err := os.ReadFile(valueFile)
+			if err != nil {
+				t.Fatalf("read value.txt: %v", err)
+			}
+			if !strings.HasPrefix(string(value), scratch) {
+				t.Errorf("Param.Scene = %q, want the staged copy under %s", value, scratch)
+			}
+		})
+	}
+}

@@ -105,7 +105,7 @@ func TestStager_StageIn_CopiesAndMaps(t *testing.T) {
 
 	rules, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 		{Path: srcFile, Direction: "IN", ObjectType: "FILE"},
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestStager_StageIn_IsolatedFailsOnNonTraversableScratchBase(t *testing.T) {
 	s := staging.New(scratchBase, fakeSync(t), false, discard())
 	_, _, err = s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 		{Path: "/nope", Direction: "IN"},
-	}, cred)
+	}, cred, false)
 
 	if err == nil {
 		t.Fatal("expected an error naming the non-traversable ancestor; got nil")
@@ -178,7 +178,7 @@ func TestStager_StageIn_NonIsolatedSkipsAncestorValidation(t *testing.T) {
 	s := staging.New(scratchBase, fakeSync(t), false, discard())
 	_, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 		{Path: srcFile, Direction: "IN", ObjectType: "FILE"},
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn (nil credential) under a narrow-but-self-owned ancestor: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestStager_StageIn_FailsWhenSyncFails(t *testing.T) {
 	s := staging.New(scratch, "false {src} {dest}", false, discard()) // `false` exits non-zero
 	_, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 		{Path: "/nope", Direction: "IN"},
-	}, nil)
+	}, nil, false)
 	if err == nil {
 		t.Fatal("want error from failing sync command")
 	}
@@ -235,7 +235,7 @@ func TestStager_StageIn_RulesHaveFormat(t *testing.T) {
 
 	rules, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 		{Path: srcFile, Direction: "IN", ObjectType: "FILE"},
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}
@@ -243,6 +243,35 @@ func TestStager_StageIn_RulesHaveFormat(t *testing.T) {
 		if r.SourcePathFormat == "" {
 			t.Errorf("rules[%d].SourcePathFormat is empty; want POSIX or WINDOWS", i)
 		}
+	}
+}
+
+// TestStager_StageIn_URISourceFormat verifies that a staged URI source is
+// labeled "URI" for a job that declares EXPR and "POSIX" for one that does not,
+// matching the server's labels for the same source. The entries are OUT, so
+// nothing is copied from the URI.
+func TestStager_StageIn_URISourceFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		exprJob bool
+		want    string
+	}{
+		{"EXPR job", true, "URI"},
+		{"base job", false, "POSIX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := staging.New(t.TempDir(), fakeSync(t), false, discard())
+
+			rules, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
+				{Path: "s3://bucket/renders/out.exr", Direction: "OUT", ObjectType: "FILE"},
+			}, nil, tc.exprJob)
+			if err != nil {
+				t.Fatalf("StageIn: %v", err)
+			}
+			if len(rules) != 1 || rules[0].SourcePathFormat != tc.want {
+				t.Errorf("rules = %+v; want one rule with SourcePathFormat %q", rules, tc.want)
+			}
+		})
 	}
 }
 
@@ -264,7 +293,7 @@ func TestStager_StageIn_NoBasenameCollision(t *testing.T) {
 	rules, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 		{Path: src1, Direction: "IN", ObjectType: "FILE"},
 		{Path: src2, Direction: "IN", ObjectType: "FILE"},
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}
@@ -316,7 +345,7 @@ func TestStager_StageOut_ConsistentWithStageIn(t *testing.T) {
 		{Path: src2, Direction: "INOUT", ObjectType: "FILE"},
 	}
 
-	_, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil)
+	_, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}
@@ -367,7 +396,7 @@ func TestStager_StageIn_MapsOutputEntries(t *testing.T) {
 		{Path: inFile, Direction: "IN", ObjectType: "FILE"},
 		{Path: outOrig, Direction: "OUT", ObjectType: "DIRECTORY"},
 	}
-	rules, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil)
+	rules, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}
@@ -448,7 +477,7 @@ func TestStager_StageIn_AncestorModeDecidedPerWorker(t *testing.T) {
 		// A non-isolated (cred == nil) attempt reaches the fresh base first.
 		if _, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 			{Path: srcFile, Direction: "IN", ObjectType: "FILE"},
-		}, nil); err != nil {
+		}, nil, false); err != nil {
 			t.Fatalf("StageIn (nil credential): %v", err)
 		}
 		assertMode(t, base, 0o711)
@@ -465,7 +494,7 @@ func TestStager_StageIn_AncestorModeDecidedPerWorker(t *testing.T) {
 
 		if _, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 			{Path: srcFile, Direction: "IN", ObjectType: "FILE"},
-		}, newCred(t)); err != nil {
+		}, newCred(t), false); err != nil {
 			t.Fatalf("StageIn (isolated): %v", err)
 		}
 		assertMode(t, base, 0o711)
@@ -484,7 +513,7 @@ func TestStager_StageIn_AncestorModeDecidedPerWorker(t *testing.T) {
 
 		if _, _, err := s.StageIn(context.Background(), "job1", "att1", []protocol.StageEntry{
 			{Path: srcFile, Direction: "IN", ObjectType: "FILE"},
-		}, newCred(t)); err != nil {
+		}, newCred(t), false); err != nil {
 			t.Fatalf("StageIn (isolated, non-capable worker): %v", err)
 		}
 		assertMode(t, base, 0o750)

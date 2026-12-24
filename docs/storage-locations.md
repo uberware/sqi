@@ -82,7 +82,9 @@ sqi applies two mechanisms:
   from the `default` root to the worker's. A rule's `source_path_format` comes
   from the `default` root: `URI` for a root with a URI scheme (`s3://`,
   `https://`) in a job that declares the EXPR extension, `WINDOWS` for a root
-  with a backslash or a drive letter, and `POSIX` otherwise.
+  with a backslash or a drive letter, and `POSIX` otherwise. A `URI` source
+  matches at `/` boundaries, with its scheme and host compared
+  case-insensitively and its path exactly.
 
 ### Submit-time coverage validation
 
