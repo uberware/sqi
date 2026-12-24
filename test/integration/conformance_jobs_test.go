@@ -429,8 +429,8 @@ func TestConformance_JobFixtures(t *testing.T) {
 // (protocol.AssignMsg.PathMap) from its storage locations. buildPathMap
 // (internal/scheduler/assign.go) makes one rule per storage location, from
 // its "default" root to its root for the worker's compute location, and
-// skips a location whose two roots are equal. detectPathFormat sets the
-// rule's source format from the root: URI for a URI root in a job that
+// skips a location whose two roots are equal. protocol.DetectSourceFormat
+// sets the rule's source format from the root: URI for a URI root in a job that
 // declares EXPR, WINDOWS for a backslash or a drive letter, otherwise POSIX.
 // The harness does not store a fixture's source_path_format; the label
 // derived from the root matches it for every fixture. Each

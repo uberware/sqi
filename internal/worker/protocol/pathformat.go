@@ -2,19 +2,26 @@
 
 package protocol
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/uberware/sqi/internal/openjd/expr"
+)
 
 // DetectSourceFormat returns the OpenJD pathmapping source-path-format enum for
-// path p: "WINDOWS" when p contains a backslash or starts with a drive-letter
-// prefix (e.g. "C:"), "POSIX" otherwise.
+// path p: "URI" for a path with a URI scheme (e.g. "s3://bucket/prefix" or
+// "https://host/path"; the EXPR path grammar's rule, [expr.IsURIPath]) in a
+// job that declares EXPR, because "URI" is a source_path_format only under the
+// EXPR extension; otherwise "WINDOWS" when p contains a backslash or starts
+// with a drive-letter prefix (e.g. "C:"), and "POSIX" if not.
 //
-// The server's path map (detectPathFormat in internal/scheduler/assign.go)
-// falls back to it for any root that is not labeled "URI", and the worker's
-// staging package uses it to populate SourcePathFormat on staging-produced
-// PathMapRules so that the written path_mapping.json is valid against the
-// OpenJD pathmapping-1.0 schema (which requires "POSIX" or "WINDOWS"). It
-// lives here because both binaries link this package.
-func DetectSourceFormat(p string) string {
+// The server's path map and the worker's staging rules both label their sources
+// with it. The label reaches path_mapping.json, for OpenJD-aware applications,
+// and the worker's path-mapping engine.
+func DetectSourceFormat(p string, exprJob bool) string {
+	if exprJob && expr.IsURIPath(p) {
+		return "URI"
+	}
 	if strings.Contains(p, `\`) {
 		return "WINDOWS"
 	}

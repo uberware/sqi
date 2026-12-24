@@ -1468,7 +1468,7 @@ func (e *Executor) buildEffectiveLookup(
 			return nil, "", false
 		}
 		var stErr error
-		stagingRules, scratchDir, stErr = e.stager.StageIn(ctx, msg.JobID, msg.AttemptID, msg.Staging, sess.Credential())
+		stagingRules, scratchDir, stErr = e.stager.StageIn(ctx, msg.JobID, msg.AttemptID, msg.Staging, sess.Credential(), msg.EXPR)
 		if stErr != nil {
 			e.failPathSetup(ctx, msg, sess.ID, failed, fault.Worker(stErr))
 			return nil, "", false
