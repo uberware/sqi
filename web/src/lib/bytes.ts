@@ -17,3 +17,8 @@ export function formatBytes(bytes: number): string {
   }
   return `${value.toFixed(1)} ${UNITS[unit]}`
 }
+
+/** formatMiB shows a worker's memory figure, which it reports in MB of 1024 KB. */
+export function formatMiB(mb: number): string {
+  return formatBytes(mb * 1024 ** 2)
+}

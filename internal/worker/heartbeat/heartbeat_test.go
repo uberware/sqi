@@ -548,3 +548,23 @@ func TestPublish_CarriesTheHealthReason(t *testing.T) {
 		}
 	}
 }
+
+type memoryStateSource struct {
+	fakeStateSource
+
+	memory map[string]int64
+}
+
+func (m *memoryStateSource) TaskMemory() map[string]int64 { return m.memory }
+
+func TestPublish_CarriesTaskMemory(t *testing.T) {
+	m := publishedHeartbeat(t, &memoryStateSource{memory: map[string]int64{"t1": 2048}})
+	got, _ := m["task_memory_bytes"].(map[string]any) //nolint:errcheck // a failed assertion leaves got nil and fails below
+	if got["t1"] != float64(2048) {
+		t.Errorf("task_memory_bytes = %v, want t1: 2048", m["task_memory_bytes"])
+	}
+	m = publishedHeartbeat(t, &memoryStateSource{})
+	if _, ok := m["task_memory_bytes"]; ok {
+		t.Errorf("task_memory_bytes present with nothing measured: %v", m["task_memory_bytes"])
+	}
+}

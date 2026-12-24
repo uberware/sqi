@@ -960,6 +960,7 @@ class CurrentTask:
     name: str
     status: TaskStatus
     assigned_at: datetime | None = None
+    memory_bytes: int | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CurrentTask:
@@ -975,6 +976,7 @@ class CurrentTask:
             name=_as_str(data.get("name")),
             status=TaskStatus.parse(_as_str(data.get("status"))),
             assigned_at=_opt_datetime(data.get("assigned_at")),
+            memory_bytes=_opt_int(data.get("memory_bytes")),
         )
 
 

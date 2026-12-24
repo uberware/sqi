@@ -423,6 +423,8 @@ export interface CurrentTask {
   name: string
   status: TaskStatus
   assigned_at?: string
+  /** Memory the task holds now, in bytes, as of the worker's last heartbeat; absent when none was reported. */
+  memory_bytes?: number
 }
 
 /**

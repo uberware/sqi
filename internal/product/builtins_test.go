@@ -49,6 +49,17 @@ func TestBuiltins_ContainerDeclaresDockerRequirement(t *testing.T) {
 	t.Fatal("container built-in not found")
 }
 
+// The worker measures a container's memory through the ID file docker run
+// writes in the session directory (internal/worker/dockermem).
+func TestBuiltins_ContainerNamesItsContainerForTheWorker(t *testing.T) {
+	const want = `args: ["run", "--rm", "--cidfile", "{{Session.WorkingDirectory}}/sqi-container.cid", "{{Param.Image}}"]`
+	for _, p := range product.Builtins() {
+		if p.Name == "container" && !strings.Contains(p.Template, want) {
+			t.Errorf("container template lacks %s:\n%s", want, p.Template)
+		}
+	}
+}
+
 // Every built-in ships a readme. The built-ins are the first products a new
 // operator opens, so they also serve as the worked example of what the readme
 // field is for and which Markdown the renderer supports.

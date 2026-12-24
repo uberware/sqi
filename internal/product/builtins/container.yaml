@@ -32,10 +32,12 @@ readme: |
   entrypoint. Copy this product to a custom one if you need to mount storage or
   pass a command.
 
-  A task's peak memory counts only the `docker` client: the container runs
-  under the container runtime, outside the worker's process tree.
+  A task's memory includes the container's: the run writes the container's ID
+  to `sqi-container.cid` in the session's working directory, and the worker asks
+  the Docker daemon for its memory. A custom copy keeps this by keeping
+  `--cidfile`, with any file name of the form `sqi-*.cid` there.
 category: General
-version: 1.0.0
+version: 1.1.0
 template:
   specificationVersion: jobtemplate-2023-09
   name: Container
@@ -55,4 +57,4 @@ template:
         actions:
           onRun:
             command: docker
-            args: ["run", "--rm", "{{Param.Image}}"]
+            args: ["run", "--rm", "--cidfile", "{{Session.WorkingDirectory}}/sqi-container.cid", "{{Param.Image}}"]

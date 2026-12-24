@@ -2,7 +2,10 @@
 
 package proctree
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Memory readers.
 //
@@ -21,6 +24,26 @@ import "errors"
 // ErrGone is the error a reader wraps for a process that no longer exists.
 var ErrGone = errors.New("proctree: no such process")
 
+// ErrPartial is the error a reader wraps when it left out a process it could
+// not read; what it returns is the sum of the others.
+var ErrPartial = errors.New("proctree: not every process could be read")
+
+// sumCommit adds up commit over pids. A process that has exited ([ErrGone])
+// counts for nothing; any other failure is reported with [ErrPartial] beside
+// the sum of the rest.
+func sumCommit(pids []uint32, commit func(uint32) (uint64, error)) (cur uint64, err error) {
+	for _, pid := range pids {
+		n, cerr := commit(pid)
+		switch {
+		case cerr == nil:
+			cur += n
+		case !errors.Is(cerr, ErrGone) && err == nil:
+			err = fmt.Errorf("%w: process %d: %w", ErrPartial, pid, cerr)
+		}
+	}
+	return cur, err
+}
+
 // Proc is one process in a process listing ([Lister.List]).
 type Proc struct {
 	PID, PPID, PGID int
@@ -28,4 +51,6 @@ type Proc struct {
 	// process from a later one that reused its PID, and is only compared for
 	// equality and order.
 	Start uint64
+	// fresh is set on a record read in the listing that returned it.
+	fresh bool
 }

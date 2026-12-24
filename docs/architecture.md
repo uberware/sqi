@@ -1702,6 +1702,7 @@ The anchors each operation takes:
 | `LeaseTask` | the requesting worker's row (shared), the task's job row (shared), the queue row (only if it has a cap), the farm row (only if it has a cap); then, after the guarded task write and the queue and farm re-counts, each requested usage-pool row, sorted by id; the queue, farm and pool rows `FOR NO KEY UPDATE` | A scope read before the locks names the anchors and says which caps exist. The pool rows are locked only once the lease holds its task, so a lease that lost its task to another walk is refused at the task row and never queues on a pool row. A lease waiting for a pool row holds no task row but its own, and besides leases only a pool's `UPDATE` or `DELETE` holds a pool row, waiting while it does only on other pool writes or on claim rows, none of which waits on a row a lease holds; so this adds no lock cycle. A transaction that locked a pool row and then waited on a task, job, worker, queue or farm row would add one. Under the locks the lease refuses a worker that is now disabled, retiring or asleep, and re-reads the job's queue and farm and their caps: if the job moved to another queue or farm meanwhile the lease is `Lost` (its anchors and counts would be for the old rows), and otherwise the caps it enforces are the re-read ones. See [Lock order](#lock-order) for why the worker and job rows are shared. |
 | `CompleteTaskAttempt`, `RecordTaskFailure`, `RecordWorkerFault` | the task's job row | They also write the pair's `job_worker_exclusions` row, which needs no anchor of its own (see below). |
 | `ReleaseJobExclusions` | the job row | With a limit of 0 it also clears the avoidance of the job's tasks, which is written under the same anchor. |
+| `RecordAttemptPeakMemory` | the task's job row | The job's highest peak is compared and raised under it. |
 | `StartTaskAttempt`, `ReclaimTaskAttempt` | the task's job row | No task-row lock is needed for the latest-attempt check: a lease holds the job row shared, so no lease commits between the check and the write. `ReclaimTaskAttempt` takes no worker row: it neither reads nor writes one. |
 | `RequeueTaskForRetry` | the task's job row | As above: the guarded `UPDATE`'s latest-attempt check runs under it. |
 | `CancelJobExecution`, `CancelTaskExecution` | the job row (the task's job, for a single task) | A lease holds the job row shared, so none commits between the `SELECT` of the tasks to report and the cancel's `UPDATE`: the reported set is exact. `CancelJobExecution` writes the job's steps after the tasks, attempts and claims, and the job row itself last; the step write touches only `steps`, which no lease or report writes, and the job row is the anchor this transaction already holds, so neither adds a lock-order inversion. |
@@ -3097,8 +3098,8 @@ they are given in the connection string, which the driver applies to every
 connection it opens, including one opened to replace a dropped connection.
 
 **Sessions are not a first-class table.** A session is an ephemeral,
-worker-side runtime grouping of task attempts (one setup/teardown environment
-reused across attempts). It is identified only by the `session_id` carried on
+worker-side grouping of one attempt's environment setup, task and teardown. It
+is identified only by the `session_id` carried on
 `task_attempts` rows and on the status and log messages a worker publishes.
 Persisting sessions as their own table would add no scheduling value, so
 attempts reference a session by ID alone.

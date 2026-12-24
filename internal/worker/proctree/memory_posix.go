@@ -13,12 +13,18 @@ import (
 
 // Lister lists this machine's processes ([NewLister]).
 type Lister struct {
-	list func() ([]Proc, error)
+	list    func() ([]Proc, error)
+	current func(Proc) bool // nil where every listing is read afresh
 }
 
 // List lists every process this worker can see, with its parent, group and
 // start time. A process that exits during the listing is left out.
 func (l *Lister) List() ([]Proc, error) { return l.list() }
+
+// Current reports false when p, from a listing of l, is the record of an
+// exited process whose PID another has since taken, which a listing that reuses
+// records can carry.
+func (l *Lister) Current(p Proc) bool { return l.current == nil || l.current(p) }
 
 // ProcToken returns the tree token in process pid's environment. readable is
 // false for a zombie, when the worker may not read the environment (another

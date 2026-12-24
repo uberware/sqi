@@ -1265,6 +1265,12 @@ components:
           type: string
           format: date-time
           nullable: true
+        memory_bytes:
+          type: integer
+          format: int64
+          description: >-
+            Memory the task holds now, as of the worker's last heartbeat.
+            Omitted when the worker reported none.
 
     WorkerReserved:
       type: object

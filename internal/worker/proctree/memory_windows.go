@@ -35,7 +35,9 @@ type processMemoryCounters struct {
 // JobMemory returns the committed private memory of the processes in the
 // tree's job object now, summed, and the job's peak of it, which the kernel
 // tracks for every process the job has held. A process that exits while the
-// job is read is left out of cur. It fails once the job handle is closed.
+// job is read is left out of cur. A process the worker may not read is left
+// out too, and reported as [ErrPartial] beside the values. It fails once the
+// job handle is closed.
 func (t *Tree) JobMemory() (cur, peak uint64, err error) {
 	if t == nil {
 		return 0, 0, errNoJob
@@ -54,10 +56,8 @@ func (t *Tree) JobMemory() (cur, peak uint64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, pid := range pids {
-		cur += processCommit(pid)
-	}
-	return cur, uint64(limits.PeakJobMemoryUsed), nil
+	cur, err = sumCommit(pids, processCommit)
+	return cur, uint64(limits.PeakJobMemoryUsed), err
 }
 
 // jobPIDs lists the processes in job, growing the buffer until they fit.
@@ -82,21 +82,24 @@ func jobPIDs(job windows.Handle) ([]uint32, error) {
 	}
 }
 
-// processCommit returns process pid's commit charge, 0 for one that has exited
-// or that the worker may not open.
-func processCommit(pid uint32) uint64 {
+// processCommit returns process pid's commit charge. One that has exited
+// answers an error wrapping [ErrGone].
+func processCommit(pid uint32) (uint64, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return 0, ErrGone
+	}
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("open: %w", err)
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // best-effort close of a handle we are done with
 	var pmc processMemoryCounters
 	pmc.CB = uint32(unsafe.Sizeof(pmc))
-	r, _, _ := procK32GetProcessMemoryInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.CB)) //nolint:errcheck // r == 0 is the failure; the error is GetLastError
+	r, _, callErr := procK32GetProcessMemoryInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.CB))
 	if r == 0 {
-		return 0
+		return 0, fmt.Errorf("get process memory info: %w", callErr)
 	}
-	return uint64(pmc.PagefileUsage)
+	return uint64(pmc.PagefileUsage), nil
 }
 
 // Retain keeps the job handle open through [Tree.Release], so the tree's

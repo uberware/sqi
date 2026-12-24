@@ -388,6 +388,7 @@ type schedulerHooks interface {
 	workerWaker
 	workerRetrier
 	queueWaker
+	taskMemoryReader
 }
 
 // schedulerHooksOf returns sched as the handlers' scheduler hooks, or nil when
@@ -498,6 +499,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 		cfg.ValidateJobOwner, cfg.ExprSubmissionDeadline)
 	tasks := newTaskHandler(deps.Store, hooks, logger)
 	workers := newWorkerHandler(deps.Store, notifier, deps.WorkerRevoker, hooks, hooks, cfg.ExprLimits, logger)
+	workers.memory = hooks
 	farms := newFarmHandler(deps.Store, logger)
 	queues := newQueueHandler(deps.Store, hooks, logger)
 	storageLocs := newStorageLocationHandler(deps.Store, logger)

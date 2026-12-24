@@ -18,7 +18,7 @@ const refreshAfter = 10 * time.Second
 // process (Linux's /proc/<pid>/stat). Between refreshes a process's parent and
 // group are as first read: a tree remembers the members it has seen, so it
 // does not need them later. A reused PID keeps its earlier record until the
-// next refresh.
+// next refresh, or until [procCache.current] sees the reuse.
 type procCache struct {
 	listPIDs func() ([]int, error)
 	readProc func(pid int) (Proc, error)
@@ -50,7 +50,8 @@ func (c *procCache) list() ([]Proc, error) {
 	out := make([]Proc, 0, len(pids))
 	for _, pid := range pids {
 		p, ok := c.procs[pid]
-		if !ok || refresh {
+		read := !ok || refresh
+		if read {
 			p, err = c.readProc(pid)
 			if errors.Is(err, ErrGone) {
 				continue
@@ -60,8 +61,27 @@ func (c *procCache) list() ([]Proc, error) {
 			}
 		}
 		next[pid] = p
+		p.fresh = read
 		out = append(out, p)
 	}
 	c.procs, c.spare = next, c.procs
 	return out, nil
+}
+
+// current reports false only when the PID of p is seen to have been taken by
+// another process, and forgets the cached record then. A process that has
+// exited, or cannot be read just now, is not a reuse: what it started is still
+// its own.
+func (c *procCache) current(p Proc) bool {
+	if p.fresh {
+		return true
+	}
+	now, err := c.readProc(p.PID)
+	if err != nil || now.Start == p.Start {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.procs, p.PID)
+	return false
 }

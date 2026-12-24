@@ -1469,3 +1469,41 @@ func TestDisableWorker_ReasonBody(t *testing.T) {
 		t.Errorf("malformed body code = %d, want 400", bad.Code)
 	}
 }
+
+type fakeTaskMemory map[string]int64
+
+func (f fakeTaskMemory) TaskMemory(_, taskID string) (int64, bool) {
+	n, ok := f[taskID]
+	return n, ok
+}
+
+func TestGetWorker_CurrentTaskMemory(t *testing.T) {
+	st := fake.New()
+	w := seedWorker(t, st, store.WorkerStatusOnline)
+	measured := seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "measured")
+	seedWorkerTask(t, st, w.ID, store.TaskStatusRunning, "unmeasured")
+	h := newWorkerHandler(st, nil, nil, nil, nil, openjd.ExprLimits{}, newTestLogger())
+	h.memory = fakeTaskMemory{measured.ID: 4096}
+	r := chi.NewRouter()
+	r.Get("/api/v1/workers/{id}", h.getWorker)
+
+	req := newReq(t, http.MethodGet, "/api/v1/workers/"+w.ID, nil)
+	req = req.WithContext(auth.NewContext(req.Context(), auth.Principal{Superuser: true, Kind: auth.KindAnonymous}))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	var resp struct {
+		CurrentTasks []map[string]any `json:"current_tasks"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	got := map[any]any{}
+	for _, task := range resp.CurrentTasks {
+		if v, ok := task["memory_bytes"]; ok {
+			got[task["name"]] = v
+		}
+	}
+	if len(got) != 1 || got["measured"] != float64(4096) {
+		t.Errorf("memory_bytes by task = %v, want only measured: 4096", got)
+	}
+}

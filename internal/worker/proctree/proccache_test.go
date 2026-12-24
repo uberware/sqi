@@ -3,6 +3,7 @@
 package proctree
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -121,5 +122,59 @@ func TestProcCache_ProcessGoneBeforeItsReadIsSkipped(t *testing.T) {
 	table.pids = append(table.pids, 13) // listed, then gone before its record was read
 	if got := pidsOf(mustList(t, table.cache())); !slices.Equal(got, []int{10}) {
 		t.Errorf("pids = %v, want [10]", got)
+	}
+}
+
+func TestProcCache_CurrentForgetsAReusedPID(t *testing.T) {
+	start := uint64(1)
+	c := &procCache{
+		listPIDs: func() ([]int, error) { return []int{7}, nil },
+		readProc: func(pid int) (Proc, error) { return Proc{PID: pid, Start: start}, nil },
+		now:      func() time.Time { return time.Unix(100, 0) },
+	}
+	if _, err := c.list(); err != nil {
+		t.Fatal(err)
+	}
+	// A record read in the listing needs no second read; a cached one does.
+	first, err := c.list()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.current(first[0]) {
+		t.Error("current = false for the process that was listed")
+	}
+	start = 2
+	if c.current(first[0]) {
+		t.Error("current = true after the PID was reused")
+	}
+	again, err := c.list()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again[0].Start != 2 {
+		t.Errorf("start = %d after the reuse was seen, want 2", again[0].Start)
+	}
+}
+
+func TestProcCache_CurrentKeepsAProcessItCannotReread(t *testing.T) {
+	var readErr error
+	c := &procCache{
+		listPIDs: func() ([]int, error) { return []int{7}, nil },
+		readProc: func(pid int) (Proc, error) { return Proc{PID: pid, Start: 1}, readErr },
+		now:      func() time.Time { return time.Unix(100, 0) },
+	}
+	if _, err := c.list(); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := c.list()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An exit is not a reuse: the process's children are still its own. Nor is
+	// a failed read.
+	for _, readErr = range []error{ErrGone, errors.New("too many open files")} {
+		if !c.current(cached[0]) {
+			t.Errorf("current = false after %v", readErr)
+		}
 	}
 }

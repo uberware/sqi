@@ -127,9 +127,9 @@ import (
 //     its Message. An older server would charge a hand-back as a failure, and
 //     an older worker's hand-backs would be charged as failures here.
 //
-// [TaskStatusMsg.PeakMemoryBytes] does not depend on the version: it is
-// omitempty, an older server ignores it and an older worker's attempts store
-// no value.
+// [TaskStatusMsg.PeakMemoryBytes] and [HeartbeatMsg.TaskMemoryBytes] do not
+// depend on the version: they are omitempty, an older server ignores them, and
+// an older worker's attempts store no value and its tasks show none.
 const ProtocolVersion = "13"
 
 // ── Message type constants ────────────────────────────────────────────────────
@@ -515,9 +515,10 @@ type DeregisterMsg struct {
 //
 // Beyond the liveness signal, each heartbeat reports the worker's runtime
 // state: active task and attempt IDs, counts, uptime and the time of its last
-// assignment. The server acts only on AttemptsReported and
-// [HeartbeatMsg.ActiveAttemptIDs] (and reads At to spot a delayed heartbeat);
-// the other fields are informational.
+// assignment. The server reconciles on AttemptsReported and
+// [HeartbeatMsg.ActiveAttemptIDs] (reading At to spot a delayed heartbeat),
+// stores the health reason and shows [HeartbeatMsg.TaskMemoryBytes]; the task
+// lists, counts and last-assignment time are informational.
 type HeartbeatMsg struct {
 	// Version must equal [ProtocolVersion].
 	Version string `json:"version"`
@@ -578,6 +579,11 @@ type HeartbeatMsg struct {
 	// Unhealthy is the reason the worker judges itself unfit to run work, or
 	// empty while it is healthy.
 	Unhealthy string `json:"unhealthy,omitempty"`
+
+	// TaskMemoryBytes is the memory each running task holds now, in bytes, by
+	// task ID, as of the worker's last sample. A task the worker does not
+	// measure is absent.
+	TaskMemoryBytes map[string]int64 `json:"task_memory_bytes,omitempty"`
 }
 
 // ── AssignMsg ─────────────────────────────────────────────────────────────────

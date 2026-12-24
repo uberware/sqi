@@ -271,7 +271,7 @@ function MetadataCard({
               {job.peak_memory_task_id !== undefined && (
                 <span className={styles.metaNote}>
                   {' '}
-                  · task {peakTaskName ?? job.peak_memory_task_id}
+                  · task {peakTaskName ?? truncateId(job.peak_memory_task_id)}
                 </span>
               )}
             </dd>
@@ -367,7 +367,7 @@ function AttemptEntry({
           <span className={styles.attemptExit}>exit {attempt.exit_code}</span>
         )}
         {attempt.peak_memory_bytes !== undefined && (
-          <span className={styles.attemptExit}>peak {formatBytes(attempt.peak_memory_bytes)}</span>
+          <span className={styles.attemptPeak}>peak {formatBytes(attempt.peak_memory_bytes)}</span>
         )}
         <span className={styles.attemptSpan}>
           {formatDateTime(attempt.started_at)} → {formatDateTime(attempt.ended_at)} ·{' '}

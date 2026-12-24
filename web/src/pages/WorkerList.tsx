@@ -15,6 +15,7 @@ import FarmAlertBanner from '@/components/FarmAlertBanner'
 import BulkBar from '@/components/BulkBar'
 import CopyableId from '@/components/CopyableId'
 import RefreshControls from '@/components/RefreshControls'
+import { formatMiB } from '@/lib/bytes'
 import { useListWorkers, queryKeys } from '@/api/queries'
 import { useDisableWorker, useEnableWorker, useRemoveWorker } from '@/api/mutations'
 import { useActionRunner } from '@/hooks/useActionRunner'
@@ -68,13 +69,11 @@ function buildCapabilityTags(worker: Worker): string[] {
     tags.push(`${worker.cpu_count} CPU`)
   }
   if (worker.ram_mb !== undefined) {
-    const gb = worker.ram_mb / 1024
-    const label = gb >= 1 ? `${Math.round(gb)}GB RAM` : `${worker.ram_mb}MB RAM`
-    tags.push(label)
+    tags.push(`${formatMiB(worker.ram_mb)} RAM`)
   }
   if (worker.gpu?.model) {
     const vram = worker.gpu.vram_mb
-    const gpuLabel = vram ? `${worker.gpu.model} ${Math.round(vram / 1024)}GB` : worker.gpu.model
+    const gpuLabel = vram ? `${worker.gpu.model} ${formatMiB(vram)}` : worker.gpu.model
     tags.push(gpuLabel)
   }
   if (worker.tags) {

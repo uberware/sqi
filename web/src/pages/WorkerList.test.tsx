@@ -698,9 +698,9 @@ describe('WorkerList', () => {
       render(<WorkerList />, { wrapper: Wrapper })
 
       await waitFor(() => screen.getByText('tag-node'))
-      // Capability tags: "8 CPU", "16GB RAM" — no overflow badge
+      // Capability tags: "8 CPU", "16.0 GB RAM" — no overflow badge
       expect(screen.getByText('8 CPU')).toBeInTheDocument()
-      expect(screen.getByText('16GB RAM')).toBeInTheDocument()
+      expect(screen.getByText('16.0 GB RAM')).toBeInTheDocument()
       expect(screen.queryByTestId('tag-overflow')).not.toBeInTheDocument()
     })
 

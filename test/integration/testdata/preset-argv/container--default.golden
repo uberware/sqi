@@ -10,4 +10,6 @@ task 1/1  name="Run"
   args:
     [0]  run
     [1]  --rm
-    [2]  alpine:3.20
+    [2]  --cidfile
+    [3]  <WORKDIR>
+    [4]  alpine:3.20
