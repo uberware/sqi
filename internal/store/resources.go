@@ -20,6 +20,9 @@ const (
 	// AmountGPUMemory is the memory of each GPU in MiB, the lowest when they
 	// differ. It selects workers and is not reserved.
 	AmountGPUMemory = "amount.worker.gpu.memory"
+	// AmountScratch is the disk installed for scratch use, in GiB. It selects
+	// workers and is not reserved.
+	AmountScratch = "amount.worker.disk.scratch"
 )
 
 // Reserves returns the memory and GPUs one task of a step with these

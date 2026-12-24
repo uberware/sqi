@@ -273,6 +273,7 @@ func runTier3Case(t *testing.T, entry presettest.Entry, c presettest.Case, caseN
 	// through the real worker (and through /bin/sh for a stub_inner case). An
 	// outcome case that did not arrive would complete instead of failing.
 	extra := append(workerTagEnv(t, entry), stubEnvPairs(c)...)
+	extra = append(extra, workerGPUEnv(t, entry)...)
 	env := newTier3Env(t, names, extra...)
 	startRealWorkerAnyOS(t, ts, farmID, queueID, env.env...)
 
@@ -435,14 +436,8 @@ func invocationNames(c presettest.Case) []string {
 	return out
 }
 
-// hostAttributeRequirements returns every attribute host requirement this
-// preset's steps declare, read out of the parsed template.
-//
-// Parsed rather than pattern-matched over the template text: the same
-// requirements decide both which capability tags the worker must advertise and
-// whether this host can run the preset at all, and a regexp cannot tell an
-// `anyOf` value from an `allOf` one or a requirement from a mention.
-func hostAttributeRequirements(t *testing.T, entry presettest.Entry) []openjd.AttributeRequirement {
+// presetTemplate returns the preset's parsed job template.
+func presetTemplate(t *testing.T, entry presettest.Entry) *openjd.JobTemplate {
 	t.Helper()
 	raw, err := presettest.PresetTemplate(entry.Source, entry.Name)
 	if err != nil {
@@ -452,8 +447,20 @@ func hostAttributeRequirements(t *testing.T, entry presettest.Entry) []openjd.At
 	if err != nil {
 		t.Fatalf("openjd.Parse %s: %v", entry.Name, err)
 	}
+	return tmpl
+}
+
+// hostAttributeRequirements returns every attribute host requirement this
+// preset's steps declare, read out of the parsed template.
+//
+// Parsed rather than pattern-matched over the template text: the same
+// requirements decide both which capability tags the worker must advertise and
+// whether this host can run the preset at all, and a regexp cannot tell an
+// `anyOf` value from an `allOf` one or a requirement from a mention.
+func hostAttributeRequirements(t *testing.T, entry presettest.Entry) []openjd.AttributeRequirement {
+	t.Helper()
 	var out []openjd.AttributeRequirement
-	for _, step := range tmpl.Steps {
+	for _, step := range presetTemplate(t, entry).Steps {
 		if step.HostRequirements == nil {
 			continue
 		}
@@ -492,6 +499,23 @@ func workerTagEnv(t *testing.T, entry presettest.Entry) []string {
 	}
 	sort.Strings(tags)
 	return []string{"SQI_WORKER_CAPABILITY_TAGS=" + strings.Join(tags, ",")}
+}
+
+// workerGPUEnv declares one GPU on the worker when the preset requires one, so
+// its cases run on a host with none.
+func workerGPUEnv(t *testing.T, entry presettest.Entry) []string {
+	t.Helper()
+	for _, step := range presetTemplate(t, entry).Steps {
+		if step.HostRequirements == nil {
+			continue
+		}
+		for _, a := range step.HostRequirements.Amounts {
+			if a.Name == store.AmountGPU {
+				return []string{"SQI_WORKER_CAPABILITIES_GPU_COUNT=1"}
+			}
+		}
+	}
+	return nil
 }
 
 // requiredAttributeValue returns a value that satisfies attr.

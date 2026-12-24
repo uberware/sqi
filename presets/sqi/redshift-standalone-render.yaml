@@ -32,18 +32,20 @@ readme: |
 
   Output paths come from the scene files.
 
-  Redshift renders on the GPU. Work goes to any worker with Redshift installed,
-  whether or not sqi has detected a GPU on it. To keep Redshift work off a
-  worker that has no usable GPU, list `redshift` under `capabilities.disable` in
-  that worker's configuration.
+  Redshift renders on the GPU, so work goes only to workers that have Redshift
+  installed and report at least one GPU. A task takes the whole worker and
+  renders on every GPU it has.
+
+  If sqi does not detect a worker's GPU (on Linux it detects NVIDIA only), set
+  `capabilities.gpu.count` in that worker's configuration.
 
   ## Requirements
 
   - Workers tagged `attr.worker.tag.redshift = true`
   - `redshiftCmdLine` on the worker's `PATH`
-  - A GPU Redshift supports, and a Redshift license
+  - A GPU Redshift supports, reported by the worker, and a Redshift license
 category: Rendering
-version: 1.0.0
+version: 1.1.0
 template:
   specificationVersion: jobtemplate-2023-09
   name: Redshift Standalone Render
@@ -68,6 +70,9 @@ template:
   steps:
     - name: Render
       hostRequirements:
+        amounts:
+          - name: amount.worker.gpu
+            min: 1
         attributes:
           - name: attr.worker.tag.redshift
             anyOf: ["true"]

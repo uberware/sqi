@@ -578,6 +578,7 @@ type CreateOption func(*createOptions)
 type createOptions struct {
 	output OutputSink
 	meter  *memwatch.Meter
+	env    map[string]string
 }
 
 // newCreateOptions applies opts in order.
@@ -593,6 +594,12 @@ func newCreateOptions(opts []CreateOption) createOptions {
 // sink (see [OutputSink]). A nil sink is the same as no option.
 func WithOutput(sink OutputSink) CreateOption {
 	return func(o *createOptions) { o.output = sink }
+}
+
+// WithBaseEnv adds env to the session's base environment, so every action has
+// it and the job's own variables override it.
+func WithBaseEnv(env map[string]string) CreateOption {
+	return func(o *createOptions) { o.env = env }
 }
 
 // WithMeter measures every environment action the session runs, and the
@@ -793,6 +800,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 	// How-Jobs-Are-Run defines OPENJD_SESSION_WORKING_DIR for every action in
 	// a session.
 	baseEnv["OPENJD_SESSION_WORKING_DIR"] = workDir
+	overlayEnv(baseEnv, co.env, runtime.GOOS == "windows")
 	if cred != nil {
 		// Point HOME/USERPROFILE at the target user; the daemon's own is
 		// unwritable to them, and DCCs write configs wherever these point.
@@ -1947,5 +1955,16 @@ func applyEOL(data, eol string) string {
 
 	default:
 		return data
+	}
+}
+
+// overlayEnv sets over's variables in env. With foldCase, a name in env that
+// differs only in case is replaced, so the process is not given both.
+func overlayEnv(env, over map[string]string, foldCase bool) {
+	for name, value := range over {
+		if foldCase {
+			maps.DeleteFunc(env, func(have, _ string) bool { return strings.EqualFold(have, name) })
+		}
+		env[name] = value
 	}
 }

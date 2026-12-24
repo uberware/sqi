@@ -50,7 +50,7 @@ func (c *Capabilities) ApplyDetectors(detectors []Detector, env CheckEnv) {
 // BuildWorkerCapabilities detects host capabilities, applies the configured GPU
 // overrides and the built-in + custom detectors, merges manual tags (which win), and validates the tag key set.
 func BuildWorkerCapabilities(cfg CapabilitiesConfig, manualTags []string, env CheckEnv) (Capabilities, error) {
-	caps := Detect(configuredProbe{newDefaultProbe(), cfg.GPU})
+	caps := detectConfigured(newDefaultProbe(), cfg.GPU)
 	detectors, err := LoadDetectors(cfg)
 	if err != nil {
 		return Capabilities{}, err

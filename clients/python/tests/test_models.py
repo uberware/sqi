@@ -503,6 +503,7 @@ def test_worker_fields() -> None:
     assert worker.version == "v0.1.0"
     assert worker.cpu_count == 64
     assert worker.ram_mb == 131072
+    assert worker.scratch_gb == 931
     assert worker.tags == {"arnold": "7.2.1", "gpu": "true"}
     assert worker.status is WorkerStatus.ONLINE
     assert worker.removable is False

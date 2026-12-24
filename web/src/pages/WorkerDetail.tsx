@@ -115,6 +115,7 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
     worker.os_version ||
     worker.cpu_count !== undefined ||
     worker.ram_mb !== undefined ||
+    worker.scratch_gb !== undefined ||
     worker.gpu?.model ||
     worker.gpu?.vendor ||
     worker.gpu?.count ||
@@ -156,6 +157,12 @@ function CapabilitiesSection({ worker }: { worker: WorkerDetailType }) {
               <div className={styles.capField}>
                 <dt>RAM</dt>
                 <dd>{formatMiB(worker.ram_mb)}</dd>
+              </div>
+            )}
+            {worker.scratch_gb !== undefined && (
+              <div className={styles.capField}>
+                <dt>Scratch disk</dt>
+                <dd>{worker.scratch_gb} GB</dd>
               </div>
             )}
             {worker.gpu?.vendor && (

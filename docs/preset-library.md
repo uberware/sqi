@@ -609,9 +609,9 @@ built at submission, and its cost grows with the grid. A 16 × 16 grid fits the
 default EXPR limits. A server with `openjd.expr_memory_limit` at its minimum of
 4,096 bytes accepts at most a 7 × 7 grid.
 
-**Redshift and GPUs.** `redshift-standalone-render` gates on the Redshift
-install, not on a detected GPU. On a worker with Redshift installed but no
-usable GPU, list `redshift` under the worker's `capabilities.disable`.
+**Redshift and GPUs.** `redshift-standalone-render` needs a worker with Redshift
+installed that reports at least one GPU. For a GPU `sqi` does not detect, set the
+worker's `capabilities.gpu.count`.
 
 **RenderMan's environment.** `prman` finds its license through `RMANTREE`.
 RenderMan's installer sets it for the whole machine, which a running worker

@@ -505,3 +505,19 @@ func TestRegister_WithHostReportsTheGivenHost(t *testing.T) {
 		t.Fatalf("registered hostname %q, ip %q; want sim-host-7, 10.1.2.3", got.Hostname, got.IPAddress)
 	}
 }
+
+func TestRegister_AdvertisesScratchSpace(t *testing.T) {
+	url := startTestNATS(t)
+	nc := connectNATS(t, url)
+	reg := newRegistrar(t, nc, "worker-scratch", minimalCfg(), capabilities.Capabilities{OS: "linux", ScratchGB: 931})
+	if err := reg.Register(context.Background()); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	var got protocol.RegisterMsg
+	if err := json.Unmarshal(firstWorkerStreamMsg(t, nc), &got); err != nil {
+		t.Fatalf("unmarshal RegisterMsg: %v", err)
+	}
+	if got.ScratchGB != 931 {
+		t.Errorf("advertised scratch_gb = %d, want 931", got.ScratchGB)
+	}
+}

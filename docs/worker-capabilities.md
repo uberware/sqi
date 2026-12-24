@@ -83,6 +83,17 @@ Total installed physical RAM in mebibytes (MiB).
 
 ---
 
+### `scratch_gb`
+
+The size, in GiB rounded down, of the volume holding the worker's session
+directories (`worker.session_dir`, or its default). Jobs select on it with
+`amount.worker.disk.scratch`. It is the volume's total size, not its free space.
+Reported as `0` if it cannot be read;
+[`capabilities.scratch_gb`](worker-configuration.md#capabilitiesscratch_gb)
+sets it by hand.
+
+---
+
 ### GPU fields
 
 GPU hardware is reported in registration metadata (not as string tags) and
@@ -225,8 +236,7 @@ runs, plus the install locations listed in the table. `husk` and `mantra` have
 their own tags, separate from `houdini`, because a worker can have `hython`
 without either renderer. The `redshift` tag marks the Redshift
 install, not a usable GPU; a detected GPU is reported separately (see
-[GPU fields](#gpu-fields)). On a host with Redshift but no usable GPU, list
-`redshift` under `capabilities.disable`.
+[GPU fields](#gpu-fields)), and the Redshift preset requires one.
 
 A `path_glob` or `exe` check's matched signal is a filesystem path, so version
 extraction works there. A `registry` check's signal is the registry key string
@@ -567,7 +577,7 @@ To override `os_version` with a specific value, use `os_version=<value>`; to
 clear it, use `os_version=` (which sets `Tags["os_version"] = ""`). A bare
 `os_version` would set it to `true`.
 
-**Hardware values** (`RAMMb`, `CPUCount` and the GPU fields) are reported as
+**Hardware values** (`RAMMb`, `CPUCount`, `ScratchGB` and the GPU fields) are reported as
 typed fields in the registration message, not as entries in the `Tags` map,
 and cannot be overridden or removed through `capability_tags`. The GPU count and
 memory have their own settings,

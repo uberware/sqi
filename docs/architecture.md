@@ -481,6 +481,8 @@ handleLeaseRequest(workerID, queueID)
          environments, job and task parameters, path map + path deliveries,
          compute location, and the isolation identity (username only — see
          docs/auth.md#task-isolation).
+         It says how many GPUs the task reserved, when the task can share its
+         worker; the worker chooses which (internal/worker/gpualloc).
          It does NOT carry a session_id: the session is created worker-side and
          travels back on the task-status message.
 ```

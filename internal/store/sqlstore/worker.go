@@ -15,7 +15,7 @@ import (
 
 const workerCols = `
 	id, farm_id, queue_ids, name, hostname, ip_address, compute_location,
-	os, os_version, arch, version, cpu_count, ram_mb, gpu_info, tags, expr_limits, extensions, status,
+	os, os_version, arch, version, cpu_count, ram_mb, scratch_gb, gpu_info, tags, expr_limits, extensions, status,
 	last_heartbeat_at, registered_at, updated_at, instance_id, disabled, registration_broker_at,
 	heartbeat_broker_at, capacity_group_id, ephemeral,
 	power_state, power_state_at, power_reason, interfaces, cloud_instance_id, started_at,
@@ -69,10 +69,10 @@ const (
 	sqlUpsertWorker = `
 INSERT INTO workers (
 	id, farm_id, queue_ids, name, hostname, ip_address, compute_location,
-	os, os_version, arch, version, cpu_count, ram_mb, gpu_info, tags, expr_limits, extensions, status,
+	os, os_version, arch, version, cpu_count, ram_mb, scratch_gb, gpu_info, tags, expr_limits, extensions, status,
 	last_heartbeat_at, registered_at, updated_at, instance_id, registration_broker_at,
 	interfaces, cloud_instance_id, started_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
 	farm_id           = excluded.farm_id,
 	queue_ids         = excluded.queue_ids,
@@ -86,6 +86,7 @@ ON CONFLICT (id) DO UPDATE SET
 	version           = excluded.version,
 	cpu_count         = excluded.cpu_count,
 	ram_mb            = excluded.ram_mb,
+	scratch_gb        = excluded.scratch_gb,
 	gpu_info          = excluded.gpu_info,
 	tags              = excluded.tags,
 	expr_limits       = excluded.expr_limits,
@@ -300,7 +301,7 @@ func scanWorker(row scanner) (store.Worker, error) {
 
 	if err := row.Scan(
 		&w.ID, &farmID, &queueJSON, &w.Name, &w.Hostname, &w.IPAddress, &w.ComputeLocation,
-		&w.OS, &w.OSVersion, &w.Arch, &w.Version, &w.CPUCount, &w.RAMMb, &gpuJSON, &tagsJSON, &exprJSON, &extJSON, &status,
+		&w.OS, &w.OSVersion, &w.Arch, &w.Version, &w.CPUCount, &w.RAMMb, &w.ScratchGB, &gpuJSON, &tagsJSON, &exprJSON, &extJSON, &status,
 		&lastHeartbeat, &registeredAt, &updatedAt, &w.InstanceID, &disabled, &registrationBroker,
 		&heartbeatBroker, &capacityGroupID, &ephemeral,
 		&powerState, &powerAt, &w.PowerReason, &ifaceJSON, &w.CloudInstanceID, &startedAt,
@@ -420,7 +421,7 @@ func workerBindArgs(w store.Worker, now string) ([]any, error) {
 	}
 	return []any{
 		w.ID, nullString(w.FarmID), j.queueIDs, w.Name, w.Hostname, w.IPAddress, w.ComputeLocation,
-		w.OS, w.OSVersion, w.Arch, w.Version, w.CPUCount, w.RAMMb, j.gpu, j.tags, j.expr, j.extensions, string(w.Status),
+		w.OS, w.OSVersion, w.Arch, w.Version, w.CPUCount, w.RAMMb, w.ScratchGB, j.gpu, j.tags, j.expr, j.extensions, string(w.Status),
 		nullTimeToText(w.LastHeartbeatAt), now, now, w.InstanceID, nullTimeToText(w.RegistrationBrokerAt),
 		j.interfaces, w.CloudInstanceID, now,
 	}, nil

@@ -442,6 +442,15 @@ describe('WorkerDetail', () => {
       expect(screen.getByText('64.0 GB')).toBeInTheDocument()
     })
 
+    it('renders the scratch volume size', async () => {
+      fetchMock.mockResolvedValue(okJson(makeWorker({ scratch_gb: 931 })))
+
+      render(<WorkerDetail />, { wrapper: Wrapper })
+
+      await waitFor(() => screen.getByText('Scratch disk'))
+      expect(screen.getByText('931 GB')).toBeInTheDocument()
+    })
+
     it('renders RAM in MB when < 1024 MB', async () => {
       fetchMock.mockResolvedValue(okJson(makeWorker({ ram_mb: 512 })))
 

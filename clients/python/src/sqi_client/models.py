@@ -1112,6 +1112,9 @@ class Worker:
     ``None`` if the worker did not report one."""
     cpu_count: int | None = None
     ram_mb: int | None = None
+    scratch_gb: int | None = None
+    """Size in GiB of the volume holding the worker's session directories;
+    ``None`` if the worker reported none."""
     tags: dict[str, str] = field(default_factory=dict)
     last_heartbeat_at: datetime | None = None
     started_at: datetime | None = None
@@ -1215,6 +1218,7 @@ class Worker:
             version=_opt_str(data.get("version")),
             cpu_count=_opt_int(data.get("cpu_count")),
             ram_mb=_opt_int(data.get("ram_mb")),
+            scratch_gb=_opt_int(data.get("scratch_gb")),
             tags=_str_dict(data.get("tags")),
             last_heartbeat_at=_opt_datetime(data.get("last_heartbeat_at")),
             started_at=_opt_datetime(data.get("started_at")),

@@ -378,3 +378,38 @@ func TestHandoffScenario_FreedMemoryReachesItsWorker(t *testing.T) {
 		}
 	})
 }
+
+// TestLease_AssignmentSaysHowManyGPUs pins that a task is given its GPUs only
+// when it can share the worker: one declaring no core count runs alone and
+// keeps them all.
+func TestLease_AssignmentSaysHowManyGPUs(t *testing.T) {
+	one := 1
+	for _, tc := range []struct {
+		name  string
+		cores *int
+		req   *store.StepHostRequirements
+		want  int
+	}{
+		{"cores and GPUs", &one, needs(0, 2), 2},
+		{"GPUs without cores", nil, needs(0, 1), 0},
+		{"cores without GPUs", &one, needs(10, 0), 0},
+		{"neither", &one, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newCheckedFake(t)
+			w := seedWalkFarm(t, st, withResources(16, 100, 4))
+			submitReadyIn(t, st, "q1", []*int{tc.cores}, tc.req)
+			batch, err := newMetricsScheduler(st, &recordBus{}, "f1").selectLeaseBatch(t.Context(), w)
+			if err != nil || len(batch) != 1 {
+				t.Fatalf("selectLeaseBatch = %d assignments, %v; want 1", len(batch), err)
+			}
+			var msg protocol.AssignMsg
+			if err := json.Unmarshal(batch[0], &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.GPUs != tc.want {
+				t.Errorf("gpus = %d, want %d", msg.GPUs, tc.want)
+			}
+		})
+	}
+}

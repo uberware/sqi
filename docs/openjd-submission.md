@@ -526,12 +526,54 @@ Limits to know about:
   the next section.
 - Tasks that state no memory reserve none, so they can still fill a worker's
   memory between them.
-- The GPU count does not choose a device. Two one-GPU tasks on a two-GPU worker
-  can both use the first GPU unless their commands pick one.
+- A task is limited to its GPUs only through an environment variable; see
+  [Which GPU a task gets](#which-gpu-a-task-gets).
 - On Apple Silicon, GPU memory is system memory. Reserve it under
   `amount.worker.memory`.
 - Canceling a task frees its reservation at once, while its process may still be
   stopping.
+
+### Which GPU a task gets
+
+A task that states both a GPU and a core count can share its worker, so the
+worker tells it which GPUs are its own, in the variable for the GPUs' vendor:
+
+| GPU vendor | Variable |
+|---|---|
+| NVIDIA | `CUDA_VISIBLE_DEVICES` |
+| AMD | `HIP_VISIBLE_DEVICES` |
+| Intel | `ZE_AFFINITY_MASK` |
+
+Two one-GPU tasks on a two-GPU worker are given one card each. Every action of
+the task's session has the variable, and the job's own environment variables
+override it.
+
+The worker picks from devices `0` to one less than the number it detected. When
+the worker's own environment already sets the variable, it picks from those
+entries instead, so a task never sees a card the operator kept from the worker.
+The worker still reports every card it detected, so set
+[`capabilities.gpu.count`](worker-configuration.md#capabilitiesgpucount) to the
+number of entries, or tasks will share cards. Only the variable in the table is
+read: a restriction made through another one, such as `ROCR_VISIBLE_DEVICES`, is
+not.
+
+No variable is set, and the task sees every GPU:
+
+- when the task states no core count, so it runs alone on the worker, or states
+  no GPU;
+- on Apple Silicon, and on a host with GPUs of more than one vendor;
+- when the worker detected no GPU and only declares one with
+  `capabilities.gpu.count`.
+
+Programs that do not read the variable still see every card. That includes
+Vulkan and DirectX renderers, and a container started by the task, which needs
+the value passed to its runtime.
+
+### Scratch space
+
+`amount.worker.disk.scratch` selects workers by the size, in GiB, of the disk
+holding their session directories. It is the installed size, not the free space,
+and nothing is reserved. See [`capabilities.scratch_gb`](worker-configuration.md#capabilitiesscratch_gb).
 
 ### Large tasks on a mixed farm
 

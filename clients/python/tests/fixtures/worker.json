@@ -10,6 +10,7 @@
   "version": "v0.1.0",
   "cpu_count": 64,
   "ram_mb": 131072,
+  "scratch_gb": 931,
   "gpu": {
     "vendor": "NVIDIA",
     "model": "RTX 4090",

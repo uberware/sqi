@@ -1074,6 +1074,7 @@ func applyCapabilitiesEnv(c *capabilities.CapabilitiesConfig, collect func(error
 	c.Disable = append(c.Disable, disable...)
 	collect(envvar.OptionalInt(&c.GPU.Count, "SQI_WORKER_CAPABILITIES_GPU_COUNT"))
 	collect(envvar.OptionalInt(&c.GPU.MemoryMb, "SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB"))
+	collect(envvar.OptionalInt(&c.ScratchGB, "SQI_WORKER_CAPABILITIES_SCRATCH_GB"))
 }
 
 func applyNATSEnv(c *NATSConfig, collect func(error)) {
@@ -1271,6 +1272,7 @@ func validateCapabilities(c capabilities.CapabilitiesConfig) []ValidationError {
 	}{
 		{"capabilities.gpu.count", c.GPU.Count},
 		{"capabilities.gpu.memory_mb", c.GPU.MemoryMb},
+		{"capabilities.scratch_gb", c.ScratchGB},
 	} {
 		if f.value != nil && *f.value < 0 {
 			errs = append(errs, ValidationError{Field: f.field, Message: "must not be negative"})

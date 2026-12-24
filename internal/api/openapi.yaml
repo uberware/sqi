@@ -1074,6 +1074,12 @@ components:
           type: integer
         ram_mb:
           type: integer
+        scratch_gb:
+          type: integer
+          description: >-
+            Size in GiB of the volume holding the worker's session directories,
+            matched against `amount.worker.disk.scratch`. Absent when the worker
+            reported none.
         gpu:
           $ref: "#/components/schemas/GPUInfo"
         tags:

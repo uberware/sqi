@@ -32,6 +32,9 @@ type GPUInfo struct {
 	// they differ, 0 when unknown.
 	VRAMMb int
 	Count  int
+	// Mixed reports that the GPUs are not all of one vendor, so Vendor names
+	// only one of them. It is not registered with the server.
+	Mixed bool
 }
 
 // Capabilities holds the merged set of auto-detected and manually overridden
@@ -63,6 +66,16 @@ type Capabilities struct {
 	// GPU describes the GPU(s) installed on the host.  Zero value means no
 	// GPU was detected or detection is not supported on this platform.
 	GPU GPUInfo
+
+	// DetectedGPU is the GPU as the host reported it, before the operator's
+	// overrides: the devices tasks can be given. Zero when the configuration
+	// hides the GPU.
+	DetectedGPU GPUInfo
+
+	// ScratchGB is the size, in GiB, of the volume holding the session
+	// directory (see [ScratchGB]); 0 when unknown. The caller of
+	// [BuildWorkerCapabilities] sets it, since only it knows that directory.
+	ScratchGB int
 
 	// Tags holds arbitrary string capability tags merged from auto-detection
 	// and any manual overrides supplied via WorkerConfig.Worker.CapabilityTags.

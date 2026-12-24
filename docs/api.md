@@ -986,6 +986,10 @@ Each entry of `current_tasks` carries `memory_bytes`, the memory the task holds
 now, as of the worker's last heartbeat (see [Task memory](observability.md#task-memory)).
 It is left out when the worker reported none.
 
+A worker also carries `scratch_gb`, the size in GiB of the volume holding its
+session directories, matched against `amount.worker.disk.scratch`; it is left
+out when the worker reported none.
+
 `GET /workers/{id}` alone also carries `reserved`, what the worker's assigned and
 running tasks hold together against its `cpu_count`, `ram_mb` and `gpu.count`:
 

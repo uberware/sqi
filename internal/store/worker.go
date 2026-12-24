@@ -153,7 +153,10 @@ type Worker struct {
 	CPUCount          int
 	RAMMb             int
 	GPUInfo           GPUInfo
-	Tags              map[string]string // arbitrary capability tags
+	// ScratchGB is the size, in GiB, of the volume holding the worker's
+	// session directories; 0 when the worker reported none.
+	ScratchGB int
+	Tags      map[string]string // arbitrary capability tags
 	// ExprLimits holds the worker's self-reported OpenJD EXPR evaluation caps.
 	// Zero-valued when the worker advertised none; see [WorkerExprLimits] for
 	// what the server does with them.

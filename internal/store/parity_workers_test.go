@@ -905,3 +905,22 @@ func TestParity_LeaseTask_RefusesAnUnhealthyWorker(t *testing.T) {
 		})
 	}
 }
+
+func TestParity_RegisterWorker_ScratchGB(t *testing.T) {
+	for name, st := range newStores(t) {
+		t.Run(name, func(t *testing.T) {
+			farm := seedGraph(t, st, graphOpts{}).Farm
+			w := store.Worker{ID: "scratch", FarmID: farm.ID, Hostname: "h", Status: store.WorkerStatusOnline, Tags: map[string]string{}}
+			for _, gb := range []int{931, 0} {
+				w.ScratchGB = gb
+				got, _, err := st.RegisterWorker(t.Context(), w)
+				if err != nil || got.ScratchGB != gb {
+					t.Fatalf("RegisterWorker = (%d, %v), want scratch %d", got.ScratchGB, err, gb)
+				}
+				if stored := mustWorker(t, st, w.ID); stored.ScratchGB != gb {
+					t.Errorf("stored scratch = %d, want %d", stored.ScratchGB, gb)
+				}
+			}
+		})
+	}
+}

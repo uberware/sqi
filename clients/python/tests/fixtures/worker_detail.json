@@ -9,6 +9,7 @@
   "os_version": "5.15.0-101-generic",
   "cpu_count": 64,
   "ram_mb": 131072,
+  "scratch_gb": 931,
   "gpu": {
     "vendor": "NVIDIA",
     "model": "RTX 4090",

@@ -29,6 +29,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/dockermem"
 	"github.com/uberware/sqi/internal/worker/enroll"
 	"github.com/uberware/sqi/internal/worker/executor"
+	"github.com/uberware/sqi/internal/worker/gpualloc"
 	"github.com/uberware/sqi/internal/worker/heartbeat"
 	"github.com/uberware/sqi/internal/worker/lease"
 	"github.com/uberware/sqi/internal/worker/logstreamer"
@@ -280,7 +281,8 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	mem := memwatch.New(memwatch.Config{Logger: logger, Containers: dockermem.New(logger)})
 
 	// ── Session manager, and the task executor with its publishers ──
-	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, logger)
+	gpus := gpualloc.New(caps.DetectedGPU.Vendor, caps.DetectedGPU.Count, caps.DetectedGPU.Mixed, os.LookupEnv)
+	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, gpus, logger)
 	if err != nil {
 		return err
 	}
@@ -373,6 +375,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 		slog.Int("gpu_count", caps.GPU.Count),
 		slog.String("gpu_model", caps.GPU.Model),
 		slog.Int("gpu_memory_mb", caps.GPU.VRAMMb),
+		slog.Int("scratch_gb", caps.ScratchGB),
 	)
 
 	<-ctx.Done()
@@ -613,7 +616,8 @@ func shutdownSequence(
 // start-up log.
 func newExecutor(
 	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, m *workmetrics.Metrics,
-	mon *workerhealth.Monitor, mem *memwatch.Sampler, logger *slog.Logger,
+	mon *workerhealth.Monitor, mem *memwatch.Sampler, gpus *gpualloc.Allocator,
+	logger *slog.Logger,
 ) (exec *executor.Executor, reports reportFlusher, sessionRoot string, err error) {
 	// ── Isolation provider, session root and session manager ──────
 	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, ledger, logger)
@@ -685,6 +689,7 @@ func newExecutor(
 			EnvironmentOutput:   logPub,
 			EnvironmentExitWait: cfg.Worker.EnvironmentExitWait,
 			Memory:              mem,
+			GPUs:                gpus,
 		},
 		logger,
 	)
@@ -892,6 +897,7 @@ func runDryRun(cfg workerconfig.WorkerConfig) error {
 	}
 	fmt.Fprintf(w, "cpu_count:   %d\n", caps.CPUCount)
 	fmt.Fprintf(w, "ram_mb:      %d\n", caps.RAMMb)
+	fmt.Fprintf(w, "scratch_gb:  %d\n", caps.ScratchGB)
 	if caps.GPU.Count > 0 {
 		fmt.Fprintf(w, "gpu_count:   %d\n", caps.GPU.Count)
 		fmt.Fprintf(w, "gpu_vendor:  %s\n", caps.GPU.Vendor)

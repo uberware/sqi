@@ -121,6 +121,13 @@ func buildAssignMsg(
 		JobParameters: jobParams,
 	}
 
+	// A task declaring no core count takes the whole worker, so it keeps every
+	// GPU; only one that can share the worker is limited to the GPUs it
+	// reserved.
+	if requiredCores(task) > 0 {
+		msg.GPUs = step.HostRequirements.Reserves().GPUs
+	}
+
 	// ── Isolation (queue run-as-user) ──────────────────────────────────────
 	// Nil RunAsUser means no isolation; msg.Isolation must stay nil in that
 	// case (never an empty struct with a blank username — see

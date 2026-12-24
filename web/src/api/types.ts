@@ -328,6 +328,8 @@ export interface Worker {
   version?: string
   cpu_count?: number
   ram_mb?: number
+  /** Size in GiB of the volume holding the worker's session directories. */
+  scratch_gb?: number
   gpu: GPUInfo
   tags?: Record<string, string>
   status: WorkerStatus
