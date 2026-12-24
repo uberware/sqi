@@ -273,11 +273,12 @@ exist.
 Enrollment and `sqi-worker keygen` both create the file at the resolved path;
 `keygen` loads the same configuration layers as `start`, so a non-default
 path set here or in `SQI_WORKER_NATS_CREDENTIAL_FILE` applies to both. The
-file is written owner-only, and the worker refuses to load one that anyone
-else can read (POSIX mode `0600`, an owner-only ACL on Windows). The worker
-writes it through a temporary file in the same directory and renames it into
-place, so it needs write permission on the directory: a directory set to
-`0500` fails the write even when the seed file inside is owner-writable.
+worker refuses to load one that other accounts can read. On POSIX the file's
+mode is `0600`. On Windows only its owner, the account the worker runs as,
+SYSTEM and Administrators may have access. The worker writes the file through
+a temporary file in the same directory and renames it into place, so it needs
+write permission on the directory: a directory set to `0500` fails the write
+even when the seed file inside is owner-writable.
 
 ```yaml
 nats:
