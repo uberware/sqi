@@ -716,9 +716,8 @@ launcher (`…\AppData\Local\Microsoft\WindowsApps\bash.exe`), which runs the
 command inside WSL and drops the backslashes in the Windows paths the worker
 passes it. A worker that runs `bash` steps, including the `bash:` simple
 actions of [FEATURE_BUNDLE_1](openjd-extensions/feature-bundle-1.md#simple-actions),
-should map `bash` to Git Bash. Bash still needs the script's line endings to be
-LF: a `bash:` simple action's script is written with CRLF on Windows (see that
-page).
+should map `bash` to Git Bash. Git Bash also accepts the CRLF line endings that
+a `bash:` simple action's script has on Windows.
 
 ```yaml
 worker:
