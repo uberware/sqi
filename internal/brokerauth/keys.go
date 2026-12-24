@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -177,11 +178,17 @@ func ValidatePublicKey(pk string) error {
 //
 // Only the advice is platform-specific. The check itself
 // (fsutil.IsRestricted) is not: see LoadSeed.
+//
+// The Windows command names the account this process runs as by its SID, which
+// icacls takes after a "*". %USERNAME% would be the account of the operator who
+// runs the command, and PowerShell does not expand it.
 func RestrictHint(path string) string {
 	if runtime.GOOS == "windows" {
-		return fmt.Sprintf(
-			"remove inherited access with: icacls %q /inheritance:r /grant:r %%USERNAME%%:F", path,
-		)
+		account := "<account>"
+		if u, err := user.Current(); err == nil {
+			account = "*" + u.Uid
+		}
+		return `remove inherited access with: icacls "` + path + `" /inheritance:r /grant:r ` + account + `:F`
 	}
 	return "run: chmod 600 " + path
 }

@@ -38,12 +38,11 @@ const fileAllAccess = windows.ACCESS_MASK(0x001F01FF)
 func secretDACL() (*windows.ACL, error) {
 	entries := make([]windows.EXPLICIT_ACCESS, 0, 3)
 
-	token := windows.GetCurrentProcessToken()
-	user, err := token.GetTokenUser()
+	user, err := currentUserSID()
 	if err != nil {
-		return nil, fmt.Errorf("current token user: %w", err)
+		return nil, err
 	}
-	entries = append(entries, explicitFullControl(user.User.Sid))
+	entries = append(entries, explicitFullControl(user))
 
 	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{
 		windows.WinLocalSystemSid,
@@ -61,6 +60,15 @@ func secretDACL() (*windows.ACL, error) {
 		return nil, fmt.Errorf("build secret DACL: %w", err)
 	}
 	return acl, nil
+}
+
+// currentUserSID is the account this process runs as.
+func currentUserSID() (*windows.SID, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("current token user: %w", err)
+	}
+	return user.User.Sid, nil
 }
 
 // explicitFullControl builds one inheritable full-control entry for sid.
@@ -200,7 +208,7 @@ func mkdirSecret(dir string) error {
 }
 
 // isRestricted reports whether path's DACL grants access to nobody beyond the
-// owner and the administrative principals.
+// owner, the current user and the administrative principals.
 //
 // It inspects trustees rather than computing effective access: the question a
 // caller asks is "can an ordinary local account read this key", and a granting
@@ -258,11 +266,20 @@ func isRestricted(path string) (bool, error) {
 }
 
 // sanctionedSIDs is the set of trustees a restricted object may grant to: its
-// own owner, LocalSystem and BUILTIN\Administrators. The owner is included
-// rather than the current user so the check answers correctly when it runs
-// as someone else, such as an administrator auditing a service account's key.
+// own owner, the current process user, LocalSystem and BUILTIN\Administrators.
+//
+// The owner is included so the check answers correctly when it runs as someone
+// else, such as an administrator auditing a service account's key. It does not
+// stand for the writing user: a file created in an elevated administrator
+// session is owned by BUILTIN\Administrators, while secretDACL grants the user
+// that wrote it, so the current user is included as well. A file that grants
+// both its owner and the current user therefore passes when the two differ.
 func sanctionedSIDs(owner *windows.SID) (map[string]bool, error) {
-	allowed := map[string]bool{}
+	user, err := currentUserSID()
+	if err != nil {
+		return nil, err
+	}
+	allowed := map[string]bool{user.String(): true}
 	if owner != nil {
 		allowed[owner.String()] = true
 	}

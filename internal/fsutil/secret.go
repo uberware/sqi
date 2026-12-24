@@ -123,7 +123,8 @@ func MkdirSecret(dir string) error {
 
 // IsRestricted reports whether path is readable only by its owner and the
 // platform's administrative principals, the property [WriteSecret]
-// establishes.
+// establishes. On Windows the calling user may have access as well: it is not
+// always the owner of a file it wrote (see sanctionedSIDs).
 //
 // It is exported because it is the only portable way for a test to assert
 // that property: `Mode().Perm() == 0o600` says nothing about a file's
