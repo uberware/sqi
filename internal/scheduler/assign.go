@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/openjd"
-	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/store"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -446,8 +445,8 @@ func buildParameterTypes(stepTmpl *openjd.StepTemplate) map[string]string {
 // specific root (and the two differ), a rule is emitted whose SourcePath is the
 // default root, DestinationPath is the compute-location-specific root, and
 // SourcePathFormat is the OpenJD enum derived from the source root via
-// [detectPathFormat] (URI for a URI root in a job that declares EXPR, WINDOWS
-// for drive-letter/backslash paths, else POSIX).
+// [protocol.DetectSourceFormat] (URI for a URI root in a job that declares
+// EXPR, WINDOWS for drive-letter/backslash paths, else POSIX).
 // This allows workers on non-default compute locations to translate canonical
 // paths transparently.
 //
@@ -475,28 +474,12 @@ func buildPathMap(locs []store.StorageLocation, computeLocation string, exprJob 
 		}
 
 		rules = append(rules, protocol.PathMapRule{
-			SourcePathFormat: detectPathFormat(defaultRoot, exprJob),
+			SourcePathFormat: protocol.DetectSourceFormat(defaultRoot, exprJob),
 			SourcePath:       defaultRoot,
 			DestinationPath:  destRoot,
 		})
 	}
 	return rules
-}
-
-// detectPathFormat returns the OpenJD pathmapping source-path-format enum for
-// p: "URI" for a path with a URI scheme (e.g. "s3://bucket/prefix" or
-// "https://host/path"; the EXPR path grammar's rule, [expr.IsURIPath]) in a
-// job that declares EXPR, because "URI" is a source_path_format only under the
-// EXPR extension; otherwise [protocol.DetectSourceFormat]'s WINDOWS or POSIX.
-//
-// The label reaches path_mapping.json, for OpenJD-aware applications, and the
-// worker's EXPR path-mapping engine, which matches a URI source by string
-// prefix on a "/" boundary with no normalization.
-func detectPathFormat(p string, exprJob bool) string {
-	if exprJob && expr.IsURIPath(p) {
-		return "URI"
-	}
-	return protocol.DetectSourceFormat(p)
 }
 
 // resolveLocURIsInParamValue concretizes loc:// URIs in one job-parameter
@@ -547,9 +530,9 @@ func resolveLocURIsInParamValue(
 // is refused: an s3:// URI the template or a parameter value spells out is
 // ordinary path text and passes through, as OpenJD passes an unmapped URI.
 //
-// The test is [openjd.IsS3Root], not the general URI test detectPathFormat
-// uses: s3:// is the only object-store scheme a storage location accepts as a
-// root (any other root is treated as a filesystem path).
+// The test is [openjd.IsS3Root], not the general URI test [expr.IsURIPath]:
+// s3:// is the only object-store scheme a storage location accepts as a root
+// (any other root is treated as a filesystem path).
 type unstagedObjectStoreError struct {
 	Path string // the s3:// path the reference resolved to
 }

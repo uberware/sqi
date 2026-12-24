@@ -784,7 +784,7 @@ func TestIsolationWindowsSystem_StageOutRefusesPlantedJunction(t *testing.T) {
 	entries := []protocol.StageEntry{
 		{Path: outOrig, Direction: "OUT", ObjectType: "FILE"},
 	}
-	_, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, cred)
+	_, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, cred, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}

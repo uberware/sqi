@@ -913,44 +913,6 @@ steps:
 	}
 }
 
-// TestDetectPathFormat verifies the URI, WINDOWS and POSIX classification
-// directly. A URI is a scheme of two or more characters followed by "://", the
-// EXPR path grammar's rule, so a drive letter followed by two slashes stays a
-// Windows path. "URI" is a source_path_format only under the EXPR extension, so
-// a job without EXPR gets "POSIX" for a URI source.
-func TestDetectPathFormat(t *testing.T) {
-	tests := []struct {
-		in      string
-		exprJob string // the label for a job that declares EXPR
-		baseJob string // the label for a job that does not
-	}{
-		{"/mnt/shared/proj", "POSIX", "POSIX"},
-		{"s3://bucket/assets", "URI", "POSIX"},
-		{"s3://bucket", "URI", "POSIX"},
-		{"https://cdn.example.com/models", "URI", "POSIX"},
-		{"fsx://vol/data", "URI", "POSIX"},
-		{"C://scenes", "WINDOWS", "WINDOWS"},
-		{"s3:bucket", "POSIX", "POSIX"},
-		{"/mnt/s3://odd", "POSIX", "POSIX"},
-		{`C:\proj`, "WINDOWS", "WINDOWS"},
-		{"C:/proj", "WINDOWS", "WINDOWS"},
-		{`\\nas\share`, "WINDOWS", "WINDOWS"},
-		{`relative\path`, "WINDOWS", "WINDOWS"},
-		{"d:/lower/drive", "WINDOWS", "WINDOWS"},
-		{"", "POSIX", "POSIX"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.in, func(t *testing.T) {
-			if got := detectPathFormat(tc.in, true); got != tc.exprJob {
-				t.Errorf("detectPathFormat(%q, EXPR) = %q; want %q", tc.in, got, tc.exprJob)
-			}
-			if got := detectPathFormat(tc.in, false); got != tc.baseJob {
-				t.Errorf("detectPathFormat(%q, no EXPR) = %q; want %q", tc.in, got, tc.baseJob)
-			}
-		})
-	}
-}
-
 // TestBuildAssignPayload_URISourceLabeledForEXPRJobs pins the wiring: the
 // assignment's path map labels a URI source root "URI" when the job declares
 // EXPR and "POSIX" when it does not.

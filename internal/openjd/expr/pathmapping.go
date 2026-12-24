@@ -19,7 +19,8 @@ const (
 	// (case-insensitive, separator-insensitive — see applyFileRule).
 	PathMapWindows
 	// PathMapURI matches SourcePath by string prefix on a "/" path-segment
-	// boundary, with no path normalization — see applyURIRule.
+	// boundary, with no path normalization and a case-insensitive scheme and
+	// authority — see applyURIRule.
 	PathMapURI
 )
 
@@ -134,17 +135,25 @@ func applyFileRule(s string, r PathMapRule, dst PathFormat) (string, bool) {
 
 // applyURIRule matches a URI source by string prefix on path boundaries (segment
 // boundary at "/"), preserving the exact remaining URI text with no
-// normalization (wiki §Path Mapping, "@extension EXPR — URI source paths").
+// normalization (wiki §Path Mapping, "@extension EXPR — URI source paths"). The
+// scheme and authority compare case-insensitively and the path compares exactly.
 func applyURIRule(s string, r PathMapRule) (string, bool) {
 	src := strings.TrimRight(r.SourcePath, "/")
-	if s == src {
+	// The scheme and authority are split off the untrimmed source, so a source
+	// such as "file:///", which trims to less than that, still folds its scheme.
+	root, _, _ := splitURI(r.SourcePath)
+	n := min(len(root), len(src))
+	if len(s) < len(src) || !strings.EqualFold(s[:n], src[:n]) || !strings.HasPrefix(s[n:], src[n:]) {
+		return "", false
+	}
+	remainder := s[len(src):]
+	if remainder == "" {
 		return r.DestinationPath, true
 	}
-	if strings.HasPrefix(s, src+"/") {
-		remainder := s[len(src):] // begins with "/"
-		return strings.TrimRight(r.DestinationPath, "/") + remainder, true
+	if !strings.HasPrefix(remainder, "/") {
+		return "", false
 	}
-	return "", false
+	return strings.TrimRight(r.DestinationPath, "/") + remainder, true
 }
 
 // pathMappingFuncs is the group holding the single host-context function

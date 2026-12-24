@@ -60,7 +60,7 @@ func TestStageOut_RefusesJunctionedScratchSubdir(t *testing.T) {
 		{Path: outOrig, Direction: "OUT", ObjectType: "FILE"},
 	}
 
-	_, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil)
+	_, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestStageOut_OrdinaryFileUnaffected(t *testing.T) {
 	entries := []protocol.StageEntry{
 		{Path: outOrig, Direction: "OUT", ObjectType: "FILE"},
 	}
-	rules, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil)
+	rules, scratchDir, err := s.StageIn(context.Background(), "job1", "att1", entries, nil, false)
 	if err != nil {
 		t.Fatalf("StageIn: %v", err)
 	}

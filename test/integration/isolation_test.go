@@ -454,7 +454,7 @@ func TestIsolation_StagedSymlinkDoesNotChownTargetOutsideScratch(t *testing.T) {
 	}
 
 	entries := []protocol.StageEntry{{Path: symlinkPath, Direction: "IN", ObjectType: "FILE"}}
-	_, scratchDir, err := stager.StageIn(context.Background(), "job-symlink", "attempt-1", entries, cred)
+	_, scratchDir, err := stager.StageIn(context.Background(), "job-symlink", "attempt-1", entries, cred, false)
 	if scratchDir != "" {
 		defer stager.Cleanup(scratchDir)
 	}
