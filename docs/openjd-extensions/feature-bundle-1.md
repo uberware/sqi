@@ -107,10 +107,10 @@ worker:
 ```
 
 The script file takes `AUTO`, so on Windows it is written with CRLF line
-endings, and bash, Git Bash included, reads the carriage returns as part of
-each command (`$'\r': command not found`). A simple action has no `endOfLine`
-key, so for Windows workers write a `bash` script as a step `script` whose
-embedded file sets `endOfLine: LF`.
+endings. Git Bash accepts them. Other builds of bash may read each carriage
+return as part of the command. A simple action has no `endOfLine` key, so for a
+bash that needs LF, write the script as a step `script` whose embedded file sets
+`endOfLine: LF`. LF does not solve the WSL launcher's path problem above.
 
 ## Validation
 Each of these is a `422` at the pointer shown:
