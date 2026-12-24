@@ -121,6 +121,9 @@ The profile may declare `cpu_count`, `ram_mb`, `gpu_count`, `gpu_memory_mb`,
 field you leave out is not declared, and a machine offering more than the
 profile declares is not a mismatch.
 
+A profile declares no scratch space, so a sized group does not wake or add
+machines for a job that requires `amount.worker.disk.scratch`.
+
 ### Choosing a provider
 
 | Provider | Group kinds | What sqi does |

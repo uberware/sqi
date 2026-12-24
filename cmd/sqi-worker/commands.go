@@ -114,6 +114,8 @@ func buildCapabilities(cfg workerconfig.WorkerConfig, env capabilities.CheckEnv)
 	if err != nil {
 		return capabilities.Capabilities{}, nil, err
 	}
+	sessionRoot, _ := effectiveSessionRoot(cfg.Worker)
+	caps.ScratchGB = capabilities.ScratchGB(sessionRoot, cfg.Capabilities.ScratchGB)
 	detectors, err := capabilities.LoadDetectors(cfg.Capabilities)
 	if err != nil {
 		return capabilities.Capabilities{}, nil, fmt.Errorf("load detectors: %w", err)

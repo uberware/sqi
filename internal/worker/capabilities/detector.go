@@ -74,6 +74,9 @@ type CapabilitiesConfig struct {
 	Detect  []Detector `yaml:"detect"`
 	Disable []string   `yaml:"disable"`
 	GPU     GPUConfig  `yaml:"gpu"`
+	// ScratchGB overrides the reported scratch space in GiB; 0 reports none.
+	// Env: SQI_WORKER_CAPABILITIES_SCRATCH_GB
+	ScratchGB *int `yaml:"scratch_gb"`
 }
 
 var validOS = map[string]bool{"": true, "linux": true, "darwin": true, "windows": true}

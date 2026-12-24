@@ -252,6 +252,10 @@ type RegisterMsg struct {
 	// GPUInfo describes GPU(s) installed on the worker host.
 	GPUInfo GPUInfo `json:"gpu_info"`
 
+	// ScratchGB is the size, in GiB, of the volume the worker's session
+	// directories are on: OpenJD's amount.worker.disk.scratch. 0 when unknown.
+	ScratchGB int `json:"scratch_gb,omitempty"`
+
 	// MaxConcurrentTasks is unused: the worker does not set it and the server
 	// does not read it. The server gates a worker's capacity by its CPUCount.
 	MaxConcurrentTasks int `json:"max_concurrent_tasks,omitempty"`
@@ -729,6 +733,12 @@ type AssignMsg struct {
 	// Staging is the manifest of job-level PATH parameters to stage locally,
 	// present only when the stage_locally delivery is enabled.
 	Staging []StageEntry `json:"staging,omitempty"`
+
+	// GPUs is how many of the worker's GPUs the task reserved, and so how many
+	// the worker gives it (see internal/worker/gpualloc). 0, which is omitted,
+	// leaves the task every GPU. It does not affect [ProtocolVersion]: a
+	// worker that does not know the key gives the task every GPU.
+	GPUs int `json:"gpus,omitempty"`
 
 	// LogChecks is the step's SQI_LOG_CHECKS block, present only when the step
 	// carries one. The server only leases such a task to a worker that

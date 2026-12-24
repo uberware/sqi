@@ -51,6 +51,7 @@ import (
 
 	"github.com/uberware/sqi/internal/openjd/logprogress"
 	"github.com/uberware/sqi/internal/worker/cancel"
+	"github.com/uberware/sqi/internal/worker/gpualloc"
 	"github.com/uberware/sqi/internal/worker/lease"
 	"github.com/uberware/sqi/internal/worker/memwatch"
 	"github.com/uberware/sqi/internal/worker/metrics"
@@ -246,6 +247,10 @@ type Config struct {
 	// is published; the onExit actions run on after it. Zero waits for as
 	// long as they run.
 	EnvironmentExitWait time.Duration
+
+	// GPUs hands this host's GPUs to the tasks that reserve them. Nil gives
+	// every task every GPU.
+	GPUs *gpualloc.Allocator
 }
 
 // HealthGate reports why the worker should take no work, "" when it may (the
@@ -310,10 +315,21 @@ type taskRun struct {
 	// it is closed. Protected by Executor.mu.
 	exited chan struct{}
 
+	// releaseGPUs gives back the GPUs the run was given. Set by Dispatch
+	// before the run is registered, and safe to call twice; see freeGPUs.
+	releaseGPUs func()
+
 	// ending is set when endSession starts: the run has reached its outcome,
 	// so the shutdown drain does not count it as killed. Protected by
 	// Executor.mu.
 	ending bool
+}
+
+// freeGPUs gives back the run's GPUs, if it was given any.
+func (r *taskRun) freeGPUs() {
+	if r.releaseGPUs != nil {
+		r.releaseGPUs()
+	}
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -484,6 +500,12 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 		jobID:     msg.JobID,
 		meter:     e.cfg.Memory.NewMeter(),
 	}
+	gpuEnv, releaseGPUs := e.cfg.GPUs.Take(msg.GPUs)
+	run.releaseGPUs = releaseGPUs
+	if len(gpuEnv) > 0 {
+		e.logger.InfoContext(ctx, "executor: giving the task its GPUs",
+			slog.String("task_id", msg.TaskID), slog.String("attempt_id", msg.AttemptID), slog.Any("env", gpuEnv))
+	}
 
 	// wg.Add(1) before addActiveTask closes the TOCTOU window: if DrainAndShutdown
 	// polls activeTasks and sees this task, the WaitGroup counter is already ≥1,
@@ -500,7 +522,8 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 	runCtx, runCancel := context.WithCancel(e.execCtx)
 	e.applyCancelFunc(run, runCancel)
 
-	sess, err := e.sessionMgr.Create(runCtx, msg, session.WithOutput(e.envSink(msg)), session.WithMeter(run.meter))
+	sess, err := e.sessionMgr.Create(runCtx, msg,
+		session.WithOutput(e.envSink(msg)), session.WithMeter(run.meter), session.WithBaseEnv(gpuEnv))
 	if err != nil {
 		return e.failSetup(ctx, msg, run, runCtx, runCancel, err)
 	}
@@ -699,6 +722,9 @@ func (e *Executor) unfinishedRuns() int {
 // removeActiveTask removes run from the active-tasks map and decrements the
 // Prometheus gauge.
 func (e *Executor) removeActiveTask(run *taskRun) {
+	// endSession gives the GPUs back before the status; this covers a run that
+	// ended without one.
+	run.freeGPUs()
 	e.mu.Lock()
 	if e.activeTasks[run.attemptID] == run {
 		delete(e.activeTasks, run.attemptID)
@@ -782,6 +808,9 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 			continue
 		}
 		found = true
+		// The server frees a canceled task's GPUs at once, so its replacement
+		// can arrive while this run is still stopping.
+		run.freeGPUs()
 		if run.cancelFunc != nil {
 			stop = append(stop, run.cancelFunc)
 			continue

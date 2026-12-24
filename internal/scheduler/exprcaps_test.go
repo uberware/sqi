@@ -624,6 +624,7 @@ func TestHandleWorkerRegister_EveryWireFieldReachesTheStore(t *testing.T) {
 		WorkerVersion:      "v0.9.9",
 		CPUCount:           16,
 		RAMMb:              32768,
+		ScratchGB:          931,
 		GPUInfo:            protocol.GPUInfo{Vendor: "NVIDIA", Model: "RTX4090", VRAMMb: 24576, Count: 2},
 		MaxConcurrentTasks: 4,
 		Tags:               map[string]string{"env": "prod"},
@@ -672,6 +673,7 @@ func TestHandleWorkerRegister_EveryWireFieldReachesTheStore(t *testing.T) {
 		{"worker_version", w.Version, sent.WorkerVersion},
 		{"cpu_count", w.CPUCount, sent.CPUCount},
 		{"ram_mb", w.RAMMb, sent.RAMMb},
+		{"scratch_gb", w.ScratchGB, sent.ScratchGB},
 		{"gpu_info.vendor", w.GPUInfo.Vendor, sent.GPUInfo.Vendor},
 		{"gpu_info.model", w.GPUInfo.Model, sent.GPUInfo.Model},
 		{"gpu_info.vram_mb", w.GPUInfo.VRAMMb, sent.GPUInfo.VRAMMb},
@@ -743,6 +745,7 @@ func TestHandleWorkerRegister_EveryWireFieldReachesTheStore(t *testing.T) {
 var persistedRegisterFields = []string{
 	"WorkerID", "InstanceID", "FarmID", "QueueIDs", "Name", "Hostname", "IPAddress",
 	"ComputeLocation", "OS", "OSVersion", "Arch", "WorkerVersion", "CPUCount", "RAMMb",
+	"ScratchGB",
 	"GPUInfo", "Tags", "ExprLimits", "Extensions", "Interfaces", "CloudInstanceID",
 }
 

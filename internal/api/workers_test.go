@@ -95,6 +95,7 @@ func seedWorker(t *testing.T, st *fake.Store, status store.WorkerStatus) store.W
 		Version:      "v0.1.0",
 		CPUCount:     16,
 		RAMMb:        32768,
+		ScratchGB:    931,
 		Status:       status,
 		RegisteredAt: now,
 		UpdatedAt:    now,
@@ -360,6 +361,9 @@ func TestGetWorker(t *testing.T) {
 		}
 		if resp.Version != "v0.1.0" {
 			t.Errorf("version = %q, want v0.1.0", resp.Version)
+		}
+		if resp.ScratchGB != 931 {
+			t.Errorf("scratch_gb = %d, want 931", resp.ScratchGB)
 		}
 		// No active task seeded: current_tasks should be empty.
 		if len(resp.CurrentTasks) != 0 {

@@ -1793,6 +1793,20 @@ The memory of each GPU, in place of the detected value. On a machine with
 different GPUs, use the smallest one's. It has no effect on a worker that
 reports no GPU.
 
+### `capabilities.scratch_gb`
+
+| | |
+|---|---|
+| **Type** | `int` (GiB) |
+| **Default** | unset (the size of the session directory's volume) |
+| **Env var** | `SQI_WORKER_CAPABILITIES_SCRATCH_GB` |
+| **Since** | v0.7.0 |
+
+The scratch space the worker reports, matched against
+`amount.worker.disk.scratch`. `0` reports none, which keeps jobs that require
+scratch space off the machine. Use it when tasks write somewhere other than the
+session directory, or to hold some of the disk back.
+
 ---
 
 ## `staging` — Local path staging (`stage_locally` delivery)
@@ -2315,6 +2329,7 @@ log_streamer:
 | `capabilities.disable` | `[]string` | `[]` | `SQI_WORKER_CAPABILITIES_DISABLE` | — | |
 | `capabilities.gpu.count` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_COUNT` | — | v0.7.0 |
 | `capabilities.gpu.memory_mb` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB` | — | v0.7.0 |
+| `capabilities.scratch_gb` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_SCRATCH_GB` | — | v0.7.0 |
 | `staging.scratch_dir` | string | `""` | — (config file only) | — | |
 | `staging.sync_command` | string | `""` | — (config file only) | — | |
 | `staging.defaults` | bool | `true` | `SQI_STAGING_DEFAULTS` | — | |

@@ -16,6 +16,7 @@ package scheduler
 //	amount.worker.memory          → worker.RAMMb
 //	amount.worker.gpu             → worker.GPUInfo.Count
 //	amount.worker.gpu.memory      → worker.GPUInfo.VRAMMb (per-device; all GPUs assumed identical)
+//	amount.worker.disk.scratch    → worker.ScratchGB
 //	amount.worker.usagepool.<n>   → usage pool named n must have capacity
 //
 // gpu.memory matches against the per-device VRAM of a worker's homogeneous
@@ -184,6 +185,7 @@ var workerAmountValue = map[string]func(store.Worker) int{
 	store.AmountMemory:    func(w store.Worker) int { return w.RAMMb },
 	store.AmountGPU:       func(w store.Worker) int { return w.GPUInfo.Count },
 	store.AmountGPUMemory: func(w store.Worker) int { return w.GPUInfo.VRAMMb },
+	store.AmountScratch:   func(w store.Worker) int { return w.ScratchGB },
 }
 
 // checkAmounts evaluates all amount requirements against the worker's hardware

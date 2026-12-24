@@ -547,9 +547,8 @@ presets:
         installation has executed it. The goldens show the shared
         scene-pattern substitution; the windows-path case shows a native
         C:\... pattern reaching the renderer intact. A bad pattern is rejected
-        at submission. Scheduling gates on the redshift install tag, not on a
-        detected GPU. The operator excludes a host with no usable GPU
-        (capabilities.disable). Unverified: licensing, device selection and
+        at submission. Scheduling gates on the redshift install tag and on at
+        least one reported GPU. Unverified: licensing, device selection and
         exit codes.
     tier3:
       case: TestPresetTier3/redshift-standalone-render/default

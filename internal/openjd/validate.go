@@ -781,13 +781,13 @@ var reservedCapabilityScopes = map[string]bool{
 // specDefinedCapabilities are the full capability names the OpenJD 2023-09
 // spec defines under a reserved scope. Read-only after initialization.
 var specDefinedCapabilities = map[string]bool{
-	store.AmountVCPU:             true,
-	store.AmountMemory:           true,
-	store.AmountGPU:              true,
-	store.AmountGPUMemory:        true,
-	"amount.worker.disk.scratch": true,
-	"attr.worker.os.family":      true,
-	"attr.worker.cpu.arch":       true,
+	store.AmountVCPU:        true,
+	store.AmountMemory:      true,
+	store.AmountGPU:         true,
+	store.AmountGPUMemory:   true,
+	store.AmountScratch:     true,
+	"attr.worker.os.family": true,
+	"attr.worker.cpu.arch":  true,
 }
 
 // sqiReservedScopeNames are capability names sqi defines under the reserved

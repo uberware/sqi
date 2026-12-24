@@ -238,7 +238,8 @@ func (r *Registrar) Register(ctx context.Context) error {
 			VRAMMb: r.caps.GPU.VRAMMb,
 			Count:  r.caps.GPU.Count,
 		},
-		Tags: r.caps.Tags,
+		ScratchGB: r.caps.ScratchGB,
+		Tags:      r.caps.Tags,
 		ExprLimits: protocol.ExprLimits{
 			OperationLimit:          r.exprLimits.OperationLimit,
 			MemoryLimit:             r.exprLimits.MemoryLimit,

@@ -142,6 +142,7 @@ type workerResponse struct {
 	Version         string            `json:"version,omitempty"`
 	CPUCount        int               `json:"cpu_count,omitempty"`
 	RAMMb           int               `json:"ram_mb,omitempty"`
+	ScratchGB       int               `json:"scratch_gb,omitempty"`
 	GPU             gpuInfoResponse   `json:"gpu"`
 	Tags            map[string]string `json:"tags,omitempty"`
 	Status          string            `json:"status"`
@@ -663,6 +664,7 @@ func toWorkerResponse(wk store.Worker, srv openjd.ExprLimits) workerResponse {
 		Version:         wk.Version,
 		CPUCount:        wk.CPUCount,
 		RAMMb:           wk.RAMMb,
+		ScratchGB:       wk.ScratchGB,
 		GPU: gpuInfoResponse{
 			Vendor: wk.GPUInfo.Vendor,
 			Model:  wk.GPUInfo.Model,

@@ -107,6 +107,15 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(code)
 
+	case "printenv":
+		// Print the variable SQI_TEST_PRINT_VAR names, after sleeping for
+		// SQI_TEST_SLEEP when it is set.
+		if dur, err := time.ParseDuration(os.Getenv("SQI_TEST_SLEEP")); err == nil {
+			time.Sleep(dur)
+		}
+		fmt.Println(os.Getenv(os.Getenv("SQI_TEST_PRINT_VAR")))
+		os.Exit(0)
+
 	case "args":
 		// Print the arguments this process was started with, "|"-joined, so a
 		// test can see exactly what the worker passed.
@@ -492,16 +501,26 @@ func waitForStatus(t *testing.T, nc *stubNATS, n int, timeout time.Duration) {
 // publishes only the terminal.
 func waitForTerminal(t *testing.T, nc *stubNATS, timeout time.Duration) {
 	t.Helper()
+	waitForTerminals(t, nc, 1, timeout)
+}
+
+// waitForTerminals is [waitForTerminal] for n terminal statuses.
+func waitForTerminals(t *testing.T, nc *stubNATS, n int, timeout time.Duration) {
+	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		ended := 0
 		for _, st := range nc.statuses() {
 			if st != "running" {
-				return
+				ended++
 			}
+		}
+		if ended >= n {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for a terminal status; got %v", nc.statuses())
+	t.Fatalf("timed out waiting for %d terminal statuses; got %v", n, nc.statuses())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

@@ -103,6 +103,9 @@ func (e *Executor) endSession(msg *protocol.AssignMsg, handBack bool) *taskRun {
 			e.exitEnvironments(msg, run, sess)
 		}
 		e.flushTaskLogs(context.Background(), msg, sessionID)
+		// Given back before the status is sent: the server counts the GPUs
+		// free from then on and may lease this worker their next task.
+		run.freeGPUs()
 	})
 	return run
 }

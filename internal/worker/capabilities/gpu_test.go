@@ -68,10 +68,10 @@ func TestDiscreteGPU(t *testing.T) {
 		{"AMD card", []displayAdapter{amd}, laptopIntegrated, GPUInfo{Vendor: "AMD", Model: amd.model, VRAMMb: 16384, Count: 1}},
 		{"Intel Arc card beside an integrated Intel GPU", []displayAdapter{laptopIntel, arc}, laptopIntegrated, GPUInfo{Vendor: "Intel", Model: arc.model, VRAMMb: 16384, Count: 1}},
 		{"two identical cards", []displayAdapter{laptopNVIDIA, laptopNVIDIA}, laptopIntegrated, GPUInfo{Vendor: "NVIDIA", Model: laptopNVIDIA.model, VRAMMb: 8192, Count: 2}},
-		{"mixed cards describe the one with the least memory", []displayAdapter{amd, laptopNVIDIA}, laptopIntegrated, GPUInfo{Vendor: "NVIDIA", Model: laptopNVIDIA.model, VRAMMb: 8192, Count: 2}},
 		{"unknown memory still counts", []displayAdapter{with(laptopNVIDIA, func(a *displayAdapter) { a.memory = 0 })}, laptopIntegrated, GPUInfo{Vendor: "NVIDIA", Model: laptopNVIDIA.model, Count: 1}},
 		{"disabled card", []displayAdapter{with(laptopNVIDIA, func(a *displayAdapter) { a.working = false })}, laptopIntegrated, GPUInfo{}},
 		{"card on the fallback display driver", []displayAdapter{with(laptopNVIDIA, func(a *displayAdapter) { a.service = "BasicDisplay" })}, laptopIntegrated, GPUInfo{}},
+		{"mixed cards describe the one with the least memory", []displayAdapter{amd, laptopNVIDIA}, laptopIntegrated, GPUInfo{Vendor: "NVIDIA", Model: laptopNVIDIA.model, VRAMMb: 8192, Count: 2, Mixed: true}},
 		{"virtual adapter", []displayAdapter{{hardwareID: `ROOT\BasicRender`, model: "Microsoft Basic Render Driver", working: true}}, laptopIntegrated, GPUInfo{}},
 		{"other PCI vendor", []displayAdapter{{hardwareID: `PCI\VEN_1414&DEV_5353`, model: "Microsoft Hyper-V Video", working: true}}, laptopIntegrated, GPUInfo{}},
 	}
@@ -245,13 +245,13 @@ func TestConfiguredProbe(t *testing.T) {
 	inner.os = "linux"
 	inner.gpuInfo = GPUInfo{Vendor: "NVIDIA", VRAMMb: 8192, Count: 1}
 
-	caps := Detect(configuredProbe{inner, GPUConfig{MemoryMb: new(4096)}})
+	caps := Detect(configuredProbe{Probe: inner, gpu: GPUConfig{MemoryMb: new(4096)}})
 	if want := (GPUInfo{Vendor: "NVIDIA", VRAMMb: 4096, Count: 1}); caps.GPU != want || caps.OS != "linux" {
 		t.Errorf("caps = %+v, want the probe's values with GPU %+v", caps, want)
 	}
 
 	inner.gpuProbes = 0
-	if caps := Detect(configuredProbe{inner, GPUConfig{Count: new(0)}}); caps.GPU != (GPUInfo{}) {
+	if caps := Detect(configuredProbe{Probe: inner, gpu: GPUConfig{Count: new(0)}}); caps.GPU != (GPUInfo{}) {
 		t.Errorf("GPU = %+v with count 0, want none", caps.GPU)
 	}
 	if inner.gpuProbes != 0 {
@@ -266,5 +266,25 @@ func TestBuildWorkerCapabilities_GPUOverride(t *testing.T) {
 	}
 	if caps.GPU.Count != 3 || caps.GPU.VRAMMb != 1234 {
 		t.Errorf("GPU = %+v, want the configured count 3 and memory 1234", caps.GPU)
+	}
+}
+
+func TestDetectConfigured_KeepsWhatWasDetected(t *testing.T) {
+	detected := GPUInfo{Vendor: "NVIDIA", VRAMMb: 8192, Count: 2}
+	for name, tt := range map[string]struct {
+		cfg  GPUConfig
+		want GPUInfo
+	}{
+		"unset":        {GPUConfig{}, detected},
+		"more claimed": {GPUConfig{Count: new(6)}, detected},
+		"hidden":       {GPUConfig{Count: new(0)}, GPUInfo{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := &countingProbe{}
+			inner.gpuInfo = detected
+			if got := detectConfigured(inner, tt.cfg).DetectedGPU; got != tt.want {
+				t.Errorf("DetectedGPU = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }

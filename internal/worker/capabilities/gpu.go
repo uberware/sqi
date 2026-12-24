@@ -53,6 +53,8 @@ type configuredProbe struct {
 	Probe
 
 	gpu GPUConfig
+	// detected, when set, receives the GPU as it was before the overrides.
+	detected *GPUInfo
 }
 
 // GPUInfo does not query a GPU the configuration hides, so that hiding one also
@@ -61,7 +63,20 @@ func (p configuredProbe) GPUInfo() GPUInfo {
 	if p.gpu.Count != nil && *p.gpu.Count == 0 {
 		return GPUInfo{}
 	}
-	return p.gpu.apply(p.Probe.GPUInfo())
+	info := p.Probe.GPUInfo()
+	if p.detected != nil {
+		*p.detected = info
+	}
+	return p.gpu.apply(info)
+}
+
+// detectConfigured is [Detect] with the operator's GPU overrides in place,
+// keeping what was detected beside what is advertised.
+func detectConfigured(p Probe, cfg GPUConfig) Capabilities {
+	var detected GPUInfo
+	caps := Detect(configuredProbe{Probe: p, gpu: cfg, detected: &detected})
+	caps.DetectedGPU = detected
+	return caps
 }
 
 // within returns probe's result. It returns the zero value, and logs a warning
@@ -149,6 +164,7 @@ func discreteGPU(adapters []displayAdapter, integrated map[pciID]bool) GPUInfo {
 			continue
 		}
 		mb := int(min(a.memory/(1024*1024), math.MaxInt32))
+		gpu.Mixed = gpu.Mixed || (gpu.Count > 0 && vendor != gpu.Vendor)
 		if gpu.Count == 0 || mb < gpu.VRAMMb {
 			gpu.Vendor, gpu.Model, gpu.VRAMMb = vendor, a.model, mb
 		}

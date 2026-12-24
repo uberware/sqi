@@ -836,3 +836,28 @@ func TestEligible_PriorityOrdering(t *testing.T) {
 		t.Error("low-priority job: expected eligible")
 	}
 }
+
+// TestWorkerEligible_ScratchSpace pins that amount.worker.disk.scratch, in GiB,
+// is matched against the worker's scratch volume.
+func TestWorkerEligible_ScratchSpace(t *testing.T) {
+	step := func(lo, hi *string) store.Step {
+		return store.Step{HostRequirements: &store.StepHostRequirements{
+			Amounts: []store.StepAmountRequirement{{Name: "amount.worker.disk.scratch", Min: lo, Max: hi}},
+		}}
+	}
+	for _, tc := range []struct {
+		name string
+		step store.Step
+		gb   int
+		want bool
+	}{
+		{"enough", step(new("100"), nil), 100, true},
+		{"too small", step(new("100"), nil), 99, false},
+		{"over the max", step(nil, new("500")), 501, false},
+		{"none reported", step(new("1"), nil), 0, false},
+	} {
+		if got := scheduler.WorkerEligible(store.Worker{ID: "w", ScratchGB: tc.gb}, store.Job{}, tc.step, nil, nil); got != tc.want {
+			t.Errorf("%s: eligible = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

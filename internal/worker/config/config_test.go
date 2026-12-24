@@ -981,3 +981,37 @@ func TestNormalizeTLSMode_AcceptsBoolSynonyms(t *testing.T) {
 		t.Error("normalizeTLSMode accepted \"maybe\"")
 	}
 }
+
+func TestLoad_CapabilitiesScratch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker.yaml")
+	if err := os.WriteFile(path, []byte("capabilities:\n  scratch_gb: 500\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(t *testing.T) int {
+		t.Helper()
+		cfg, err := Load(path, FlagOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Capabilities.ScratchGB == nil {
+			t.Fatal("scratch_gb unset")
+		}
+		return *cfg.Capabilities.ScratchGB
+	}
+	if got := load(t); got != 500 {
+		t.Errorf("file: scratch_gb = %d, want 500", got)
+	}
+	t.Setenv("SQI_WORKER_CAPABILITIES_SCRATCH_GB", "0")
+	if got := load(t); got != 0 {
+		t.Errorf("environment: scratch_gb = %d, want 0", got)
+	}
+}
+
+func TestValidate_RejectsNegativeScratch(t *testing.T) {
+	cfg := Default()
+	cfg.Capabilities.ScratchGB = new(-1)
+	errs := Validate(cfg)
+	if len(errs) != 1 || errs[0].Field != "capabilities.scratch_gb" {
+		t.Errorf("Validate = %v, want one error on capabilities.scratch_gb", errs)
+	}
+}

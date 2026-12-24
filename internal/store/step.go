@@ -89,6 +89,7 @@ type Step struct {
 //   - "amount.worker.memory"         → worker RAM in MiB
 //   - "amount.worker.gpu"            → worker GPU count
 //   - "amount.worker.gpu.memory"     → worker GPU VRAM in MiB
+//   - "amount.worker.disk.scratch"   → worker scratch volume size in GiB
 //   - "amount.worker.usagepool.<name>" → named usage pool (capacity check)
 type StepHostRequirements struct {
 	// Amounts are quantifiable requirements such as CPUs, RAM, or GPU VRAM.

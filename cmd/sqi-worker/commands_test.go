@@ -483,3 +483,15 @@ func TestPlanCommands_OperatorEntryWinsWhole(t *testing.T) {
 		t.Errorf("report = %+v, want source %q with no args", r, sourceConfig)
 	}
 }
+
+func TestBuildCapabilities_ScratchIsTheSessionVolume(t *testing.T) {
+	cfg := workerconfig.Default()
+	cfg.Worker.SessionDir = filepath.Join(t.TempDir(), "sessions")
+	caps, _, err := buildCapabilities(cfg, fakeCheckEnv{goos: "linux"})
+	if err != nil {
+		t.Fatalf("buildCapabilities: %v", err)
+	}
+	if want := capabilities.ScratchGB(cfg.Worker.SessionDir, nil); caps.ScratchGB != want || want <= 0 {
+		t.Errorf("ScratchGB = %d, want the session volume's %d", caps.ScratchGB, want)
+	}
+}

@@ -3077,6 +3077,7 @@ tags relate to the reference DCC products/presets.
 | `capabilities.disable` | `[]string` | `[]` | `SQI_WORKER_CAPABILITIES_DISABLE` (comma-separated, appended) | Turn off a built-in detector by tag name, e.g. `[blender]`. |
 | `capabilities.gpu.count` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_COUNT` | Number of GPUs to report in place of the detected number; `0` reports none. |
 | `capabilities.gpu.memory_mb` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB` | Memory of each GPU in MiB, in place of the detected value. |
+| `capabilities.scratch_gb` | int | unset (detected) | `SQI_WORKER_CAPABILITIES_SCRATCH_GB` | Scratch space to report in GiB, in place of the session volume's size; `0` reports none. |
 
 ```yaml
 capabilities:
