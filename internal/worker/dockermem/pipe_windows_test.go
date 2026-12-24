@@ -27,8 +27,8 @@ func TestMemory_OverANamedPipe(t *testing.T) {
 		Handler:           &daemon{stats: map[string]string{idA: `{"commitbytes":77}`}},
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	go srv.Serve(l)                   //nolint:errcheck // ends when the test closes it
-	t.Cleanup(func() { srv.Close() }) //nolint:errcheck // cleanup
+	go srv.Serve(l) //nolint:errcheck // ends when the test closes it
+	t.Cleanup(func() { srv.Close() })
 
 	dir := t.TempDir()
 	write(t, dir, "sqi-container.cid", idA)
