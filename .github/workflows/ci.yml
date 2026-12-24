@@ -494,9 +494,9 @@ jobs:
   # Windows-only break in test code (a POSIX-only test referencing
   # SysProcAttr.Credential, say). The windows/amd64 step builds every
   # internal package and vets internal/worker/..., cmd/..., the Windows
-  # service packages (internal/winsvc, internal/secretin, internal/log) and
-  # internal/configinit; vet
-  # type-checks _test.go files. test/winservice is behind the `winservice`
+  # service packages (internal/winsvc, internal/secretin, internal/log),
+  # internal/configinit and internal/fsutil; vet type-checks _test.go files.
+  # test/winservice is behind the `winservice`
   # build tag and //go:build windows, so the vet line passes the tag (no
   # other package uses it).
   cross-compile:
@@ -539,7 +539,7 @@ jobs:
         if: env.BUILD == 'true' && matrix.goos == 'windows' && matrix.goarch == 'amd64'
         run: |
           GOOS=windows GOARCH=amd64 go build ./internal/... ./cmd/...
-          GOOS=windows GOARCH=amd64 go vet -tags winservice ./internal/worker/... ./internal/winsvc/... ./internal/configinit/... ./internal/secretin/... ./internal/log/... ./cmd/... ./test/winservice/...
+          GOOS=windows GOARCH=amd64 go vet -tags winservice ./internal/worker/... ./internal/winsvc/... ./internal/configinit/... ./internal/secretin/... ./internal/log/... ./internal/fsutil/... ./cmd/... ./test/winservice/...
 
       # The worker's macOS-only files (internal/worker/proctree's sysctl
       # process reader and libproc CPU-time counter) run in no pull-request
@@ -1520,8 +1520,10 @@ jobs:
   # is every package with GOOS-conditional behavior. internal/worker/isolation,
   # internal/worker/executor, internal/worker/proctree, internal/worker/staging,
   # cmd/sqi-worker, the Windows service packages (internal/winsvc,
-  # internal/secretin, internal/log, cmd/sqi-server) and internal/configinit
-  # carry _windows.go or _windows_test.go files.
+  # internal/secretin, internal/log, cmd/sqi-server), internal/configinit and
+  # internal/fsutil carry _windows.go or _windows_test.go files.
+  # internal/brokerauth and internal/worker/enroll store the worker's key
+  # through internal/fsutil, whose file access rules differ on Windows.
   # internal/worker/envutil and internal/worker/session branch on
   # runtime.GOOS in their tests, so only a Windows run executes the Windows
   # branch. internal/worker/procout reads a task's output through OS pipes,
@@ -1552,7 +1554,7 @@ jobs:
       # The version matches the ubuntu step's pin; keep the two in step.
       # Scoped to the packages with per-GOOS code (the worker tree, both cmd
       # packages, internal/winsvc, internal/configinit, internal/secretin,
-      # internal/log) plus
+      # internal/log, internal/fsutil) plus
       # internal/brokerauth and internal/tlsutil; a full-module run would
       # repeat the ubuntu job's findings. ./test/winservice/... is
       # behind the `winservice` build tag (set in .golangci.yml) and
@@ -1561,7 +1563,7 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.13.1
-          args: --timeout=5m ./cmd/sqi-worker/... ./cmd/sqi-server/... ./internal/worker/... ./internal/winsvc/... ./internal/configinit/... ./internal/secretin/... ./internal/log/... ./internal/brokerauth/... ./internal/tlsutil/... ./test/winservice/...
+          args: --timeout=5m ./cmd/sqi-worker/... ./cmd/sqi-server/... ./internal/worker/... ./internal/winsvc/... ./internal/configinit/... ./internal/secretin/... ./internal/log/... ./internal/fsutil/... ./internal/brokerauth/... ./internal/tlsutil/... ./test/winservice/...
 
       # The job comment explains the package list. -count=1 disables the test
       # cache so a cached pass cannot stand in for a run. -v and the tee give
@@ -1572,6 +1574,7 @@ jobs:
         run: |
           go test -count=1 -v \
             ./internal/worker/isolation/... \
+            ./internal/worker/enroll/... \
             ./internal/worker/executor/... \
             ./internal/worker/proctree/... \
             ./internal/worker/procout/... \
@@ -1583,6 +1586,8 @@ jobs:
             ./internal/configinit/... \
             ./internal/secretin/... \
             ./internal/log/... \
+            ./internal/fsutil/... \
+            ./internal/brokerauth/... \
             ./cmd/sqi-server/... \
             ./cmd/sqi-worker/... 2>&1 | tee windows-unit.log
 
@@ -1711,6 +1716,14 @@ jobs:
             TestRotatingFile_BackupShiftFailurePutsCurrentFileBack
             TestRotatingFile_RecoversAfterFailedReopen
             TestRotatingFile_CloseAfterUnrecoveredReopenIsNil
+            # Key file permissions (internal/fsutil, internal/brokerauth).
+            # The subtests are listed because they skip in a session that
+            # is not elevated, and a test whose subtests all skip still
+            # passes.
+            TestIsRestricted_AcceptsTheReadingUser/written_by_WriteSecret
+            TestIsRestricted_AcceptsTheReadingUser/restricted_with_icacls
+            TestIsRestricted_RejectsAnotherAccount
+            TestRestrictHint_CommandMakesTheSeedLoadable
             # Secret reading (internal/secretin), non-console fallback only:
             # these read from a strings.Reader, so the no-echo console path
             # is not exercised.
