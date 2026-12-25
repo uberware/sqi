@@ -509,7 +509,7 @@ func NewRouter(cfg Config, deps Deps, logger *slog.Logger, m *metrics.Metrics, h
 	products := productHandlerFor(cfg, deps, notifier, logger)
 	labels := labelHandlerFor(deps, notifier, logger)
 	presets := newPresetHandler(deps.PresetLib, deps.Products, deps.Store, logger,
-		cfg.ExprLimits, cfg.ExprSubmissionDeadline)
+		cfg.ExprLimits, cfg.ExprSubmissionDeadline, deps.Version.Version)
 	diagnostics := newDiagnosticsHandler(deps.DiagReader, logger)
 	servers := newServersHandler(deps.Store, deps.Servers, logger)
 	versionH := newVersionHandler(deps.Version)

@@ -30,6 +30,8 @@ type fakeLib struct {
 	entries    []presetlib.IndexEntry
 	defs       map[string]store.Product // keyed by entry.Name
 	defErr     error
+	// defCalls counts FetchDefinition calls.
+	defCalls int
 	// lastOpts records the ValidateOptions of the most recent FetchDefinition
 	// call, so a test can assert the operator's EXPR limits and this request's
 	// deadline reach the validator rather than being dropped.
@@ -49,6 +51,7 @@ func (f *fakeLib) FetchDefinition(
 	_ context.Context, e presetlib.IndexEntry, opts product.ValidateOptions,
 ) (store.Product, error) {
 	f.lastOpts = opts
+	f.defCalls++
 	if f.defErr != nil {
 		return store.Product{}, f.defErr
 	}
@@ -81,9 +84,21 @@ func newPresetTestServerWith(
 	t *testing.T, lib PresetLibrary, limits openjd.ExprLimits, deadline time.Duration,
 ) *presetTestSrv {
 	t.Helper()
+	return buildPresetTestServer(lib, limits, deadline, "")
+}
+
+// newPresetTestServerAt builds the server as a given sqi version.
+func newPresetTestServerAt(t *testing.T, lib PresetLibrary, version string) *presetTestSrv {
+	t.Helper()
+	return buildPresetTestServer(lib, openjd.ExprLimits{}, 0, version)
+}
+
+func buildPresetTestServer(
+	lib PresetLibrary, limits openjd.ExprLimits, deadline time.Duration, version string,
+) *presetTestSrv {
 	st := fake.New()
 	catalog := product.NewCatalog(st)
-	h := newPresetHandler(lib, catalog, st, newTestLogger(), limits, deadline)
+	h := newPresetHandler(lib, catalog, st, newTestLogger(), limits, deadline, version)
 	r := chi.NewRouter()
 	r.Get("/api/v1/presets", h.listPresets)
 	r.Get("/api/v1/presets/{name}", h.getPreset)
@@ -651,5 +666,119 @@ func TestPresets_DeadlineErrorMatchesTheRealSentinel(t *testing.T) {
 	}
 	if !isSubmitDeadlineError(err) {
 		t.Fatal("isSubmitDeadlineError does not recognize the synthesized deadline error")
+	}
+}
+
+func decodePreset[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+	t.Helper()
+	var got T
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return got
+}
+
+func versionEntry(version, minimum, sum string) presetlib.IndexEntry {
+	return presetlib.IndexEntry{
+		Name: "maya-render", Title: "Maya Render", Version: version,
+		MinSqiVersion: minimum, Sha256: sum,
+	}
+}
+
+func seedInstalled(t *testing.T, st *fake.Store, sum string) {
+	t.Helper()
+	_, err := st.CreateProduct(t.Context(), store.Product{
+		ID: "existing", Name: "maya-render", Source: store.SourceInstalled,
+		OriginRef: "maya-render", OriginFingerprint: sum,
+		Template: validTemplate, Format: store.TemplateFormatYAML,
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+}
+
+func TestPresets_ListGivesOnePresetPerName(t *testing.T) {
+	lib := &fakeLib{configured: true, entries: []presetlib.IndexEntry{
+		versionEntry("1.0.0", "", "old"), versionEntry("1.1.0", "0.8.0", "new"),
+	}}
+	srv := newPresetTestServerAt(t, lib, "v0.7.0")
+
+	got := decodePreset[[]presetResponse](t, serveJSON(t, srv, http.MethodGet, "/api/v1/presets", nil))
+	if len(got) != 1 || got[0].Version != "1.0.0" || got[0].Status != "not_installed" {
+		t.Fatalf("list = %+v, want one not_installed preset at 1.0.0", got)
+	}
+}
+
+func TestPresets_RequiresNewer(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed=%v", installed), func(t *testing.T) {
+			lib := &fakeLib{
+				configured: true,
+				entries:    []presetlib.IndexEntry{versionEntry("1.1.0", "0.8.0", "new")},
+				defs:       map[string]store.Product{"maya-render": sampleDef("maya-render")},
+			}
+			srv := newPresetTestServerAt(t, lib, "v0.7.0")
+			if installed {
+				seedInstalled(t, srv.st, "new")
+			}
+
+			list := decodePreset[[]presetResponse](t, serveJSON(t, srv, http.MethodGet, "/api/v1/presets", nil))
+			if len(list) != 1 || list[0].Status != "requires_newer" || list[0].MinSqiVersion != "0.8.0" {
+				t.Fatalf("list = %+v, want requires_newer for 0.8.0", list)
+			}
+
+			detail := decodePreset[presetDetailResponse](t,
+				serveJSON(t, srv, http.MethodGet, "/api/v1/presets/maya-render", nil))
+			if detail.Status != "requires_newer" || detail.MinSqiVersion != "0.8.0" ||
+				detail.Title != "Maya Render" || detail.Template != "" || detail.Format != "" {
+				t.Errorf("detail = %+v, want index metadata only", detail)
+			}
+
+			rec := serveJSON(t, srv, http.MethodPost, "/api/v1/presets/maya-render/install", nil)
+			const want = `preset "maya-render" requires sqi 0.8.0 or later; this server is v0.7.0`
+			if got := problemDetail(t, rec); rec.Code != http.StatusUnprocessableEntity || got != want {
+				t.Errorf("install = %d %q, want 422 %q", rec.Code, got, want)
+			}
+			if lib.defCalls != 0 {
+				t.Errorf("definition fetched %d times, want 0", lib.defCalls)
+			}
+			p, err := srv.st.GetProductByName(t.Context(), "maya-render")
+			switch {
+			case installed && (err != nil || p.OriginFingerprint != "new"):
+				t.Errorf("installed product changed: %+v, %v", p, err)
+			case !installed && err == nil:
+				t.Error("install stored a product")
+			}
+		})
+	}
+}
+
+// An installed version higher than the one this server selects reads as an
+// update, and installing it stores the selected version.
+func TestPresets_InstalledHigherVersion(t *testing.T) {
+	lib := &fakeLib{
+		configured: true,
+		entries: []presetlib.IndexEntry{
+			versionEntry("1.0.0", "", "old"), versionEntry("1.1.0", "0.8.0", "new"),
+		},
+		defs: map[string]store.Product{"maya-render": sampleDef("maya-render")},
+	}
+	srv := newPresetTestServerAt(t, lib, "v0.7.0")
+	seedInstalled(t, srv.st, "new")
+
+	list := decodePreset[[]presetResponse](t, serveJSON(t, srv, http.MethodGet, "/api/v1/presets", nil))
+	if len(list) != 1 || list[0].Status != "update_available" {
+		t.Fatalf("list = %+v, want update_available", list)
+	}
+	rec := serveJSON(t, srv, http.MethodPost, "/api/v1/presets/maya-render/install", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install = %d; body=%s", rec.Code, rec.Body)
+	}
+	p, err := srv.st.GetProductByName(t.Context(), "maya-render")
+	if err != nil || p.OriginFingerprint != "old" {
+		t.Errorf("stored fingerprint = %q, %v; want the selected version's", p.OriginFingerprint, err)
 	}
 }

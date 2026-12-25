@@ -12,13 +12,8 @@ import { filterBySearch } from '@/utils/filterBySearch'
 import { usePresets, queryKeys, fetchPresets } from '@/api/queries'
 import { ApiError } from '@/api/client'
 import type { PresetListItem } from '@/api/types'
+import { presetStatusLabel } from './presetStatus'
 import styles from './PresetLibrary.module.css'
-
-const STATUS_LABEL: Record<string, string> = {
-  not_installed: 'Not installed',
-  installed: 'Installed',
-  update_available: 'Update available',
-}
 
 const UNCATEGORIZED = 'Uncategorized'
 
@@ -131,16 +126,19 @@ export default function PresetLibrary() {
                           <td>{p.version || '—'}</td>
                           <td>
                             <span className={styles.badge} data-status={p.status}>
-                              {STATUS_LABEL[p.status] ?? p.status}
+                              {presetStatusLabel(p)}
                             </span>
                           </td>
                           <td className={styles.actions}>
-                            <ReadmeButton
-                              to={`/presets/${encodeURIComponent(p.name)}?tab=readme`}
-                              label={`View readme for ${p.name}`}
-                              hasReadme
-                              className={styles.readmeBtn}
-                            />
+                            {/* A preset this server cannot run comes without its readme. */}
+                            {p.status !== 'requires_newer' && (
+                              <ReadmeButton
+                                to={`/presets/${encodeURIComponent(p.name)}?tab=readme`}
+                                label={`View readme for ${p.name}`}
+                                hasReadme
+                                className={styles.readmeBtn}
+                              />
+                            )}
                           </td>
                         </tr>
                       ))}

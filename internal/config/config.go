@@ -1321,7 +1321,7 @@ func DefaultConfig() Config {
 			BufferSize: 1000,
 		},
 		PresetLibrary: PresetLibraryConfig{
-			URL: "https://uberware.github.io/sqi-presets/index.json",
+			URL: "https://uberware.github.io/sqi-presets/v2/index.json",
 		},
 		HA: HAConfig{
 			Enabled:  false,

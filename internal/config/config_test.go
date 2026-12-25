@@ -530,7 +530,7 @@ func TestValidate_DiagnosticsZeroBufferSizeAllowed(t *testing.T) {
 // ── Scheduler: job_retention defaults and env overrides ──────────────────────
 
 func TestDefaultConfig_PresetLibraryURL(t *testing.T) {
-	if got := config.DefaultConfig().PresetLibrary.URL; got != "https://uberware.github.io/sqi-presets/index.json" {
+	if got := config.DefaultConfig().PresetLibrary.URL; got != "https://uberware.github.io/sqi-presets/v2/index.json" {
 		t.Fatalf("unexpected default preset library URL: %q", got)
 	}
 }

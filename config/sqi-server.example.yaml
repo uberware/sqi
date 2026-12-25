@@ -551,7 +551,7 @@ preset_library:
   # the web UI (the raw index file, not a repo page). Leave empty to disable the
   # feature. Defaults to the official sqi preset library.
   # Type: string   Env: SQI_PRESET_LIBRARY_URL
-  url: "https://uberware.github.io/sqi-presets/index.json"
+  url: "https://uberware.github.io/sqi-presets/v2/index.json"
 
 # ── High availability ─────────────────────────────────────────────────────────
 ha:

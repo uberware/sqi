@@ -333,9 +333,9 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # presetgen regenerates index.json + the sqi/ definition files in a
-      # checkout of the library repo (merging, so any non-sqi entries survive),
-      # then the step commits and pushes only when something changed. The
+      # presetgen adds new preset versions under v2/ in a checkout of the library
+      # repo (published versions and foreign entries stay), then the step
+      # commits and pushes only when something changed. The
       # fine-grained PAT (SQI_PRESETS_TOKEN) needs Contents: write on the
       # library repo; it authenticates the clone/push as the git password.
       - name: Publish presets to the library repo

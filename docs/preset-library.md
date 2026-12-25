@@ -36,8 +36,18 @@ The preset library operates at two levels:
       "description": "Render a Blender scene with a given frame range.",
       "category":    "Rendering",
       "version":     "1.2.0",
-      "definition":  "blender/blender-render.yaml",
+      "definition":  "blender/blender-render/1.2.0.yaml",
       "sha256":      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name":            "blender-render",
+      "title":           "Blender Render",
+      "description":     "Render a Blender scene with a given frame range.",
+      "category":        "Rendering",
+      "version":         "1.3.0",
+      "min_sqi_version": "0.7.0",
+      "definition":      "blender/blender-render/1.3.0.yaml",
+      "sha256":          "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
     }
   ]
 }
@@ -45,7 +55,7 @@ The preset library operates at two levels:
 
 `definition` is a path relative to the index URL. If the index is at
 `https://example.com/presets/index.json`, the definition above is fetched from
-`https://example.com/presets/blender/blender-render.yaml`.
+`https://example.com/presets/blender/blender-render/1.2.0.yaml`.
 
 `sha256` is the hex-encoded SHA-256 hash of the definition file's raw content. It
 serves two purposes: integrity (the downloaded bytes match what the index
@@ -57,6 +67,28 @@ The index carries `description`, which the preset list page searches, but not
 `readme`. A preset's readme arrives with its definition when its detail page is
 opened.
 
+### Versions and `min_sqi_version`
+
+An index may list several versions of one preset, as entries with the same
+`name`. `min_sqi_version` is optional and names the oldest sqi release that can
+run that version; without it, any server can. A server is offered one version of
+each preset:
+
+- the highest `version` whose minimum it meets, comparing `X.Y.Z` numbers as
+  numbers (`1.10.0` is above `1.9.0`);
+- if it meets none, the preset is listed as needing a newer sqi and cannot be
+  installed.
+
+A release candidate counts as its release: `v0.7.0-rc1` meets a minimum of
+`0.7.0`. A build that is not a release, such as a source build, meets every
+minimum. An entry whose `min_sqi_version` is not `X.Y.Z` is skipped, and the
+server logs a warning. A `version` that is not `X.Y.Z` ranks below any that is.
+
+A library with one entry per name works as it is.
+
+In the official library a published version never changes: a change to a preset
+is published under a higher `version`.
+
 ---
 
 ## Configuration
@@ -66,7 +98,7 @@ for the full reference. The short version:
 
 | Key | Default | Env var |
 |---|---|---|
-| `preset_library.url` | `https://uberware.github.io/sqi-presets/index.json` | `SQI_PRESET_LIBRARY_URL` |
+| `preset_library.url` | `https://uberware.github.io/sqi-presets/v2/index.json` | `SQI_PRESET_LIBRARY_URL` |
 
 Set `preset_library.url` to an empty string `""` to disable the feature. When
 disabled, the Browse page shows a "not configured" empty state and all preset REST
@@ -89,7 +121,8 @@ entry shows the name, title, category, version, and current install status:
 |---|---|
 | Not installed | The preset is available in the library but not installed. |
 | Installed | The installed product's SHA-256 matches the index. |
-| Update available | The index SHA-256 has changed since the preset was installed. |
+| Update available | The version offered to this server has a different SHA-256 from the installed one. |
+| Needs sqi X or later | Every version of the preset needs a newer server. An installed copy is left as it is. |
 
 Click **Refresh** to re-fetch the index from the configured URL.
 
@@ -97,7 +130,8 @@ Click **Refresh** to re-fetch the index from the configured URL.
 
 Click a preset name to open its detail page (`/presets/:name`). The page shows the
 full product metadata and the raw OpenJD template (read-only). An **Install**,
-**Update**, or **Reinstall** button appears based on the current status.
+**Update**, or **Reinstall** button appears based on the current status. A preset
+that needs a newer sqi has no button, readme or template.
 
 ### Install
 
@@ -131,9 +165,9 @@ fetched share that fetch.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v1/presets` | List all presets with per-preset status. `?refresh=true` forces a re-fetch of the index. 502 if the index cannot be fetched. |
+| `GET` | `/api/v1/presets` | List all presets, one version of each, with per-preset status. `?refresh=true` forces a re-fetch of the index. 502 if the index cannot be fetched. |
 | `GET` | `/api/v1/presets/{name}` | Preview a preset: metadata, template, and status. 404 if not in the index. 502 if the index cannot be fetched. 422 if the definition cannot be fetched, verified or parsed. |
-| `POST` | `/api/v1/presets/{name}/install` | Install or update the named preset. 201 on first install, 200 on update or reinstall. 404 if not in the index. 409 if a built-in or custom product already uses that name. 422 on SHA-256 mismatch or validation failure. 502 if the index cannot be fetched. |
+| `POST` | `/api/v1/presets/{name}/install` | Install or update the named preset. 201 on first install, 200 on update or reinstall. 404 if not in the index. 409 if a built-in or custom product already uses that name. 422 on SHA-256 mismatch, validation failure, or a preset that needs a newer sqi. 502 if the index cannot be fetched. |
 
 To uninstall, use `DELETE /api/v1/products/{name}`.
 
@@ -168,7 +202,15 @@ Any HTTP server that can serve static files is sufficient:
 
 Set `preset_library.url` to the full URL of your `index.json`. When you update a
 definition file, also update its `sha256` entry in the index so that already-installed
-copies show the **Update available** badge.
+copies show the **Update available** badge. To keep older servers working when a
+new version of a preset needs a newer sqi, keep the old entry and file, and add
+the new version beside them with a `min_sqi_version`. The server reads the
+minimum from the index entry, not from the definition file.
+
+The official library keeps `.../sqi-presets/index.json` for servers older than
+0.7.0 and does not add preset versions to it. A server whose
+`preset_library.url` names that address is not offered newer versions; set it to
+`.../sqi-presets/v2/index.json`.
 
 ---
 

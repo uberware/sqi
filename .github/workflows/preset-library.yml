@@ -3,7 +3,9 @@
 
 name: Preset library
 
-# Validates the published preset library against the validator on this branch.
+# Validates the published preset library against the validator on this branch,
+# and checks that every preset in this repo which differs from its published
+# version has a new version number.
 #
 # A validator change can invalidate content that is already published. A change
 # that tightens validation and corrects every preset in this repo still leaves
@@ -32,6 +34,7 @@ on:
       - "internal/openjd/**"
       - "internal/product/**"
       - "internal/presetlib/**"
+      - "internal/presetgen/**"
       - "test/presetlib/**"
       - ".github/workflows/preset-library.yml"
   pull_request:
@@ -40,6 +43,7 @@ on:
       - "internal/openjd/**"
       - "internal/product/**"
       - "internal/presetlib/**"
+      - "internal/presetgen/**"
       - "test/presetlib/**"
       - ".github/workflows/preset-library.yml"
   workflow_dispatch:
@@ -76,3 +80,4 @@ jobs:
       - name: Assert the check actually ran
         run: |
           grep -q -- '--- PASS: TestPublishedPresets_ValidateAgainstThisTree' /tmp/preset-library.log
+          grep -q -- '--- PASS: TestPublishedPresets_VersionsAreBumped' /tmp/preset-library.log
