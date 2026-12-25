@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -51,6 +52,8 @@ type presetHandler struct {
 	// can trigger as often as it likes, GET /api/v1/presets/{name} included.
 	exprLimits   openjd.ExprLimits
 	exprDeadline time.Duration
+	// serverVersion picks which version of each preset this server is offered.
+	serverVersion string
 }
 
 func newPresetHandler(
@@ -60,10 +63,11 @@ func newPresetHandler(
 	logger *slog.Logger,
 	exprLimits openjd.ExprLimits,
 	exprDeadline time.Duration,
+	serverVersion string,
 ) *presetHandler {
 	return &presetHandler{
 		lib: lib, catalog: catalog, store: st, logger: logger,
-		exprLimits: exprLimits, exprDeadline: exprDeadline,
+		exprLimits: exprLimits, exprDeadline: exprDeadline, serverVersion: serverVersion,
 	}
 }
 
@@ -107,7 +111,10 @@ type presetResponse struct {
 	Description string `json:"description"`
 	Category    string `json:"category"`
 	Version     string `json:"version"`
-	Status      string `json:"status"` // not_installed | installed | update_available
+	// Status is not_installed, installed, update_available or requires_newer.
+	Status string `json:"status"`
+	// MinSqiVersion is the oldest sqi release that can run this version.
+	MinSqiVersion string `json:"min_sqi_version,omitempty"`
 }
 
 type presetDetailResponse struct {
@@ -122,13 +129,17 @@ type presetDetailResponse struct {
 func (h *presetHandler) available() bool { return h.lib != nil && h.lib.Configured() }
 
 // installStatus reports the installation status of a preset given an index of
-// installed products keyed by their OriginRef.
-func installStatus(entry presetlib.IndexEntry, byRef map[string]store.Product) string {
-	p, ok := byRef[entry.Name]
+// installed products keyed by their OriginRef. A preset this server cannot run
+// is requires_newer whether or not it is installed.
+func installStatus(sel presetlib.Selection, byRef map[string]store.Product) string {
+	if !sel.Eligible {
+		return "requires_newer"
+	}
+	p, ok := byRef[sel.Entry.Name]
 	if !ok {
 		return "not_installed"
 	}
-	if p.OriginFingerprint == entry.Sha256 {
+	if p.OriginFingerprint == sel.Entry.Sha256 {
 		return "installed"
 	}
 	return "update_available"
@@ -150,19 +161,43 @@ func (h *presetHandler) installedByRef(ctx context.Context) (map[string]store.Pr
 	return byRef, nil
 }
 
-// findEntry returns the index entry with the given name, or (zero, false, nil)
-// when the name is not in the index.
-func (h *presetHandler) findEntry(ctx context.Context, name string) (presetlib.IndexEntry, bool, error) {
-	entries, err := h.lib.FetchIndex(ctx, false)
+// selections picks the version of each indexed preset this server is offered.
+func (h *presetHandler) selections(ctx context.Context, refresh bool) ([]presetlib.Selection, error) {
+	entries, err := h.lib.FetchIndex(ctx, refresh)
 	if err != nil {
-		return presetlib.IndexEntry{}, false, err
+		return nil, err
 	}
-	for _, e := range entries {
-		if e.Name == name {
-			return e, true, nil
+	selected, skipped := presetlib.Select(entries, h.serverVersion)
+	for _, e := range skipped {
+		h.logger.WarnContext(ctx, "presets: skipped an index entry with a malformed min_sqi_version",
+			slog.String("name", e.Name), slog.String("min_sqi_version", e.MinSqiVersion))
+	}
+	return selected, nil
+}
+
+// findEntry returns the selection with the given name, or (zero, false, nil)
+// when the name is not in the index.
+func (h *presetHandler) findEntry(ctx context.Context, name string) (presetlib.Selection, bool, error) {
+	selected, err := h.selections(ctx, false)
+	if err != nil {
+		return presetlib.Selection{}, false, err
+	}
+	for _, sel := range selected {
+		if sel.Entry.Name == name {
+			return sel, true, nil
 		}
 	}
-	return presetlib.IndexEntry{}, false, nil
+	return presetlib.Selection{}, false, nil
+}
+
+// listedPreset is the response for a selection, from index metadata alone.
+func listedPreset(sel presetlib.Selection, byRef map[string]store.Product) presetResponse {
+	e := sel.Entry
+	return presetResponse{
+		Name: e.Name, Title: e.Title, Description: e.Description,
+		Category: e.Category, Version: e.Version, MinSqiVersion: e.MinSqiVersion,
+		Status: installStatus(sel, byRef),
+	}
 }
 
 func (h *presetHandler) listPresets(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +206,7 @@ func (h *presetHandler) listPresets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	entries, err := h.lib.FetchIndex(ctx, r.URL.Query().Get("refresh") == "true")
+	selected, err := h.selections(ctx, r.URL.Query().Get("refresh") == "true")
 	if err != nil {
 		writeProblem(w, r, http.StatusBadGateway, "failed to fetch preset library index")
 		return
@@ -181,12 +216,9 @@ func (h *presetHandler) listPresets(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "failed to read installed products")
 		return
 	}
-	out := make([]presetResponse, len(entries))
-	for i, e := range entries {
-		out[i] = presetResponse{
-			Name: e.Name, Title: e.Title, Description: e.Description,
-			Category: e.Category, Version: e.Version, Status: installStatus(e, byRef),
-		}
+	out := make([]presetResponse, len(selected))
+	for i, sel := range selected {
+		out[i] = listedPreset(sel, byRef)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -198,7 +230,7 @@ func (h *presetHandler) getPreset(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	name := nameParam(r)
-	entry, ok, err := h.findEntry(ctx, name)
+	sel, ok, err := h.findEntry(ctx, name)
 	if err != nil {
 		writeProblem(w, r, http.StatusBadGateway, "failed to fetch preset library index")
 		return
@@ -207,23 +239,25 @@ func (h *presetHandler) getPreset(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusNotFound, "preset not found")
 		return
 	}
-	def, err := h.lib.FetchDefinition(ctx, entry, h.validateOptions())
-	if err != nil {
-		h.writeDefinitionProblem(w, r, err)
-		return
-	}
 	byRef, err := h.installedByRef(ctx)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "failed to read installed products")
 		return
 	}
-	writeJSON(w, http.StatusOK, presetDetailResponse{
-		Name: entry.Name, Title: def.Title, Description: def.Description,
-		Category: def.Category, Version: def.Version, Status: installStatus(entry, byRef),
-		Readme:   def.Readme,
-		Template: def.Template,
-		Format:   string(def.Format),
-	})
+	out := presetDetailResponse{presetResponse: listedPreset(sel, byRef)}
+	// A definition this server cannot run is not fetched: it may not even parse
+	// here.
+	if sel.Eligible {
+		def, err := h.lib.FetchDefinition(ctx, sel.Entry, h.validateOptions())
+		if err != nil {
+			h.writeDefinitionProblem(w, r, err)
+			return
+		}
+		out.Title, out.Description = def.Title, def.Description
+		out.Category, out.Version = def.Category, def.Version
+		out.Readme, out.Template, out.Format = def.Readme, def.Template, string(def.Format)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *presetHandler) installPreset(w http.ResponseWriter, r *http.Request) {
@@ -233,13 +267,21 @@ func (h *presetHandler) installPreset(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	name := nameParam(r)
-	entry, ok, err := h.findEntry(ctx, name)
+	sel, ok, err := h.findEntry(ctx, name)
 	if err != nil {
 		writeProblem(w, r, http.StatusBadGateway, "failed to fetch preset library index")
 		return
 	}
 	if !ok {
 		writeProblem(w, r, http.StatusNotFound, "preset not found")
+		return
+	}
+	entry := sel.Entry
+	if !sel.Eligible {
+		writeProblem(w, r, http.StatusUnprocessableEntity, fmt.Sprintf(
+			"preset %q requires sqi %s or later; this server is %s",
+			entry.Name, entry.MinSqiVersion, h.serverVersion,
+		))
 		return
 	}
 	def, err := h.lib.FetchDefinition(ctx, entry, h.validateOptions())

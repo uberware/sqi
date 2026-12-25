@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uberware/sqi/internal/presetgen"
 	"github.com/uberware/sqi/internal/presetlib"
 	"github.com/uberware/sqi/internal/product"
 )
@@ -38,7 +39,7 @@ import (
 // defaultIndexURL mirrors config.Defaults()' preset_library.url. Duplicated
 // rather than imported so this test validates what operators get by default,
 // and fails if that default is repointed.
-const defaultIndexURL = "https://uberware.github.io/sqi-presets/index.json"
+const defaultIndexURL = "https://uberware.github.io/sqi-presets/v2/index.json"
 
 // indexURL is the library under test. SQI_TEST_PRESET_LIBRARY_URL points it at
 // a staging index or a local file server.
@@ -66,6 +67,20 @@ func validateOptions() product.ValidateOptions {
 	return product.ValidateOptions{EnforceLimits: true}
 }
 
+// fetchPublished fetches the index under test, skipping the test when the
+// library cannot be reached.
+func fetchPublished(ctx context.Context, t *testing.T, svc *presetlib.Service) []presetlib.IndexEntry {
+	t.Helper()
+	entries, err := svc.FetchIndex(ctx, true)
+	if err != nil {
+		if unreachable(err) {
+			t.Skipf("preset library %s unreachable, skipping: %v", indexURL(), err)
+		}
+		t.Fatalf("fetch index %s: %v", indexURL(), err)
+	}
+	return entries
+}
+
 func TestPublishedPresets_ValidateAgainstThisTree(t *testing.T) {
 	url := indexURL()
 	svc := presetlib.New(url, time.Minute)
@@ -73,19 +88,17 @@ func TestPublishedPresets_ValidateAgainstThisTree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	entries, err := svc.FetchIndex(ctx, true)
-	if err != nil {
-		if unreachable(err) {
-			t.Skipf("preset library %s unreachable, skipping: %v", url, err)
-		}
-		t.Fatalf("fetch index %s: %v", url, err)
-	}
+	entries := fetchPublished(ctx, t, svc)
 	if len(entries) == 0 {
 		t.Fatalf("preset library %s lists no presets", url)
 	}
-	t.Logf("validating %d published presets from %s", len(entries), url)
+	// The library keeps every version of a preset. This tree has to run the one
+	// a server built from it would be offered.
+	selected, _ := presetlib.Select(entries, "dev")
+	t.Logf("validating %d published presets from %s", len(selected), url)
 
-	for _, entry := range entries {
+	for _, sel := range selected {
+		entry := sel.Entry
 		t.Run(entry.Name, func(t *testing.T) {
 			// FetchDefinition is the production path: it verifies the index's
 			// sha256 before parsing, so this also catches a definition that
@@ -101,6 +114,28 @@ func TestPublishedPresets_ValidateAgainstThisTree(t *testing.T) {
 					"this working tree. Publish the corrected presets (the release workflow\n"+
 					"regenerates the library from presets/), or, if the validator change was\n"+
 					"unintended, revert it.", entry.Name, entry.Definition, err)
+			}
+		})
+	}
+}
+
+// TestPublishedPresets_VersionsAreBumped fails when a preset in this tree
+// differs from what is published under its version, or is below a published
+// version: the next publish would be refused.
+func TestPublishedPresets_VersionsAreBumped(t *testing.T) {
+	url := indexURL()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	index := presetgen.Index{Presets: fetchPublished(ctx, t, presetlib.New(url, time.Minute))}
+	for _, namespace := range []string{"sqi", "testing"} {
+		t.Run(namespace, func(t *testing.T) {
+			generated, err := presetgen.Build("../../presets/"+namespace, namespace)
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			if _, err := presetgen.Merge(index, generated, namespace); err != nil {
+				t.Errorf("presets/%s cannot be published over %s: %v", namespace, url, err)
 			}
 		})
 	}

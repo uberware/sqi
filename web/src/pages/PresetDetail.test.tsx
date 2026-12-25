@@ -117,6 +117,23 @@ function renderDetail(path: string) {
 }
 
 describe('PresetDetail', () => {
+  it('offers no install or definition for a preset that needs a newer sqi', async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok(
+        makePreset({
+          status: 'requires_newer',
+          min_sqi_version: '0.8.0',
+          template: '',
+          format: '',
+        }),
+      ),
+    )
+    renderDetail('/presets/nuke-comp')
+    expect(await screen.findByText('Needs sqi 0.8.0 or later')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^(Install|Update|Reinstall)$/ })).toBeNull()
+    expect(screen.queryByRole('tab')).toBeNull()
+  })
+
   it('renders metadata and the OpenJD template', async () => {
     fetchMock.mockResolvedValueOnce(ok(makePreset()))
     renderDetail('/presets/nuke-comp')

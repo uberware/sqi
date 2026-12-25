@@ -2335,7 +2335,7 @@ See [`docs/observability.md`](observability.md) for the full diagnostics guide.
 | | |
 |---|---|
 | **Type** | `string` |
-| **Default** | `"https://uberware.github.io/sqi-presets/index.json"` |
+| **Default** | `"https://uberware.github.io/sqi-presets/v2/index.json"` |
 | **Env var** | `SQI_PRESET_LIBRARY_URL` |
 
 URL of the preset library's JSON index. The default points to the official community
@@ -2347,7 +2347,7 @@ endpoints return 503.
 
 ```yaml
 preset_library:
-  url: "https://uberware.github.io/sqi-presets/index.json"
+  url: "https://uberware.github.io/sqi-presets/v2/index.json"
 ```
 
 To use a private or self-hosted library, provide any accessible HTTP or HTTPS URL
@@ -3177,7 +3177,7 @@ for the detector schema reference.
 | `openjd.expr_template_retained_bytes` | int | `10000000` | `SQI_OPENJD_EXPR_TEMPLATE_RETAINED_BYTES` | — |
 | `openjd.expr_submission_deadline` | duration | `5s` | `SQI_OPENJD_EXPR_SUBMISSION_DEADLINE` | — |
 | `diagnostics.buffer_size` | int | `1000` | `SQI_DIAGNOSTICS_BUFFER_SIZE` | — |
-| `preset_library.url` | string | `https://uberware.github.io/sqi-presets/index.json` | `SQI_PRESET_LIBRARY_URL` | — |
+| `preset_library.url` | string | `https://uberware.github.io/sqi-presets/v2/index.json` | `SQI_PRESET_LIBRARY_URL` | — |
 | `ha.enabled` | bool | `false` | `SQI_HA_ENABLED` | — |
 | `ha.lease_ttl` | duration | `15s` | `SQI_HA_LEASE_TTL` | — |
 | `ha.instance_name` | string | `""` (host name) | `SQI_HA_INSTANCE_NAME` | — |

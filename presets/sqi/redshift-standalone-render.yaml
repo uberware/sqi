@@ -46,6 +46,7 @@ readme: |
   - A GPU Redshift supports, reported by the worker, and a Redshift license
 category: Rendering
 version: 1.1.0
+min_sqi_version: 0.7.0
 template:
   specificationVersion: jobtemplate-2023-09
   name: Redshift Standalone Render

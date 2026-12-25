@@ -13,6 +13,7 @@ import ErrorBanner from '@/components/ErrorBanner'
 import { useInstallPreset } from '@/api/mutations'
 import { useAuth } from '@/auth/context'
 import { can } from '@/auth/policy'
+import { presetStatusLabel } from './presetStatus'
 import styles from './PresetDetail.module.css'
 
 const TAB_IDS = ['readme', 'template'] as const
@@ -55,6 +56,9 @@ export default function PresetDetail() {
     )
   }
 
+  // A preset that needs a newer server comes without its definition, so there
+  // is nothing to install or show.
+  const runnable = preset.status !== 'requires_newer'
   const label =
     preset.status === 'update_available'
       ? 'Update'
@@ -69,7 +73,7 @@ export default function PresetDetail() {
         backTo="/presets"
         backLabel="Presets"
         action={
-          canManage ? (
+          canManage && runnable ? (
             <button
               type="button"
               className={styles.actionBtn}
@@ -95,26 +99,28 @@ export default function PresetDetail() {
         <dt>Version</dt>
         <dd>{preset.version || '—'}</dd>
         <dt>Status</dt>
-        <dd>{preset.status}</dd>
+        <dd>{presetStatusLabel(preset)}</dd>
       </dl>
 
-      <Tabs
-        tabs={[
-          { id: 'readme', label: 'Readme', disabled: !preset.readme },
-          { id: 'template', label: 'OpenJD Template' },
-        ]}
-        active={tab}
-        onChange={setTab}
-        label="Preset sections"
-      >
-        {tab === 'readme' ? (
-          <Markdown source={preset.readme} />
-        ) : (
-          <pre className={styles.template} aria-label="OpenJD template">
-            {preset.template}
-          </pre>
-        )}
-      </Tabs>
+      {runnable && (
+        <Tabs
+          tabs={[
+            { id: 'readme', label: 'Readme', disabled: !preset.readme },
+            { id: 'template', label: 'OpenJD Template' },
+          ]}
+          active={tab}
+          onChange={setTab}
+          label="Preset sections"
+        >
+          {tab === 'readme' ? (
+            <Markdown source={preset.readme} />
+          ) : (
+            <pre className={styles.template} aria-label="OpenJD template">
+              {preset.template}
+            </pre>
+          )}
+        </Tabs>
+      )}
     </div>
   )
 }

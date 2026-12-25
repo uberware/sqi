@@ -54,6 +54,9 @@ type IndexEntry struct {
 	Version     string `json:"version"`
 	Definition  string `json:"definition"`
 	Sha256      string `json:"sha256"`
+	// MinSqiVersion is the oldest sqi release that can run this version of the
+	// preset, as X.Y.Z. Empty means any.
+	MinSqiVersion string `json:"min_sqi_version,omitempty"`
 }
 
 type indexDoc struct {

@@ -758,7 +758,7 @@ export interface PathTranslation {
 // ── Preset ────────────────────────────────────────────────────────────────────
 
 /** Installation status of a preset in the catalog. */
-export type PresetStatus = 'not_installed' | 'installed' | 'update_available'
+export type PresetStatus = 'not_installed' | 'installed' | 'update_available' | 'requires_newer'
 
 /** Wire shape returned by GET /api/v1/presets (list item). */
 export interface PresetListItem {
@@ -768,6 +768,8 @@ export interface PresetListItem {
   category: string
   version: string
   status: PresetStatus
+  /** Oldest sqi release that can run this version; absent when any can. */
+  min_sqi_version?: string
 }
 
 /** Wire shape returned by GET /api/v1/presets/{name} (detail). */

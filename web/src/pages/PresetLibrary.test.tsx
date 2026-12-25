@@ -83,6 +83,15 @@ describe('PresetLibrary', () => {
     expect(screen.getByText('Update available')).toBeInTheDocument()
   })
 
+  it('says which sqi release a preset needs', async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok([makePreset({ status: 'requires_newer', min_sqi_version: '0.8.0' })]),
+    )
+    renderPage()
+    expect(await screen.findByText('Needs sqi 0.8.0 or later')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /view readme/i })).toBeNull()
+  })
+
   it('groups presets by category with a heading per category, sorted alphabetically', async () => {
     fetchMock.mockResolvedValueOnce(
       ok([

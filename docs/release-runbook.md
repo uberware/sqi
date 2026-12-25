@@ -323,18 +323,30 @@ backs the default `preset_library.url` (see `docs/preset-library.md`). The
 automatically: after a successful release on a non-`-rc` tag, it runs
 `cmd/presetgen` twice against a checkout of the library repo, once for
 `presets/sqi` (the `sqi/` namespace) and once for `presets/testing` under the
-`testing/` subdirectory, to regenerate `index.json` and the definition files,
-and pushes only if something changed. Each `presetgen` pass merges into its own
-namespace and leaves other library entries untouched, and computes each
-`sha256` over the raw file bytes, so the published index matches what
-`sqi-server` verifies on install.
+`testing/` subdirectory, and pushes only if something changed. `presetgen`
+writes only under `v2/`: each preset version goes to
+`v2/<namespace>/<name>/<version>.yaml` with its entry in `v2/index.json`. Each
+pass keeps every version already published, leaves other namespaces untouched,
+and computes each `sha256` over the raw file bytes, so the published index
+matches what `sqi-server` verifies on install.
+
+- **Every change to a preset needs a higher `version`.** `presetgen` refuses a
+  preset that differs from what is published under its version, and the
+  `Preset library` check fails on it before release.
+- A preset that needs a newer sqi declares `min_sqi_version: X.Y.Z`.
+- A preset removed from the repo is removed from the library.
+- The files at the root of the library (`index.json`, `sqi/`, `testing/`) serve
+  servers older than 0.7.0, and `presetgen` does not write them. An urgent fix
+  for those servers is a hand edit in `uberware/sqi-presets`, with the entry's
+  `sha256`. Releasing from a 0.6.x tag rewrites those files from the tag, which
+  undoes such an edit: unset `PUBLISH_PRESETS` for that release.
 
 **One-time setup** (until it is done, the job is skipped and the release is
 unaffected):
 
 1. Create the `uberware/sqi-presets` repository and enable GitHub Pages serving
-   from the default branch root, so `https://uberware.github.io/sqi-presets/index.json`
-   resolves. It may start empty; the first release populates it.
+   from the default branch root, so `https://uberware.github.io/sqi-presets/v2/index.json`
+   resolves. It may start empty; the first release populates `v2/`.
 
 2. Create a fine-grained personal access token with **Contents: write** scoped
    to `uberware/sqi-presets`, and add it as a secret on this repo:
@@ -350,7 +362,9 @@ unaffected):
    `gh secret list` shows `SQI_PRESETS_TOKEN`.
 
 **Manual fallback** (out-of-band publish without a release): from a repo
-checkout, against a checkout of the library repo, run and push:
+checkout, against a checkout of the library repo, run and push. Published
+versions cannot be changed afterwards, so bump `version` for anything you
+publish by hand too:
 ```bash
 go run ./cmd/presetgen -presets presets/sqi -out /path/to/sqi-presets
 go run ./cmd/presetgen -presets presets/testing -subdir testing -out /path/to/sqi-presets
@@ -358,7 +372,7 @@ go run ./cmd/presetgen -presets presets/testing -subdir testing -out /path/to/sq
 ```
 
 **Verify:**
-- The published index (`https://uberware.github.io/sqi-presets/index.json`)
+- The published index (`https://uberware.github.io/sqi-presets/v2/index.json`)
   lists all forty-five presets under `sqi/` and the four test presets under `testing/`
   with the correct `sha256`.
 - In the sqi web UI's Preset Library page, each preset installs successfully

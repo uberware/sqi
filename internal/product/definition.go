@@ -131,9 +131,9 @@ func validateParsed(tmpl *openjd.JobTemplate, o openjd.ValidateOptions) error {
 	return nil
 }
 
-// definitionFile is the on-disk YAML shape of a product definition: metadata
+// DefinitionFile is the on-disk YAML shape of a product definition: metadata
 // plus an inline OpenJD template.
-type definitionFile struct {
+type DefinitionFile struct {
 	Name        string    `yaml:"name"`
 	Title       string    `yaml:"title"`
 	Description string    `yaml:"description"`
@@ -161,7 +161,7 @@ type definitionFile struct {
 //     POST /api/v1/presets/{name}/install, passes the operator's limits and a
 //     per-request deadline.
 func ParseDefinition(data []byte, opts ValidateOptions) (store.Product, error) {
-	var df definitionFile
+	var df DefinitionFile
 	if err := yaml.Unmarshal(data, &df); err != nil {
 		return store.Product{}, fmt.Errorf("product: definition parse: %w", err)
 	}

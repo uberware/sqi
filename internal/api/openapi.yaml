@@ -2225,7 +2225,15 @@ components:
           type: string
         status:
           type: string
-          enum: [not_installed, installed, update_available]
+          enum: [not_installed, installed, update_available, requires_newer]
+          description: >-
+            requires_newer means every version of the preset in the library
+            needs a newer server, whether or not the preset is installed.
+        min_sqi_version:
+          type: string
+          description: >-
+            Oldest sqi release that can run this version of the preset. Absent
+            when it runs on any.
 
     PresetDetail:
       allOf:
@@ -5782,7 +5790,10 @@ paths:
       tags: [presets]
       responses:
         "200":
-          description: Preset detail including the OpenJD template.
+          description: >-
+            Preset detail including the OpenJD template. When the status is
+            requires_newer, the definition is not fetched and readme, template
+            and format are empty.
           content:
             application/json:
               schema:
@@ -5835,7 +5846,9 @@ paths:
         "409":
           description: Name conflicts with a built-in or custom product.
         "422":
-          description: Definition invalid or fingerprint mismatch.
+          description: >-
+            Definition invalid, fingerprint mismatch, or the preset requires a
+            newer sqi than this server.
         "500":
           description: Unexpected error installing the preset.
         "502":
