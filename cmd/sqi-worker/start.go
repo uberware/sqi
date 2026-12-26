@@ -24,9 +24,9 @@ import (
 	"github.com/uberware/sqi/internal/worker/cancel"
 	"github.com/uberware/sqi/internal/worker/capabilities"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
+	"github.com/uberware/sqi/internal/worker/containers"
 	"github.com/uberware/sqi/internal/worker/diaglog"
 	workerdiscovery "github.com/uberware/sqi/internal/worker/discovery"
-	"github.com/uberware/sqi/internal/worker/dockermem"
 	"github.com/uberware/sqi/internal/worker/enroll"
 	"github.com/uberware/sqi/internal/worker/executor"
 	"github.com/uberware/sqi/internal/worker/gpualloc"
@@ -278,11 +278,12 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	//
 	// One sampler measures every attempt's peak memory (see
 	// internal/worker/memwatch); nil where this OS cannot read memory.
-	mem := memwatch.New(memwatch.Config{Logger: logger, Containers: dockermem.New(logger)})
+	docker := containers.New(logger)
+	mem := memwatch.New(memwatch.Config{Logger: logger, Containers: docker.Measure})
 
 	// ── Session manager, and the task executor with its publishers ──
 	gpus := gpualloc.New(caps.DetectedGPU.Vendor, caps.DetectedGPU.Count, caps.DetectedGPU.Mixed, os.LookupEnv)
-	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, gpus, logger)
+	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, docker.Watch, gpus, logger)
 	if err != nil {
 		return err
 	}
@@ -616,11 +617,11 @@ func shutdownSequence(
 // start-up log.
 func newExecutor(
 	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, m *workmetrics.Metrics,
-	mon *workerhealth.Monitor, mem *memwatch.Sampler, gpus *gpualloc.Allocator,
+	mon *workerhealth.Monitor, mem *memwatch.Sampler, watch session.ContainerWatch, gpus *gpualloc.Allocator,
 	logger *slog.Logger,
 ) (exec *executor.Executor, reports reportFlusher, sessionRoot string, err error) {
 	// ── Isolation provider, session root and session manager ──────
-	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, ledger, logger)
+	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, ledger, watch, logger)
 	if err != nil {
 		return nil, reportFlusher{}, "", err
 	}
@@ -700,7 +701,7 @@ func newExecutor(
 // builds the session manager on them. It also returns the session root, for
 // the start-up log, and whether this worker can isolate, for the executor's
 // staging.
-func newSessionManager(cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, logger *slog.Logger) (mgr *session.Manager, sessionRoot string, isolationCapable bool, err error) {
+func newSessionManager(cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, watch session.ContainerWatch, logger *slog.Logger) (mgr *session.Manager, sessionRoot string, isolationCapable bool, err error) {
 	// ── Isolation provider + session root ────────────────────────
 	//
 	// Provider built once at boot: POSIX credential switching via
@@ -747,6 +748,7 @@ func newSessionManager(cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, l
 		exprLimitsFromConfig(cfg.Expr), logger,
 		session.WithSessionRootMode(sessionRootMode),
 		session.WithLedger(ledger),
+		session.WithContainers(watch),
 		cmdPlan.option(logger),
 	)
 	return mgr, sessionRoot, isolationCapable, nil

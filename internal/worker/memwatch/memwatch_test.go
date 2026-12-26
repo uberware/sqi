@@ -502,13 +502,15 @@ func TestCurrent_IsTheLastSample(t *testing.T) {
 // fakeContainers answers one figure per directory.
 type fakeContainers map[string]uint64
 
-func (f fakeContainers) Memory(_ context.Context, dir string) uint64 { return f[dir] }
+func (f fakeContainers) source(dir string) func(context.Context) uint64 {
+	return func(context.Context) uint64 { return f[dir] }
+}
 
 func TestContainers_AreAddedToTheAttempt(t *testing.T) {
 	f := newFake()
 	f.run(100, 1, 100, 1, 10)
 	containers := fakeContainers{"work": 200 * mib}
-	s := newSampler(Config{Containers: containers}, f)
+	s := newSampler(Config{Containers: containers.source}, f)
 	m := s.NewMeter()
 	m.addGroup(taskKey, 100, "")
 	m.WatchContainers("work")
@@ -529,7 +531,7 @@ func TestContainers_AreAddedToTheAttempt(t *testing.T) {
 }
 
 func TestContainers_AloneAreAMeasurement(t *testing.T) {
-	s := newSampler(Config{Containers: fakeContainers{"work": 5 * mib}}, newFake())
+	s := newSampler(Config{Containers: fakeContainers{"work": 5 * mib}.source}, newFake())
 	m := s.NewMeter()
 	m.WatchContainers("work")
 	s.pollContainers(context.Background())
@@ -544,7 +546,7 @@ func TestCurrent_DropsTreesThatHaveExited(t *testing.T) {
 	f := newFake()
 	f.run(100, 1, 100, 1, 10)
 	containers := fakeContainers{"work": 5 * mib}
-	s := newSampler(Config{Containers: containers}, f)
+	s := newSampler(Config{Containers: containers.source}, f)
 	m := s.NewMeter()
 	m.addGroup(taskKey, 100, "")
 	m.WatchContainers("work")
@@ -559,7 +561,7 @@ func TestCurrent_DropsTreesThatHaveExited(t *testing.T) {
 func TestContainers_HugeReadingsDoNotWrap(t *testing.T) {
 	f := newFake()
 	f.run(100, 1, 100, 1, 10)
-	s := newSampler(Config{Containers: fakeContainers{"work": math.MaxUint64}}, f)
+	s := newSampler(Config{Containers: fakeContainers{"work": math.MaxUint64}.source}, f)
 	m := s.NewMeter()
 	m.addGroup(taskKey, 100, "")
 	m.WatchContainers("work")

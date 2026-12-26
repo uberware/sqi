@@ -77,6 +77,9 @@ on the action, or a cancel, stops everything the action started, by the
 action's `cancelation:` method: `TERMINATE` (the default) kills it at once;
 `NOTIFY_THEN_TERMINATE` notifies it, waits until it has exited or the notify
 period has passed (30 seconds when the action names none), then kills it.
+A Docker container the action or task named with `--cidfile` is stopped too,
+since signaling `docker run` does not stop it (see
+[Stopping containers](#stopping-containers)).
 Every process of a task or action carries `SQI_PROCESS_TREE` in its
 environment. On Linux and macOS, when a killed worker is restarted on the same
 data directory, it kills the process trees its predecessor left running before
@@ -278,8 +281,42 @@ the option reports only the memory of the `docker` client.
 - The worker needs access to the daemon. When it cannot reach it, it logs one
   warning and the figure counts the client alone.
 - Podman is not covered.
-- The worker does not check that a container named in the file is the task's
-  own: a task that names another container by its full ID is charged its memory.
+- Each sample asks about at most 16 containers, those with the newest ID files,
+  leaving out any the daemon no longer has.
+- For the memory figure, the worker does not check that a container named in
+  the file is the task's own: a task that names another container by its full ID
+  is charged its memory. It does check before [stopping](#stopping-containers)
+  one.
+
+#### Stopping containers
+
+Signaling or killing `docker run` leaves its container running. So when the
+worker stops a task or an environment action (a cancel, a timeout, a stall,
+`openjd_fail`, or the worker shutting down), it first ends the processes by the
+action's `cancelation:` method and then kills the containers that action named
+with `--cidfile`, before it reports the task's status. Under
+`NOTIFY_THEN_TERMINATE`, `docker run` relays the notification to the container,
+which has the notify period to exit.
+
+- A container is stopped only if it was started with an ID file in the session's
+  working directory, given as an absolute path, as
+  `{{Session.WorkingDirectory}}/sqi-render.cid` is. The daemon records that path,
+  so a task cannot have the worker stop someone else's container by writing its
+  ID into a file. Any other is left running, with a warning.
+- Only containers named since the stopped action started are killed. A service
+  container an `onEnter` started and left running stays up for the `onExit` to
+  stop.
+- A working directory's newest 1,024 ID files are read. With more, the worker
+  logs a warning when it stops the action, and the older ones' containers are
+  left running.
+- Nothing is stopped when a task or action ends by itself, whatever its exit
+  code, or when the worker is killed outright: a restarted worker stops the
+  processes its predecessor left running, but not their containers.
+- The limits above apply: the worker's own daemon, over a local socket or pipe,
+  with access to it, and not Podman. If the worker cannot reach the daemon, or
+  the daemon refuses, it logs a warning naming the container. A container that
+  daemon does not have, such as one a task started on another daemon, is passed
+  over without a warning.
 
 **Overhead.** One sampler serves the whole worker. Each sample lists the
 machine's processes once and reads the memory of the attempts' processes only.
