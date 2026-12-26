@@ -630,6 +630,8 @@ export interface MachineProfile {
   ram_mb?: number
   gpu_count?: number
   gpu_memory_mb?: number
+  /** Size in GiB of the volume holding the machine's session directories. */
+  scratch_gb?: number
   os?: string
   arch?: string
   compute_location?: string

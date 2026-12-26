@@ -2724,6 +2724,12 @@ components:
         gpu_memory_mb:
           type: integer
           minimum: 0
+        scratch_gb:
+          type: integer
+          minimum: 0
+          description: >-
+            The size in GiB of the volume holding the machine's session
+            directories, matched against `amount.worker.disk.scratch`.
         os:
           type: string
         arch:

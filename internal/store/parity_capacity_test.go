@@ -37,7 +37,7 @@ func mkCapacityGroup(farmID, name string) store.CapacityGroup {
 		BootTimeout:     5 * time.Minute,
 		RetireAction:    store.CapacityRetireShutdown,
 		Profile: store.MachineProfile{
-			CPUCount: 32, RAMMb: 131072, GPUCount: 2, GPUMemoryMb: 24576,
+			CPUCount: 32, RAMMb: 131072, GPUCount: 2, GPUMemoryMb: 24576, ScratchGB: 500,
 			OS: "linux", Arch: "amd64", ComputeLocation: "cloud-west",
 			Tags:       map[string]string{"houdini": "20.5", "maya": ""},
 			Extensions: []string{"SQI_LOG_CHECKS"},

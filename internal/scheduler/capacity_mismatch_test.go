@@ -19,13 +19,14 @@ func TestProfileMismatch(t *testing.T) {
 		return store.Worker{
 			ID: "w1", CPUCount: 8, RAMMb: 16384, OS: "linux", Arch: "amd64",
 			GPUInfo:         store.GPUInfo{Count: 2, VRAMMb: 8192},
+			ScratchGB:       500,
 			ComputeLocation: "aws-us-east-1",
 			Tags:            map[string]string{"houdini": "20.5"},
 			Extensions:      []string{"SQI_LOG_CHECKS"},
 		}
 	}
 	profile := store.MachineProfile{
-		CPUCount: 8, RAMMb: 16384, GPUCount: 2, GPUMemoryMb: 8192,
+		CPUCount: 8, RAMMb: 16384, GPUCount: 2, GPUMemoryMb: 8192, ScratchGB: 500,
 		OS: "linux", Arch: "x86_64", ComputeLocation: "aws-us-east-1",
 		Tags:       map[string]string{"houdini": "20.5"},
 		Extensions: []string{"SQI_LOG_CHECKS"},
@@ -39,6 +40,7 @@ func TestProfileMismatch(t *testing.T) {
 	}{
 		{name: "exact match"},
 		{name: "more than declared is no mismatch", worker: func(w *store.Worker) {
+			w.ScratchGB = 4000
 			w.CPUCount, w.RAMMb, w.GPUInfo = 64, 1<<20, store.GPUInfo{Count: 8, VRAMMb: 81920}
 			w.Tags["extra"] = "x"
 			w.Extensions = append(w.Extensions, "OTHER")
@@ -61,6 +63,10 @@ func TestProfileMismatch(t *testing.T) {
 		{
 			name: "gpu memory", worker: func(w *store.Worker) { w.GPUInfo.VRAMMb = 4096 },
 			want: []string{"gpu_memory_mb 4096 is below the profile's 8192"},
+		},
+		{
+			name: "scratch space", worker: func(w *store.Worker) { w.ScratchGB = 100 },
+			want: []string{"scratch_gb 100 is below the profile's 500"},
 		},
 		{
 			name: "darwin matches macos", profile: func(p *store.MachineProfile) { p.OS = "macos" },
