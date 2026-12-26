@@ -14,7 +14,8 @@ import (
 const SecretFileMode os.FileMode = 0o600
 
 // WriteSecret writes data to path so that only the writing user, plus the
-// platform's administrative principals, can read it back.
+// platform's administrative principals, can read it back. On Windows a writer
+// with Administrators enabled gets no access of its own: see below.
 //
 // # Why not os.WriteFile(path, data, 0o600)
 //
@@ -32,9 +33,12 @@ const SecretFileMode os.FileMode = 0o600
 //
 //   - POSIX: mode 0600.
 //   - Windows: a protected DACL (inheritance stripped) granting full control
-//     to exactly three trustees: the writing user, LocalSystem, and
-//     BUILTIN\Administrators, the closest available analog of 0600. SYSTEM
-//     and Administrators are included for the same reason
+//     to LocalSystem, BUILTIN\Administrators and, unless it has
+//     Administrators enabled, the writing user, the closest available analog
+//     of 0600. A key an elevated administrator writes therefore loads in a
+//     service running as LocalSystem, and the administrator reads it back only
+//     from an elevated session, as with a key root writes. SYSTEM and
+//     Administrators are included for the same reason
 //     internal/worker/isolation includes them: a service must be able to read
 //     what it wrote, and an operator must not be locked out of a key on their
 //     own machine. On POSIX, root can read a 0600 file too.
@@ -68,10 +72,11 @@ func WriteSecret(path string, data []byte) error {
 }
 
 // CreateSecretExclusive creates an empty file at path, restricted to the
-// writing user as [WriteSecret] restricts one, for a caller whose content is
-// then written by something else into the file it names (a database backup
-// written by SQLite's VACUUM INTO or by pg_dump). The restriction is in place
-// before the first byte lands. It fails with an error matching [fs.ErrExist]
+// writing user and the platform's administrative principals (on Windows the
+// writer is granted even with Administrators enabled), for a caller whose
+// content is then written by something else into the file it names (a database
+// backup written by SQLite's VACUUM INTO or by pg_dump). The restriction is in
+// place before the first byte lands. It fails with an error matching [fs.ErrExist]
 // when path already exists, so it never replaces, or widens, a file.
 func CreateSecretExclusive(path string) error {
 	f, err := createSecretExclusive(path)
@@ -84,10 +89,10 @@ func CreateSecretExclusive(path string) error {
 	return nil
 }
 
-// RestrictSecret restricts an already-open file to the writing user, for
-// callers that must create the descriptor themselves. Call it immediately
-// after the create and before the first write, for the ordering reason in
-// [WriteSecret]'s doc. On Windows the handle must carry WRITE_DAC (see
+// RestrictSecret restricts an already-open file as [CreateSecretExclusive]
+// does, for callers that must create the descriptor themselves. Call it
+// immediately after the create and before the first write, for the ordering
+// reason in [WriteSecret]'s doc. On Windows the handle must carry WRITE_DAC (see
 // restrictSecret).
 func RestrictSecret(f *os.File) error {
 	if err := restrictSecret(f); err != nil {
@@ -96,8 +101,8 @@ func RestrictSecret(f *os.File) error {
 	return nil
 }
 
-// MkdirSecret creates dir and every missing parent, restricting dir itself to
-// the creating user the same way [WriteSecret] restricts a file.
+// MkdirSecret creates dir and every missing parent, restricting dir itself as
+// [CreateSecretExclusive] restricts a file.
 //
 // Only the leaf is restricted. Intermediate parents are ordinary directories:
 // a secret's confidentiality comes from its own DACL (or mode), never from an
