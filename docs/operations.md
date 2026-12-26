@@ -1706,7 +1706,8 @@ writes five files:
 | `sqi-sys.nk` | user nkey seed of a system-account user, which lets `sqi-server` disconnect a revoked worker at once | `sqi-server` host only |
 | `sqi-accounts.conf` | nats-server configuration: the accounts and the `auth_callout` block | every cluster node |
 
-The four seeds are private keys, written owner-only (`0600`); they never
+The four seeds are private keys, written owner-only (`0600`; on Windows, from an
+elevated session, readable by SYSTEM and Administrators only); they never
 leave the `sqi-server` host, and the cluster never needs them.
 `sqi-accounts.conf` holds only public keys and goes to every node. The
 command refuses to replace files that already exist unless given `--force`,

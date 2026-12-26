@@ -26,23 +26,32 @@ import (
 // include the writing user).
 const fileAllAccess = windows.ACCESS_MASK(0x001F01FF)
 
-// secretDACL builds the protected DACL described in [WriteSecret]'s doc:
-// full control for the current process user, LocalSystem and
-// BUILTIN\Administrators, and nobody else.
+// The ACE types (winnt.h) isRestricted reads that x/sys/windows does not name.
+const (
+	accessDeniedObjectACEType         = 6
+	accessAllowedCallbackACEType      = 9
+	accessDeniedCallbackACEType       = 10
+	accessDeniedCallbackObjectACEType = 12
+)
+
+// secretDACL builds the protected DACL described in [WriteSecret]'s doc: full
+// control for LocalSystem, BUILTIN\Administrators and, with grantWriter, the
+// current process user.
 //
-// The current user is included, unlike in internal/worker/isolation's
-// adminOnlyDACL, because this protects a key the caller writes and later
-// reads back as itself: `sqi-server tls init` writes ca.key and the running
-// server reads it. Omitting the writer would lock a non-administrator service
-// account out of its own key, which POSIX 0600 does not do.
-func secretDACL() (*windows.ACL, error) {
+// A writer without Administrators needs the grant: `sqi-server tls init`
+// writes ca.key and the running server reads it, and omitting the writer would
+// lock a non-administrator service account out of its own key, which POSIX 0600
+// does not do. internal/worker/isolation's adminOnlyDACL has no such grant.
+func secretDACL(grantWriter bool) (*windows.ACL, error) {
 	entries := make([]windows.EXPLICIT_ACCESS, 0, 3)
 
-	user, err := currentUserSID()
-	if err != nil {
-		return nil, err
+	if grantWriter {
+		user, err := currentUserSID()
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, explicitFullControl(user))
 	}
-	entries = append(entries, explicitFullControl(user))
 
 	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{
 		windows.WinLocalSystemSid,
@@ -60,6 +69,24 @@ func secretDACL() (*windows.ACL, error) {
 		return nil, fmt.Errorf("build secret DACL: %w", err)
 	}
 	return acl, nil
+}
+
+// keyNeedsWriterGrant reports whether a key written now must grant its writer:
+// it need not when this process has Administrators enabled, as an elevated
+// administrator or a service running as one does, because that entry already
+// covers it. A grant to the writer would then only name an account that a
+// service reading the key under another one refuses.
+func keyNeedsWriterGrant() (bool, error) {
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return false, fmt.Errorf("well-known SID: %w", err)
+	}
+	// The zero token is the effective one of the calling thread.
+	member, err := windows.Token(0).IsMember(admins)
+	if err != nil {
+		return false, fmt.Errorf("check Administrators membership: %w", err)
+	}
+	return !member, nil
 }
 
 // currentUserSID is the account this process runs as.
@@ -118,19 +145,24 @@ func applyProtectedDACL(h windows.Handle, acl *windows.ACL) error {
 // WriteSecret replaces an existing file; combined with the reparse flag, an
 // attacker-planted link is truncated in place rather than written through.
 func createSecret(path string) (*os.File, error) {
-	return openSecret(path, windows.CREATE_ALWAYS)
+	grantWriter, err := keyNeedsWriterGrant()
+	if err != nil {
+		return nil, err
+	}
+	return openSecret(path, windows.CREATE_ALWAYS, grantWriter)
 }
 
 // createSecretExclusive is [createSecret] for a path that must not exist yet:
 // CREATE_NEW fails with ERROR_FILE_EXISTS, which matches fs.ErrExist, rather
 // than truncating.
 func createSecretExclusive(path string) (*os.File, error) {
-	return openSecret(path, windows.CREATE_NEW)
+	return openSecret(path, windows.CREATE_NEW, true)
 }
 
 // openSecret creates path with the given creation disposition, WRITE_DAC
 // requested on the create, and the restricted DACL applied before it returns.
-func openSecret(path string, disposition uint32) (*os.File, error) {
+// grantWriter is as for [secretDACL].
+func openSecret(path string, disposition uint32, grantWriter bool) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, fmt.Errorf("encode path: %w", err)
@@ -150,14 +182,15 @@ func openSecret(path string, disposition uint32) (*os.File, error) {
 	f := os.NewFile(uintptr(h), path)
 	// Apply before returning, so the caller's first write lands in a file that
 	// is already restricted rather than one still carrying inherited access.
-	if err := restrictSecret(f); err != nil {
+	if err := applySecretDACL(f, grantWriter); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-// restrictSecret applies the restricted DACL to an already-open file.
+// restrictSecret applies the restricted DACL, granting the writer, to an
+// already-open file.
 //
 // The handle must have been opened with WRITE_DAC (see createSecret). A
 // caller that created its own descriptor with os.CreateTemp gets only
@@ -165,7 +198,12 @@ func openSecret(path string, disposition uint32) (*os.File, error) {
 // that the ACL must be set by path. internal/brokerauth writes its temporary
 // seed file through WriteSecret, and so through createSecret.
 func restrictSecret(f *os.File) error {
-	acl, err := secretDACL()
+	return applySecretDACL(f, true)
+}
+
+// applySecretDACL applies [secretDACL] to an already-open file.
+func applySecretDACL(f *os.File, grantWriter bool) error {
+	acl, err := secretDACL(grantWriter)
 	if err != nil {
 		return err
 	}
@@ -183,7 +221,7 @@ func mkdirSecret(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
-	acl, err := secretDACL()
+	acl, err := secretDACL(true)
 	if err != nil {
 		return err
 	}
@@ -213,7 +251,9 @@ func mkdirSecret(dir string) error {
 // It inspects trustees rather than computing effective access: the question a
 // caller asks is "can an ordinary local account read this key", and a granting
 // ACE for any SID outside the sanctioned set is what would make that true. A
-// DACL that is not protected fails outright: inherited ACEs are the
+// conditional entry counts as granting whether or not its condition holds, and
+// an entry that is neither a plain or conditional allow nor a deny fails the
+// check. A DACL that is not protected fails outright: inherited ACEs are the
 // permissive grants this exists to exclude, and an unprotected DACL means
 // whatever the parent grants applies whether or not it appears here.
 func isRestricted(path string) (bool, error) {
@@ -254,8 +294,14 @@ func isRestricted(path string) (bool, error) {
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
 			return false, err
 		}
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			continue // a DENY entry never widens access
+		switch ace.Header.AceType {
+		case windows.ACCESS_DENIED_ACE_TYPE, accessDeniedObjectACEType,
+			accessDeniedCallbackACEType, accessDeniedCallbackObjectACEType:
+			continue // a deny entry never widens access
+		case windows.ACCESS_ALLOWED_ACE_TYPE, accessAllowedCallbackACEType:
+			// Both lay out as ACCESS_ALLOWED_ACE up to the SID.
+		default:
+			return false, nil // its SID is elsewhere in the entry
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		if !allowed[sid.String()] {
@@ -270,10 +316,11 @@ func isRestricted(path string) (bool, error) {
 //
 // The owner is included so the check answers correctly when it runs as someone
 // else, such as an administrator auditing a service account's key. It does not
-// stand for the writing user: a file created in an elevated administrator
-// session is owned by BUILTIN\Administrators, while secretDACL grants the user
-// that wrote it, so the current user is included as well. A file that grants
-// both its owner and the current user therefore passes when the two differ.
+// stand for the account reading the file: one created in an elevated
+// administrator session is owned by BUILTIN\Administrators, while it may grant
+// the person who made it, so the current user is included as well. A file that
+// grants both its owner and the current user therefore passes when the two
+// differ.
 func sanctionedSIDs(owner *windows.SID) (map[string]bool, error) {
 	user, err := currentUserSID()
 	if err != nil {
