@@ -243,6 +243,7 @@ describe('CapacityGroupForm (create)', () => {
     renderAt('/capacity-groups/new')
     await fillSized('spot-pool')
     fireEvent.change(screen.getByLabelText(/^os$/i), { target: { value: 'linux' } })
+    fireEvent.change(screen.getByLabelText(/^scratch space/i), { target: { value: '500' } })
     fireEvent.change(screen.getByLabelText(/^tags$/i), { target: { value: 'gpu=a100\nzone=us' } })
     fireEvent.change(screen.getByLabelText(/^extensions$/i), {
       target: { value: 'EXPR, SQI_LOG_CHECKS' },
@@ -268,6 +269,7 @@ describe('CapacityGroupForm (create)', () => {
       retire_action: 'sleep',
       machine_profile: {
         cpu_count: 8,
+        scratch_gb: 500,
         os: 'linux',
         tags: { gpu: 'a100', zone: 'us' },
         extensions: ['EXPR', 'SQI_LOG_CHECKS'],
