@@ -2,12 +2,13 @@
 
 //go:build windows
 
-package dockermem
+package containers
 
 import (
 	"context"
 	"net"
 	"os"
+	"strings"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -38,3 +39,6 @@ func pipeDialer(path string) (dialFunc, error) {
 		return winio.DialPipeContext(ctx, path)
 	}, nil
 }
+
+// samePath reports whether two cleaned paths name one file.
+func samePath(a, b string) bool { return strings.EqualFold(a, b) }

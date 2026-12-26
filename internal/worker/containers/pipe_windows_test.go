@@ -2,7 +2,7 @@
 
 //go:build windows
 
-package dockermem
+package containers
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 
 // A daemon address as `docker context inspect` prints it on Windows.
 func TestMemory_OverANamedPipe(t *testing.T) {
-	name := fmt.Sprintf("sqi-dockermem-%d", os.Getpid())
+	name := fmt.Sprintf("sqi-containers-%d", os.Getpid())
 	l, err := winio.ListenPipe(`\\.\pipe\`+name, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -32,10 +32,10 @@ func TestMemory_OverANamedPipe(t *testing.T) {
 
 	dir := t.TempDir()
 	write(t, dir, "sqi-container.cid", idA)
-	r := newReader(slog.New(slog.DiscardHandler), func(context.Context) (dialFunc, error) {
+	r := newClient(slog.New(slog.DiscardHandler), func(context.Context) (dialFunc, error) {
 		return dialerFor("npipe:////./pipe/" + name)
 	})
-	if got := r.Memory(context.Background(), dir); got != 77 {
+	if got := r.Measure(dir)(context.Background()); got != 77 {
 		t.Errorf("Memory = %d, want 77", got)
 	}
 }

@@ -61,11 +61,9 @@ type Config struct {
 	Containers ContainerSource
 }
 
-// ContainerSource is the memory, in bytes, of the containers named in a
-// working directory: 0 when there are none or none could be read.
-type ContainerSource interface {
-	Memory(ctx context.Context, workDir string) (bytes uint64)
-}
+// ContainerSource returns a function reading the memory, in bytes, of the
+// containers named in workDir: 0 when there are none or none could be read.
+type ContainerSource func(workDir string) (read func(context.Context) (bytes uint64))
 
 // source reads the operating system's process table.
 type source interface {
@@ -153,12 +151,12 @@ func (s *Sampler) runContainers(ctx context.Context) {
 func (s *Sampler) pollContainers(ctx context.Context) {
 	for _, m := range s.openMeters() {
 		m.mu.Lock()
-		dir := m.workDir
+		read := m.readContainers
 		m.mu.Unlock()
-		if dir == "" {
+		if read == nil {
 			continue
 		}
-		m.setContainers(s.cfg.Containers.Memory(ctx, dir))
+		m.setContainers(read(ctx))
 	}
 }
 
@@ -250,11 +248,13 @@ type Meter struct {
 	// separate loops.
 	treeTotal  uint64
 	containers uint64
-	workDir    string // where the task names its containers; "" for none
-	peak       uint64
-	floor      uint64
-	measured   bool
-	closed     bool
+	// readContainers reads the containers the task names; nil for none. Only
+	// the containers loop calls it.
+	readContainers func(context.Context) uint64
+	peak           uint64
+	floor          uint64
+	measured       bool
+	closed         bool
 }
 
 // tree is one process tree in a meter: a process group on POSIX, a job object
@@ -453,12 +453,13 @@ func (m *Meter) totalLocked() uint64 {
 // WatchContainers measures the containers the task names in workDir, beside
 // its process trees ([Config.Containers]).
 func (m *Meter) WatchContainers(workDir string) {
-	if m == nil {
+	if m == nil || m.s.cfg.Containers == nil {
 		return
 	}
+	read := m.s.cfg.Containers(workDir)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.workDir = workDir
+	m.readContainers = read
 }
 
 // setContainers records the containers' memory as last read.

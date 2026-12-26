@@ -274,7 +274,9 @@ which a worker satisfies via `capability_tags: ["docker=true"]` in its
 configuration (see [worker-capabilities.md](worker-capabilities.md)). Runs
 `docker run --rm --cidfile {{Session.WorkingDirectory}}/sqi-container.cid {{Param.Image}}`.
 The ID file lets the worker count the container's memory in the task's (see
-[Task memory](observability.md#task-memory)).
+[Task memory](observability.md#task-memory)) and stop the container when the
+task is canceled, times out, stalls or the worker shuts down (see
+[Stopping containers](observability.md#stopping-containers)).
 
 **DCC reference presets and auto-detection.** The DCC reference products in
 `presets/sqi/*.yaml` (see

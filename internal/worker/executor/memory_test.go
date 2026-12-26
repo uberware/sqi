@@ -151,17 +151,17 @@ func TestExecutor_TaskMemoryWhileRunning(t *testing.T) {
 // recordingContainers answers 4 GiB for any directory it is asked about.
 type recordingContainers struct{ dirs chan string }
 
-func (c recordingContainers) Memory(_ context.Context, dir string) uint64 {
+func (c recordingContainers) source(dir string) func(context.Context) uint64 {
 	select {
 	case c.dirs <- dir:
 	default:
 	}
-	return 4096 * mib
+	return func(context.Context) uint64 { return 4096 * mib }
 }
 
 func TestExecutor_ContainersOfTheSessionDirectoryAreCounted(t *testing.T) {
 	containers := recordingContainers{dirs: make(chan string, 1)}
-	sampler := memwatch.New(memwatch.Config{Containers: containers})
+	sampler := memwatch.New(memwatch.Config{Containers: containers.source})
 	if sampler == nil {
 		t.Skip("no memory sampler on this platform")
 	}

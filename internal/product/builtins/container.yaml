@@ -34,8 +34,10 @@ readme: |
 
   A task's memory includes the container's: the run writes the container's ID
   to `sqi-container.cid` in the session's working directory, and the worker asks
-  the Docker daemon for its memory. A custom copy keeps this by keeping
-  `--cidfile`, with any file name of the form `sqi-*.cid` there.
+  the Docker daemon for its memory. Canceling the task, or a timeout, stall or
+  worker shutdown, stops the container too. A custom copy keeps both by keeping
+  `--cidfile`, with any file name of the form `sqi-*.cid` there, given with
+  `{{Session.WorkingDirectory}}` so the path is absolute.
 category: General
 version: 1.1.0
 template:

@@ -68,3 +68,44 @@ func TestKill_TerminatesProcessGroup(t *testing.T) {
 
 	cmd.Wait() //nolint:errcheck // process was killed; Wait only reaps the zombie, a non-nil error is expected
 }
+
+// TestKill_ReachesAChildBeingForked: a group signal can miss a process its
+// group's leader is in the middle of forking, so Kill must leave no member
+// wherever in the fork it lands.
+func TestKill_ReachesAChildBeingForked(t *testing.T) {
+	for i := range 200 {
+		// The shell forks sleep straight after the marker, so the kill lands
+		// around the fork; the growing pause moves it across.
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo started; sleep 30")
+		Configure(cmd)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		tree, err := Supervise(cmd)
+		if err != nil {
+			t.Fatalf("Supervise: %v", err)
+		}
+		if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+			t.Fatalf("marker read: %v", err)
+		}
+		time.Sleep(time.Duration(i%40) * 50 * time.Microsecond)
+
+		if err := tree.Kill(); err != nil {
+			t.Fatalf("Kill: %v", err)
+		}
+		cmd.Process.Wait() //nolint:errcheck // killed; this only reaps the leader
+		deadline := time.Now().Add(time.Second)
+		for tree.Alive() {
+			if time.Now().After(deadline) {
+				tree.Kill() //nolint:errcheck // cleaning up the survivor
+				t.Fatalf("run %d: a member of the group survived Kill", i)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		stdout.Close()
+	}
+}
