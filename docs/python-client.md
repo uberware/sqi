@@ -256,7 +256,7 @@ can show it to the artist.
 |---|---|
 | `list_jobs(*, status, farm_id, queue_id, owner, project, sort_by, sort_dir, limit, offset, include_timing=False, labels=None, label_match=None) -> Page[Job]` | One page of jobs. `include_timing=True` adds each job's `remaining_seconds`, `remaining_basis` and `as_of`; otherwise they are `None`. `labels` keeps only the jobs carrying every named label, or with `label_match="any"` at least one (at most 16; no job carries an unknown name). |
 | `iter_jobs(...) -> Iterator[Job]` | Same filters, auto-paged. |
-| `get_job(job_id) -> Job` | Detailed job with `steps` and `task_counts`; 404 → `NotFoundError`. Each `Step` also carries its own `task_counts` and `progress_percent` (0-100, counting running tasks by their reported progress; `None` for a step with no non-canceled tasks, or when the server could not read them). |
+| `get_job(job_id) -> Job` | Detailed job with `steps` and `task_counts`; 404 → `NotFoundError`. Each `Step` also carries its own `task_counts` and `progress_percent` (0-100, counting running tasks by their reported progress; `None` for a step with no non-canceled tasks, or when the server could not read them). `peak_memory_bytes` is the highest peak memory of any of its task attempts, and `peak_memory_task_id` that task; both are `None` until a worker reports one. `Task` and `TaskAttempt` carry `peak_memory_bytes` too. |
 | `pause_job(job_id) -> Job` / `resume_job(job_id) -> Job` | Pause (a pending, running or blocked job) / resume; returns the updated job. A resumed job still waiting on `depends_on` comes back `blocked`, or already `pending`/`canceled` if its upstreams finished while it was paused. |
 | `set_job_priority(job_id, priority) -> Job` | Validates `priority >= 1` client-side before sending. |
 | `set_job_estimate(job_id, seconds) -> Job` | Sets the run-time estimate in seconds (1 to 2147483647); `None` clears it. Validated client-side. |
@@ -321,7 +321,7 @@ for chunk in sqi.tail_task_logs(task_id, follow=True):
 |---|---|
 | `list_workers(*, farm_id, queue_id, compute_location, status, sort_by, sort_dir, limit, offset) -> Page[Worker]` | One page of workers. `queue_id` keeps the workers whose `queue_ids` contain it. |
 | `iter_workers(...) -> Iterator[Worker]` | Auto-paged companion. |
-| `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks`. |
+| `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks` (`CurrentTask`), each with the `memory_bytes` it uses now, or `None` when the worker has not reported it. |
 | `disable_worker(worker_id, *, reason=None) -> WorkerAction \| None` | Drain and stop new assignments. `reason` is stored and shown on the worker page. |
 | `enable_worker(worker_id) -> WorkerAction \| None` | Re-enable a disabled worker. |
 | `retry_worker_failed_tasks(worker_id, since, *, dry_run=False) -> WorkerRetryResult` | Retry every task the worker failed since `since` (timezone-aware, else `ValueError`). `dry_run=True` previews. Jobs whose retry hit an error are in `failed_jobs`; repeating the call retries what is still failed. Needs `workers.manage`. |

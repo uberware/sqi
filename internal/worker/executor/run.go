@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -160,7 +161,7 @@ func (e *Executor) runTask(
 
 	// ── Stage inputs + build effective path-map lookup ──────────────────────────
 	// buildEffectiveLookup handles stage_locally copy-in (if enabled), constructs
-	// the combined lookup (staging rules prepended so they take precedence), and
+	// the combined lookup (the staging rules and the farm's; see withStagingRules), and
 	// rewrites path_mapping.json when staging rules are added alongside the
 	// translation_file delivery.
 	//
@@ -494,10 +495,10 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 // the offending reference.
 //
 // paramRules are the rules PATH-typed Param.<n> and Task.Param.<n> values are
-// mapped with: the effective rules (staging rules first, then the
-// assignment's) when the swap_in_place delivery is on, nil when it is off
-// ([protocol.SwapInPlaceRules]). RawParam.<n> and Task.RawParam.<n> keep the
-// submitted text.
+// mapped with: the effective rules (the staging rules and the assignment's,
+// [withStagingRules]) when the swap_in_place delivery is on, nil when it is
+// off ([protocol.SwapInPlaceRules]). RawParam.<n> and Task.RawParam.<n> keep
+// the submitted text.
 //
 // msg.EXPR selects the resolution path. A base-spec assignment (EXPR false,
 // the zero value) takes the fmtstring.Resolve-backed resolveAssignmentBaseSpec.
@@ -1451,7 +1452,7 @@ func (e *Executor) preExecValidate(
 
 // buildEffectiveLookup handles the staging + path-map phases of runTask.
 // It stages inputs if the stage_locally delivery is enabled, builds the
-// combined (staging-rules-prepended) lookup so staging paths take precedence,
+// combined lookup, in which staged paths take precedence (withStagingRules),
 // and rewrites path_mapping.json when staging rules are added alongside
 // translation_file (through Session.ReplacePathMappingRules).
 //
@@ -1482,7 +1483,7 @@ func (e *Executor) buildEffectiveLookup(
 		}
 	}
 
-	effectiveRules := append(append([]protocol.PathMapRule{}, stagingRules...), msg.PathMap...)
+	effectiveRules := withStagingRules(stagingRules, msg.PathMap)
 	lookup, err := pathmap.NewLookup(effectiveRules)
 	if err != nil {
 		e.failPathSetup(ctx, msg, sess.ID, failed, err)
@@ -1497,6 +1498,20 @@ func (e *Executor) buildEffectiveLookup(
 	}
 
 	return lookup, scratchDir, true
+}
+
+// withStagingRules returns the staging rules followed by those of the farm's
+// rules they do not replace. A farm rule for a staged path itself is left out:
+// the path-mapping algorithm takes the last of two rules for one location,
+// which would send the task past its scratch copy.
+func withStagingRules(staging, farm []protocol.PathMapRule) []protocol.PathMapRule {
+	out := slices.Clone(staging)
+	for _, r := range farm {
+		if !slices.ContainsFunc(staging, func(s protocol.PathMapRule) bool { return r.Expr().SameSource(s.Expr()) }) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // failPathSetup logs a staging or path-mapping setup failure and fails the

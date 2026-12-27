@@ -77,7 +77,7 @@ func TestExecutor_SwapInPlaceMapsPathParamsOnly(t *testing.T) {
 }
 
 // TestExecutor_SwapInPlaceMapsStagedParamsToScratch pins that a task maps PATH
-// parameters with the effective rules, staging rules first: a staged input
+// parameters with the effective rules, the staging rules included: a staged input
 // reaches the task as its scratch path even when a storage-location rule also
 // covers it, for base-spec and EXPR jobs. RawParam keeps the submitted path.
 func TestExecutor_SwapInPlaceMapsStagedParamsToScratch(t *testing.T) {

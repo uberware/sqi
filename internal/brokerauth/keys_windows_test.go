@@ -14,7 +14,7 @@ import (
 	"github.com/uberware/sqi/internal/brokerauth"
 )
 
-// TestRestrictHint_CommandMakesTheSeedLoadable types the command from the hint
+// TestRestrictHint_CommandMakesTheSeedLoadable types the commands from the hint
 // into each shell an operator may use. The seed's directory grants
 // BUILTIN\Users (S-1-5-32-545) read access, which the seed inherits, and its
 // name holds a space, which the command has to quote.
@@ -43,6 +43,11 @@ func TestRestrictHint_CommandMakesTheSeedLoadable(t *testing.T) {
 			if err := os.WriteFile(path, seed, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// An entry of the file's own, which removing inheritance leaves:
+			// NETWORK SERVICE (S-1-5-20).
+			if out, err := exec.CommandContext(t.Context(), "icacls", path, "/grant", "*S-1-5-20:R").CombinedOutput(); err != nil {
+				t.Fatalf("icacls %s: %v: %s", path, err, out)
+			}
 			if _, err := brokerauth.LoadSeed(path); err == nil {
 				t.Fatal("LoadSeed accepted a seed BUILTIN\\Users can read; the fixture is wrong")
 			}
@@ -52,7 +57,7 @@ func TestRestrictHint_CommandMakesTheSeedLoadable(t *testing.T) {
 				t.Fatalf("no command in the hint %q", brokerauth.RestrictHint(path))
 			}
 			cmd := exec.CommandContext(t.Context(), tt.argv[0], tt.argv[1:]...)
-			cmd.Stdin = strings.NewReader(command + "\r\n")
+			cmd.Stdin = strings.NewReader(strings.ReplaceAll(command, ", and then: ", "\r\n") + "\r\n")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Logf("%s: %v", tt.name, err)

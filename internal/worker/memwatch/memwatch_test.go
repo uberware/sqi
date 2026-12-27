@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 
@@ -17,15 +18,16 @@ const mib = 1 << 20
 
 // fakeSource is a process table the tests edit between ticks.
 type fakeSource struct {
-	mu      sync.Mutex
-	procs   []proctree.Proc
-	mem     map[int]uint64
-	peak    map[int]uint64
-	tokens  map[int]string
-	listErr error
-	memErr  map[int]error
-	onToken func()       // called before each token read, outside the lock
-	reused  map[int]bool // PIDs whose listed record is of an exited process
+	forgotten []int
+	mu        sync.Mutex
+	procs     []proctree.Proc
+	mem       map[int]uint64
+	peak      map[int]uint64
+	tokens    map[int]string
+	listErr   error
+	memErr    map[int]error
+	onToken   func()       // called before each token read, outside the lock
+	reused    map[int]bool // PIDs whose listed record is of an exited process
 }
 
 func newFake() *fakeSource {
@@ -88,6 +90,12 @@ func (f *fakeSource) token(pid int) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.tokens[pid], true, nil
+}
+
+func (f *fakeSource) forget(pid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgotten = append(f.forgotten, pid)
 }
 
 func (f *fakeSource) current(p proctree.Proc) bool {
@@ -569,4 +577,17 @@ func TestContainers_HugeReadingsDoNotWrap(t *testing.T) {
 	if got, _ := m.Current(); got != math.MaxInt64 {
 		t.Errorf("Current = %d, want it clamped to MaxInt64", got)
 	}
+}
+
+// A lister that reuses records may still hold the one of an earlier process
+// with the new leader's PID, so adding a tree drops it before listing.
+func TestMeter_AddForgetsTheLeadersOldRecord(t *testing.T) {
+	f := newFake()
+	f.run(10, 1, 10, 5, 100)
+	m := newTestSampler(f).NewMeter()
+	m.addGroup(taskKey, 10, "")
+	if !slices.Equal(f.forgotten, []int{10}) {
+		t.Errorf("forgotten = %v, want [10]", f.forgotten)
+	}
+	m.Close()
 }

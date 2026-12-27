@@ -15,6 +15,7 @@ import (
 type Lister struct {
 	list    func() ([]Proc, error)
 	current func(Proc) bool // nil where every listing is read afresh
+	forget  func(pid int)   // likewise
 }
 
 // List lists every process this worker can see, with its parent, group and
@@ -25,6 +26,15 @@ func (l *Lister) List() ([]Proc, error) { return l.list() }
 // exited process whose PID another has since taken, which a listing that reuses
 // records can carry.
 func (l *Lister) Current(p Proc) bool { return l.current == nil || l.current(p) }
+
+// Forget has the next listing read pid's record afresh. A caller that has just
+// started pid calls it: a listing that reuses records may still carry the one
+// of an earlier process with that PID.
+func (l *Lister) Forget(pid int) {
+	if l.forget != nil {
+		l.forget(pid)
+	}
+}
 
 // ProcToken returns the tree token in process pid's environment. readable is
 // false for a zombie, when the worker may not read the environment (another

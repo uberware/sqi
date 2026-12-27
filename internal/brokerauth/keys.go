@@ -179,7 +179,11 @@ func ValidatePublicKey(pk string) error {
 // Only the advice is platform-specific. The check itself
 // (fsutil.IsRestricted) is not: see LoadSeed.
 //
-// The Windows command names the account this process runs as by its SID, which
+// Windows takes two commands: the first removes the file's own entries, which
+// the second leaves in place, and the second the inherited ones. cmd and
+// PowerShell share no separator to join them with.
+//
+// The second names the account this process runs as by its SID, which
 // icacls takes after a "*". %USERNAME% would be the account of the operator who
 // runs the command, and PowerShell does not expand it.
 func RestrictHint(path string) string {
@@ -188,7 +192,8 @@ func RestrictHint(path string) string {
 		if u, err := user.Current(); err == nil {
 			account = "*" + u.Uid
 		}
-		return `remove inherited access with: icacls "` + path + `" /inheritance:r /grant:r ` + account + `:F`
+		file := `icacls "` + path + `" `
+		return "remove other accounts' access with: " + file + "/reset, and then: " + file + "/inheritance:r /grant:r " + account + ":F"
 	}
 	return "run: chmod 600 " + path
 }

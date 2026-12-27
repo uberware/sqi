@@ -3,6 +3,7 @@
 package containers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -516,5 +517,24 @@ func TestDaemon_WaitingCallersShareOneFailedLookup(t *testing.T) {
 	wg.Wait()
 	if n := resolves.Load(); n != 1 {
 		t.Errorf("resolves = %d, want 1", n)
+	}
+}
+
+// The daemon records a relative --cidfile as it was given, which does not say
+// whose it is. The warning names the cause.
+func TestWatch_ExplainsARelativeIDFile(t *testing.T) {
+	d := &daemon{live: map[string]container{idA: {"running", "sqi-relative.cid"}}}
+	c := newTestClient(t, d)
+	var logged bytes.Buffer
+	c.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	dir := t.TempDir()
+	stop := c.Watch(dir)
+	write(t, dir, "sqi-relative.cid", idA)
+	stop()
+	if got := d.stops(); len(got) != 0 {
+		t.Errorf("stopped %q, want nothing", got)
+	}
+	if out := logged.String(); !strings.Contains(out, "relative path") {
+		t.Errorf("log = %q, want it to name the relative path", out)
 	}
 }

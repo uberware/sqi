@@ -65,12 +65,14 @@ extension is absent, the default is `swap_in_place` + `translation_file`.
 in: `{{Param.<name>}}` and `{{Task.Param.<name>}}` in a task's command,
 arguments, embedded files and environment variables, and `{{Param.<name>}}` in
 an environment's actions and variables. It uses the OpenJD path-mapping
-algorithm: the longest matching source wins, and a source matches whole path
+algorithm: the matching source with the most path components wins (the last one
+listed, if several name the same location), and a source matches whole path
 components (a URI source matches at `/` boundaries, its scheme and host or
 bucket compared whole and case-insensitively, as
 [Storage locations](../storage-locations.md#translation-mechanisms) describes),
 so a rule for `/projects` does not map `/projects2`. A task maps with the
-effective rules, staging rules first; an environment is entered before staging
+effective rules: the staging rules, then the storage-location rules, except one
+for a path that is itself staged; an environment is entered before staging
 and maps with the storage-location rules only. Nothing else is rewritten:
 
 - `{{RawParam.<name>}}` and `{{Task.RawParam.<name>}}` keep the submitted path.
@@ -85,6 +87,14 @@ A template that declares `SQI_PATH_TRANSLATION` without `swap_in_place` gets
 an unmapped `{{Param.<name>}}`, EXPR templates included. Its
 application then maps paths itself, through `translation_file` or, in an
 EXPR template, the `apply_path_mapping` expression function.
+
+`stage_locally` copies only the `PATH` and `LIST[PATH]` job parameters that
+declare a `dataFlow` of `IN`, `OUT` or `INOUT`. A `loc://` reference anywhere
+else, such as an argument, a script or a `STRING` parameter, is replaced by the
+location's root for the worker and not copied. On a worker whose root is an
+`s3://` URI the task gets that URI as text, so declare every file it opens as a
+`PATH` parameter with a `dataFlow`. When several parameters hold the same path,
+they share one local copy.
 
 `stage_locally` works with no worker configuration: an unconfigured
 worker falls back to a TEMP scratch directory

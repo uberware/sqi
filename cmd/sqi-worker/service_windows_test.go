@@ -14,6 +14,7 @@ import (
 
 	"github.com/uberware/sqi/internal/winsvc"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
+	"github.com/uberware/sqi/internal/worker/containers"
 )
 
 // TestWorkerDrainTimeout_FromConfig pins that the drain timeout a service is
@@ -175,20 +176,20 @@ func TestWorkerConfigPaths_UserNeedsSessionRootItCanWrite(t *testing.T) {
 // TestWorkerDrainBound_CoversGraceAndKillWindow pins the relationship between
 // the service's drain bound and the executor's kill window: both come from
 // shutdownKillGrace, the window is a third of the grace period, and at the
-// default 30 s grace the PreShutdown timeout is 55 s (30 + 10 + 15), which the
-// Windows service docs quote.
+// default 30 s grace the PreShutdown timeout is 60 s (30 + 10 + 5 + 15), which
+// the Windows service docs quote.
 func TestWorkerDrainBound_CoversGraceAndKillWindow(t *testing.T) {
 	for _, grace := range []time.Duration{30 * time.Second, 45 * time.Second, 90 * time.Second, 10 * time.Minute} {
 		kill := shutdownKillGrace(grace)
 		if kill != grace/3 {
 			t.Errorf("shutdownKillGrace(%v) = %v, want a third of the grace period", grace, kill)
 		}
-		if got := workerDrainBound(grace); got != grace+kill {
-			t.Errorf("workerDrainBound(%v) = %v, want the grace period plus the kill window, %v", grace, got, grace+kill)
+		if got, want := workerDrainBound(grace), grace+kill+containers.StopTimeout; got != want {
+			t.Errorf("workerDrainBound(%v) = %v, want the grace period, the kill window and stopping containers, %v", grace, got, want)
 		}
 	}
-	if got := workerDrainBound(30*time.Second) + winsvc.ShutdownMargin; got != 55*time.Second {
-		t.Errorf("PreShutdown timeout at the default grace period = %v, want 55s", got)
+	if got := workerDrainBound(30*time.Second) + winsvc.ShutdownMargin; got != time.Minute {
+		t.Errorf("PreShutdown timeout at the default grace period = %v, want 1m0s", got)
 	}
 }
 

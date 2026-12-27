@@ -52,7 +52,7 @@ steps:
 	if c := msg.OnRun.Cancelation; c == nil || c.Mode != "NOTIFY_THEN_TERMINATE" || c.NotifyPeriodSeconds != 20 {
 		t.Errorf("OnRun cancelation = %+v, want NOTIFY_THEN_TERMINATE 20", c)
 	}
-	if len(msg.EmbeddedFiles) != 1 || msg.EmbeddedFiles[0].Filename != "Render.sh" || msg.EmbeddedFiles[0].Data != "echo hi" {
+	if len(msg.EmbeddedFiles) != 1 || msg.EmbeddedFiles[0].Filename != "SimpleAction.sh" || msg.EmbeddedFiles[0].Data != "echo hi" {
 		t.Errorf("embedded files = %+v", msg.EmbeddedFiles)
 	}
 	if len(msg.Environments) != 1 || msg.Environments[0].OnEnter == nil || msg.Environments[0].OnEnter.TimeoutSeconds != 45 {

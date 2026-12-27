@@ -178,3 +178,14 @@ func TestProcCache_CurrentKeepsAProcessItCannotReread(t *testing.T) {
 		}
 	}
 }
+
+func TestProcCache_ForgetReadsAReusedPIDAgain(t *testing.T) {
+	table := newCountingTable(10)
+	c := table.cache()
+	mustList(t, c)
+	table.set(Proc{PID: 10, PPID: 2, PGID: 10, Start: 77})
+	c.forget(10)
+	if got := mustList(t, c); got[0].Start != 77 {
+		t.Errorf("start = %d after forget, want the new process's 77", got[0].Start)
+	}
+}

@@ -29,7 +29,7 @@ func TestMapPath(t *testing.T) {
 		{"whole components match", "/original/path", []expr.PathMapRule{posix("/original", "/mapped")}, expr.PathPOSIX, "/mapped/path", true},
 		{"source equal to the input", "/original", []expr.PathMapRule{posix("/original", "/mapped")}, expr.PathPOSIX, "/mapped", true},
 		{"a partial component does not match", "/original2/path", []expr.PathMapRule{posix("/original", "/mapped")}, expr.PathPOSIX, "/original2/path", false},
-		{"longest source wins", "/a/b/c", []expr.PathMapRule{posix("/a", "/x"), posix("/a/b", "/y")}, expr.PathPOSIX, "/y/c", true},
+		{"the source with the most names wins", "/a/b/c", []expr.PathMapRule{posix("/a", "/x"), posix("/a/b", "/y")}, expr.PathPOSIX, "/y/c", true},
 		{"no rules", "/a//b/", nil, expr.PathPOSIX, "/a//b/", false},
 		{"unmatched text is not normalized", "/a//b/", []expr.PathMapRule{posix("/z", "/y")}, expr.PathPOSIX, "/a//b/", false},
 		{"uri source on a segment boundary", "s3://my-bucket/assets/x.exr", []expr.PathMapRule{uri("s3://my-bucket/assets", "/mnt/assets")}, expr.PathPOSIX, "/mnt/assets/x.exr", true},

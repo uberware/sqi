@@ -17,10 +17,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -118,7 +120,7 @@ func (s *Stager) Configured() bool {
 }
 
 // StageIn prepares a per-attempt scratch directory for every staged entry and
-// returns one path-map rule per entry (original path -> scratch path) plus the
+// returns one path-map rule per path (original path -> scratch path) plus the
 // scratch directory. IN/INOUT inputs are copied into scratch; OUT entries only
 // get their scratch destination created (the task writes the output there,
 // and [Stager.StageOut] copies it back afterward). The rule for an OUT entry
@@ -187,42 +189,76 @@ func (s *Stager) StageIn(ctx context.Context, jobID, attemptID string, entries [
 	return rules, scratchDir, nil
 }
 
-// prepareEntries iterates entries and, for every staged entry (IN/OUT/INOUT),
-// creates a per-index scratch subdirectory (<scratchDir>/<i>/<basename>) and a
-// path-map rule so the other deliveries redirect both the task's inputs and
-// outputs into scratch. Input bytes (IN/INOUT) are copied in by transfer; OUT
-// entries are produced by the task, so only their scratch directory is
-// created. The per-index layout (so same-basename entries never collide)
-// matches what StageOut uses for copy-back.
-func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries []protocol.StageEntry, exprJob bool) ([]protocol.PathMapRule, error) {
-	var rules []protocol.PathMapRule
+// slot is the scratch copy of one path. A path several parameters hold has one,
+// so that whichever of them the task uses, it is mapped to the same copy.
+type slot struct {
+	index    int                 // of the first entry for the path; names the scratch subdirectory
+	in       bool                // copied in before the task
+	out      bool                // copied back after it
+	entry    protocol.StageEntry // the first entry for the path
+	location expr.PathMapRule    // the path as a rule's source, to compare others with
+	paths    []string            // the path as each entry spells it, without repeats
+}
+
+// rel is the slot's path below the scratch directory. The subdirectory keeps
+// apart paths with the same base name.
+func (s slot) rel() string {
+	return filepath.Join(strconv.Itoa(s.index), filepath.Base(s.entry.Path))
+}
+
+// slots returns the scratch copies entries need, one per path. StageIn and
+// StageOut both derive the layout from it.
+func slots(entries []protocol.StageEntry) []slot {
+	var out []slot
 	for i, e := range entries {
-		if e.Direction != "IN" && e.Direction != "INOUT" && e.Direction != "OUT" {
+		in := e.Direction == "IN" || e.Direction == "INOUT"
+		back := e.Direction == "OUT" || e.Direction == "INOUT"
+		if !in && !back {
 			continue
 		}
-		subDir := filepath.Join(scratchDir, strconv.Itoa(i))
-		if err := os.MkdirAll(subDir, 0o750); err != nil {
-			return nil, fmt.Errorf("staging: create subdir %q: %w", subDir, err)
+		location := protocol.PathMapRule{SourcePathFormat: protocol.DetectSourceFormat(e.Path, true), SourcePath: e.Path}.Expr()
+		if k := slices.IndexFunc(out, func(s slot) bool { return s.location.SameSource(location) }); k >= 0 {
+			out[k].in = out[k].in || in
+			out[k].out = out[k].out || back
+			if !slices.Contains(out[k].paths, e.Path) {
+				out[k].paths = append(out[k].paths, e.Path)
+			}
+			continue
 		}
-		dest := filepath.Join(subDir, filepath.Base(e.Path))
-		// Copy existing bytes in only for inputs; outputs are produced by the task.
-		if e.Direction == "IN" || e.Direction == "INOUT" {
+		out = append(out, slot{index: i, in: in, out: back, entry: e, location: location, paths: []string{e.Path}})
+	}
+	return out
+}
+
+// prepareEntries creates the scratch subdirectory of every slot of entries and
+// a path-map rule for each spelling of its path, so the other deliveries redirect both the task's
+// inputs and its outputs into scratch, and copies the inputs in by transfer.
+// Only the subdirectory is created for a path the task just writes.
+func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries []protocol.StageEntry, exprJob bool) ([]protocol.PathMapRule, error) {
+	var rules []protocol.PathMapRule
+	for _, sl := range slots(entries) {
+		e, dest := sl.entry, filepath.Join(scratchDir, sl.rel())
+		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+			return nil, fmt.Errorf("staging: create subdir %q: %w", filepath.Dir(dest), err)
+		}
+		if sl.in {
 			if err := s.transfer(ctx, e.Path, dest, e.ObjectType); err != nil {
 				return nil, fmt.Errorf("staging: copy-in %q: %w", e.Path, err)
 			}
 		}
-		rules = append(rules, protocol.PathMapRule{
-			SourcePathFormat: protocol.DetectSourceFormat(e.Path, exprJob),
-			SourcePath:       e.Path,
-			DestinationPath:  dest,
-		})
+		for _, path := range sl.paths {
+			rules = append(rules, protocol.PathMapRule{
+				SourcePathFormat: protocol.DetectSourceFormat(path, exprJob),
+				SourcePath:       path,
+				DestinationPath:  dest,
+			})
+		}
 	}
 	return rules, nil
 }
 
-// StageOut copies every OUT/INOUT entry from scratch back to its original path.
-// It iterates the full entries slice with its original index so the per-index
-// subdirectory (<scratchDir>/<i>/<basename>) matches what prepareEntries created.
+// StageOut copies every path an OUT/INOUT entry names from its scratch copy
+// ([slots]) back to where it came from.
 //
 // Every source is opened through one os.Root at scratchDir, so the kernel
 // enforces containment and refuses reparse points at open time (see
@@ -245,18 +281,18 @@ func (s *Stager) StageOut(ctx context.Context, scratchDir string, entries []prot
 	}
 	defer root.Close()
 
-	for i, e := range entries {
-		if e.Direction != "OUT" && e.Direction != "INOUT" {
+	for _, sl := range slots(entries) {
+		if !sl.out {
 			continue
 		}
-		if err := s.stageOutEntry(ctx, root, scratchDir, i, e); err != nil {
-			return fmt.Errorf("staging: copy-out %q: %w", e.Path, err)
+		if err := s.stageOutEntry(ctx, root, scratchDir, sl.rel(), sl.entry); err != nil {
+			return fmt.Errorf("staging: copy-out %q: %w", sl.entry.Path, err)
 		}
 	}
 	return nil
 }
 
-// stageOutEntry validates and transfers one OUT/INOUT entry, giving the
+// stageOutEntry validates and transfers entry e from rel in scratch, giving the
 // validated descriptor a scope to be closed in.
 //
 // The built-in copy reads the descriptor openStageOutSource returned and never
@@ -265,8 +301,7 @@ func (s *Stager) StageOut(ctx context.Context, scratchDir string, entries []prot
 // first (a read handle held while an external command opens the same path
 // would contend for a Windows share mode) and the command gets the absolute
 // path.
-func (s *Stager) stageOutEntry(ctx context.Context, root *os.Root, scratchDir string, i int, e protocol.StageEntry) error {
-	rel := filepath.Join(strconv.Itoa(i), filepath.Base(e.Path))
+func (s *Stager) stageOutEntry(ctx context.Context, root *os.Root, scratchDir, rel string, e protocol.StageEntry) error {
 	f, err := openStageOutSource(root, rel)
 	if err != nil {
 		return err

@@ -311,7 +311,8 @@ container, which has the notify period to exit. A container started with
   working directory, given as an absolute path, as
   `{{Session.WorkingDirectory}}/sqi-render.cid` is. The daemon records that path,
   so a task cannot have the worker stop someone else's container by writing its
-  ID into a file. Any other is left running, with a warning.
+  ID into a file. Any other, one started with a relative `--cidfile` included, is
+  left running, with a warning.
 - Only containers named since the stopped action started are killed. A service
   container an `onEnter` started and left running stays up for the `onExit` to
   stop. A file that holds no ID yet when an action starts is not that action's,
@@ -331,7 +332,9 @@ container, which has the notify period to exit. A container started with
   over without a warning.
 
 **Overhead.** One sampler serves the whole worker. Each sample lists the
-machine's processes once and reads the memory of the attempts' processes only.
+machine's processes once (on Windows once for each running task and environment
+action, to follow processes that Windows starts outside the task's job object)
+and reads the memory of the attempts' processes only.
 On Linux a process's `/proc/<pid>/stat` is read when it first appears, and
 every process's is re-read every 10 seconds rather than on every sample. The
 CPU time of one sample with four tasks running, from `BenchmarkSampleTick`
