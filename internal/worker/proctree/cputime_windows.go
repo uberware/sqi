@@ -19,8 +19,9 @@ var errNoJob = errors.New("proctree: the tree has no job object")
 const jobTimeUnit = 100 * time.Nanosecond
 
 // CPUTime returns the user and kernel time used by every process the task's
-// job object has held, including those that have exited. It fails once the
-// tree has been released, and a call that races Release either completes
+// job object has held, including those that have exited, plus that of the
+// processes followed out of the job (follow_windows.go). It fails once the
+// job handle is closed, and a call that races Release either completes
 // first or fails.
 func (t *Tree) CPUTime() (time.Duration, error) {
 	if t == nil {
@@ -35,5 +36,7 @@ func (t *Tree) CPUTime() (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	return time.Duration(info.TotalUserTime+info.TotalKernelTime) * jobTimeUnit, nil
+	t.followLocked() //nolint:errcheck // what is already held is still counted
+	job := time.Duration(info.TotalUserTime+info.TotalKernelTime) * jobTimeUnit
+	return job + t.outsideCPUTimeLocked(), nil
 }

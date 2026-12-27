@@ -8,10 +8,11 @@
 // are approximated:
 //
 //   - TERMINATE (the spec default): the caller calls Kill directly, which
-//     terminates the whole job object (TerminateJobObject). That is the
-//     closest Windows equivalent of SIGKILL, and it reaps every process in the
-//     tree including a grandchild orphaned before the call (see Tree's doc
-//     for why "taskkill /F /T" cannot do that).
+//     terminates the whole job object (TerminateJobObject), then each process
+//     followed out of it (follow_windows.go). That is the closest Windows
+//     equivalent of SIGKILL, and it reaps every process in the job including a
+//     grandchild orphaned before the call (see Tree's doc for why
+//     "taskkill /F /T" cannot do that).
 //   - NOTIFY_THEN_TERMINATE: the caller calls Notify first. There is no true
 //     SIGTERM on Windows; Notify uses "taskkill /T /PID" (without /F) as a
 //     best-effort graceful request that lets GUI processes handle WM_CLOSE.
@@ -33,13 +34,15 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 // Tree owns a Windows job object containing a launched task process and
-// everything it spawns.
+// everything it spawns, and follows the processes Windows starts outside it
+// (follow_windows.go).
 //
 // "taskkill /F /T" walks the parent-PID tree at the moment of the call, so a
 // grandchild whose parent has already exited is orphaned and survives it. A
@@ -53,6 +56,11 @@ type Tree struct {
 	// reading the tree's CPU time or asking whether it is alive.
 	mu  sync.Mutex
 	job windows.Handle
+	// procs holds the tree's processes open, by ID; mu guards it too.
+	procs map[uint32]held
+	// exitedCPU is the CPU time of processes outside the job that have exited
+	// and are no longer held.
+	exitedCPU time.Duration
 	// retained keeps job open through Release, for Close to close;
 	// released records that Release has run.
 	retained, released bool
@@ -84,21 +92,30 @@ func Supervise(cmd *exec.Cmd) (*Tree, error) {
 		return nil, err
 	}
 	pid := uint32(cmd.Process.Pid) //nolint:gosec // G115: PIDs never approach uint32's range
-	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+	const access = windows.PROCESS_SET_QUOTA | windows.PROCESS_TERMINATE |
+		windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.SYNCHRONIZE
+	h, err := windows.OpenProcess(access, false, pid)
 	if err != nil {
 		windows.CloseHandle(job) //nolint:errcheck // already returning a more useful error
 		return nil, fmt.Errorf("open task process: %w", err)
 	}
-	defer windows.CloseHandle(h) //nolint:errcheck // best-effort close of a handle we are done with
-	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+	// The tree holds the root from the start, so what it starts outside the
+	// job is found even after it has exited.
+	root, err := newHeld(h)
+	if err != nil {
 		windows.CloseHandle(job) //nolint:errcheck // already returning a more useful error
+		return nil, fmt.Errorf("read task process: %w", err)
+	}
+	t := &Tree{proc: cmd, job: job, procs: map[uint32]held{pid: root}}
+	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+		t.closeLocked() //nolint:errcheck // already returning a more useful error
 		return nil, fmt.Errorf("assign task to job object: %w", err)
 	}
 	if err := resumeThreads(pid); err != nil {
-		windows.CloseHandle(job) //nolint:errcheck // already returning a more useful error
+		t.closeLocked() //nolint:errcheck // already returning a more useful error
 		return nil, fmt.Errorf("resume task process: %w", err)
 	}
-	return &Tree{proc: cmd, job: job}, nil
+	return t, nil
 }
 
 // resumeThreads resumes the suspended threads of process pid and fails
@@ -201,12 +218,19 @@ func (t *Tree) Release() error {
 		t.released = true
 		return killErr
 	}
-	closeErr := windows.CloseHandle(t.job)
-	t.job = 0
+	closeErr := t.closeLocked()
 	if killErr != nil {
 		return killErr
 	}
 	return closeErr
+}
+
+// closeLocked lets go of the held processes and closes the job.
+func (t *Tree) closeLocked() error {
+	t.closeHeldLocked()
+	err := windows.CloseHandle(t.job)
+	t.job = 0
+	return err
 }
 
 // jobBasicAccounting is JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, which
@@ -238,9 +262,10 @@ func queryJobAccounting(job windows.Handle) (jobBasicAccounting, error) {
 	return info, nil
 }
 
-// Alive reports whether any process of the task's job object is still
-// running. A job that cannot be queried counts as empty, so the output drain
-// starts rather than waiting on a question that has no answer.
+// Alive reports whether any process of the tree, in its job object or followed
+// out of it, is still running. A job that cannot be queried counts as empty, so
+// the output drain starts rather than waiting on a question that has no
+// answer.
 func (t *Tree) Alive() bool {
 	if t == nil {
 		return false
@@ -251,7 +276,14 @@ func (t *Tree) Alive() bool {
 		return false
 	}
 	info, err := queryJobAccounting(t.job)
-	return err == nil && info.ActiveProcesses > 0
+	if err != nil {
+		return false
+	}
+	if info.ActiveProcesses > 0 || len(t.runningLocked(true)) > 0 {
+		return true
+	}
+	t.followLocked() //nolint:errcheck // what is already held is still counted
+	return len(t.runningLocked(true)) > 0
 }
 
 // Configure starts the task process suspended. A job object can only be
@@ -279,6 +311,12 @@ func Configure(cmd *exec.Cmd) {
 // taskkill before it signals the target, and Notify would never learn whether
 // taskkill succeeded, defeating the Kill fallback.
 func (t *Tree) Notify() error {
+	// Look while the parents are still there to be followed from.
+	t.mu.Lock()
+	if t.job != 0 {
+		t.followLocked() //nolint:errcheck // Kill looks again
+	}
+	t.mu.Unlock()
 	pid := strconv.Itoa(t.proc.Process.Pid)
 	if err := exec.Command("taskkill", "/T", "/PID", pid).Run(); err != nil { //nolint:noctx // pid is an integer, not user input; context not threaded, see doc comment above
 		return t.Kill()
@@ -287,9 +325,10 @@ func (t *Tree) Notify() error {
 }
 
 // Kill force-terminates the entire job object, which reaps every process in
-// the tree, including a grandchild orphaned before this call, which
-// "taskkill /F /T" would miss (see Tree's doc). If the job handle is absent it
-// falls back to taskkill, then to proc.Kill.
+// it, including a grandchild orphaned before this call, which
+// "taskkill /F /T" would miss (see Tree's doc), and then every process followed
+// out of the job (follow_windows.go). If the job handle is absent it falls back
+// to taskkill, then to proc.Kill.
 func (t *Tree) Kill() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -300,8 +339,12 @@ func (t *Tree) Kill() error {
 		}
 		return nil
 	}
+	// Look first: afterwards only the processes already held can be followed
+	// from.
+	t.followLocked() //nolint:errcheck // what is already held is still killed
+	var jobErr error
 	if err := windows.TerminateJobObject(t.job, 1); err != nil {
-		return fmt.Errorf("terminate job object: %w", err)
+		jobErr = fmt.Errorf("terminate job object: %w", err)
 	}
-	return nil
+	return errors.Join(jobErr, t.killFollowedLocked(jobErr == nil))
 }

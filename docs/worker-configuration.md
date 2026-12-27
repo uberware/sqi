@@ -478,7 +478,9 @@ registers, so the tasks its registration reclaims do not run beside their old
 processes. It logs `killed a process tree the previous worker left running`
 for each tree, waits at most 5 seconds, and never kills a process it cannot
 prove was recorded. Windows needs none of this: a tree's job object dies with
-the worker. Four cases are not covered:
+the worker, ending what is in it. A packaged app outside the job keeps running
+(see [`isolation`](#isolation--run-as-user-task-execution)). Four other cases are
+not covered:
 
 - A worker that is killed and not restarted. Its trees run until their work
   ends, while the server reclaims their tasks for other workers.
@@ -1385,8 +1387,14 @@ task.
 Process containment: Windows task processes run inside a job object, so a
 grandchild orphaned before a cancel or timeout is still reaped. A task's
 process is started suspended and runs only once it is in the job, so every
-process the task or its descendants create starts inside it. A process a
-system service starts at the task's request (Task Scheduler, WMI, an
+process the task or its descendants create starts inside it. The exception is
+a packaged app, such as the Microsoft Store's Python: Windows starts it
+outside the job when `cmd`, PowerShell or another program in the job starts
+it, and likewise the programs a packaged app starts. The worker finds those by
+their parent process IDs, about once a second and again at a cancel, and stops
+them with the job. One whose parent started and exited between two looks is
+missed. These processes keep running if the worker process itself exits. A
+process a system service starts at the task's request (Task Scheduler, WMI, an
 out-of-process COM server) is the service's child, outside the job. This applies
 to every Windows worker, isolated or not: a running task is terminated when
 the worker process exits, including on a graceful service restart.
@@ -1395,7 +1403,8 @@ An environment's `onEnter` and `onExit` actions are contained the same way:
 each is started suspended, assigned to a job object, and then resumed, and a
 process that was not started suspended is refused, which fails the action. While the action
 runs, its job is kill-on-close, so the action's processes are terminated if
-the worker process exits. When the action exits on its own, its job is
+the worker process exits (one outside the job, such as a packaged app, is
+not). When the action exits on its own, its job is
 released and a service it started keeps running for the session's tasks. On
 POSIX each action runs in its own process group. A `timeout:` on the action,
 or a cancel, stops the action's whole tree by the action's `cancelation:`

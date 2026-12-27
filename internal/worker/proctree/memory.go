@@ -18,7 +18,7 @@ import (
 //     Monitor shows as a process's Memory, and the process's lifetime maximum
 //     of it.
 //   - Windows: committed private memory (PrivateUsage) of each process of a
-//     tree's job object, and the job's own peak (PeakJobMemoryUsed), which the
+//     tree, and the job object's own peak (PeakJobMemoryUsed), which the
 //     kernel tracks for every process the job has held.
 
 // ErrGone is the error a reader wraps for a process that no longer exists.

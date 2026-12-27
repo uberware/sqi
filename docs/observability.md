@@ -63,7 +63,8 @@ runs its `onExit` and sends its output to the log.
 
 A task ends when its process has exited and its output has closed. A job the
 task's script started in the background stays in the task's process group (on
-Windows, its job object), so the task waits for it and its output is
+Windows, its job object, or among the processes
+[followed out of it](#task-memory)), so the task waits for it and its output is
 captured, as for any process the task waits for. A process that left the
 group can keep the output open after the task exits, such as a daemon that
 called `setsid`, or Unreal Editor's UnrealTraceServer. The task then ends 5
@@ -216,14 +217,18 @@ What is counted depends on the operating system:
 |----|------------------------|-------|
 | Linux | `RssAnon` + `VmSwap` from `/proc/<pid>/status`: private memory, resident or swapped out. Page cache and shared file mappings are not counted. | None: Linux keeps no per-process peak of private memory. |
 | macOS | The physical footprint (`phys_footprint`, Activity Monitor's "Memory" column). | The largest lifetime peak footprint of any process in the trees. |
-| Windows | Committed memory (Task Manager's "Commit size"), summed over the tree's job object. | The job's peak committed memory, which the kernel tracks constantly. |
+| Windows | Committed memory (Task Manager's "Commit size"), summed over the tree's processes. | The job's peak committed memory, which the kernel tracks constantly. |
 
 How a tree's processes are found:
 
 - **Windows**: each action and the task run in a job object that every process
-  they start joins, so the job holds them all. An environment's job is kept open
-  after its action exits, until the attempt ends, so the processes it left
-  running are still read.
+  they start joins. Windows starts a packaged app, such as the Microsoft
+  Store's Python, outside that job when another program in the job starts it
+  (`cmd`, PowerShell, a virtual environment's `python.exe`), and likewise the
+  programs a packaged app starts. The worker finds those by following parent
+  process IDs, and counts them and stops them with the rest of the tree. An
+  environment's job is kept open after its action exits, until the attempt
+  ends, so the processes it left running are still read.
 - **Linux and macOS**: a tree is the process group of the action or the task,
   plus every process the worker has seen being started by a member (a daemon
   that leaves the group with `setsid`, as the Deadline adaptor runtime's does,
@@ -236,6 +241,9 @@ How a tree's processes are found:
 
 Known gaps:
 
+- On Windows the job's floor leaves out a process outside the job, so that
+  process's spikes between samples are missed. The process is missed altogether
+  if the one that started it started and exited between two samples.
 - On Linux a spike shorter than a sample is missed. On macOS and Windows the
   floor catches a spike of one process (macOS) or one tree (Windows), but not a
   combined spike of several trees between two samples.

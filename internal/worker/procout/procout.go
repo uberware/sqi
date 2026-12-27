@@ -167,12 +167,13 @@ func (o *Output) Exited() <-chan struct{} {
 
 // Wait waits for the process to exit, then for its output to close, and
 // returns the process's exit error. groupAlive reports whether any process of
-// the child's own group (its process group, or its job object on Windows) is
-// still running; while one is, Wait keeps waiting, as it would for a child it
-// had not detached from. Once none is, or when groupAlive is nil, the output
-// is delivered for at most DrainDelay more. stillOpen reports that it had not
-// closed by then, which means a process outside the group holds it; the
-// caller's readers then reach EOF after what was delivered.
+// the child's own tree (its process group; on Windows its job object and the
+// processes followed out of it) is still running; while one is, Wait keeps
+// waiting, as it would for a child it had not detached from. Once none is, or
+// when groupAlive is nil, the output is delivered for at most DrainDelay more.
+// stillOpen reports that it had not closed by then, which means a process
+// outside the group holds it; the caller's readers then reach EOF after what
+// was delivered.
 func (o *Output) Wait(groupAlive func() bool) (stillOpen bool, err error) {
 	err = o.cmd.Wait()
 	o.exitedOnce.Do(func() { close(o.exited) })
