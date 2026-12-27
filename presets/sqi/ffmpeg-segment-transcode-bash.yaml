@@ -140,8 +140,8 @@ template:
             type: TEXT
             runnable: true
             # Without endOfLine the worker writes this script as it is here,
-            # with LF line endings, which every bash accepts. Setting endOfLine
-            # would require FEATURE_BUNDLE_1 (sqi 0.7.0 or later).
+            # with LF line endings, which git-bash on Windows needs. Setting
+            # endOfLine would require FEATURE_BUNDLE_1 (sqi 0.7.0 or later).
             data: |
               #!/usr/bin/env bash
               set -euo pipefail
