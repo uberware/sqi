@@ -43,7 +43,7 @@ func runActionStall(t *testing.T, action *protocol.Action, handler func(stream, 
 	dir := t.TempDir()
 	result := make(chan error, 1)
 	go func() {
-		result <- runAction(context.Background(), action, dir, nil, nil, nil, nil, "", nopLogger(), stallInterval, handler)
+		result <- runAction(context.Background(), action, dir, nil, nil, nil, nil, nil, "", nopLogger(), stallInterval, handler)
 	}()
 	return result
 }
