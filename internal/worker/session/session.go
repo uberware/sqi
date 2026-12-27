@@ -230,6 +230,8 @@ type Session struct {
 	// ledger is the Manager's process-tree ledger, or nil. Every process this
 	// session starts is recorded in it while it runs; see Session.Ledger.
 	ledger *proctree.Ledger
+	// watchContainers stops the containers of a process the worker stops.
+	watchContainers ContainerWatch
 
 	// stallInterval is the Manager's stall sampling interval; see
 	// [WithStallSampleInterval].
@@ -423,7 +425,7 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 		slog.String("session_id", s.ID),
 		slog.String("env", env.Name),
 	)
-	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action failed — continuing teardown",
 			slog.String("session_id", s.ID),
@@ -483,6 +485,13 @@ func ctxStopError(ctx context.Context, action *protocol.Action) error {
 // records the task process it starts for this session, or nil.
 func (s *Session) Ledger() *proctree.Ledger { return s.ledger }
 
+// WatchContainers notes the containers already named in the session's working
+// directory and returns a function that stops those named since. Call it
+// before starting a process, and the result once the worker has stopped it.
+func (s *Session) WatchContainers() (stop func()) {
+	return s.watchContainers.stopper(s.WorkDir)
+}
+
 // Manager creates and cleans up sessions. A single Manager is constructed
 // once at worker startup and shared by the executor for the process lifetime.
 type Manager struct {
@@ -529,7 +538,15 @@ type Manager struct {
 	// stallSampleInterval is how often a stall watch samples; zero is
 	// [stall.DefaultInterval]. Handed to every session.
 	stallSampleInterval time.Duration
+	watchContainers     ContainerWatch
 }
+
+// ContainerWatch notes the containers already named in workDir and returns a
+// function that stops those named since (see internal/worker/containers). It
+// is called before a process starts, and the function it returns only when the
+// worker has stopped that process: `docker run` leaves its container running
+// when it is signaled.
+type ContainerWatch func(workDir string) (stop func())
 
 // ManagerOption customizes a Manager constructed by NewManager, e.g.
 // WithSessionRootMode or WithCommands.
@@ -554,6 +571,21 @@ func WithCommands(r *commands.Resolver) ManagerOption {
 // environment's onEnter/onExit) record the trees they start.
 func WithLedger(l *proctree.Ledger) ManagerOption {
 	return func(m *Manager) { m.ledger = l }
+}
+
+// WithContainers stops the containers of every action and task the worker
+// stops, as watch names them.
+func WithContainers(watch ContainerWatch) ManagerOption {
+	return func(m *Manager) { m.watchContainers = watch }
+}
+
+// stopper calls watch on workDir and returns the function that stops the
+// containers named since; with a nil watch it does nothing.
+func (watch ContainerWatch) stopper(workDir string) func() {
+	if watch == nil {
+		return func() {}
+	}
+	return watch(workDir)
 }
 
 // WithStallSampleInterval sets how often a session's environment action with a
@@ -861,25 +893,26 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 	}
 
 	s := &Session{
-		ID:             sessionID,
-		WorkDir:        workDir,
-		JobID:          msg.JobID,
-		CreatedAt:      time.Now(),
-		jobParams:      msg.JobParameters,
-		pathMapFile:    pathMapFile,
-		msg:            msg,
-		dynamicEnv:     make(map[string]string),
-		dynamicUnset:   make(map[string]bool),
-		redactedValues: make(map[string]bool),
-		cred:           cred,
-		baseEnv:        baseEnv,
-		commands:       m.commands,
-		ledger:         m.ledger,
-		stallInterval:  m.stallSampleInterval,
-		taskID:         msg.TaskID,
-		attemptID:      msg.AttemptID,
-		output:         co.output,
-		meter:          co.meter,
+		ID:              sessionID,
+		WorkDir:         workDir,
+		JobID:           msg.JobID,
+		CreatedAt:       time.Now(),
+		jobParams:       msg.JobParameters,
+		pathMapFile:     pathMapFile,
+		msg:             msg,
+		dynamicEnv:      make(map[string]string),
+		dynamicUnset:    make(map[string]bool),
+		redactedValues:  make(map[string]bool),
+		cred:            cred,
+		baseEnv:         baseEnv,
+		commands:        m.commands,
+		ledger:          m.ledger,
+		stallInterval:   m.stallSampleInterval,
+		taskID:          msg.TaskID,
+		attemptID:       msg.AttemptID,
+		output:          co.output,
+		meter:           co.meter,
+		watchContainers: m.watchContainers,
 		// Fresh per assignment, and set before enterEnvironments runs so
 		// every environment table built during entry shares it. See the
 		// exprBudget field.
@@ -1031,7 +1064,7 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -1511,8 +1544,10 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // secret values redacted. lineHandler may be nil, in which case lines are
 // logged verbatim.
 //
+// When the action is stopped, the containers it named (watch) are stopped too.
+//
 // A non-zero exit code is returned as an error that includes the exit code.
-func runAction(ctx context.Context, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
+func runAction(ctx context.Context, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, watch ContainerWatch, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
 	if action == nil || action.Command == "" {
 		return nil
 	}
@@ -1523,6 +1558,7 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 		return fmt.Errorf("command %q: not started: %w", action.Command, err)
 	}
 
+	stopContainers := watch.stopper(workDir)
 	out, tree, err := startContainedAction(action, workDir, env, cred, ledger, sessionID, logger)
 	if err != nil {
 		return err
@@ -1545,6 +1581,7 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	meter.ActionExited(tree)
 	logActionOutcome(ctx, logger, action.Command, res)
 	if stopErr != nil {
+		stopContainers()
 		return stopErr
 	}
 	return res.err(action.Command)

@@ -99,9 +99,25 @@ func (t *Tree) Notify() error {
 // Kill sends SIGKILL to the task's process group, forcibly terminating the
 // task and every child it spawned. It returns an error if the signal could not
 // be delivered.
+//
+// A group signal can miss a process a member is in the middle of forking
+// (macOS does), so Kill signals again, a few times over some tens of
+// milliseconds, until the group has no member left to signal.
 func (t *Tree) Kill() error {
-	return signalGroup(t.proc.Process, syscall.SIGKILL)
+	err := signalGroup(t.proc.Process, syscall.SIGKILL)
+	for _, wait := range killAgainAfter {
+		time.Sleep(wait)
+		if syscall.Kill(-t.proc.Process.Pid, syscall.SIGKILL) != nil {
+			break
+		}
+	}
+	return err
 }
+
+// killAgainAfter is how long [Tree.Kill] waits before each repeat of its group
+// signal. A zombie not yet reaped keeps a group signalable on Linux, so the
+// repeats are bounded.
+var killAgainAfter = []time.Duration{time.Millisecond, 4 * time.Millisecond, 15 * time.Millisecond}
 
 // signalGroup delivers sig to the process group led by proc. The task is
 // started as its own group leader (see Configure), so its group id
