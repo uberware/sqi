@@ -1723,6 +1723,10 @@ jobs:
             TestIsRestricted_AcceptsTheReadingUser/written_by_WriteSecret
             TestIsRestricted_AcceptsTheReadingUser/restricted_with_icacls
             TestIsRestricted_RejectsAnotherAccount
+            TestIsRestricted_ConditionalEntries
+            TestWriteSecret_GrantsTheWriterOnlyWithoutAdministrators
+            TestKeyNeedsWriterGrant_WithoutAdministrators
+            TestCreateSecretExclusive_GrantsTheWriter
             TestRestrictHint_CommandMakesTheSeedLoadable
             # Secret reading (internal/secretin), non-console fallback only:
             # these read from a strings.Reader, so the no-echo console path
