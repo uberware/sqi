@@ -168,6 +168,16 @@ function ProfileFields({ values, errors, change }: ProfileFieldsProps) {
         error={errors.gpuMemoryMb}
       />
       <InputField
+        id="scratchGb"
+        label="Scratch space (GiB)"
+        type="number"
+        min={0}
+        value={values.scratchGb}
+        onChange={(v) => change('scratchGb', v)}
+        hint="Size of the disk holding session folders."
+        error={errors.scratchGb}
+      />
+      <InputField
         id="os"
         label="OS"
         value={values.os}

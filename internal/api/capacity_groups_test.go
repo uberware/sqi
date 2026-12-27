@@ -225,6 +225,16 @@ func TestCapacityGroup_Create(t *testing.T) {
 		}
 	})
 
+	t.Run("profile scratch space", func(t *testing.T) {
+		e := newCapacityEnv(t, false)
+		g := e.createGroup(func(b map[string]any) {
+			b["machine_profile"] = map[string]any{"cpu_count": 16, "scratch_gb": 500}
+		})
+		if prof, ok := g["machine_profile"].(map[string]any); !ok || prof["scratch_gb"] != float64(500) {
+			t.Errorf("machine_profile = %v, want scratch_gb 500", g["machine_profile"])
+		}
+	})
+
 	t.Run("explicit durations in seconds", func(t *testing.T) {
 		e := newCapacityEnv(t, false)
 		g := e.createGroup(func(b map[string]any) {

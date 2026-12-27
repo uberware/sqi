@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/openjd/expr/internal/rematch"
 )
 
 // quadraticBytes and largeProgramBytes size the subjects of the refusal tests:
@@ -94,7 +96,14 @@ func TestRegexWork_QuadraticIsRefusedFast(t *testing.T) {
 				t.Fatalf("err = %v, want errTooLarge", err)
 			}
 			t.Logf("steps=%d elapsed=%s alloc=%d", ec.m.reWork.Steps(), elapsed, alloc)
-			if !raceEnabled && elapsed > 200*time.Millisecond {
+			// The meter stops a match within a check interval of the
+			// allowance, on any host. Matching the whole subject takes well
+			// over that.
+			if limit := regexAllowance(ec.m.reScanned) + 2*rematch.CheckInterval; ec.m.reWork.Steps() > limit {
+				t.Errorf("refused after %d steps, want at most %d", ec.m.reWork.Steps(), limit)
+			}
+			// The time bound is for work the meter does not count.
+			if !raceEnabled && elapsed > time.Second {
 				t.Errorf("refusal took %s", elapsed)
 			}
 			if !raceEnabled && alloc > 32<<20 {

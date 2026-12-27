@@ -28,6 +28,7 @@ export interface FormValues {
   ramMb: string
   gpuCount: string
   gpuMemoryMb: string
+  scratchGb: string
   os: string
   arch: string
   computeLocation: string
@@ -66,6 +67,7 @@ export function defaultValues(farmId: string): FormValues {
     ramMb: '',
     gpuCount: '',
     gpuMemoryMb: '',
+    scratchGb: '',
     os: '',
     arch: '',
     computeLocation: '',
@@ -97,6 +99,7 @@ export function valuesFromGroup(g: CapacityGroup): FormValues {
     ramMb: text(p.ram_mb),
     gpuCount: text(p.gpu_count),
     gpuMemoryMb: text(p.gpu_memory_mb),
+    scratchGb: text(p.scratch_gb),
     os: p.os ?? '',
     arch: p.arch ?? '',
     computeLocation: p.compute_location ?? '',
@@ -152,6 +155,7 @@ const OPTIONAL_NUMBERS: Array<[NumericField, string]> = [
   ['ramMb', 'RAM'],
   ['gpuCount', 'GPU count'],
   ['gpuMemoryMb', 'GPU memory'],
+  ['scratchGb', 'Scratch space'],
 ]
 
 /** The provider every group may name and the one a new group starts with. */
@@ -281,6 +285,8 @@ function buildProfile(v: FormValues, original: CapacityGroup | undefined): Machi
   if (gpus !== undefined) profile.gpu_count = gpus
   const gpuMem = wholeNumber(v.gpuMemoryMb)
   if (gpuMem !== undefined) profile.gpu_memory_mb = gpuMem
+  const scratch = wholeNumber(v.scratchGb)
+  if (scratch !== undefined) profile.scratch_gb = scratch
   if (v.os.trim() !== '') profile.os = v.os.trim()
   if (v.arch.trim() !== '') profile.arch = v.arch.trim()
   if (v.computeLocation.trim() !== '') profile.compute_location = v.computeLocation.trim()

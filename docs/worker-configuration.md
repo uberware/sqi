@@ -275,10 +275,28 @@ Enrollment and `sqi-worker keygen` both create the file at the resolved path;
 path set here or in `SQI_WORKER_NATS_CREDENTIAL_FILE` applies to both. The
 worker refuses to load one that other accounts can read. On POSIX the file's
 mode is `0600`. On Windows only its owner, the account the worker runs as,
-SYSTEM and Administrators may have access. The worker writes the file through
-a temporary file in the same directory and renames it into place, so it needs
-write permission on the directory: a directory set to `0500` fails the write
-even when the seed file inside is owner-writable.
+SYSTEM and Administrators may have access; a conditional allow entry (`icacls`
+cannot write one) counts as access whether or not its condition holds. The
+worker writes the file through a temporary file in the same directory and
+renames it into place, so it needs write permission on the directory: a
+directory set to `0500` fails the write even when the seed file inside is
+owner-writable.
+
+On Windows, a seed or TLS key written with Administrators enabled (an elevated
+session) grants SYSTEM and Administrators only, so a service running as
+`LocalSystem` can load it. Three cases need a step from you:
+
+- To read the key as the same person without elevation, or from a service
+  installed with `--user` whose account is not an administrator, grant that
+  account access: `icacls <path> /grant "DOMAIN\name:F"`. For the worker's own
+  seed, grant only the account the worker runs as.
+- A seed that names an account other than the one reading it is refused, such
+  as one that grants the person who wrote it when a service reads it. Run
+  `sqi-worker keygen --force` and enroll the new key (see
+  [Key rotation and re-enrollment](auth.md#key-rotation-and-re-enrollment)), or
+  remove the entry with `icacls <path> /remove:g "DOMAIN\name"`.
+- A key written without elevation names the account that wrote it, so write it
+  from an elevated session if a service under another account must load it.
 
 ```yaml
 nats:

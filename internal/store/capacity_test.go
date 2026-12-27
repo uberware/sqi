@@ -18,7 +18,7 @@ func TestCapacityGroup_ProfileWorker(t *testing.T) {
 		FarmID:   "f1",
 		QueueIDs: []string{"q1"},
 		Profile: store.MachineProfile{
-			CPUCount: 32, RAMMb: 65536, GPUCount: 2, GPUMemoryMb: 24576,
+			CPUCount: 32, RAMMb: 65536, GPUCount: 2, GPUMemoryMb: 24576, ScratchGB: 500,
 			OS: "linux", Arch: "amd64", ComputeLocation: "onprem",
 			Tags: tags, Extensions: exts,
 			ExprLimits: store.WorkerExprLimits{OperationLimit: 7},
@@ -31,6 +31,9 @@ func TestCapacityGroup_ProfileWorker(t *testing.T) {
 	}
 	if w.CPUCount != 32 || w.RAMMb != 65536 || w.GPUInfo.Count != 2 || w.GPUInfo.VRAMMb != 24576 {
 		t.Errorf("hardware = %d cpu %d ram %+v gpu", w.CPUCount, w.RAMMb, w.GPUInfo)
+	}
+	if w.ScratchGB != 500 {
+		t.Errorf("ScratchGB = %d, want 500", w.ScratchGB)
 	}
 	if w.OS != "linux" || w.Arch != "amd64" || w.ComputeLocation != "onprem" {
 		t.Errorf("os/arch/location = %q/%q/%q", w.OS, w.Arch, w.ComputeLocation)
