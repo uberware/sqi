@@ -1301,7 +1301,8 @@ Environment variable name patterns (`filepath.Match` globs, e.g.
 `FLEXLM_*`) that an isolated task inherits from the worker daemon's
 environment, in addition to a minimal base (`PATH`, `HOME`/`USERPROFILE`,
 `TMPDIR` and a few others, rewritten for the target user where they name the
-daemon's). Each pattern is validated at config load; an invalid glob (e.g. an
+daemon's, and the GPU lists `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` and
+`ZE_AFFINITY_MASK`). Each pattern is validated at config load; an invalid glob (e.g. an
 unbalanced `[`) fails startup naming the field, `isolation.env_passthrough[N]`.
 
 This applies only to variables inherited from the daemon. Variables the job

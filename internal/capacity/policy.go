@@ -536,8 +536,11 @@ func (p *groupPlan) take(s Snapshot, item DemandItem, want int64) int64 {
 		machineMB, machineGPUs = int64(p.profile.RAMMb), int64(p.profile.GPUInfo.Count)
 	}
 	task := item.Demand.TaskCost(int(p.perMachine))
+	// A machine that can run the task holds one at least, so a task never costs
+	// more than a machine: in a named group it may need more cores than the
+	// average member has.
 	cost := max(
-		int64(task.Cores),
+		min(int64(task.Cores), p.perMachine),
 		shareCost(int64(task.MemoryMB), machineMB, p.perMachine),
 		shareCost(int64(task.GPUs), machineGPUs, p.perMachine),
 	)

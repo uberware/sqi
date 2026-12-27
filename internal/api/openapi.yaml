@@ -2127,7 +2127,7 @@ components:
           additionalProperties:
             type: string
           description: |
-            Map of compute-location name → absolute root path for that location.
+            Map of compute-location name → absolute root path or URI for that location.
             Example: `{"on-prem": "/mnt/farm", "aws-us-east-1": "s3://bucket/root"}`
         created_at:
           type: string
@@ -2152,6 +2152,8 @@ components:
           type: string
         roots:
           type: object
+          description: >-
+            Each root must be an absolute path or a URI; a relative path returns 400.
           additionalProperties:
             type: string
 
@@ -2171,6 +2173,8 @@ components:
           type: string
         roots:
           type: object
+          description: >-
+            Each root must be an absolute path or a URI; a relative path returns 400.
           additionalProperties:
             type: string
 

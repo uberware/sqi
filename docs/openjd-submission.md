@@ -622,6 +622,12 @@ double-brace syntax to reference values:
 submission before any session exists. `Task.*` is available only inside a
 step's `script`.
 
+An embedded file with no `filename` is written under a name `sqi` generates, so
+refer to it as `{{Task.File.Name}}` or `{{Env.File.Name}}`. Set `filename` when a
+program needs a certain name or extension. All scripts of a session share one
+directory: an environment and a step that set the same `filename` overwrite each
+other's file, and an environment's files are written again before its `onExit`.
+
 A `}}` with no opening `{{` is an error, as is a `{{` with no closing `}}`.
 Embedded file `data` is a format string too. Text that needs a literal `}}`,
 such as JSON or a Python dict, can come from a parameter value: a value is

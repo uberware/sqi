@@ -542,7 +542,7 @@ func TestEnvSymbols_ExposesParamAndEnvFile(t *testing.T) {
 	}
 	env := &protocol.AssignEnvironment{
 		Name:          "Env1",
-		EmbeddedFiles: []protocol.EmbeddedFile{{Name: "Config"}},
+		EmbeddedFiles: []protocol.EmbeddedFile{{Name: "Config", Filename: "Config"}},
 	}
 	syms, err := fmtres.EnvSymbols(t.Context(), msg, msg.PathMap, env, "/work", "", false, nil)
 	if err != nil {

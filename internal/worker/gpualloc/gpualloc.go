@@ -7,6 +7,7 @@
 package gpualloc
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,8 +28,9 @@ type Allocator struct {
 	variable string
 	devices  []string
 
-	mu    sync.Mutex
-	inUse []int // tasks holding each of devices
+	mu       sync.Mutex
+	inUse    []int // tasks holding each of devices
+	stopping []int // of those, not counted in inUse: tasks being stopped
 }
 
 // New returns an allocator over count detected GPUs of vendor, or nil when
@@ -54,7 +56,7 @@ func New(vendor string, count int, mixed bool, lookupEnv func(string) (string, b
 	if len(devices) == 0 {
 		return nil
 	}
-	return &Allocator{variable: variable, devices: devices, inUse: make([]int, len(devices))}
+	return &Allocator{variable: variable, devices: devices, inUse: make([]int, len(devices)), stopping: make([]int, len(devices))}
 }
 
 // parseDevices splits a device-selection list. An entry of -1 ends it, as it
@@ -73,16 +75,54 @@ func parseDevices(list string) []string {
 	return devices
 }
 
-// Take gives a task n GPUs: the ones fewest tasks hold, the earliest first
-// among equals. It returns the environment that limits the task to them and the
-// function that gives them back, which may be called more than once.
+// Hold is the GPUs one task was given. Its methods may be called more than
+// once, and on a nil Hold.
+type Hold struct {
+	a       *Allocator
+	devices []int
+	count   []int // the allocator's tally the hold is in; nil once released
+}
+
+// Stopping marks the task as being stopped. Its GPUs are given out before those
+// of a running task, but after idle ones: until its processes are gone they
+// may still hold the cards' memory.
+func (h *Hold) Stopping() { h.move(false) }
+
+// Release gives the GPUs back.
+func (h *Hold) Release() { h.move(true) }
+
+func (h *Hold) move(release bool) {
+	if h == nil {
+		return
+	}
+	h.a.mu.Lock()
+	defer h.a.mu.Unlock()
+	if h.count == nil {
+		return
+	}
+	for _, d := range h.devices {
+		h.count[d]--
+	}
+	if release {
+		h.count = nil
+		return
+	}
+	h.count = h.a.stopping
+	for _, d := range h.devices {
+		h.count[d]++
+	}
+}
+
+// Take gives a task n GPUs: the ones fewest running tasks hold, then the ones
+// fewest stopping tasks hold, the earliest first among equals. It returns the
+// environment that limits the task to them, and the hold on them.
 //
 // It never refuses: a worker may advertise more GPUs than it has devices, and
 // sharing a card is better than failing the task. The environment is nil, and
 // nothing is held, on a nil Allocator or when n is not positive.
-func (a *Allocator) Take(n int) (env map[string]string, release func()) {
+func (a *Allocator) Take(n int) (env map[string]string, hold *Hold) {
 	if a == nil || n <= 0 {
-		return nil, func() {}
+		return nil, nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -90,18 +130,14 @@ func (a *Allocator) Take(n int) (env map[string]string, release func()) {
 	for i := range order {
 		order[i] = i
 	}
-	slices.SortStableFunc(order, func(x, y int) int { return a.inUse[x] - a.inUse[y] })
+	slices.SortStableFunc(order, func(x, y int) int {
+		return cmp.Or(a.inUse[x]-a.inUse[y], a.stopping[x]-a.stopping[y])
+	})
 	order = order[:min(n, len(order))]
 	names := make([]string, len(order))
 	for i, d := range order {
 		a.inUse[d]++
 		names[i] = a.devices[d]
 	}
-	return map[string]string{a.variable: strings.Join(names, ",")}, sync.OnceFunc(func() {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		for _, d := range order {
-			a.inUse[d]--
-		}
-	})
+	return map[string]string{a.variable: strings.Join(names, ",")}, &Hold{a: a, devices: order, count: a.inUse}
 }

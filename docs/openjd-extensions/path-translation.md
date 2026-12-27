@@ -71,7 +71,8 @@ bucket compared whole and case-insensitively, as
 [Storage locations](../storage-locations.md#translation-mechanisms) describes),
 so a rule for `/projects` does not map `/projects2`. A task maps with the
 effective rules, staging rules first; an environment is entered before staging
-and maps with the storage-location rules only. Nothing else is rewritten:
+and maps with the storage-location rules only, in its `onExit` too. The
+`apply_path_mapping` expression function uses the same rules. Nothing else is rewritten:
 
 - `{{RawParam.<name>}}` and `{{Task.RawParam.<name>}}` keep the submitted path.
 - `STRING` parameters are not mapped, even when they hold a path.

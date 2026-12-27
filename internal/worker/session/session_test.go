@@ -431,6 +431,38 @@ func TestSession_ExitEnvironments_ContinuesTeardownOnFailure(t *testing.T) {
 	}
 }
 
+// Each file is rewritten before onExit on its own: one that cannot be, such as a
+// file a background process holds open on Windows, leaves the others correct.
+func TestSession_ExitRewritesFilesPastOneThatFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
+	s, err := mgr.Create(context.Background(), &protocol.AssignMsg{
+		JobID: "j",
+		Environments: []protocol.AssignEnvironment{{
+			Name: "env",
+			EmbeddedFiles: []protocol.EmbeddedFile{
+				{Name: "held", Filename: "held", Data: "x"},
+				{Name: "cleanup", Filename: "cleanup.sh", Data: "echo own > ran.txt"},
+			},
+			// A folder with something in it stands in for the held file.
+			OnEnter: &protocol.Action{Command: "sh", Args: []string{"-c", "rm held && mkdir held && touch held/x && echo 'echo other > ran.txt' > cleanup.sh"}},
+			OnExit:  &protocol.Action{Command: "sh", Args: []string{"{{Env.File.cleanup}}"}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := s.ExitEnvironments(context.Background(), nopLogger()); err != nil {
+		t.Fatalf("ExitEnvironments: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.WorkDir, "ran.txt"))
+	if err != nil || strings.TrimSpace(string(got)) != "own" {
+		t.Errorf("onExit ran %q, %v; want the environment's own file", got, err)
+	}
+}
+
 // ── Cleanup ───────────────────────────────────────────────────────────────────
 
 func TestManagerCleanup_RemovesWorkDir(t *testing.T) {
@@ -563,7 +595,7 @@ func TestSession_ActiveTaskTracking_Concurrent(t *testing.T) {
 func TestWriteEmbeddedFiles_Basic(t *testing.T) {
 	dir := t.TempDir()
 	files := []protocol.EmbeddedFile{
-		{Name: "hello.txt", Data: "hello world\n"},
+		{Name: "hello", Filename: "hello.txt", Data: "hello world\n"},
 	}
 	if err := writeEmbeddedFiles(dir, files, nil); err != nil {
 		t.Fatalf("writeEmbeddedFiles: %v", err)
@@ -583,7 +615,7 @@ func TestWriteEmbeddedFiles_RunnableBit(t *testing.T) {
 	}
 	dir := t.TempDir()
 	files := []protocol.EmbeddedFile{
-		{Name: "run.sh", Data: "#!/bin/sh\necho hi\n", Runnable: true},
+		{Name: "run", Filename: "run.sh", Data: "#!/bin/sh\necho hi\n", Runnable: true},
 	}
 	if err := writeEmbeddedFiles(dir, files, nil); err != nil {
 		t.Fatalf("writeEmbeddedFiles: %v", err)
@@ -607,33 +639,33 @@ func TestWriteEmbeddedFiles_PathTraversalRejected(t *testing.T) {
 	}
 }
 
-func TestWriteEmbeddedFiles_FallbackToName(t *testing.T) {
+func TestWriteEmbeddedFiles_GeneratedName(t *testing.T) {
 	dir := t.TempDir()
-	// When Filename is empty, Name should be used.
 	files := []protocol.EmbeddedFile{
-		{Name: "by-name.txt", Filename: "", Data: "content"},
+		{Name: "run", Data: "content"},
 	}
 	if err := writeEmbeddedFiles(dir, files, nil); err != nil {
 		t.Fatalf("writeEmbeddedFiles: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "by-name.txt")); err != nil {
-		t.Errorf("expected file by-name.txt; got: %v", err)
+	name, err := fmtres.EmbeddedFileName(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+		t.Errorf("expected file %s; got: %v", name, err)
 	}
 }
 
 // TestWriteEmbeddedFiles_DuplicateNameLastWins: two embedded files sharing a
-// Name (two environments each declaring one named "run", or an environment
-// and the step both declaring "run") overwrite in declaration order
-// (last-wins, matching fmtres.AddFileVars's doc: "If two files share the same
-// Name, the later entry overwrites the earlier in the scope") rather than
-// failing the write. isolation.WriteFileFchown's O_EXCL create must not turn
+// Filename (two environments' files, or an environment's and the step's)
+// overwrite in the order written rather than failing the write. isolation.WriteFileFchown's O_EXCL create must not turn
 // this into a task failure. This is the no-isolation path (nil credential); see
 // TestWriteEmbeddedFiles_DuplicateNameLastWins_Isolated for the isolated one.
 func TestWriteEmbeddedFiles_DuplicateNameLastWins(t *testing.T) {
 	dir := t.TempDir()
 	files := []protocol.EmbeddedFile{
-		{Name: "run", Data: "first-entry"},
-		{Name: "run", Data: "second-and-final"},
+		{Name: "run", Filename: "run", Data: "first-entry"},
+		{Name: "run", Filename: "run", Data: "second-and-final"},
 	}
 	if err := writeEmbeddedFiles(dir, files, nil); err != nil {
 		t.Fatalf("writeEmbeddedFiles (nil credential): %v", err)
@@ -664,8 +696,8 @@ func TestWriteEmbeddedFiles_DuplicateNameLastWins_Isolated(t *testing.T) {
 	}
 
 	files := []protocol.EmbeddedFile{
-		{Name: "run", Data: "first-entry"},
-		{Name: "run", Data: "second-and-final"},
+		{Name: "run", Filename: "run", Data: "first-entry"},
+		{Name: "run", Filename: "run", Data: "second-and-final"},
 	}
 	if err := writeEmbeddedFiles(dir, files, cred); err != nil {
 		t.Fatalf("writeEmbeddedFiles (non-nil credential): %v", err)
@@ -792,7 +824,7 @@ func TestApplyEOL(t *testing.T) {
 func TestSession_WriteEmbeddedFiles_WritesContent(t *testing.T) {
 	s := &Session{WorkDir: t.TempDir()}
 	files := []protocol.EmbeddedFile{
-		{Name: "data.txt", Data: "hello embedded\n"},
+		{Name: "data", Filename: "data.txt", Data: "hello embedded\n"},
 	}
 	if err := s.WriteEmbeddedFiles(files); err != nil {
 		t.Fatalf("WriteEmbeddedFiles: %v", err)
@@ -812,7 +844,7 @@ func TestSession_WriteEmbeddedFiles_RunnableBit(t *testing.T) {
 	}
 	s := &Session{WorkDir: t.TempDir()}
 	files := []protocol.EmbeddedFile{
-		{Name: "run.sh", Data: "#!/bin/sh\necho hi\n", Runnable: true},
+		{Name: "run", Filename: "run.sh", Data: "#!/bin/sh\necho hi\n", Runnable: true},
 	}
 	if err := s.WriteEmbeddedFiles(files); err != nil {
 		t.Fatalf("WriteEmbeddedFiles: %v", err)
@@ -829,7 +861,7 @@ func TestSession_WriteEmbeddedFiles_RunnableBit(t *testing.T) {
 func TestSession_WriteEmbeddedFiles_EOLConversion(t *testing.T) {
 	s := &Session{WorkDir: t.TempDir()}
 	files := []protocol.EmbeddedFile{
-		{Name: "crlf.txt", Data: "line1\r\nline2\r\n", EndOfLine: "LF"},
+		{Name: "crlf", Filename: "crlf.txt", Data: "line1\r\nline2\r\n", EndOfLine: "LF"},
 	}
 	if err := s.WriteEmbeddedFiles(files); err != nil {
 		t.Fatalf("WriteEmbeddedFiles: %v", err)

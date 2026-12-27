@@ -369,3 +369,48 @@ func TestSubmit_FieldResolvingToNoValuesIsRefused(t *testing.T) {
 func TestValidate_LiteralSingleValueAllOfIsRefused(t *testing.T) {
 	assertValidationContains(t, mustParse(t, hostReqTemplate("", osFamilyAllOf(`[linux, windows]`))), "cannot require 2")
 }
+
+// Expression Language §1.3.2: a null in an optional field means the field was
+// not given, so an amount keeps only its other bound.
+func TestSubmit_AmountBoundThatResolvesToNullIsOmitted(t *testing.T) {
+	const ext = "extensions: [EXPR, FEATURE_BUNDLE_1]"
+	const optional = "\"{{ Param.Min if Param.Min > 0 else null }}\""
+	for _, tc := range []struct {
+		name, bounds, min string
+		wantMin, wantMax  string // empty for a bound not stored
+		wantErr           string
+	}{
+		{"null max", "min: 1, max: " + optional, "0", "1", "", ""},
+		{"max given", "min: 1, max: " + optional, "4", "1", "4", ""},
+		{"null min", "max: 8, min: " + optional, "0", "", "8", ""},
+		{"no bound left", "min: " + optional, "0", "", "", "at least one of min or max must be provided"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := submitHostReqTemplate(t, ext,
+				"      amounts: [{name: amount.custom, "+tc.bounds+"}]", map[string]string{"Min": tc.min})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Submit() error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Submit() error = %v", err)
+			}
+			a := res.Steps[0].HostRequirements.Amounts[0]
+			if got := boundText(a.Min); got != tc.wantMin {
+				t.Errorf("min = %q, want %q", got, tc.wantMin)
+			}
+			if got := boundText(a.Max); got != tc.wantMax {
+				t.Errorf("max = %q, want %q", got, tc.wantMax)
+			}
+		})
+	}
+}
+
+func boundText(b *string) string {
+	if b == nil {
+		return ""
+	}
+	return *b
+}
