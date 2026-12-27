@@ -721,6 +721,7 @@ func hardwareShortfalls(p store.MachineProfile, w store.Worker) []string {
 	below("ram_mb", w.RAMMb, p.RAMMb)
 	below("gpu_count", w.GPUInfo.Count, p.GPUCount)
 	below("gpu_memory_mb", w.GPUInfo.VRAMMb, p.GPUMemoryMb)
+	below("scratch_gb", w.ScratchGB, p.ScratchGB)
 	return out
 }
 

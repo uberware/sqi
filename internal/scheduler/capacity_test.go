@@ -333,6 +333,39 @@ func TestCapacitySweep_ExportsDemandForEligibleWork(t *testing.T) {
 	}
 }
 
+// TestCapacitySweep_ScratchRequirement pins that a sized group adds machines
+// for a task requiring amount.worker.disk.scratch only when its profile
+// declares that much scratch space.
+func TestCapacitySweep_ScratchRequirement(t *testing.T) {
+	tests := []struct {
+		name            string
+		scratchGB       int
+		demand, desired int
+	}{
+		{"profile declares none", 0, 0, 0},
+		{"profile declares too little", 99, 0, 0},
+		{"profile declares enough", 100, 8, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st, s, _ := newCapacityFixture(t, nil)
+			g := createGroup(t, st, sizedGroup("burst", func(g *store.CapacityGroup) {
+				g.Profile.ScratchGB = tc.scratchGB
+			}))
+			minGB := "100"
+			submitReady(t, st, 2, store.Step{HostRequirements: &store.StepHostRequirements{
+				Amounts: []store.StepAmountRequirement{{Name: store.AmountScratch, Min: &minGB}},
+			}})
+
+			s.sweepCapacity(t.Context())
+
+			if v := statusFor(t, s, g.ID); v.demand != tc.demand || v.desired != tc.desired {
+				t.Errorf("status = %+v, want demand %d, desired %d", v, tc.demand, tc.desired)
+			}
+		})
+	}
+}
+
 // TestCapacitySweep_FullMemoryDoesNotAbsorb pins that a worker with free cores
 // whose memory its tasks hold does not hide the need for another machine.
 func TestCapacitySweep_FullMemoryDoesNotAbsorb(t *testing.T) {

@@ -2,7 +2,7 @@
 
 //go:build !windows
 
-package dockermem
+package containers
 
 import (
 	"errors"
@@ -22,3 +22,6 @@ func openNoFollow(path string) (*os.File, error) {
 func pipeDialer(string) (dialFunc, error) {
 	return nil, errors.New("named pipes are Windows only")
 }
+
+// samePath reports whether two cleaned paths name one file.
+func samePath(a, b string) bool { return a == b }

@@ -250,7 +250,11 @@ serving plaintext.
 | **Since** | v0.4.0 |
 
 PEM private key matching [`http.tls.cert_file`](#httptlscert_file). Should be
-mode `0600`; `sqi-server tls init` writes it that way.
+mode `0600`; `sqi-server tls init` writes it that way. On Windows, `tls init`
+and `tls issue` run from an elevated session write keys that only SYSTEM and
+Administrators can read, so a server running without elevation under your own
+account needs access granted to it:
+`icacls <path> /grant "DOMAIN\name:F"`.
 
 Certificates are read once at startup, so rotating them requires a restart.
 

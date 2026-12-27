@@ -894,6 +894,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// procout, not StdoutPipe, so the task's exit is seen while a descendant
 	// still holds its output open, such as Unreal Editor's detached
 	// UnrealTraceServer.
+	stopContainers := sess.WatchContainers()
 	out, err := procout.Start(cmd)
 	if err != nil {
 		return earlyResult(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err)), startedAt)
@@ -988,7 +989,13 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// period).
 	timeout := processTimeout(action.TimeoutSeconds, run.actionDeadline)
 	end := taskEnd{done: treeDone, exited: out.Exited(), alive: tree.Alive}
-	return e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
+	result := e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
+	// Signaling `docker run` does not stop its container. Stopped here, with the
+	// task's processes gone and before the status is sent.
+	if result.Cause != stopNone {
+		stopContainers()
+	}
+	return result
 }
 
 // processTimeout is how long the process may run. With a deadline it is what
