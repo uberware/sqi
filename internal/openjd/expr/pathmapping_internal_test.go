@@ -176,7 +176,35 @@ func TestMapPath(t *testing.T) {
 			s:     "FILE:///srv/a.png",
 			rules: []PathMapRule{{PathMapURI, "file:///", "/mnt"}},
 			dst:   PathPOSIX,
-			want:  "/mnt///srv/a.png",
+			want:  "/mnt/srv/a.png",
+		},
+		{
+			name:  "uri source with an empty authority does not match a host",
+			s:     "file://host/srv/a.png",
+			rules: []PathMapRule{{PathMapURI, "file:///", "/mnt"}},
+			dst:   PathPOSIX,
+			want:  "file://host/srv/a.png",
+		},
+		{
+			name:  "uri source of only a scheme and two slashes has an empty authority",
+			s:     "file:///srv/a.png",
+			rules: []PathMapRule{{PathMapURI, "file://", "/mnt"}},
+			dst:   PathPOSIX,
+			want:  "/mnt/srv/a.png",
+		},
+		{
+			name:  "uri source of only a scheme does not match a bucket",
+			s:     "gs://bucket/a.png",
+			rules: []PathMapRule{{PathMapURI, "gs://", "/mnt"}},
+			dst:   PathPOSIX,
+			want:  "gs://bucket/a.png",
+		},
+		{
+			name:  "uri source that is not a URI matches nothing",
+			s:     "/srv/a.png",
+			rules: []PathMapRule{{PathMapURI, "/srv", "/mnt"}},
+			dst:   PathPOSIX,
+			want:  "/srv/a.png",
 		},
 	}
 	for _, tc := range tests {

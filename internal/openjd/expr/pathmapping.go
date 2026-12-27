@@ -136,17 +136,20 @@ func applyFileRule(s string, r PathMapRule, dst PathFormat) (string, bool) {
 // applyURIRule matches a URI source by string prefix on path boundaries (segment
 // boundary at "/"), preserving the exact remaining URI text with no
 // normalization (wiki §Path Mapping, "@extension EXPR — URI source paths"). The
-// scheme and authority compare case-insensitively and the path compares exactly.
+// scheme and authority are one unit, compared whole and case-insensitively, so a
+// source such as "s3://" or "file:///" matches only an empty authority. The path
+// compares exactly; trailing slashes on the source are ignored. A source that is
+// not a URI matches nothing.
 func applyURIRule(s string, r PathMapRule) (string, bool) {
-	src := strings.TrimRight(r.SourcePath, "/")
-	// The scheme and authority are split off the untrimmed source, so a source
-	// such as "file:///", which trims to less than that, still folds its scheme.
-	root, _, _ := splitURI(r.SourcePath)
-	n := min(len(root), len(src))
-	if len(s) < len(src) || !strings.EqualFold(s[:n], src[:n]) || !strings.HasPrefix(s[n:], src[n:]) {
+	srcRoot, _, srcIsURI := splitURI(r.SourcePath)
+	root, _, isURI := splitURI(s)
+	if !srcIsURI || !isURI || !strings.EqualFold(root, srcRoot) {
 		return "", false
 	}
-	remainder := s[len(src):]
+	remainder, ok := strings.CutPrefix(s[len(root):], strings.TrimRight(r.SourcePath[len(srcRoot):], "/"))
+	if !ok {
+		return "", false
+	}
 	if remainder == "" {
 		return r.DestinationPath, true
 	}
