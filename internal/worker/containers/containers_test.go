@@ -445,3 +445,38 @@ func TestWatch_LooksForTheDaemonAgainAfterAFailure(t *testing.T) {
 		t.Errorf("stopped %q, want %q", got, want)
 	}
 }
+
+// `docker run` creates the ID file before the container, so a service an
+// earlier action started in the background may not have filled its file yet.
+func TestWatch_LeavesAContainerWhoseFileWasStillEmpty(t *testing.T) {
+	dir := t.TempDir()
+	d := &daemon{live: map[string]container{}}
+	write(t, dir, "sqi-service.cid", "")
+	stop := newTestClient(t, d).Watch(dir)
+	d.live[idA] = container{"running", named(t, dir, "sqi-service.cid", idA)}
+	d.live[idB] = container{"running", named(t, dir, "sqi-render.cid", idB)}
+	stop()
+	if got, want := d.stops(), []string{"kill " + idB}; !slices.Equal(got, want) {
+		t.Errorf("stopped %q, want %q", got, want)
+	}
+}
+
+// A `docker` that is a script can leave a child holding its output open.
+func TestWorkerHost_ACLIHoldingItsOutputOpenIsBounded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	t.Setenv("DOCKER_HOST", "")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n/bin/sleep 30 &\nwait\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if got, err := workerHost(context.Background()); err == nil {
+		t.Errorf("workerHost = %q, want an error", got)
+	}
+	if took := time.Since(start); took > contextTimeout+5*time.Second {
+		t.Errorf("workerHost took %v", took)
+	}
+}

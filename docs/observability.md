@@ -295,8 +295,9 @@ worker stops a task or an environment action (a cancel, a timeout, a stall,
 `openjd_fail`, or the worker shutting down), it first ends the processes by the
 action's `cancelation:` method and then kills the containers that action named
 with `--cidfile`, before it reports the task's status. Under
-`NOTIFY_THEN_TERMINATE`, `docker run` relays the notification to the container,
-which has the notify period to exit.
+`NOTIFY_THEN_TERMINATE`, an attached `docker run` relays the notification to the
+container, which has the notify period to exit. A container started with
+`docker run -d` gets no notification and is killed.
 
 - A container is stopped only if it was started with an ID file in the session's
   working directory, given as an absolute path, as
@@ -305,7 +306,10 @@ which has the notify period to exit.
   ID into a file. Any other is left running, with a warning.
 - Only containers named since the stopped action started are killed. A service
   container an `onEnter` started and left running stays up for the `onExit` to
-  stop.
+  stop. A file that holds no ID yet when an action starts is not that action's,
+  so a container still being started by an earlier action is left too. A
+  container a background process from an earlier action starts later, during
+  this one, is killed with it.
 - A working directory's newest 1,024 ID files are read. With more, the worker
   logs a warning when it stops the action, and the older ones' containers are
   left running.

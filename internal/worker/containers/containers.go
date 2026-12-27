@@ -103,7 +103,14 @@ func workerHost(ctx context.Context) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, contextTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+	cmd := exec.CommandContext(ctx, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	// A wrapper script's child can hold the output open after the script has
+	// exited or been killed.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) { // exited successfully all the same
+		err = nil
+	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return defaultHost, nil
 	}
@@ -184,18 +191,19 @@ func (f *idFiles) ids() []string {
 	return readIDs(f.dir, f.names)
 }
 
-// Watch notes the containers already named in workDir and returns a function
-// that stops those named since: an action's own, not one an earlier action of
-// the session left running. It returns within stopTimeout once the daemon is
-// known.
+// Watch notes the ID files already in workDir and returns a function that stops
+// the containers named since: an action's own, not one an earlier action of the
+// session left running. Once the ID files are read and the daemon is known, it
+// returns within stopTimeout.
 func (c *Client) Watch(workDir string) (stop func()) {
-	before := containerIDs(workDir)
+	before, pending := snapshot(workDir)
 	return func() {
 		names, dropped := idFileNames(workDir)
 		if dropped > 0 {
 			c.logger.WarnContext(context.Background(), "containers: too many ID files; the oldest containers are not stopped",
 				slog.String("dir", workDir), slog.Int("left_out", dropped))
 		}
+		names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(pending, name) })
 		ids := slices.DeleteFunc(readIDs(workDir, names), func(id string) bool { return slices.Contains(before, id) })
 		if len(ids) == 0 {
 			return
@@ -379,11 +387,19 @@ func containerMemory(ctx context.Context, client *http.Client, id string) (bytes
 	return max(m.Stats.Anon, m.Stats.TotalRSS, m.CommitBytes), there, err
 }
 
-// containerIDs returns the IDs the sqi-*.cid files in dir hold, without
-// repeats.
-func containerIDs(dir string) []string {
+// snapshot returns the IDs dir's ID files hold, and the names of those that
+// hold none. `docker run` creates its file before the container, so such a file
+// may belong to one an earlier action is still starting.
+func snapshot(dir string) (ids, pending []string) {
 	names, _ := idFileNames(dir)
-	return readIDs(dir, names)
+	for _, name := range names {
+		if id := readID(filepath.Join(dir, name)); id != "" {
+			ids = append(ids, id)
+		} else {
+			pending = append(pending, name)
+		}
+	}
+	return ids, pending
 }
 
 // idFileNames returns the names of the ID files in dir, newest first, at most
