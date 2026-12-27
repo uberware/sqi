@@ -21,7 +21,8 @@
 // group's ID is never counted; a tree with a token is kept until
 // [Meter.ActionExited] has run that scan or [Meter.Done] ends it. A listing
 // taken before a tree's last update is not applied to it. On Windows a tree
-// is its job object, which holds every descendant.
+// is its job object plus the descendants Windows starts outside it, followed
+// by parent process ID (internal/worker/proctree).
 //
 // A task's Docker containers are outside every tree. A meter watching a working
 // directory ([Meter.WatchContainers]) adds what [Config.Containers] reads for

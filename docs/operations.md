@@ -2440,9 +2440,13 @@ seconds at a one-minute timeout).
 - **The whole tree counts.** Most presets run a launcher (`/bin/sh -c`, the
   PowerShell wrapper, `hython`) whose own CPU time is flat while its child
   works; the child's time keeps the task alive. On Windows the CPU time of a
-  process that has already exited still counts. A task is watched until its
-  whole tree has finished, so a launcher that starts its work in the
-  background and exits is still watched while that work runs.
+  process that has already exited still counts, and so does that of a process
+  Windows starts outside the task's job object, such as the Microsoft Store's
+  Python. Such a process is missed, and its CPU time with it, if it (or the one
+  that started it) starts and exits between two looks, about a second apart,
+  so print something from a task that only runs very short programs. A task is
+  watched until its whole tree has finished, so a launcher that starts its
+  work in the background and exits is still watched while that work runs.
 
 ### What happens
 

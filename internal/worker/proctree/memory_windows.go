@@ -7,6 +7,8 @@ package proctree
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -32,12 +34,13 @@ type processMemoryCounters struct {
 	PeakPagefileUsage          uintptr
 }
 
-// JobMemory returns the committed private memory of the processes in the
-// tree's job object now, summed, and the job's peak of it, which the kernel
-// tracks for every process the job has held. A process that exits while the
-// job is read is left out of cur. A process the worker may not read is left
-// out too, and reported as [ErrPartial] beside the values. It fails once the
-// job handle is closed.
+// JobMemory returns the committed private memory of the tree's processes now,
+// summed (those in its job object and those followed out of it,
+// follow_windows.go), and the job's peak of it, which the kernel tracks for
+// every process the job has held. A process that exits while the tree is read
+// is left out of cur. A process the worker may not read is left out too, and
+// reported as [ErrPartial] beside the values, as is a failure to list the
+// processes outside the job. It fails once the job handle is closed.
 func (t *Tree) JobMemory() (cur, peak uint64, err error) {
 	if t == nil {
 		return 0, 0, errNoJob
@@ -52,11 +55,15 @@ func (t *Tree) JobMemory() (cur, peak uint64, err error) {
 		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil); err != nil {
 		return 0, 0, fmt.Errorf("query job object limits: %w", err)
 	}
-	pids, err := jobPIDs(t.job)
-	if err != nil {
-		return 0, 0, err
+	pids, followErr := t.followLocked()
+	if pids == nil && followErr != nil {
+		return 0, 0, followErr
 	}
+	pids = slices.AppendSeq(pids, maps.Keys(t.runningLocked(true)))
 	cur, err = sumCommit(pids, processCommit)
+	if err == nil && followErr != nil {
+		err = fmt.Errorf("%w: %w", ErrPartial, followErr)
+	}
 	return cur, uint64(limits.PeakJobMemoryUsed), err
 }
 
@@ -133,7 +140,5 @@ func (t *Tree) Close() error {
 		t.retained = false
 		return nil
 	}
-	err := windows.CloseHandle(t.job)
-	t.job = 0
-	return err
+	return t.closeLocked()
 }

@@ -820,10 +820,11 @@ beside the action's OpenJD timeout by the executor (`onRun`,
 `internal/worker/executor/run.go`) and by the session (environment actions,
 `runAction` in `internal/worker/session/session.go`). The watcher samples
 every 30 s (`stall.DefaultInterval`): the tree's total CPU time from
-`proctree.Tree.CPUTime` (the job object's accounting on Windows; `utime +
-stime + cutime + cstime` of every process in the process group from `/proc` on
-Linux; `proc_pid_rusage` user + system + waited-for children's times over the
-`kern.proc.pgrp` members on macOS, converted at `hw.tbfrequency`) and the bytes read from
+`proctree.Tree.CPUTime` (on Windows the job object's accounting plus the
+processes followed out of the job; `utime + stime + cutime + cstime` of every
+process in the process group from `/proc` on Linux; `proc_pid_rusage` user +
+system + waited-for children's times over the `kern.proc.pgrp` members on
+macOS, converted at `hw.tbfrequency`) and the bytes read from
 the action's stdout and stderr pipes (`stall.Activity`). A sample is quiet when
 the CPU time grew by less than a hundredth of the interval and no byte arrived;
 `ceil(timeout / interval)` quiet samples in a row, after a first baseline

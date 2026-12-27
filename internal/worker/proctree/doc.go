@@ -15,7 +15,9 @@
 // [Supervise] assigns it to a fresh job object and only then resumes it, so
 // every process the tree creates starts inside the job, and the job (not the
 // parent-PID chain, which an orphaned grandchild escapes) is what [Tree.Kill]
-// terminates and [Tree.Alive] counts.
+// terminates and [Tree.Alive] counts. Windows starts a packaged app outside the
+// job regardless, so the tree also follows parent process IDs to reach it
+// (follow_windows.go).
 //
 // [Tree.Notify] asks the tree to stop (SIGTERM, or a best-effort taskkill),
 // [Tree.Kill] stops it for certain, and [Resolve] turns an OpenJD
@@ -36,7 +38,7 @@
 // (macOS 27, for Apple's own binaries) such a process is matched by its process
 // group, which the record makes trustworthy by also holding the group leader's
 // start time. Windows records nothing: its job objects die with
-// the worker.
+// the worker. A process outside its job keeps running.
 //
 // The package imports only the standard library, golang.org/x/sys and
 // internal/worker/protocol, so both internal/worker/executor and
