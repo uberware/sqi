@@ -176,6 +176,18 @@ describe('buildInput', () => {
     expect(input.queue_ids).toEqual([])
   })
 
+  it('round-trips the scratch space of a profile', () => {
+    const g = group({ machine_profile: { cpu_count: 8, scratch_gb: 500 } })
+    const values = valuesFromGroup(g)
+    expect(values.scratchGb).toBe('500')
+    expect(buildInput(values, g).machine_profile).toEqual({ cpu_count: 8, scratch_gb: 500 })
+  })
+
+  it('rejects scratch space that is not a whole number', () => {
+    const values = { ...valuesFromGroup(group()), scratchGb: '1.5' }
+    expect(validateValues(values).scratchGb).toBe('Scratch space must be a whole number.')
+  })
+
   it('hands a named group back the profile it loaded', () => {
     const g = group({ kind: 'named', machine_profile: { cpu_count: 2 } })
     expect(buildInput(valuesFromGroup(g), g).machine_profile).toEqual({ cpu_count: 2 })

@@ -51,7 +51,7 @@ There are two kinds, chosen when the group is created:
 | `sized` | interchangeable and anonymous until they register | cloud instances booted from one image | they enrol with the group's token, or name the group in their config ([Joining a group](#joining-a-group)) |
 
 A sized group declares a `machine_profile`: what one of its machines offers
-(cores, memory, GPUs, operating system, tags and so on). sqi uses the profile to
+(cores, memory, GPUs, scratch space, operating system, tags and so on). sqi uses the profile to
 decide which waiting work the group could run before any machine exists. A
 named group needs no profile, because sqi reads each member's own last
 registration.
@@ -117,12 +117,16 @@ to its default.
 | `machine_profile` | `{}` | a sized group must declare `cpu_count` of at least 1 |
 
 The profile may declare `cpu_count`, `ram_mb`, `gpu_count`, `gpu_memory_mb`,
-`os`, `arch`, `compute_location`, `tags`, `extensions` and `expr_limits`. A
-field you leave out is not declared, and a machine offering more than the
-profile declares is not a mismatch.
+`scratch_gb`, `os`, `arch`, `compute_location`, `tags`, `extensions` and
+`expr_limits`. A field you leave out is not declared, and a machine offering more
+than the profile declares is not a mismatch.
 
-A profile declares no scratch space, so a sized group does not wake or add
-machines for a job that requires `amount.worker.disk.scratch`.
+`scratch_gb` is the size in GiB of the disk holding a machine's session folders,
+as a worker [reports it](worker-capabilities.md#scratch_gb). A sized group whose
+profile leaves it out does not wake or add machines for a job that requires some
+amount of `amount.worker.disk.scratch`. Declare no more than a booted machine
+will report: a member that reports less than the profile is listed as a
+mismatch, and is not given a job that requires more than it has.
 
 ### Choosing a provider
 
@@ -176,7 +180,7 @@ run it, ignoring everything that varies with load:
 
 - the farm, the group's queue allow-list, and the machine's compute location;
 - required tags and attribute requirements, operating system and architecture;
-- required amounts (cores, memory, GPUs, GPU memory);
+- required amounts (cores, memory, GPUs, GPU memory, scratch space);
 - OpenJD extensions the worker must advertise, and the EXPR limits the worker
   enforces, where the profile declares them;
 - that the step's core requirement fits on one machine at all;
@@ -292,7 +296,8 @@ and the group keeps asking, bounded as above. To make that visible, the status
 lists each online member that falls short of the profile as a **mismatch**, and
 the server logs a warning once per member and reason. sqi compares:
 
-- CPU count, memory, GPU count and GPU memory below the profile's;
+- CPU count, memory, GPU count, GPU memory and scratch space below the
+  profile's;
 - operating system family, architecture and compute location that differ;
 - tags the profile declares that are missing or have another value;
 - extensions the profile declares that the worker does not advertise;

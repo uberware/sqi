@@ -195,6 +195,7 @@ function profileSummary(g: CapacityGroup): string {
     p.cpu_count !== undefined ? `${p.cpu_count} CPU` : '',
     p.ram_mb !== undefined ? `${p.ram_mb} MB RAM` : '',
     p.gpu_count !== undefined ? `${p.gpu_count} GPU` : '',
+    p.scratch_gb !== undefined ? `${p.scratch_gb} GiB scratch` : '',
     p.os ?? '',
     p.arch ?? '',
     p.compute_location ?? '',
