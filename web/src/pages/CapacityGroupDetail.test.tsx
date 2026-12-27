@@ -261,6 +261,18 @@ describe('provider status', () => {
     expect(within(panel2).queryByText(/last provider action/i)).not.toBeInTheDocument()
   })
 
+  it('shows the scratch space a machine profile declares', async () => {
+    stubApi({
+      ...SIZED,
+      'GET /capacity-groups/cg-1': {
+        body: group({ machine_profile: { cpu_count: 8, scratch_gb: 500 } }),
+      },
+    })
+    renderPage()
+    const settings = await screen.findByRole('region', { name: /^settings$/i })
+    expect(within(settings).getByText('8 CPU · 500 GiB scratch')).toBeInTheDocument()
+  })
+
   it('shows the retire action in settings only for wake_on_lan', async () => {
     stubApi({
       ...SIZED,

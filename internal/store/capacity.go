@@ -118,6 +118,7 @@ type MachineProfile struct {
 	RAMMb           int               `json:"ram_mb,omitempty"`
 	GPUCount        int               `json:"gpu_count,omitempty"`
 	GPUMemoryMb     int               `json:"gpu_memory_mb,omitempty"`
+	ScratchGB       int               `json:"scratch_gb,omitempty"`
 	OS              string            `json:"os,omitempty"`
 	Arch            string            `json:"arch,omitempty"`
 	ComputeLocation string            `json:"compute_location,omitempty"`
@@ -283,6 +284,7 @@ func (g CapacityGroup) ProfileWorker() Worker {
 		CPUCount:        p.CPUCount,
 		RAMMb:           p.RAMMb,
 		GPUInfo:         GPUInfo{Count: p.GPUCount, VRAMMb: p.GPUMemoryMb},
+		ScratchGB:       p.ScratchGB,
 		Tags:            maps.Clone(p.Tags),
 		Extensions:      slices.Clone(p.Extensions),
 		ExprLimits:      p.ExprLimits,
