@@ -84,7 +84,8 @@ func TestExecutor_StopsTheContainersOfAStoppedTask(t *testing.T) {
 						t.Errorf("parse pid %q: %v", b, err)
 						return
 					}
-					if syscall.Kill(-pid, 0) == nil {
+					// Waits: a killed process counts in its group until it is reaped.
+					if !groupGone(pid, 5*time.Second) {
 						t.Error("the containers were stopped while the task's processes ran")
 					}
 					if got := nc.statuses(); len(got) > 1 {
@@ -126,4 +127,14 @@ func TestExecutor_StopsTheContainersOfAStoppedTask(t *testing.T) {
 			}
 		})
 	}
+}
+
+// groupGone reports whether process group pgid is empty within d.
+func groupGone(pgid int, d time.Duration) bool {
+	for deadline := time.Now().Add(d); syscall.Kill(-pgid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+	return true
 }

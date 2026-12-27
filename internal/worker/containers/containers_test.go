@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/uberware/sqi/internal/fsutil/fsutiltest"
 )
 
 var (
@@ -230,9 +232,7 @@ func TestReadID_RefusesALink(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "id", idA)
 	link := filepath.Join(dir, "sqi-link.cid")
-	if err := os.Symlink(filepath.Join(dir, "id"), link); err != nil {
-		t.Skipf("no symlinks here: %v", err)
-	}
+	fsutiltest.SymlinkOrSkip(t, link, filepath.Join(dir, "id"))
 	if got := readID(link); got != "" {
 		t.Errorf("readID(link) = %q, want nothing", got)
 	}
@@ -308,9 +308,7 @@ func TestWatch_LeavesAContainerStartedElsewhere(t *testing.T) {
 func TestWatch_AcceptsTheDirectoryThroughALink(t *testing.T) {
 	target := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skipf("no symlinks here: %v", err)
-	}
+	fsutiltest.SymlinkOrSkip(t, link, target)
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		t.Fatal(err)
@@ -478,5 +476,45 @@ func TestWorkerHost_ACLIHoldingItsOutputOpenIsBounded(t *testing.T) {
 	}
 	if took := time.Since(start); took > contextTimeout+5*time.Second {
 		t.Errorf("workerHost took %v", took)
+	}
+}
+
+// Stops that wait for a lookup share its failure, so a daemon slow to fail does
+// not hold a worker's shutdown once for every task.
+func TestDaemon_WaitingCallersShareOneFailedLookup(t *testing.T) {
+	var resolves atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := newClient(slog.New(slog.DiscardHandler), func(context.Context) (dialFunc, error) {
+		if resolves.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return nil, os.ErrDeadlineExceeded
+	})
+	// Each reading of the clock is later than the one before.
+	var ticks atomic.Int64
+	asked := make(chan struct{}, 8)
+	c.now = func() time.Time {
+		at := time.Unix(ticks.Add(1), 0)
+		asked <- struct{}{}
+		return at
+	}
+	var wg sync.WaitGroup
+	retry := func() {
+		wg.Go(func() {
+			if _, err := c.daemon(context.Background(), true); err == nil {
+				t.Error("daemon succeeded")
+			}
+		})
+	}
+	retry()
+	<-entered
+	<-asked
+	retry()
+	<-asked // the second has noted when it asked, and now waits for the first
+	close(release)
+	wg.Wait()
+	if n := resolves.Load(); n != 1 {
+		t.Errorf("resolves = %d, want 1", n)
 	}
 }

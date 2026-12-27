@@ -142,12 +142,11 @@ func (c *Client) Measure(workDir string) func(context.Context) uint64 {
 	files := &idFiles{dir: workDir, now: c.now}
 	gone := map[string]bool{}
 	return func(ctx context.Context) (total uint64) {
-		ids := slices.DeleteFunc(files.ids(), func(id string) bool { return gone[id] })
+		ids := files.ids(gone)
 		if len(ids) == 0 {
 			return 0
 		}
-		ids = ids[:min(len(ids), maxMeasured)]
-		client, err := c.daemon(ctx)
+		client, err := c.daemon(ctx, false)
 		if err != nil {
 			c.warn(ctx, err)
 			return 0
@@ -178,7 +177,9 @@ type idFiles struct {
 	settled bool // the last scan can be kept while modTime stands
 }
 
-func (f *idFiles) ids() []string {
+// ids returns the IDs of the newest containers not in gone, at most
+// maxMeasured, reading no further.
+func (f *idFiles) ids(gone map[string]bool) (ids []string) {
 	info, err := os.Stat(f.dir)
 	if err != nil {
 		return nil
@@ -188,7 +189,15 @@ func (f *idFiles) ids() []string {
 		f.modTime = mod
 		f.names, _ = idFileNames(f.dir)
 	}
-	return readIDs(f.dir, f.names)
+	for _, name := range f.names {
+		if len(ids) == maxMeasured {
+			break
+		}
+		if id := readID(filepath.Join(f.dir, name)); id != "" && !gone[id] && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // Watch notes the ID files already in workDir and returns a function that stops
@@ -210,7 +219,7 @@ func (c *Client) Watch(workDir string) (stop func()) {
 		}
 		// Found before the timeout starts: it may mean waiting for the sampler
 		// to run the docker CLI, which has a bound of its own.
-		client, err := c.find(context.Background(), true)
+		client, err := c.daemon(context.Background(), true)
 		if err != nil {
 			c.warnRunning(ids, err)
 			return
@@ -304,21 +313,17 @@ func (c *Client) warn(ctx context.Context, err error) {
 	})
 }
 
-// daemon returns a client for the daemon, not looking again for a while after
-// failing to find it.
-func (c *Client) daemon(ctx context.Context) (*http.Client, error) {
-	return c.find(ctx, false)
-}
-
-// find is [Client.daemon]; retry looks for a daemon not found whenever it last
-// failed, as a stop has only the one chance.
-func (c *Client) find(ctx context.Context, retry bool) (*http.Client, error) {
+// daemon returns a client for the daemon. After failing to find one it does not
+// look again for resolveRetry, unless retry is set, as a stop has only the one
+// chance. Callers that waited for a lookup take its failure.
+func (c *Client) daemon(ctx context.Context, retry bool) (*http.Client, error) {
+	asked := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.client != nil {
 		return c.client, nil
 	}
-	if !retry && c.err != nil && c.now().Sub(c.failedAt) < resolveRetry {
+	if c.err != nil && (c.failedAt.After(asked) || !retry && asked.Sub(c.failedAt) < resolveRetry) {
 		return nil, c.err
 	}
 	dial, err := c.resolve(ctx)
