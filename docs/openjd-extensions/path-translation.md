@@ -66,9 +66,10 @@ in: `{{Param.<name>}}` and `{{Task.Param.<name>}}` in a task's command,
 arguments, embedded files and environment variables, and `{{Param.<name>}}` in
 an environment's actions and variables. It uses the OpenJD path-mapping
 algorithm: the longest matching source wins, and a source matches whole path
-components (a URI source matches at `/` boundaries, its scheme and host
-compared case-insensitively), so a rule for
-`/projects` does not map `/projects2`. A task maps with the effective rules,
+components (a URI source matches at `/` boundaries, its scheme and host or
+bucket compared whole and case-insensitively, as
+[Storage locations](../storage-locations.md#translation-mechanisms) describes),
+so a rule for `/projects` does not map `/projects2`. A task maps with the effective rules,
 staging rules first; an environment is entered before staging and maps with
 the storage-location rules only. Nothing else is rewritten:
 
