@@ -628,13 +628,14 @@ that:
   itself with an error rather than crashing: after 5 s, 30 s, then 60 s for the
   first, second and later failures, with the count reset after 24 hours without
   one;
-- is given 55 s at the default to drain when Windows shuts down:
+- is given 60 s at the default to drain when Windows shuts down:
   `worker.shutdown_grace_period` (30 s) for running tasks to finish, a third of
   that again (10 s) for any still running to close once asked to before they
-  are killed, and 15 s for what follows: up to 2 s for each task's final
-  status to be sent, up to 10 s more for any the broker has not yet stored,
-  and the deregistration and exit. This is the
-  service's *PreShutdown* timeout (see [Managing the service](#managing-the-service)).
+  are killed, 5 s to stop the Docker containers of the tasks killed, and 15 s
+  for what follows: up to 2 s for each task's final status to be sent, up to
+  10 s more for any the broker has not yet stored, and the deregistration and
+  exit. This is the service's *PreShutdown* timeout (see
+  [Managing the service](#managing-the-service)).
 
 The flags of `service install`:
 
@@ -968,13 +969,14 @@ SYSTEM and Administrators can change is refused then.
 **How long each command waits.** `start` waits up to 60 s for the service to
 run, then watches it for 3 s more. `stop` and `uninstall` wait for the service
 to stop for up to its PreShutdown timeout plus 15 s, and never less than 60 s
-(70 s at the default grace period); after that they fail with
+(75 s at the default grace period); after that they fail with
 `service sqi-worker still stop pending after …`, and the worker carries on
 draining. Run `service status` until it shows `stopped`.
 
 **The PreShutdown timeout is fixed at install time.** It is
 `worker.shutdown_grace_period`, plus a third of it for tasks still running at
-the end to close, plus 15 s: 55 s at the default (the server's is 45 s).
+the end to close, plus 5 s to stop their containers and 15 s more: 60 s at the
+default (the server's is 45 s).
 `service install` computes it once from the configuration file and the
 `SQI_WORKER_*` variables set in the shell you install from, and registers it
 with the service.

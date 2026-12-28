@@ -64,6 +64,8 @@ package protocol
 import (
 	"fmt"
 	"time"
+
+	"github.com/uberware/sqi/internal/openjd/expr"
 )
 
 // ProtocolVersion is the wire-protocol version. A worker and a server must
@@ -874,6 +876,22 @@ type PathMapRule struct {
 	SourcePath string `json:"source_path"`
 	// DestinationPath is the worker-local concrete path that replaces SourcePath.
 	DestinationPath string `json:"destination_path"`
+}
+
+// Expr returns the rule in the form the path-mapping engine takes. The server
+// writes only the three formats; any other is read as POSIX, which assumes no
+// particular structure in the text.
+func (r PathMapRule) Expr() expr.PathMapRule {
+	out := expr.PathMapRule{SourcePath: r.SourcePath, DestinationPath: r.DestinationPath}
+	switch r.SourcePathFormat {
+	case "WINDOWS":
+		out.SourceFormat = expr.PathMapWindows
+	case "URI":
+		out.SourceFormat = expr.PathMapURI
+	default:
+		out.SourceFormat = expr.PathMapPOSIX
+	}
+	return out
 }
 
 // PathDelivery mirrors openjd.PathDelivery: one enabled delivery + settings.

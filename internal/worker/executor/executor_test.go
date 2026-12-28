@@ -1392,7 +1392,7 @@ func TestExecutor_Dispatch_embeddedFiles_content(t *testing.T) {
 			Args:    []string{"-c", "cat data.txt"},
 		},
 		EmbeddedFiles: []protocol.EmbeddedFile{
-			{Name: "data.txt", Data: "sentinel-value\n"},
+			{Name: "data", Filename: "data.txt", Data: "sentinel-value\n"},
 		},
 	}
 
@@ -1443,7 +1443,7 @@ func TestExecutor_Dispatch_embeddedFiles_runnable(t *testing.T) {
 			Args:    []string{"-c", "./render.sh"},
 		},
 		EmbeddedFiles: []protocol.EmbeddedFile{
-			{Name: "render.sh", Data: "#!/bin/sh\necho script-ran\n", Runnable: true},
+			{Name: "render", Filename: "render.sh", Data: "#!/bin/sh\necho script-ran\n", Runnable: true},
 		},
 	}
 
@@ -1498,7 +1498,7 @@ func TestExecutor_Dispatch_embeddedFiles_eol(t *testing.T) {
 			Args: []string{"-c", "wc -c < eol.txt | tr -d ' '"},
 		},
 		EmbeddedFiles: []protocol.EmbeddedFile{
-			{Name: "eol.txt", Data: "line1\r\nline2\r\n", EndOfLine: "LF"},
+			{Name: "eol", Filename: "eol.txt", Data: "line1\r\nline2\r\n", EndOfLine: "LF"},
 		},
 	}
 

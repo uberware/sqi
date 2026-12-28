@@ -161,7 +161,7 @@ func (r *timingResolver) posInt(text, ptr string, syms expr.MapSymbols) (n int, 
 		return 0, null
 	}
 	i, err := expr.ParseIntString(v)
-	if err != nil || i < 1 || i > maxResolvedSeconds {
+	if err != nil || i < 1 || i > maxTimeoutSeconds {
 		r.errs = append(r.errs, ValidationError{
 			Pointer: ptr,
 			Message: fmt.Sprintf("must resolve to a positive whole number of seconds (got %q)", v),
@@ -171,10 +171,10 @@ func (r *timingResolver) posInt(text, ptr string, syms expr.MapSymbols) (n int, 
 	return int(i), false
 }
 
-// maxResolvedSeconds bounds a resolved timeout or notify period, so a huge
-// number cannot overflow an int or a time.Duration on the worker. It is more
-// than a century.
-const maxResolvedSeconds = 1 << 32
+// maxTimeoutSeconds bounds a timeout, and a notify period before its own limit
+// is checked, so a huge number cannot overflow an int or a time.Duration on the
+// worker. It is more than a century.
+const maxTimeoutSeconds = 1 << 32
 
 // resolve resolves one timing field's text, recording any error at ptr. ok is
 // false when an error was recorded.

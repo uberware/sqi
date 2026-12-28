@@ -1100,12 +1100,12 @@ func decodeAction(raw map[string]any) (Action, error) {
 	}
 
 	if v, ok := raw["cancelation"]; ok && v != nil {
-		if m, ok := toMapOK(v); ok {
-			cm, err := decodeCancelation(m)
-			if err != nil {
-				return a, err
-			}
-			a.Cancelation = cm
+		m, err := toMap(v, "cancelation")
+		if err != nil {
+			return a, err
+		}
+		if a.Cancelation, err = decodeCancelation(m); err != nil {
+			return a, err
 		}
 	}
 

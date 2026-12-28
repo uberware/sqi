@@ -10,10 +10,10 @@ import (
 
 // TestSegmentBashJoinScriptHasLFEndings checks that the join script of
 // ffmpeg-segment-transcode-bash has LF line endings and that the preset
-// declares only EXPR. Bash fails on a CRLF script, and a worker writes an
-// embedded file that sets no endOfLine exactly as the template gives it, on
-// Windows too. Setting endOfLine requires FEATURE_BUNDLE_1, which a 0.6 server
-// rejects.
+// declares only EXPR. Git Bash accepts a CRLF script but other builds of bash
+// may not, and a worker writes an embedded file that sets no endOfLine exactly
+// as the template gives it, on Windows too. Setting endOfLine requires
+// FEATURE_BUNDLE_1, which a 0.6 server rejects.
 func TestSegmentBashJoinScriptHasLFEndings(t *testing.T) {
 	tmpl := parsedPresetTemplate(t, "ffmpeg-segment-transcode-bash")
 

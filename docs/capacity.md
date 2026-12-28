@@ -223,7 +223,9 @@ share of the cores, rounded up and at most one machine: on a machine with 64
 cores and 128 GiB, a task of 4 cores and 64 GiB counts for 32 cores, because two
 of them fill the machine. The machine is a sized group's profile. In a named
 group it is the average of the offline members that could run the task, so
-members without a GPU do not make the ones with GPUs look smaller. A group can
+members without a GPU do not make the ones with GPUs look smaller. There a task
+also counts for no more cores than the group's average machine has, so one large
+machine among small ones is still woken for a task only it can run. A group can
 ask for more machines than the work fills: a share is rounded up to whole cores,
 which counts most on machines with few cores, and tasks short of different
 resources are charged as if they could not share a machine. `max_machines` and

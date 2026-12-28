@@ -283,6 +283,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 
 	// ── Session manager, and the task executor with its publishers ──
 	gpus := gpualloc.New(caps.DetectedGPU.Vendor, caps.DetectedGPU.Count, caps.DetectedGPU.Mixed, os.LookupEnv)
+	warnHiddenGPUs(ctx, caps, os.LookupEnv, logger)
 	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, docker.Watch, gpus, logger)
 	if err != nil {
 		return err
@@ -752,6 +753,17 @@ func newSessionManager(cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, w
 		cmdPlan.option(logger),
 	)
 	return mgr, sessionRoot, isolationCapable, nil
+}
+
+// warnHiddenGPUs logs a warning when the worker reports more GPUs than its own
+// environment lets its tasks see.
+func warnHiddenGPUs(ctx context.Context, caps capabilities.Capabilities, lookupEnv func(string) (string, bool), logger *slog.Logger) {
+	variable, visible, limited := gpualloc.Visible(caps.DetectedGPU.Vendor, lookupEnv)
+	if !limited || caps.DetectedGPU.Mixed || caps.GPU.Count <= visible {
+		return
+	}
+	logger.WarnContext(ctx, "the worker reports more GPUs than its environment leaves visible to tasks; set capabilities.gpu.count to the number visible",
+		slog.String("variable", variable), slog.Int("visible", visible), slog.Int("reported", caps.GPU.Count))
 }
 
 // shutdownKillGrace is the executor's kill window during a worker shutdown: a

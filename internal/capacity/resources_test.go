@@ -108,3 +108,20 @@ func TestEvaluate_NamedGroupSharesUseCapableMembers(t *testing.T) {
 	assertBriefs(t, got, brief{32, 2, nil}, brief{0, 0, nil})
 	assertWake(t, got[0], "m0", "m1") // the two GPU machines
 }
+
+// TestEvaluate_NamedGroupWakesItsOneBigMachine pins that a task needing more
+// cores than the group's average machine still wakes a machine that can hold it.
+func TestEvaluate_NamedGroupWakesItsOneBigMachine(t *testing.T) {
+	members := []Member{sleeper(worker("big", 64), time.Hour)}
+	for i := range 3 {
+		members = append(members, sleeper(worker(fmt.Sprintf("small%d", i), 4), time.Hour))
+	}
+	got := Evaluate(snapshot(
+		[]store.CapacityGroup{named("lan", 10, 0, 4, 4)},
+		map[string][]Member{"lan": members}, nil, item("a", "q1", 32, 1, ""),
+	))
+	assertWake(t, got[0], "big")
+	if got[0].DesiredMachines != 1 {
+		t.Errorf("desired = %d, want 1", got[0].DesiredMachines)
+	}
+}

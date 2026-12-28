@@ -6,8 +6,10 @@
 // every version it has had, so a server too old for the newest one can still
 // install an earlier one. It is the publisher counterpart to internal/presetlib
 // (the server-side client): both share presetlib.IndexEntry, so the index
-// written and the index read have one format. It is a release-time tool
-// (cmd/presetgen), not compiled into the server or worker.
+// written and the index read have one format. A published preset the repo no
+// longer has is kept too: a release tagged on an older branch does not have the
+// newest presets. The package is a release-time tool (cmd/presetgen), not compiled
+// into the server or worker.
 package presetgen
 
 import (
@@ -135,10 +137,9 @@ func buildOne(file, definitionDir string) (Generated, error) {
 }
 
 // Merge adds the generated entries to an existing index, which may be empty.
-// Entries this repo owns (definition under definitionDir/) keep every published
-// version of a preset that is still generated, and lose all of one that is not;
-// all other entries are preserved. A generated version equal to a published one
-// must have the same sha256, and none may be lower than the highest published.
+// Every published entry is kept, whether or not its preset is generated. A
+// generated version equal to a published one must have the same sha256, and none
+// may be lower than the highest published.
 // The result is sorted by name, then version.
 func Merge(existing Index, generated []Generated, definitionDir string) (Index, error) {
 	byName := make(map[string]presetlib.IndexEntry, len(generated))
@@ -162,6 +163,7 @@ func Merge(existing Index, generated []Generated, definitionDir string) (Index, 
 			continue
 		}
 		if !generatedName {
+			kept = append(kept, e)
 			continue
 		}
 		same, err := compareWithPublished(next, e)
@@ -216,8 +218,8 @@ func compareEntries(a, b presetlib.IndexEntry) int {
 // Publish generates the preset index + definition files from presetsDir and
 // writes them under LayoutDir in libraryDir (a checkout of the library repo).
 // Nothing outside LayoutDir is touched, no published version file is rewritten
-// with other bytes, and on a version conflict nothing is written at all. A
-// preset that is no longer generated loses its files.
+// with other bytes, none is removed, and on a version conflict nothing is
+// written at all.
 func Publish(presetsDir, libraryDir, definitionDir string) error {
 	generated, err := Build(presetsDir, definitionDir)
 	if err != nil {
@@ -231,9 +233,6 @@ func Publish(presetsDir, libraryDir, definitionDir string) error {
 	}
 	idx, err := Merge(existing, generated, definitionDir)
 	if err != nil {
-		return err
-	}
-	if err := removeDropped(root, existing, idx, definitionDir); err != nil {
 		return err
 	}
 	for _, g := range generated {
@@ -270,33 +269,4 @@ func readIndex(file string) (Index, error) {
 		}
 	}
 	return idx, nil
-}
-
-// removeDropped deletes the published files of every owned preset that was in
-// the existing index and is not in the merged one, then the folders that leaves
-// empty.
-func removeDropped(root string, existing, merged Index, definitionDir string) error {
-	kept := make(map[string]bool, len(merged.Presets))
-	for _, e := range merged.Presets {
-		kept[e.Name] = true
-	}
-	owned := filepath.Join(root, definitionDir)
-	for _, e := range existing.Presets {
-		// The path comes from the file on disk: only a clean path under this
-		// namespace is ever removed.
-		if kept[e.Name] || !strings.HasPrefix(e.Definition, definitionDir+"/") ||
-			path.Clean(e.Definition) != e.Definition || strings.Contains(e.Definition, `\`) {
-			continue
-		}
-		file := filepath.Join(root, filepath.FromSlash(e.Definition))
-		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove %s: %w", file, err)
-		}
-		for dir := filepath.Dir(file); dir != owned; dir = filepath.Dir(dir) {
-			if os.Remove(dir) != nil {
-				break // not empty
-			}
-		}
-	}
-	return nil
 }

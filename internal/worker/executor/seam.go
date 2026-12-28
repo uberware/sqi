@@ -17,8 +17,8 @@ import (
 // resolved embedded files for msg, exactly as the worker computes them before
 // launching a process.
 //
-// PATH parameter values are mapped with msg.PathMap, as a worker maps them for
-// a task without staging. Otherwise it delegates verbatim and adds nothing.
+// The path-mapping rules are msg.PathMap, as for a task without staging.
+// Otherwise it delegates verbatim and adds nothing.
 // internal/presettest renders the result into a reviewed golden file per
 // shipped preset, so anything this wrapper did on its own would be a
 // difference between what the goldens show and what a worker runs.
@@ -27,5 +27,5 @@ func ResolveAssignment(
 	msg *protocol.AssignMsg,
 	sess *session.Session,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
-	return resolveAssignment(ctx, msg, sess, protocol.SwapInPlaceRules(msg.PathDeliveries, msg.PathMap))
+	return resolveAssignment(ctx, msg, sess, msg.PathMap)
 }

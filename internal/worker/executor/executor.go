@@ -315,21 +315,14 @@ type taskRun struct {
 	// it is closed. Protected by Executor.mu.
 	exited chan struct{}
 
-	// releaseGPUs gives back the GPUs the run was given. Set by Dispatch
-	// before the run is registered, and safe to call twice; see freeGPUs.
-	releaseGPUs func()
+	// gpus is the GPUs the run was given, nil for none. Set by Dispatch before
+	// the run is registered.
+	gpus *gpualloc.Hold
 
 	// ending is set when endSession starts: the run has reached its outcome,
 	// so the shutdown drain does not count it as killed. Protected by
 	// Executor.mu.
 	ending bool
-}
-
-// freeGPUs gives back the run's GPUs, if it was given any.
-func (r *taskRun) freeGPUs() {
-	if r.releaseGPUs != nil {
-		r.releaseGPUs()
-	}
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -500,8 +493,8 @@ func (e *Executor) Dispatch(ctx context.Context, msg *protocol.AssignMsg) error 
 		jobID:     msg.JobID,
 		meter:     e.cfg.Memory.NewMeter(),
 	}
-	gpuEnv, releaseGPUs := e.cfg.GPUs.Take(msg.GPUs)
-	run.releaseGPUs = releaseGPUs
+	gpuEnv, gpus := e.cfg.GPUs.Take(msg.GPUs)
+	run.gpus = gpus
 	if len(gpuEnv) > 0 {
 		e.logger.InfoContext(ctx, "executor: giving the task its GPUs",
 			slog.String("task_id", msg.TaskID), slog.String("attempt_id", msg.AttemptID), slog.Any("env", gpuEnv))
@@ -724,7 +717,7 @@ func (e *Executor) unfinishedRuns() int {
 func (e *Executor) removeActiveTask(run *taskRun) {
 	// endSession gives the GPUs back before the status; this covers a run that
 	// ended without one.
-	run.freeGPUs()
+	run.gpus.Release()
 	e.mu.Lock()
 	if e.activeTasks[run.attemptID] == run {
 		delete(e.activeTasks, run.attemptID)
@@ -810,7 +803,7 @@ func (e *Executor) Cancel(taskID, attemptID string) bool {
 		found = true
 		// The server frees a canceled task's GPUs at once, so its replacement
 		// can arrive while this run is still stopping.
-		run.freeGPUs()
+		run.gpus.Stopping()
 		if run.cancelFunc != nil {
 			stop = append(stop, run.cancelFunc)
 			continue

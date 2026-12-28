@@ -520,3 +520,66 @@ func TestStager_StageIn_AncestorModeDecidedPerWorker(t *testing.T) {
 		assertMode(t, filepath.Join(base, "job1"), 0o750)
 	})
 }
+
+// TestStager_OnePathInSeveralParameters stages one path declared as both an
+// input and an output. Every PATH parameter holding it is mapped to one scratch
+// copy, so the output is copied back from where the task wrote it.
+func TestStager_OnePathInSeveralParameters(t *testing.T) {
+	for _, tc := range []struct{ name, first, second, suffix string }{
+		{"input first", "IN", "OUT", ""},
+		{"output first", "OUT", "IN", ""},
+		{"trailing separator", "IN", "OUT", "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "scene.txt")
+			writeFile(t, src, "in")
+			s := staging.New(t.TempDir(), "", true, discard())
+			entries := []protocol.StageEntry{
+				{Path: src, Direction: tc.first, ObjectType: "FILE"},
+				{Path: src + tc.suffix, Direction: tc.second, ObjectType: "FILE"},
+			}
+			rules, scratch, err := s.StageIn(t.Context(), "job", "attempt", entries, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rules {
+				if r.DestinationPath != rules[0].DestinationPath {
+					t.Fatalf("rules = %+v, want one scratch copy for the one path", rules)
+				}
+			}
+			got, err := os.ReadFile(rules[0].DestinationPath)
+			if err != nil || string(got) != "in" {
+				t.Fatalf("staged input = %q, %v; want %q", got, err, "in")
+			}
+			writeFile(t, rules[0].DestinationPath, "out")
+			if err := s.StageOut(t.Context(), scratch, entries); err != nil {
+				t.Fatalf("StageOut: %v", err)
+			}
+			if got, err := os.ReadFile(src); err != nil || string(got) != "out" {
+				t.Errorf("output = %q, %v; want %q", got, err, "out")
+			}
+		})
+	}
+}
+
+// TestStager_OnePathSpelledTwoWays maps each spelling of a path to the one
+// scratch copy, whichever comes first.
+func TestStager_OnePathSpelledTwoWays(t *testing.T) {
+	for _, pair := range [][2]string{
+		{`//srv/share/x`, `\\srv\share\x`},
+		{`\\srv\share\x`, `//srv/share/x`},
+		{"s3://b/x", "S3://B/x"},
+	} {
+		s := staging.New(t.TempDir(), "", true, discard())
+		rules, _, err := s.StageIn(t.Context(), "job", "attempt", []protocol.StageEntry{
+			{Path: pair[0], Direction: "OUT"}, {Path: pair[1], Direction: "OUT"},
+		}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rules) != 2 || rules[0].SourcePath != pair[0] || rules[1].SourcePath != pair[1] ||
+			rules[0].DestinationPath != rules[1].DestinationPath {
+			t.Errorf("%q: rules = %+v, want one per spelling with the same destination", pair, rules)
+		}
+	}
+}

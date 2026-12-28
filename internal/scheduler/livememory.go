@@ -3,6 +3,7 @@
 package scheduler
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -13,7 +14,12 @@ import (
 type liveMemory struct {
 	mu      sync.Mutex
 	workers map[string]memoryReport
+	pruned  time.Time // time of the report that last dropped old entries
 }
+
+// liveMemoryKept is how old a worker's last report may be before it is dropped,
+// so that entries of workers that are gone do not accumulate.
+const liveMemoryKept = time.Hour
 
 type memoryReport struct {
 	tasks map[string]int64
@@ -33,6 +39,10 @@ func (m *liveMemory) record(workerID string, tasks map[string]int64, at time.Tim
 		m.workers = map[string]memoryReport{}
 	}
 	m.workers[workerID] = memoryReport{tasks: tasks, at: at}
+	if at.Sub(m.pruned) > liveMemoryKept {
+		m.pruned = at
+		maps.DeleteFunc(m.workers, func(_ string, r memoryReport) bool { return at.Sub(r.at) > liveMemoryKept })
+	}
 }
 
 // get returns the figure for taskID on workerID, if its report is no older

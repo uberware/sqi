@@ -2,10 +2,7 @@
 
 package expr
 
-import (
-	"sort"
-	"strings"
-)
+import "strings"
 
 // PathMapSourceFormat is the format of a path-mapping rule's SourcePath, the
 // OpenJD pathmapping-1.0 "source_path_format" enum (URI is the EXPR extension's
@@ -49,24 +46,69 @@ type PathMapRule struct {
 // must do the same rather than assume it.
 //
 // This is the OpenJD path-mapping algorithm (wiki How-Jobs-Are-Run §Path
-// Mapping): rules are tried in order of decreasing SourcePath length, and the
-// first match wins and stops the scan.
+// Mapping): of the rules that match, the one whose source has the most names
+// ([PathMapRule.names]) is used; a WINDOWS rule over a POSIX one with as many;
+// and the last of the rules whose sources name the same location.
 func mapPath(s string, rules []PathMapRule, dst PathFormat) (string, bool) {
-	ordered := make([]PathMapRule, 0, len(rules))
+	mapped, found := "", false
+	var best PathMapRule
+	bestNames := 0
 	for _, r := range rules {
-		if r.SourcePath != "" {
-			ordered = append(ordered, r)
+		if r.SourcePath == "" {
+			continue
 		}
+		out, ok := applyRule(s, r, dst)
+		if !ok {
+			continue
+		}
+		names := r.names()
+		if found && (names < bestNames ||
+			names == bestNames && best.SourceFormat == PathMapWindows && r.SourceFormat != PathMapWindows) {
+			continue
+		}
+		mapped, found, best, bestNames = out, true, r, names
 	}
-	sort.SliceStable(ordered, func(i, j int) bool {
-		return len(ordered[i].SourcePath) > len(ordered[j].SourcePath)
-	})
-	for _, r := range ordered {
-		if mapped, ok := applyRule(s, r, dst); ok {
-			return mapped, true
-		}
+	if found {
+		return mapped, true
 	}
 	return s, false
+}
+
+// names counts the names of the rule's source as the specification does: each
+// component after the start of the path is one, and the start is none for the
+// POSIX root, one for a drive or for a URI's scheme and authority, and two for
+// a UNC share. A URI is counted as one whatever the rule's format, because in a
+// job without EXPR a URI rule is labeled POSIX.
+func (r PathMapRule) names() int {
+	if root, _, ok := splitURI(r.SourcePath); ok {
+		return 1 + strings.Count(strings.TrimRight(r.SourcePath[len(root):], "/"), "/")
+	}
+	if r.SourceFormat != PathMapWindows {
+		return len(parsePath(r.SourcePath, PathPOSIX).comps)
+	}
+	p := parsePath(r.SourcePath, PathWindows)
+	switch {
+	case strings.HasPrefix(p.root, `\\`):
+		return len(p.comps) + 2
+	case strings.Contains(p.root, ":"):
+		return len(p.comps) + 1
+	}
+	return len(p.comps)
+}
+
+// SameSource reports whether the sources of r and o name the same location,
+// even if they spell it differently.
+func (r PathMapRule) SameSource(o PathMapRule) bool {
+	if r.SourcePath == "" || o.SourcePath == "" || r.names() != o.names() {
+		return false
+	}
+	// Each way round: a WINDOWS source matches a share written with forward
+	// slashes, which a POSIX one with backslashes does not.
+	if _, ok := applyRule(o.SourcePath, r, PathPOSIX); ok {
+		return true
+	}
+	_, ok := applyRule(r.SourcePath, o, PathPOSIX)
+	return ok
 }
 
 // MapPath applies rules to s with the algorithm apply_path_mapping uses and

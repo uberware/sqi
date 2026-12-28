@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/uberware/sqi/internal/openjd/fmtstring"
 )
 
 // resolveHostRequirements resolves every format string in a step's host
@@ -73,15 +75,20 @@ type hostReqResolver struct {
 // resolve resolves one host-requirement string as a string-valued format
 // string, the way a range-list entry of a STRING task parameter is resolved.
 func (r *hostReqResolver) resolve(s, ptr string) string {
-	return r.resolveEntry(s, ptr, false)[0]
+	return r.resolveEntry(s, ptr, r.text)[0]
 }
 
+// resolvePtr resolves an amount bound. One that resolves to null was not given,
+// so the result is nil.
 func (r *hostReqResolver) resolvePtr(s *string, ptr string) *string {
 	if s == nil {
 		return nil
 	}
-	v := r.resolve(*s, ptr)
-	return &v
+	vals := r.resolveEntry(*s, ptr, r.optional)
+	if len(vals) == 0 {
+		return nil
+	}
+	return &vals[0]
 }
 
 // resolveValues resolves the anyOf or allOf (field) of the attribute named
@@ -99,7 +106,7 @@ func (r *hostReqResolver) resolveValues(attr, field string, vs []string, attrPtr
 	ptr := attrPtr + "/" + field
 	out := make([]string, 0, len(vs))
 	for k, v := range vs {
-		out = append(out, r.resolveEntry(v, fmt.Sprintf("%s/%d", ptr, k), true)...)
+		out = append(out, r.resolveEntry(v, fmt.Sprintf("%s/%d", ptr, k), r.listItem)...)
 	}
 	// An entry that fails keeps its written text, so out is empty only when
 	// every entry resolved, to nothing.
@@ -113,27 +120,14 @@ func (r *hostReqResolver) resolveValues(attr, field string, vs []string, attrPtr
 }
 
 // resolveEntry resolves one host-requirement entry to its values, charging
-// one position under EXPR. listItem selects the list-item reading of a lone
-// "{{<expr>}}" (resolveRangeListElement); otherwise the entry resolves to
-// exactly one value. On an error it records the error and returns the entry
+// one position under EXPR. eval ([hostReqResolver.text], optional or listItem)
+// evaluates it. On an error it records the error and returns the entry
 // as written.
-func (r *hostReqResolver) resolveEntry(s, ptr string, listItem bool) []string {
+func (r *hostReqResolver) resolveEntry(s, ptr string, eval func(string) ([]string, error)) []string {
 	if !strings.Contains(s, "{{") || (r.sc.exprEnabled && !r.b.chargePositions(1, ptr)) {
 		return []string{s}
 	}
-	var vals []string
-	var err error
-	if listItem {
-		// No room limit: the value count is bounded by the expression memory
-		// limit, and by the attribute value cap once resolved.
-		vals, err = resolveRangeListElement(
-			r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits, math.MaxInt,
-		)
-	} else {
-		var out string
-		out, err = resolveRangeListEntry(r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits)
-		vals = []string{out}
-	}
+	vals, err := eval(s)
 	if err != nil {
 		if !r.b.recordDeadline(err) {
 			r.errs = append(r.errs, ValidationError{Pointer: ptr, Message: err.Error()})
@@ -155,6 +149,36 @@ func (r *hostReqResolver) resolveEntry(s, ptr string, listItem bool) []string {
 		}
 	}
 	return vals
+}
+
+// text evaluates s to exactly one string.
+func (r *hostReqResolver) text(s string) ([]string, error) {
+	v, err := resolveRangeListEntry(r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits)
+	return []string{v}, err
+}
+
+// optional is text, except that under EXPR a lone "{{<expr>}}" that is null
+// has no value.
+func (r *hostReqResolver) optional(s string) ([]string, error) {
+	body, lone := fmtstring.LoneRef(s)
+	if !lone || !r.sc.exprEnabled {
+		return r.text(s)
+	}
+	v, err := evalLoneRef(body, r.sc.syms, targetAmountBound, r.b.limits.evalOptions()...)
+	if err != nil || v.IsNull() {
+		return nil, err
+	}
+	return []string{v.String()}, nil
+}
+
+// listItem evaluates s as a list item (resolveRangeListElement): under EXPR a
+// lone "{{<expr>}}" has no value when it is null and one per member when it is
+// a list. The number of values is bounded by the expression memory limit, and
+// by the attribute value cap once resolved.
+func (r *hostReqResolver) listItem(s string) ([]string, error) {
+	return resolveRangeListElement(
+		r.sc.exprEnabled, s, TaskParamTypeString, r.sc.syms, r.sc.scope, r.b.limits, math.MaxInt,
+	)
 }
 
 // hostRequirementsHaveFormatStrings reports whether any name or value of hr

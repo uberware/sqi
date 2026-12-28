@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -1151,14 +1152,15 @@ func hasPrefixFold(s, prefix string) bool {
 }
 
 // requiredCoresFromAmounts extracts the task CPU reservation from a step's host
-// requirements: the floor of amount.worker.vcpu min, and at least 1.
+// requirements: amount.worker.vcpu min rounded up, as memory and GPUs are
+// ([store.StepHostRequirements.Reserves]), and at least 1.
 //
 // A present amount.worker.vcpu with no explicit min defaults to a 1-core
 // reservation: per OpenJD jobtemplate-2023-09, an omitted min defaults to the
 // capability's minimum, which is 1 for amount.worker.vcpu (the spec's
 // "Minimum Value" table). Returns nil only when the step
 // declares no amount.worker.vcpu at all (undeclared = full machine at lease
-// time) or when an explicit min cannot be parsed as a positive number.
+// time) or when an explicit min cannot be parsed as a number.
 func requiredCoresFromAmounts(amts []store.StepAmountRequirement) *int {
 	for _, a := range amts {
 		if !strings.EqualFold(a.Name, store.AmountVCPU) {
@@ -1169,10 +1171,11 @@ func requiredCoresFromAmounts(amts []store.StepAmountRequirement) *int {
 			return &n
 		}
 		f, err := expr.ParseFloatString(*a.Min)
-		if err != nil || f <= 0 {
+		if err != nil {
 			return nil
 		}
-		n := max(int(f), 1) // floor; a 2.5-core reservation reserves whole cores conservatively
+		// Clamped so that sums over a worker's tasks cannot overflow.
+		n := int(max(min(math.Ceil(f), math.MaxInt32), 1))
 		return &n
 	}
 	return nil

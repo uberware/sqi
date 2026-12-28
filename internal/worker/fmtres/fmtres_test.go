@@ -27,9 +27,9 @@ func TestEmbeddedFileName(t *testing.T) {
 			want: "render.sh",
 		},
 		{
-			name: "falls back to Name when Filename empty",
-			file: protocol.EmbeddedFile{Name: "render.sh"},
-			want: "render.sh",
+			name: "generated from Name when Filename empty",
+			file: protocol.EmbeddedFile{Name: "render/é"},
+			want: "render__-c39471ef",
 		},
 		{
 			name:    "rejects path separators",
@@ -69,13 +69,36 @@ func TestEmbeddedFileName(t *testing.T) {
 	}
 }
 
+// A generated name must be one any filesystem takes and no other file has.
+func TestNameFiles(t *testing.T) {
+	long := strings.Repeat("n", 512)
+	files := []protocol.EmbeddedFile{{Name: "run"}, {Name: "Run"}, {Name: long}, {Name: long + "2"}, {Name: "set", Filename: "set.sh"}}
+	seen := map[string]bool{}
+	for _, scope := range []string{"", "environment 0", "environment 1"} {
+		named := fmtres.NameFiles(scope, files)
+		if named[4].Filename != "set.sh" {
+			t.Errorf("given filename became %q", named[4].Filename)
+		}
+		for i, f := range named[:4] {
+			lower := strings.ToLower(f.Filename)
+			if lower == "" || len(lower) > 64 || seen[lower] {
+				t.Errorf("scope %q file %d: filename %q is empty, long or taken", scope, i, f.Filename)
+			}
+			seen[lower] = true
+		}
+	}
+	if files[0].Filename != "" {
+		t.Error("NameFiles changed its argument")
+	}
+}
+
 // ── AddFileVars ───────────────────────────────────────────────────────────────
 
 func TestAddFileVars_SetsJoinedPaths(t *testing.T) {
 	const workDir = "/sess/work"
 	files := []protocol.EmbeddedFile{
 		{Name: "script", Filename: "render.sh"}, // Filename used
-		{Name: "data.txt"},                      // Name fallback
+		{Name: "data"},                          // Filename generated
 	}
 
 	scope := fmtres.TaskScope(nil, nil, workDir, "", false)
@@ -87,9 +110,13 @@ func TestAddFileVars_SetsJoinedPaths(t *testing.T) {
 	if got, ok := scope.Lookup("Task.File.script"); !ok || got != wantScript {
 		t.Errorf("Task.File.script = (%q, %v); want (%q, true)", got, ok, wantScript)
 	}
-	wantData := filepath.Join(workDir, "data.txt")
-	if got, ok := scope.Lookup("Task.File.data.txt"); !ok || got != wantData {
-		t.Errorf("Task.File.data.txt = (%q, %v); want (%q, true)", got, ok, wantData)
+	name, err := fmtres.EmbeddedFileName(files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantData := filepath.Join(workDir, name)
+	if got, ok := scope.Lookup("Task.File.data"); !ok || got != wantData {
+		t.Errorf("Task.File.data = (%q, %v); want (%q, true)", got, ok, wantData)
 	}
 }
 

@@ -72,3 +72,18 @@ func TestLiveMemory_AnOlderReportIsIgnored(t *testing.T) {
 		t.Errorf("figure after older reports = %d, want 5", got)
 	}
 }
+
+func TestLiveMemory_DropsWorkersNoLongerReporting(t *testing.T) {
+	var m liveMemory
+	start := time.Unix(1_000_000, 0)
+	m.record("gone", map[string]int64{"t": 1}, start)
+	m.record("idle", nil, start)
+	m.record("live", map[string]int64{"t": 2}, start)
+	m.record("live", map[string]int64{"t": 3}, start.Add(liveMemoryKept+time.Second))
+	if len(m.workers) != 1 {
+		t.Errorf("held workers = %d, want only the one still reporting", len(m.workers))
+	}
+	if got, ok := m.get("live", "t", start.Add(liveMemoryKept+time.Second), time.Minute); !ok || got != 3 {
+		t.Errorf("live worker's figure = %d, %v; want 3", got, ok)
+	}
+}

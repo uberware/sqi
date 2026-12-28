@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/uberware/sqi/internal/worker/proctree"
 )
@@ -17,15 +19,16 @@ const mib = 1 << 20
 
 // fakeSource is a process table the tests edit between ticks.
 type fakeSource struct {
-	mu      sync.Mutex
-	procs   []proctree.Proc
-	mem     map[int]uint64
-	peak    map[int]uint64
-	tokens  map[int]string
-	listErr error
-	memErr  map[int]error
-	onToken func()       // called before each token read, outside the lock
-	reused  map[int]bool // PIDs whose listed record is of an exited process
+	forgotten []int
+	mu        sync.Mutex
+	procs     []proctree.Proc
+	mem       map[int]uint64
+	peak      map[int]uint64
+	tokens    map[int]string
+	listErr   error
+	memErr    map[int]error
+	onToken   func()       // called before each token read, outside the lock
+	reused    map[int]bool // PIDs whose listed record is of an exited process
 }
 
 func newFake() *fakeSource {
@@ -88,6 +91,12 @@ func (f *fakeSource) token(pid int) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.tokens[pid], true, nil
+}
+
+func (f *fakeSource) forget(pid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgotten = append(f.forgotten, pid)
 }
 
 func (f *fakeSource) current(p proctree.Proc) bool {
@@ -568,5 +577,57 @@ func TestContainers_HugeReadingsDoNotWrap(t *testing.T) {
 	s.pollContainers(context.Background())
 	if got, _ := m.Current(); got != math.MaxInt64 {
 		t.Errorf("Current = %d, want it clamped to MaxInt64", got)
+	}
+}
+
+// A lister that reuses records may hold one of an earlier process with the new
+// leader's PID, so adding a tree drops that record before listing.
+func TestMeter_AddForgetsTheLeadersOldRecord(t *testing.T) {
+	f := newFake()
+	f.run(10, 1, 10, 5, 100)
+	m := newTestSampler(f).NewMeter()
+	m.addGroup(taskKey, 10, "")
+	if !slices.Equal(f.forgotten, []int{10}) {
+		t.Errorf("forgotten = %v, want [10]", f.forgotten)
+	}
+	m.Close()
+}
+
+// Reading a process's environment can block in the kernel, and ActionExited
+// runs after the action's own timeout and cancel are over, so nothing else
+// would end the wait.
+func TestMeter_ActionExitedGivesUpOnABlockedRead(t *testing.T) {
+	src := newFake()
+	src.run(100, 1, 100, 10, 50)
+	src.run(200, 1, 200, 11, 30)
+	src.run(300, 1, 300, 12, 20)
+	src.tokens[200], src.tokens[300] = "tok", "tok"
+	s := newSampler(Config{}, src)
+	s.tokenScanLimit = 50 * time.Millisecond
+	m := s.NewMeter()
+	defer m.Close()
+	key := &proctree.Tree{}
+	m.addGroup(key, 100, "tok")
+
+	release := make(chan struct{})
+	defer close(release)
+	reads := 0
+	src.onToken = func() {
+		if reads++; reads == 2 {
+			<-release
+		}
+	}
+	done := make(chan struct{})
+	go func() { m.ActionExited(key); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ActionExited waited for the blocked read")
+	}
+	// The process found before the blocked read is still adopted.
+	src.exit(100)
+	s.tick()
+	if got, ok := m.Current(); !ok || got != 30*mib {
+		t.Errorf("Current = %d, %v; want the adopted process's %d", got, ok, 30*mib)
 	}
 }
