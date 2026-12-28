@@ -59,6 +59,10 @@ run the task by:
 
 `default` is the fallback for every compute location.
 
+A root is an absolute path (`/mnt/studio`, `P:\projects`, `\\nas\studio`) or a URI
+(`s3://bucket/prefix`); a relative path is refused. A drive on its own, `P:`,
+means the drive's root, `P:\`.
+
 ### There is no per-farm or per-queue storage binding
 
 Storage locations are global and are not bound to farms or queues. A job's

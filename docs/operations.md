@@ -474,6 +474,41 @@ The backup directory must already exist; `backup` creates only the file.
 The upgrade steps above are not executed by a test; the [rollback](#rollback)
 is.
 
+### Upgrading to 0.7.0
+
+Upgrade the servers before the workers: the wire protocol goes from 12 to 13, and
+a 0.7.0 server leases no work to an older worker. Check these before you start:
+
+- **Paths written into commands are no longer mapped.** By default a worker used
+  to replace a storage location's path anywhere in a command, its arguments and
+  its environment. It now maps only the values of `PATH` parameters. A template
+  that writes such a path into its own text, or passes it in a `STRING`
+  parameter, must use a `PATH` parameter or a `loc://` reference. See
+  [SQI_PATH_TRANSLATION](openjd-extensions/path-translation.md#worker-behavior).
+- **A URI root with no host or bucket maps only URIs that have none.** A
+  `gs://` root no longer stands for every bucket, nor `file:///` for every host.
+  Give each bucket or host its own storage location.
+- **Storage-location roots must be absolute.** Creating or changing a location
+  with a relative root is refused. One already stored keeps working as before.
+- **An embedded file with no `filename` no longer takes its `name` as its file
+  name.** A script that opens it by that name must use `{{Task.File.<name>}}` or
+  `{{Env.File.<name>}}`, or the template must set `filename`.
+- **Memory and GPU requirements are reserved per task.** A step's
+  `amount.worker.memory` and `amount.worker.gpu` minimums used to decide only
+  which workers could run it. Each running task now holds that much, so fewer of
+  them may fit on a worker at once. See
+  [CPU, memory and GPU reservations](openjd-submission.md#5-cpu-memory-and-gpu-reservations).
+- **The Redshift preset needs a GPU.** Version 1.1.0 of
+  `redshift-standalone-render` runs only on a worker that reports one. Where sqi
+  does not detect it, set
+  [`capabilities.gpu.count`](worker-configuration.md#capabilitiesgpucount); a
+  sized capacity group needs `gpu_count` in its
+  [machine profile](capacity.md).
+- **The preset library has a new address.** The default is now
+  `https://uberware.github.io/sqi-presets/v2/index.json`. If your configuration
+  sets `preset_library.url` to `https://uberware.github.io/sqi-presets/index.json`,
+  change it: that list gets no new versions.
+
 ---
 
 ## Rollback

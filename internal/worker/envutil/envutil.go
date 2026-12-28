@@ -97,6 +97,9 @@ var minimalBase = map[string]bool{
 	"PROGRAMDATA": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true,
 	"COMMONPROGRAMFILES": true, "NUMBER_OF_PROCESSORS": true,
 	"PROCESSOR_ARCHITECTURE": true,
+	// The GPUs the operator left the worker, which a task given none of its
+	// own would otherwise see past (internal/worker/gpualloc sets them).
+	"CUDA_VISIBLE_DEVICES": true, "HIP_VISIBLE_DEVICES": true, "ZE_AFFINITY_MASK": true,
 	// USERNAME, USERDOMAIN and COMPUTERNAME are absent. Unlike USERPROFILE
 	// (rewritten to the target's own profile by session.Manager.Create),
 	// nothing derives these three from the run-as-user identity, so

@@ -421,3 +421,34 @@ func TestCreateStorageLocation_RejectsMalformedS3Root(t *testing.T) {
 		})
 	}
 }
+
+// What a relative root names depends on the directory a process runs in.
+func TestCreateStorageLocation_RootsMustBeAbsolute(t *testing.T) {
+	for root, want := range map[string]int{
+		"/mnt/nas":        http.StatusCreated,
+		`\\nas\share`:     http.StatusCreated,
+		"//nas/share":     http.StatusCreated,
+		"P:":              http.StatusCreated,
+		`P:\projects`:     http.StatusCreated,
+		"P:/projects":     http.StatusCreated,
+		"gs://bucket/x":   http.StatusCreated,
+		"file:///srv/a":   http.StatusCreated,
+		"projects/show":   http.StatusBadRequest,
+		"./projects":      http.StatusBadRequest,
+		`P:projects\show`: http.StatusBadRequest,
+	} {
+		t.Run(root, func(t *testing.T) {
+			st := fake.New()
+			defer st.Close()
+			req := newReq(t, http.MethodPost, "/api/v1/storage-locations", jsonBody(t, map[string]any{
+				"name":  "loc",
+				"roots": map[string]string{"default": root},
+			}))
+			rr := httptest.NewRecorder()
+			newStorageLocationRouter(st).ServeHTTP(rr, req)
+			if rr.Code != want {
+				t.Errorf("root %q: status = %d, want %d; body=%s", root, rr.Code, want, rr.Body.String())
+			}
+		})
+	}
+}

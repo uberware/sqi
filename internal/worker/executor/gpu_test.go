@@ -131,8 +131,8 @@ func TestExecutor_CancelFreesTheTasksGPU(t *testing.T) {
 	if !exec.Cancel("task-a2", "") {
 		t.Fatal("Cancel did not find the task")
 	}
-	env, release := gpus.Take(1)
-	release()
+	env, hold := gpus.Take(1)
+	hold.Release()
 	if got := env[cudaVar]; got != "1" {
 		t.Errorf("next task gets %q, want the canceled task's card %q", got, "1")
 	}
@@ -148,12 +148,29 @@ func TestExecutor_GPUFreedBeforeTerminalStatus(t *testing.T) {
 		if msg.Status == "running" {
 			return
 		}
-		env, release := gpus.Take(1)
-		release()
+		env, hold := gpus.Take(1)
+		hold.Release()
 		next = env[cudaVar]
 	}
 	dispatchAndWait(t, exec, nc, gpuAssign("a1", 1))
 	if next != "0" {
 		t.Errorf("at the terminal status the next task gets %q, want %q", next, "0")
 	}
+}
+
+// A canceled task's process may still be stopping, with its memory still
+// allocated, so its card is passed over while another is idle.
+func TestExecutor_IdleGPUPreferredToACanceledTasks(t *testing.T) {
+	t.Setenv("SQI_TEST_SLEEP", "2s")
+	exec, nc, _, gpus := newGPUExecutorWith(t)
+	run(t, exec, gpuAssign("a1", 1))
+	waitForStatus(t, nc, 1, 10*time.Second)
+	if !exec.Cancel("task-a1", "") {
+		t.Fatal("Cancel did not find the task")
+	}
+	env, _ := gpus.Take(1)
+	if got := env[cudaVar]; got != "1" {
+		t.Errorf("next task gets %q, want the idle card %q", got, "1")
+	}
+	waitForTerminals(t, nc, 1, 15*time.Second)
 }

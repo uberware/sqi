@@ -78,7 +78,7 @@ task 1/1  name="Join"
   args:
     [0]  <WORKDIR>
     [1]  /mnt/show/seq010/shot0010/movies/shot0010_h264.mp4
-  embedded file "join" (join):
+  embedded file "join" (join-9b73ce05):
     #!/usr/bin/env bash
     set -euo pipefail
     

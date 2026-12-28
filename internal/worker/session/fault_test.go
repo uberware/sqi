@@ -28,7 +28,7 @@ func TestWriteEmbeddedFiles_Fault(t *testing.T) {
 		t.Errorf("write into a missing directory: err = %v, want a worker fault", err)
 	}
 
-	err = writeEmbeddedFiles(t.TempDir(), []protocol.EmbeddedFile{{Name: "../escape", Data: "x"}}, nil)
+	err = writeEmbeddedFiles(t.TempDir(), []protocol.EmbeddedFile{{Name: "f", Filename: "../escape", Data: "x"}}, nil)
 	if err == nil || fault.IsWorker(err) {
 		t.Errorf("invalid file name: err = %v, want a non-worker error", err)
 	}

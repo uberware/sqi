@@ -1431,6 +1431,11 @@ func checkHostRequirementExpressions(b *templateBudget, hr HostRequirements, bas
 	return errs
 }
 
+// targetAmountBound is the target type of an amount's min or max when it is one
+// whole {{ }} expression: a null result means the bound was not given
+// (Expression Language §1.3.2).
+var targetAmountBound = expr.OptionalOf(expr.TString)
+
 // checkHostRequirementAmount checks one amount's min/max, extracted from
 // checkHostRequirementExpressions to keep that function's cyclomatic
 // complexity within the repo's lint budget.
@@ -1440,7 +1445,7 @@ func checkHostRequirementAmount(b *templateBudget, a AmountRequirement, amtPtr s
 		minPtr := amtPtr + "/min"
 		if b.chargePositions(1, minPtr) {
 			errs = append(errs, checkFormatString(
-				b, *a.Min, minPtr, ScopeJob, syms, TargetString,
+				b, *a.Min, minPtr, ScopeJob, syms, targetAmountBound,
 			)...)
 		}
 	}
@@ -1448,7 +1453,7 @@ func checkHostRequirementAmount(b *templateBudget, a AmountRequirement, amtPtr s
 		maxPtr := amtPtr + "/max"
 		if b.chargePositions(1, maxPtr) {
 			errs = append(errs, checkFormatString(
-				b, *a.Max, maxPtr, ScopeJob, syms, TargetString,
+				b, *a.Max, maxPtr, ScopeJob, syms, targetAmountBound,
 			)...)
 		}
 	}

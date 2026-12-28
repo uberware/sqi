@@ -362,6 +362,7 @@ func TestIsolation_RunnableEmbeddedFileIsExecutable(t *testing.T) {
 
 	files := []protocol.EmbeddedFile{{
 		Name:     "run",
+		Filename: "run",
 		Data:     "#!/bin/sh\necho embedded-file-executed\n",
 		Runnable: true,
 	}}
@@ -389,7 +390,7 @@ func TestIsolation_NonRunnableEmbeddedFileIsReadable(t *testing.T) {
 	sess := newIsolatedSession(t, isolatedDataDir(t), renderAUser, "", workerconfig.IsolationConfig{})
 
 	const marker = "embedded-data-file-contents-xyz"
-	files := []protocol.EmbeddedFile{{Name: "data", Data: marker}}
+	files := []protocol.EmbeddedFile{{Name: "data", Filename: "data", Data: marker}}
 	if err := sess.WriteEmbeddedFiles(files); err != nil {
 		t.Fatalf("write embedded files: %v", err)
 	}

@@ -86,7 +86,7 @@ task 1/1  name="Join"
     [7]  -c
     [8]  copy
     [9]  /mnt/show/seq010/shot0010/movies/shot0010_h264.mp4
-  embedded file "segments" (segments):
+  embedded file "segments" (segments-08a9a82c):
     file '/mnt/show/seq010/shot0010/movies/shot0010_h264_seg_00000.mp4'
     file '/mnt/show/seq010/shot0010/movies/shot0010_h264_seg_00001.mp4'
     file '/mnt/show/seq010/shot0010/movies/shot0010_h264_seg_00002.mp4'

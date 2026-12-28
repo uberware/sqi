@@ -45,7 +45,7 @@ func TestExecutor_Dispatch_EmbeddedFileDataResolved(t *testing.T) {
 			Args:    []string{"-c", "cat data.txt"},
 		},
 		EmbeddedFiles: []protocol.EmbeddedFile{
-			{Name: "data.txt", Data: "frame={{Task.Param.Frame}}\n"},
+			{Name: "data", Filename: "data.txt", Data: "frame={{Task.Param.Frame}}\n"},
 		},
 	}
 
@@ -123,7 +123,7 @@ func TestExecutor_Dispatch_EmbeddedFileDataUnknownVarFails(t *testing.T) {
 			Args:    []string{"-c", "echo should-not-run"},
 		},
 		EmbeddedFiles: []protocol.EmbeddedFile{
-			{Name: "data.txt", Data: "{{Task.Param.Nope}}"},
+			{Name: "data", Filename: "data.txt", Data: "{{Task.Param.Nope}}"},
 		},
 	}
 

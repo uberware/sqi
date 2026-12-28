@@ -26,11 +26,15 @@
 package fmtres
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/openjd/fmtstring"
@@ -122,8 +126,38 @@ func addPathMappingKeys(m fmtstring.MapScope, pathMapFile string, hasPathMap boo
 
 // ── Embedded files ────────────────────────────────────────────────────────────
 
+// NameFiles returns files with a generated Filename for each that has none. A
+// session's scripts share one working directory, so scope, which must differ
+// between them, keeps apart the files that two of them give one name.
+func NameFiles(scope string, files []protocol.EmbeddedFile) []protocol.EmbeddedFile {
+	files = slices.Clone(files)
+	for i, f := range files {
+		if f.Filename == "" && f.Name != "" {
+			files[i].Filename = generatedFileName(scope, f.Name)
+		}
+	}
+	return files
+}
+
+// generatedFileName is the start of an embedded file's name, which makes the
+// file recognizable in a log, and a hash that makes it unique: names may be
+// longer than a filename can be, or differ only in case.
+func generatedFileName(scope, name string) string {
+	safe := strings.Map(func(r rune) rune {
+		if r < 0x80 && (r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '_'
+	}, name)
+	sum := sha256.Sum256([]byte(scope + "\x00" + name))
+	return safe[:min(len(safe), 32)] + "-" + hex.EncodeToString(sum[:4])
+}
+
 // EmbeddedFileName computes the on-disk filename for an embedded file: it uses
-// f.Filename when set, falling back to f.Name. Filenames containing path
+// f.Filename when set. OpenJD leaves the name of a file without one to the
+// implementation (Template Schemas §6.1); it is generated from f.Name, as for a
+// file of the step's script. The session names an environment's files with
+// [NameFiles] before they get here. Filenames containing path
 // separators or null bytes are rejected to prevent directory traversal (a
 // defense-in-depth check, since the server builds the assignment).
 //
@@ -133,10 +167,10 @@ func addPathMappingKeys(m fmtstring.MapScope, pathMapFile string, hasPathMap boo
 func EmbeddedFileName(f protocol.EmbeddedFile) (string, error) {
 	name := f.Filename
 	if name == "" {
-		name = f.Name
-	}
-	if name == "" {
-		return "", errors.New("embedded file has no name or filename")
+		if f.Name == "" {
+			return "", errors.New("embedded file has no name or filename")
+		}
+		return generatedFileName("", f.Name), nil
 	}
 	if filepath.Base(name) != name {
 		return "", fmt.Errorf("filename %q must not contain path separators", name)
@@ -153,8 +187,8 @@ func EmbeddedFileName(f protocol.EmbeddedFile) (string, error) {
 // "Env.File"; the key uses each file's Name. workDir is the absolute session
 // working directory, so the resulting values are absolute paths.
 //
-// If two files share the same Name, the later entry overwrites the earlier in
-// the scope (last-wins); callers should ensure unique names upstream.
+// Names are unique within a script (openjd's validation); if two files shared
+// one, the later would win.
 //
 // AddFileVars returns an error naming the offending file when a filename is
 // invalid. The scope is mutated in place.

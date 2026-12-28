@@ -700,6 +700,26 @@ func TestBuildPathMap(t *testing.T) {
 			},
 		},
 		{
+			name: "bare drive roots gain their separator",
+			locs: []store.StorageLocation{
+				{Name: "proj", Roots: map[string]string{"default": "P:", "cloud_aws": "/mnt/p"}},
+				{Name: "cache", Roots: map[string]string{"default": "/mnt/q", "cloud_aws": "q:"}},
+			},
+			compute: "cloud_aws",
+			wantRules: []protocol.PathMapRule{
+				{SourcePathFormat: "WINDOWS", SourcePath: `P:\`, DestinationPath: "/mnt/p"},
+				{SourcePathFormat: "POSIX", SourcePath: "/mnt/q", DestinationPath: `q:\`},
+			},
+		},
+		{
+			name: "one drive written two ways — omitted",
+			locs: []store.StorageLocation{
+				{Name: "proj", Roots: map[string]string{"default": "P:", "cloud_aws": `P:\`}},
+			},
+			compute:   "cloud_aws",
+			wantRules: nil,
+		},
+		{
 			name: "no compute-specific root — omitted",
 			locs: []store.StorageLocation{
 				{Name: "proj", Roots: map[string]string{"default": "/mnt/shared/proj"}},
@@ -1087,6 +1107,17 @@ func TestBuildAssign_LeavesTaskParametersUntouched(t *testing.T) {
 		}
 		if got := task.Parameters["Scene"]; got != "loc://projects/shot.ma" {
 			t.Fatalf("after build #%d, task.Parameters[Scene] = %q, want the loc:// reference unchanged", i+1, got)
+		}
+	}
+}
+
+// "P:" alone is the drive's current directory on Windows, so a reference to the
+// root itself must not resolve to it.
+func TestLocResolver_BareDriveRoot(t *testing.T) {
+	resolve := locResolver([]store.StorageLocation{{Name: "proj", Roots: map[string]string{"default": "P:"}}}, "", false)
+	for rel, want := range map[string]string{"": `P:\`, "/": `P:\`, "/a/b": `P:\a\b`} {
+		if got, err := resolve("proj", rel); err != nil || got != want {
+			t.Errorf("loc://proj%s = %q, %v; want %q", rel, got, err, want)
 		}
 	}
 }

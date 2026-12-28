@@ -88,6 +88,8 @@ type Sampler struct {
 	cfg Config
 	src source
 
+	tokenScanLimit time.Duration // how long ActionExited waits for its scan
+
 	seq atomic.Uint64 // numbers the listings, in the order they start
 
 	mu     sync.Mutex
@@ -103,11 +105,14 @@ func New(cfg Config) *Sampler {
 	return newSampler(cfg, newOSSource())
 }
 
+// tokenScanLimit is far above what reading every process's environment takes.
+const tokenScanLimit = 2 * time.Second
+
 func newSampler(cfg Config, src source) *Sampler {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Sampler{cfg: cfg, src: src, meters: map[*Meter]struct{}{}}
+	return &Sampler{cfg: cfg, src: src, tokenScanLimit: tokenScanLimit, meters: map[*Meter]struct{}{}}
 }
 
 // Run samples on every tick until ctx ends.
@@ -348,7 +353,9 @@ func (m *Meter) Done(t *proctree.Tree) {
 // tree t has exited. The tree stays measured, for the background processes it
 // left running (on Windows its job stays open, see [Meter.Add]), and on POSIX
 // any process started since the tree's leader that carries the tree's token
-// and is not yet a member is adopted.
+// and is not yet a member is adopted. Reading a process's environment can block
+// in the kernel, so the search is given up after the sampler's tokenScanLimit,
+// with the processes found by then.
 func (m *Meter) ActionExited(t *proctree.Tree) {
 	if m == nil || t == nil {
 		return
@@ -382,18 +389,43 @@ func (m *Meter) tokenScan(snap *snapshot, leader int, leaderStart uint64, token 
 	if !snap.ok {
 		return nil
 	}
-	procs := snap.procs
 	set := members(snap.index(), leader, known, m.s.src.current)
-	for _, p := range procs {
-		k := procKey{p.PID, p.Start}
-		if set[k] || p.Start < leaderStart {
-			continue
-		}
-		if tok, readable, err := m.s.src.token(p.PID); err == nil && readable && tok == token {
-			set[k] = true
+	var unknown []procKey
+	for _, p := range snap.procs {
+		if k := (procKey{p.PID, p.Start}); !set[k] && p.Start >= leaderStart {
+			unknown = append(unknown, k)
 		}
 	}
-	return set
+
+	// The reads run on their own goroutine, which outlives this call while one
+	// is blocked, and stops after it.
+	found := make(chan procKey, len(unknown))
+	ctx, cancel := context.WithTimeout(context.Background(), m.s.tokenScanLimit)
+	defer cancel()
+	go func() {
+		defer close(found)
+		for _, k := range unknown {
+			if ctx.Err() != nil {
+				return
+			}
+			if tok, readable, err := m.s.src.token(k.pid); err == nil && readable && tok == token {
+				found <- k
+			}
+		}
+	}()
+	for {
+		select {
+		case k, more := <-found:
+			if !more {
+				return set
+			}
+			set[k] = true
+		case <-ctx.Done():
+			m.s.cfg.Logger.WarnContext(context.Background(), "memwatch: gave up looking for an environment action's background processes; their memory may not be counted",
+				slog.Int("pid", leader), slog.Duration("waited", m.s.tokenScanLimit))
+			return set
+		}
+	}
 }
 
 func (m *Meter) sample(snap *snapshot) {
