@@ -26,6 +26,7 @@ import (
 
 	"github.com/uberware/sqi/internal/openjd"
 	"github.com/uberware/sqi/internal/store"
+	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
 // storageLocationHandler handles all storage-location REST endpoints.
@@ -264,8 +265,9 @@ func rejectType(t *string) string {
 
 // validateRoots checks each root by its own scheme: an s3:// root must be a
 // well-formed s3://bucket[/prefix]; a value that merely starts with "s3:" is a
-// malformed S3 URI; anything else is treated as a filesystem path. An empty
-// root value is always rejected. Returns "" when all roots are acceptable.
+// malformed S3 URI; anything else must be an absolute path or another URI
+// ([protocol.AbsoluteRoot]). An empty root value is always rejected. Returns ""
+// when all roots are acceptable.
 func validateRoots(roots map[string]string) string {
 	for name, root := range roots {
 		switch {
@@ -277,6 +279,10 @@ func validateRoots(roots map[string]string) string {
 			}
 		case strings.HasPrefix(root, "s3:"):
 			return fmt.Sprintf("root for compute location %q looks like a malformed S3 URI (use s3://bucket/prefix): %q", name, root)
+		default:
+			if _, ok := protocol.AbsoluteRoot(root); !ok {
+				return fmt.Sprintf("root for compute location %q is not an absolute path or URI: %q", name, root)
+			}
 		}
 	}
 	return ""

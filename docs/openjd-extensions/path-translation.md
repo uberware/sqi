@@ -73,8 +73,9 @@ host or bucket compared whole and case-insensitively, as
 so a rule for `/projects` does not map `/projects2`. A task maps with the
 staging rules and then the storage-location rules, leaving out any
 storage-location rule for a path that is itself staged. An environment is
-entered before staging and maps with the storage-location rules only. Nothing
-else is rewritten:
+entered before staging and maps with the storage-location rules only, in its
+`onExit` too. The `apply_path_mapping` expression function uses the same rules.
+Nothing else is rewritten:
 
 - `{{RawParam.<name>}}` and `{{Task.RawParam.<name>}}` keep the submitted path.
 - `STRING` parameters are not mapped, even when they hold a path.

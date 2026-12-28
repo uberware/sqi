@@ -132,7 +132,7 @@ func TestExecutor_Dispatch_EXPR_LetBindingAppliedOnceSharedByActionAndFile(t *te
 			Args:    []string{"-c", "echo doubled={{doubled}} && cat data.txt"},
 		},
 		EmbeddedFiles: []protocol.EmbeddedFile{
-			{Name: "data.txt", Data: "file-doubled={{doubled}}\n"},
+			{Name: "data", Filename: "data.txt", Data: "file-doubled={{doubled}}\n"},
 		},
 	}
 

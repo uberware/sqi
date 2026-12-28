@@ -684,7 +684,9 @@ you would audit any account you grant OS-level access to.
 
 An isolated task's environment is filtered when its session is created:
 starting from a minimal base (`PATH`, `HOME`/`USERPROFILE`, `TMPDIR`, and a
-handful of others rewritten to the target user rather than the daemon's own),
+handful of others rewritten to the target user rather than the daemon's own, plus
+`CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` and `ZE_AFFINITY_MASK`, which say
+what GPUs the worker may use),
 only daemon-environment variables whose name matches an
 `isolation.env_passthrough` glob are added. This governs only what the
 isolated task inherits from the worker daemon's own environment. Variables a

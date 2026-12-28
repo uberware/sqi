@@ -189,7 +189,7 @@ func (e *Executor) runTask(
 	// reference fails the task cleanly with a descriptive message naming the
 	// offending variable. resolvedFiles are the step embedded files with their
 	// data resolved against the task scope (which includes Task.File.*).
-	resolvedRun, resolvedEnvVars, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, protocol.SwapInPlaceRules(msg.PathDeliveries, lookup.Rules()), &failed)
+	resolvedRun, resolvedEnvVars, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, lookup.Rules(), &failed)
 	if !ok {
 		return
 	}
@@ -494,11 +494,11 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 // step embedded files with their data resolved, or a descriptive error naming
 // the offending reference.
 //
-// paramRules are the rules PATH-typed Param.<n> and Task.Param.<n> values are
-// mapped with: the effective rules (the staging rules and the assignment's,
-// [withStagingRules]) when the swap_in_place delivery is on, nil when it is
-// off ([protocol.SwapInPlaceRules]). RawParam.<n> and Task.RawParam.<n> keep
-// the submitted text.
+// rules are the task's effective path-mapping rules: the staging rules and the
+// assignment's ([withStagingRules]). The apply_path_mapping expression function
+// uses them, and PATH-typed Param.<n> and Task.Param.<n> values are mapped with
+// them when the swap_in_place delivery is on ([protocol.SwapInPlaceRules]).
+// RawParam.<n> and Task.RawParam.<n> keep the submitted text.
 //
 // msg.EXPR selects the resolution path. A base-spec assignment (EXPR false,
 // the zero value) takes the fmtstring.Resolve-backed resolveAssignmentBaseSpec.
@@ -506,12 +506,12 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 // (phase-3) symbol table with fmtres.TaskSymbols and resolves through the
 // EXPR-aware evaluator (fmtres.ResolveActionExpr / ResolveEmbeddedFilesExpr).
 func resolveAssignment(
-	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, paramRules []protocol.PathMapRule,
+	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, rules []protocol.PathMapRule,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
 	if !msg.EXPR {
-		return resolveAssignmentBaseSpec(msg, sess, paramRules)
+		return resolveAssignmentBaseSpec(msg, sess, protocol.SwapInPlaceRules(msg.PathDeliveries, rules))
 	}
-	return resolveAssignmentExpr(ctx, msg, sess, paramRules)
+	return resolveAssignmentExpr(ctx, msg, sess, rules)
 }
 
 // resolveAssignmentBaseSpec is resolveAssignment's base-spec implementation:
@@ -561,8 +561,9 @@ func resolveAssignmentBaseSpec(
 // check), and resolves OnRun and the step embedded files against that one
 // table via ResolveActionExpr/ResolveEmbeddedFilesExpr.
 func resolveAssignmentExpr(
-	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, paramRules []protocol.PathMapRule,
+	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, rules []protocol.PathMapRule,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+	paramRules := protocol.SwapInPlaceRules(msg.PathDeliveries, rules)
 	workDir := sess.WorkDir
 	pathMapFile := sess.PathMappingRulesFile()
 	hasPathMap := sess.HasPathMappingRules()
@@ -591,14 +592,14 @@ func resolveAssignmentExpr(
 
 	// One call over this table (see fmtres.ApplyTaskLet). Every resolution
 	// below (OnRun, then the embedded files) reuses this syms.
-	if err := fmtres.ApplyTaskLet(ctx, msg, syms, msg.PathMap, budget); err != nil {
+	if err := fmtres.ApplyTaskLet(ctx, msg, syms, rules, budget); err != nil {
 		return nil, nil, nil, fmt.Errorf("let bindings: %w", err)
 	}
-	resolvedRun, err := fmtres.ResolveActionExpr(ctx, msg.OnRun, syms, msg.PathMap, budget)
+	resolvedRun, err := fmtres.ResolveActionExpr(ctx, msg.OnRun, syms, rules, budget)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("resolve command: %w", err)
 	}
-	resolvedFiles, err := fmtres.ResolveEmbeddedFilesExpr(ctx, msg.EmbeddedFiles, syms, msg.PathMap, budget)
+	resolvedFiles, err := fmtres.ResolveEmbeddedFilesExpr(ctx, msg.EmbeddedFiles, syms, rules, budget)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("resolve embedded file data: %w", err)
 	}
@@ -760,7 +761,7 @@ var errResolveTimedOut = errors.New("the action's timeout passed while its expre
 // as a resolution failure.
 func (e *Executor) resolveTask(
 	ctx, taskCtx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun,
-	paramRules []protocol.PathMapRule, failed *bool,
+	rules []protocol.PathMapRule, failed *bool,
 ) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, bool) {
 	resolveCtx := taskCtx
 	if secs := msg.OnRun.TimeoutSeconds; secs > 0 {
@@ -769,7 +770,7 @@ func (e *Executor) resolveTask(
 		resolveCtx, cancel = context.WithDeadlineCause(taskCtx, run.actionDeadline, errResolveTimedOut)
 		defer cancel()
 	}
-	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess, paramRules)
+	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess, rules)
 	if err == nil {
 		return resolvedRun, resolvedEnvVars, resolvedFiles, true
 	}

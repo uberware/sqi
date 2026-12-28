@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -209,10 +208,11 @@ func TestMerge(t *testing.T) {
 			wantErr:   presetgen.ErrNameTaken,
 		},
 		{
-			name:      "removed name is dropped, foreign entry kept",
-			existing:  []presetlib.IndexEntry{foreign, entry("stale", "1.0.0", "bb")},
+			// An older branch does not have the presets added since.
+			name:      "a published name that is not generated is kept",
+			existing:  []presetlib.IndexEntry{foreign, entry("newer", "1.0.0", "bb")},
 			generated: []presetlib.IndexEntry{entry("blender", "1.0.0", "c")},
-			want:      []presetlib.IndexEntry{entry("blender", "1.0.0", "c"), foreign},
+			want:      []presetlib.IndexEntry{entry("blender", "1.0.0", "c"), foreign, entry("newer", "1.0.0", "bb")},
 		},
 		{
 			name:      "versions sort numerically",
@@ -243,21 +243,17 @@ func TestPublish(t *testing.T) {
 	mustMkdir(t, filepath.Join(out, "sqi"))
 	mustMkdir(t, filepath.Join(out, "v2", "community"))
 	mustMkdir(t, filepath.Join(out, "v2", "sqi", "blender-batch-render"))
-	mustMkdir(t, filepath.Join(out, "v2", "sqi", "gone"))
+	mustMkdir(t, filepath.Join(out, "v2", "sqi", "newer"))
 	const rootIndex = `{"presets":[]}`
 	mustWrite(t, filepath.Join(out, "index.json"), rootIndex)
 	mustWrite(t, filepath.Join(out, "sqi", "old.yaml"), "old")
 	mustWrite(t, filepath.Join(out, "v2", "community", "thing.yaml"), "x")
 	mustWrite(t, filepath.Join(out, "v2", "sqi", "blender-batch-render", "0.9.0.yaml"), "older")
-	mustWrite(t, filepath.Join(out, "v2", "sqi", "gone", "1.0.0.yaml"), "gone")
-	// A product name may hold one "/".
-	mustMkdir(t, filepath.Join(out, "v2", "sqi", "studio", "gone"))
-	mustWrite(t, filepath.Join(out, "v2", "sqi", "studio", "gone", "1.0.0.yaml"), "gone")
+	mustWrite(t, filepath.Join(out, "v2", "sqi", "newer", "1.0.0.yaml"), "newer")
 	mustWrite(t, filepath.Join(out, "v2", "index.json"), `{"presets":[
 		{"name":"community-thing","definition":"community/thing.yaml","sha256":"aa"},
 		{"name":"blender-batch-render","version":"0.9.0","definition":"sqi/blender-batch-render/0.9.0.yaml","sha256":"bb"},
-		{"name":"gone","version":"1.0.0","definition":"sqi/gone/1.0.0.yaml","sha256":"cc"},
-		{"name":"studio/gone","version":"1.0.0","definition":"sqi/studio/gone/1.0.0.yaml","sha256":"dd"}]}`)
+		{"name":"newer","version":"1.0.0","definition":"sqi/newer/1.0.0.yaml","sha256":"cc"}]}`)
 
 	if err := presetgen.Publish(presetsDir, out, "sqi"); err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -268,17 +264,12 @@ func TestPublish(t *testing.T) {
 		"sqi/old.yaml":                           "old",
 		"v2/community/thing.yaml":                "x",
 		"v2/sqi/blender-batch-render/0.9.0.yaml": "older",
+		"v2/sqi/newer/1.0.0.yaml":                "newer",
 	} {
 		got, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(file)))
 		if err != nil || string(got) != want {
 			t.Errorf("%s = %q, %v; want it unchanged", file, got, err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(out, "v2", "sqi", "gone")); !os.IsNotExist(err) {
-		t.Error("removed preset's folder should be gone")
-	}
-	if _, err := os.Stat(filepath.Join(out, "v2", "sqi", "studio")); !os.IsNotExist(err) {
-		t.Error("removed namespaced preset's folders should be gone")
 	}
 	if _, err := os.Stat(filepath.Join(out, "v2", "sqi", "blender-batch-render", "1.0.0.yaml")); err != nil {
 		t.Errorf("new version not published: %v", err)
@@ -293,13 +284,17 @@ func TestPublish(t *testing.T) {
 		t.Fatalf("parse published index: %v", err)
 	}
 	var versions []string
+	keptNewer := false
 	for _, e := range idx.Presets {
 		switch e.Name {
 		case "blender-batch-render":
 			versions = append(versions, e.Version)
-		case "gone":
-			t.Error("published index kept the removed preset")
+		case "newer":
+			keptNewer = true
 		}
+	}
+	if !keptNewer {
+		t.Error("published index lost a preset this repo does not have")
 	}
 	if want := []string{"0.9.0", "1.0.0"}; !slices.Equal(versions, want) {
 		t.Errorf("blender versions = %v, want %v", versions, want)
@@ -364,33 +359,5 @@ func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The index is read from disk, so a definition path in it must not be able to
-// direct a removal outside the namespace.
-func TestPublishRemovesNothingOutsideItsNamespace(t *testing.T) {
-	out := t.TempDir()
-	mustMkdir(t, filepath.Join(out, "v2", "sqi"))
-	files := []string{filepath.Join(out, "outside"), filepath.Join(out, "v2", "other")}
-	// A backslash separates folders on Windows.
-	if runtime.GOOS != "windows" {
-		files = append(files, filepath.Join(out, "v2", "sqi", `..\..\outside`))
-	}
-	for _, f := range files {
-		mustWrite(t, f, "x")
-	}
-	mustWrite(t, filepath.Join(out, "v2", "index.json"), `{"presets":[
-		{"name":"a","definition":"sqi/../../outside","sha256":"aa"},
-		{"name":"b","definition":"sqi/../other","sha256":"bb"},
-		{"name":"c","definition":"sqi/..\\..\\outside","sha256":"cc"}]}`)
-
-	if err := presetgen.Publish(presetsDir, out, "sqi"); err != nil {
-		t.Fatalf("Publish: %v", err)
-	}
-	for _, f := range files {
-		if _, err := os.Stat(f); err != nil {
-			t.Errorf("%s was removed: %v", f, err)
-		}
 	}
 }

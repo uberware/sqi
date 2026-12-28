@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/uberware/sqi/internal/worker/proctree"
 )
@@ -590,4 +591,43 @@ func TestMeter_AddForgetsTheLeadersOldRecord(t *testing.T) {
 		t.Errorf("forgotten = %v, want [10]", f.forgotten)
 	}
 	m.Close()
+}
+
+// Reading a process's environment can block in the kernel, and ActionExited
+// runs after the action's own timeout and cancel are over, so nothing else
+// would end the wait.
+func TestMeter_ActionExitedGivesUpOnABlockedRead(t *testing.T) {
+	src := newFake()
+	src.run(100, 1, 100, 10, 50)
+	src.run(200, 1, 200, 11, 30)
+	src.run(300, 1, 300, 12, 20)
+	src.tokens[200], src.tokens[300] = "tok", "tok"
+	s := newSampler(Config{}, src)
+	s.tokenScanLimit = 50 * time.Millisecond
+	m := s.NewMeter()
+	defer m.Close()
+	key := &proctree.Tree{}
+	m.addGroup(key, 100, "tok")
+
+	release := make(chan struct{})
+	defer close(release)
+	reads := 0
+	src.onToken = func() {
+		if reads++; reads == 2 {
+			<-release
+		}
+	}
+	done := make(chan struct{})
+	go func() { m.ActionExited(key); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ActionExited waited for the blocked read")
+	}
+	// The process found before the blocked read is still adopted.
+	src.exit(100)
+	s.tick()
+	if got, ok := m.Current(); !ok || got != 30*mib {
+		t.Errorf("Current = %d, %v; want the adopted process's %d", got, ok, 30*mib)
+	}
 }

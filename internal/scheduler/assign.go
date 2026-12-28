@@ -475,6 +475,11 @@ func buildPathMap(locs []store.StorageLocation, computeLocation string, exprJob 
 			}
 		}
 
+		// Stored roots may predate the API's check, so a relative one is
+		// passed on as it is.
+		defaultRoot, _ = protocol.AbsoluteRoot(defaultRoot)
+		destRoot, _ = protocol.AbsoluteRoot(destRoot)
+
 		// Only emit a rule when translation is needed.
 		if destRoot == defaultRoot {
 			continue
@@ -571,6 +576,7 @@ func locResolver(
 		if err != nil {
 			return "", err
 		}
+		root, _ = protocol.AbsoluteRoot(root)
 		path := openjd.JoinPath(root, relPath)
 		if openjd.IsS3Root(root) && !stagesLocally {
 			return "", &unstagedObjectStoreError{Path: path}

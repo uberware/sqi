@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -224,10 +225,11 @@ func hostPathReplacer(params map[string]string) *strings.Replacer {
 
 // fileName returns the on-disk name a resolved embedded file will have.
 func fileName(f FileSnapshot) string {
-	if f.Filename != "" {
-		return f.Filename
+	name, err := fmtres.EmbeddedFileName(protocol.EmbeddedFile{Name: f.Name, Filename: f.Filename})
+	if err != nil {
+		return err.Error()
 	}
-	return f.Name
+	return name
 }
 
 // sortedKeys returns m's keys in sorted order, so a map cannot churn a golden.

@@ -334,7 +334,12 @@ matches what `sqi-server` verifies on install.
   preset that differs from what is published under its version, and the
   `Preset library` check fails on it before release.
 - A preset that needs a newer sqi declares `min_sqi_version: X.Y.Z`.
-- A preset removed from the repo is removed from the library.
+- A preset removed from the repo stays in the library, because a release tagged on
+  an older branch does not have the newest presets. To withdraw one, delete its
+  entries from `v2/index.json` and its folder in `uberware/sqi-presets` by hand.
+- `presetgen` refuses a preset whose version is lower than a published one, so the
+  `publish-presets` job fails, writing nothing, for a tag on a branch older than
+  the published presets. Unset `PUBLISH_PRESETS` for that release.
 - The files at the root of the library (`index.json`, `sqi/`, `testing/`) serve
   servers older than 0.7.0, and `presetgen` does not write them. An urgent fix
   for those servers is a hand edit in `uberware/sqi-presets`, with the entry's
