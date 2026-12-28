@@ -397,8 +397,12 @@ func (s *Session) ExitEnvironments(ctx context.Context, logger *slog.Logger) err
 	return firstErr
 }
 
-// exitOne resolves and runs env's onExit action, logging the outcome, and
-// returns the error teardown records for it. The action's timeout covers both
+// exitOne rewrites env's embedded files, resolves and runs its onExit action,
+// logging the outcome, and returns the error teardown records for it. The files
+// are written before each of a script's actions (Template Schemas §6), because
+// another script's file may have replaced one since onEnter. A file that cannot
+// be written is logged, and onExit still runs: on Windows a process the
+// environment started may hold the file open, and it is then still in place. The action's timeout covers both
 // (actionTimeoutCtx); it is the only bound on the resolution, since ctx
 // ignores a cancel.
 func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, logger *slog.Logger) error {
@@ -407,7 +411,7 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 	// Resolve {{...}} format strings in the onExit action and the environment
 	// variable values against the environment-action scope. Teardown of the
 	// remaining environments continues if one fails to resolve.
-	resolvedExit, resolvedVars, err := s.resolveEnvAction(actx, env, env.OnExit, env.Variables)
+	resolvedExit, resolvedVars, resolvedFiles, err := s.resolveEnvAction(actx, env, env.OnExit, env.Variables)
 	if err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action could not be resolved — continuing teardown",
@@ -419,6 +423,17 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 			return fmt.Errorf("environment %q exit: %w", env.Name, resolutionTimedOut(env.OnExit))
 		}
 		return fmt.Errorf("environment %q exit: resolve: %w", env.Name, err)
+	}
+	for _, f := range resolvedFiles {
+		if err := writeEmbeddedFile(s.WorkDir, f, s.cred); err != nil {
+			logger.WarnContext(
+				ctx, "session: could not rewrite an embedded file for the environment's exit action",
+				slog.String("session_id", s.ID),
+				slog.String("env", env.Name),
+				slog.String("file", f.Name),
+				slog.Any("error", err),
+			)
+		}
 	}
 	logger.InfoContext(
 		ctx, "session: exiting environment",
@@ -1000,7 +1015,8 @@ func (m *Manager) Cleanup(ctx context.Context, s *Session, failed bool) {
 // If any OnEnter action fails, already-entered environments are torn down
 // in reverse order before the error is returned, also when ctx was canceled.
 func (s *Session) enterEnvironments(ctx context.Context, envs []protocol.AssignEnvironment, logger *slog.Logger) error {
-	for _, env := range envs {
+	for i, env := range envs {
+		env.EmbeddedFiles = fmtres.NameFiles(fmt.Sprintf("environment %d", i), env.EmbeddedFiles)
 		if err := s.enterOne(ctx, env, logger); err != nil {
 			// Abort: tear down already-entered environments in reverse.
 			logger.WarnContext(
@@ -1241,18 +1257,14 @@ func (s *Session) resolveEnvEntry(ctx context.Context, env protocol.AssignEnviro
 	return resolvedEnter, resolvedVars, resolvedFiles, nil
 }
 
-// resolveEnvAction resolves an environment's onExit action and its variable
-// values against the environment-action format-string scope or table built
-// from env; see [Session.resolveEnvParts], which it shares with
-// [Session.resolveEnvEntry]. Unlike resolveEnvEntry it never resolves
-// embedded-file data: its only caller, [Session.ExitEnvironments], does not
-// re-materialize files on exit, and needs the scope only so onExit and
-// Variables may reference an Env.File.* path. It discards resolveEnvParts'
-// file-resolving closure.
+// resolveEnvAction resolves an environment's onExit action, its variable values
+// and its embedded files' data against the environment-action format-string
+// scope or table built from env; see [Session.resolveEnvParts], which it shares
+// with [Session.resolveEnvEntry].
 //
-// It returns the resolved action copy (nil when action is nil) and the resolved
-// variable map (nil when vars is nil), or an error naming the offending
-// reference when any value cannot be resolved.
+// It returns the resolved action copy (nil when action is nil), the resolved
+// variable map (nil when vars is nil) and the resolved files, or an error naming
+// the offending reference when any value cannot be resolved.
 //
 // The EXPR path does not charge s.exprBudget. Teardown builds a new table
 // and evaluates the environment's let: block a second time, so charging the
@@ -1277,12 +1289,16 @@ func (s *Session) resolveEnvEntry(ctx context.Context, env protocol.AssignEnviro
 // exit and have its onExit skipped.
 func (s *Session) resolveEnvAction(
 	ctx context.Context, env protocol.AssignEnvironment, action *protocol.Action, vars map[string]string,
-) (*protocol.Action, map[string]string, error) {
-	resolvedAction, resolvedVars, _, err := s.resolveEnvParts(ctx, env, action, vars, s.teardownBudget)
+) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+	resolvedAction, resolvedVars, resolveFiles, err := s.resolveEnvParts(ctx, env, action, vars, s.teardownBudget)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return resolvedAction, resolvedVars, nil
+	resolvedFiles, err := resolveFiles(env.EmbeddedFiles)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("embedded file data: %w", err)
+	}
+	return resolvedAction, resolvedVars, resolvedFiles, nil
 }
 
 // teardownBudget returns a fresh [fmtres.AssignmentBudget] carrying this
@@ -1883,9 +1899,8 @@ func writeEmbeddedFiles(workDir string, files []protocol.EmbeddedFile, cred *iso
 // removes any existing entry without following it, recreates the file with
 // O_EXCL|O_NOFOLLOW, and chowns via fchown on the open descriptor, which acts
 // on the inode rather than the path. A second embedded file with the same
-// name (two environments, or an environment and the step, each declaring one
-// named "run") overwrites the first, matching fmtres.AddFileVars's last-wins
-// scope semantics. See WriteFileFchown's doc for the threat model. With a nil
+// filename (two environments, or an environment and the step, each giving
+// theirs one) overwrites the first. See WriteFileFchown's doc for the threat model. With a nil
 // cred it does not chown.
 func writeEmbeddedFile(workDir string, f protocol.EmbeddedFile, cred *isolation.Credential) error {
 	name, err := fmtres.EmbeddedFileName(f)

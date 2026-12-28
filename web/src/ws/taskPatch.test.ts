@@ -47,16 +47,22 @@ describe('patchTaskFromEvent', () => {
   })
 
   it.each(['pending', 'ready', 'assigned'] as const)(
-    'clears progress fields on a %s event',
+    'clears progress fields and the last attempt’s peak memory on a %s event',
     (status) => {
       const out = patchTaskFromEvent(
-        task({ progress: 10, status_text: 'old', progress_at: '2024-01-01T00:00:00Z' }),
+        task({
+          progress: 10,
+          status_text: 'old',
+          progress_at: '2024-01-01T00:00:00Z',
+          peak_memory_bytes: 1024,
+        }),
         event({ status }),
       )
       expect(out.status).toBe(status)
       expect('progress' in out).toBe(false)
       expect('status_text' in out).toBe(false)
       expect('progress_at' in out).toBe(false)
+      expect('peak_memory_bytes' in out).toBe(false)
     },
   )
 

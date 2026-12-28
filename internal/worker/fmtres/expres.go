@@ -170,38 +170,16 @@ func exprEvalOptionsFor(ctx context.Context, lim ExprLimits, pathMap []protocol.
 // rules (protocol.PathMapRule, JSON-shaped for the OpenJD pathmapping-1.0
 // file) into expr.PathMapRule, the type expr.WithPathMapping accepts.
 //
-// The conversion is field for field: SourcePath and DestinationPath copy
-// verbatim, and SourcePathFormat's three wire spellings ("POSIX", "WINDOWS",
-// "URI"; see protocol.PathMapRule's doc comment) correspond one to one with
-// expr.PathMapSourceFormat's three constants. convertPathMapSourceFormat's
-// default case (an unrecognized spelling) is defensive, like
-// EmbeddedFileName's filename checks in fmtres.go: the server builds the
-// assignment and writes only those three, and PathMapPOSIX, which assumes no
-// particular structure in the text, is the fallback.
+// Each rule is converted by [protocol.PathMapRule.Expr].
 func ConvertPathMapRules(rules []protocol.PathMapRule) []expr.PathMapRule {
 	if rules == nil {
 		return nil
 	}
 	out := make([]expr.PathMapRule, len(rules))
 	for i, r := range rules {
-		out[i] = expr.PathMapRule{
-			SourceFormat:    convertPathMapSourceFormat(r.SourcePathFormat),
-			SourcePath:      r.SourcePath,
-			DestinationPath: r.DestinationPath,
-		}
+		out[i] = r.Expr()
 	}
 	return out
-}
-
-func convertPathMapSourceFormat(s string) expr.PathMapSourceFormat {
-	switch s {
-	case "WINDOWS":
-		return expr.PathMapWindows
-	case "URI":
-		return expr.PathMapURI
-	default:
-		return expr.PathMapPOSIX
-	}
 }
 
 // mapPathParamValue is exprsyms.go's [paramValueForBinding] helper for a

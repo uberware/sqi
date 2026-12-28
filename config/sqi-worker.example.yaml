@@ -524,6 +524,10 @@ diagnostics:
 #     # Memory of each GPU in MiB; the smallest one's if they differ.
 #     # Type: int   Env: SQI_WORKER_CAPABILITIES_GPU_MEMORY_MB
 #     memory_mb: 16384
+#   # Scratch disk space to report in GiB, in place of the size of the session
+#   # directory's volume; 0 keeps jobs that require scratch space off this machine.
+#   # Type: int   Env: SQI_WORKER_CAPABILITIES_SCRATCH_GB
+#   scratch_gb: 500
 
 # ── Run-as-user isolation ──────────────────────────────────────────────────────
 # Runs job-supplied task and environment actions as the OS user configured on

@@ -11,6 +11,7 @@ import (
 
 	"github.com/uberware/sqi/internal/winsvc"
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
+	"github.com/uberware/sqi/internal/worker/containers"
 )
 
 func init() {
@@ -114,10 +115,17 @@ func userSessionRoot(configPath, account string, w workerconfig.WorkerSettings) 
 
 // workerDrainBound is how long a worker shutdown can take to drain: up to the
 // grace period for running tasks to finish, then, for any still running,
-// SIGTERM and the kill window ([shutdownKillGrace]) before SIGKILL. What
-// follows is covered by winsvc.ShutdownMargin: the inline try of each task's
-// final status (up to status.DefaultAckTimeout), the wait for the statuses
-// the broker has not yet stored (up to status.DefaultFlushTimeout, normally
-// far less), the deregistration (up to registration.DeregisterFlushTimeout)
-// and the NATS drain. TestShutdownAfterDrainFitsServiceMargin pins the sum.
-func workerDrainBound(grace time.Duration) time.Duration { return grace + shutdownKillGrace(grace) }
+// SIGTERM and the kill window ([shutdownKillGrace]) before SIGKILL, and then
+// stopping the containers those left (containers.StopTimeout). It leaves out
+// finding the Docker daemon, which the memory sampler has normally done while
+// the task ran.
+//
+// What follows is covered by winsvc.ShutdownMargin: the inline try of each
+// task's final status (up to status.DefaultAckTimeout), the wait for the
+// statuses the broker has not yet stored (up to status.DefaultFlushTimeout,
+// normally far less), the deregistration (up to
+// registration.DeregisterFlushTimeout) and the NATS drain.
+// TestShutdownAfterDrainFitsServiceMargin pins the sum.
+func workerDrainBound(grace time.Duration) time.Duration {
+	return grace + shutdownKillGrace(grace) + containers.StopTimeout
+}

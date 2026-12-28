@@ -25,12 +25,29 @@ func DetectSourceFormat(p string, exprJob bool) string {
 	if strings.Contains(p, `\`) {
 		return "WINDOWS"
 	}
-	// Drive-letter prefix: a single ASCII letter followed by a colon, e.g. "C:".
-	if len(p) >= 2 && p[1] == ':' {
-		c := p[0]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
-			return "WINDOWS"
-		}
+	if hasDrive(p) {
+		return "WINDOWS"
 	}
 	return "POSIX"
+}
+
+// hasDrive reports whether p starts with a drive: an ASCII letter and a colon.
+func hasDrive(p string) bool {
+	return len(p) >= 2 && p[1] == ':' &&
+		(p[0] >= 'A' && p[0] <= 'Z' || p[0] >= 'a' && p[0] <= 'z')
+}
+
+// AbsoluteRoot returns the storage-location root as an absolute path, and
+// whether it is one: a URI, a POSIX path, a UNC path or a path on a drive. A
+// drive alone ("P:") means the drive's root, so it gains its separator: to
+// Windows "P:" is the drive's current directory, a relative path, and as the
+// source of a path-mapping rule it matches no path on the drive.
+func AbsoluteRoot(root string) (string, bool) {
+	if hasDrive(root) {
+		if len(root) == 2 {
+			return root + `\`, true
+		}
+		return root, root[2] == '/' || root[2] == '\\'
+	}
+	return root, strings.HasPrefix(root, "/") || strings.HasPrefix(root, `\\`) || expr.IsURIPath(root)
 }

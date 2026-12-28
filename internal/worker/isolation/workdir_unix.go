@@ -168,9 +168,8 @@ func validateAncestorChain(dir string, checked map[string]bool) error {
 // it, so a planted symlink's target, or a hardlink's other name for the same
 // inode, is never touched; O_EXCL then makes the create succeed only when
 // nothing occupies that name. Removing first lets a second embedded file
-// with the same name (two environments, or an environment and the step, each
-// declaring one named "run") overwrite the first, as OpenJD's last-wins
-// semantics require (see fmtres.AddFileVars's doc), while a planted entry is
+// with the same filename (two environments, or an environment and the step,
+// each giving theirs one) overwrite the first, while a planted entry is
 // unlinked, never written through. If a job recreates something in the
 // window between Remove and this Open, the O_EXCL create fails with EEXIST,
 // which fails only that job's own task.

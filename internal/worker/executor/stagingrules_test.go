@@ -151,3 +151,38 @@ func TestExecutor_StagedURISourceFormat(t *testing.T) {
 		})
 	}
 }
+
+// apply_path_mapping sees the rules Param is mapped with and the session's rules
+// file lists, so a template that maps a raw path itself opens the staged copy.
+func TestExecutor_ApplyPathMappingUsesStagingRules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell commands")
+	}
+	input := filepath.Join(t.TempDir(), "scene.ma")
+	if err := os.WriteFile(input, []byte("scene"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "mapped.txt")
+	msg := faultAssign(script("echo {{ apply_path_mapping(RawParam.Scene) }} > "+out, ""))
+	msg.EXPR = true
+	msg.JobParameters = map[string]string{"Scene": input}
+	msg.JobParameterTypes = map[string]string{"Scene": "PATH"}
+	msg.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}, {Kind: "translation_file"}}
+	msg.Staging = []protocol.StageEntry{{Path: input, Direction: "IN"}}
+
+	scratch := t.TempDir()
+	e, rec := faultTestExecutor(t, Config{StagingDefaults: true, StagingScratchDir: scratch}, DiscardOutput{})
+	if err := e.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if m := waitTerminal(t, rec); m.Status != "succeeded" {
+		t.Fatalf("terminal = %q (%q), want succeeded", m.Status, m.Message)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), scratch) {
+		t.Errorf("mapped path = %q, want the staged copy under %s", got, scratch)
+	}
+}

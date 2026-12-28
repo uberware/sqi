@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/uberware/sqi/internal/worker/envutil"
 	"github.com/uberware/sqi/internal/worker/gpualloc"
 )
 
@@ -14,7 +15,7 @@ func noEnv(string) (string, bool) { return "", false }
 // take returns the value Take(n) sets and the function that gives it back.
 func take(t *testing.T, a *gpualloc.Allocator, variable string, n int) (string, func()) {
 	t.Helper()
-	env, release := a.Take(n)
+	env, hold := a.Take(n)
 	if len(env) != 1 {
 		t.Fatalf("Take(%d) env = %v, want one variable %s", n, env, variable)
 	}
@@ -22,7 +23,7 @@ func take(t *testing.T, a *gpualloc.Allocator, variable string, n int) (string, 
 	if !ok {
 		t.Fatalf("Take(%d) env = %v, want %s", n, env, variable)
 	}
-	return v, release
+	return v, hold.Release
 }
 
 func TestAllocator_Variable(t *testing.T) {
@@ -56,11 +57,12 @@ func TestAllocator_NothingToSet(t *testing.T) {
 		"nil allocator":    nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			env, release := a.Take(1)
+			env, hold := a.Take(1)
 			if len(env) != 0 {
 				t.Errorf("env = %v, want none", env)
 			}
-			release()
+			hold.Stopping()
+			hold.Release()
 		})
 	}
 }
@@ -133,5 +135,49 @@ func TestAllocator_Concurrent(t *testing.T) {
 	wg.Wait()
 	if len(seen) != 8 {
 		t.Errorf("8 concurrent takes of 8 devices used %v", seen)
+	}
+}
+
+func TestVisible(t *testing.T) {
+	env := func(name, value string) func(string) (string, bool) {
+		return func(n string) (string, bool) { return value, n == name }
+	}
+	for _, tc := range []struct {
+		name, vendor string
+		env          func(string) (string, bool)
+		variable     string
+		count        int
+		limited      bool
+	}{
+		{"unset", "NVIDIA", noEnv, "", 0, false},
+		{"all hidden", "NVIDIA", env("CUDA_VISIBLE_DEVICES", "-1"), "CUDA_VISIBLE_DEVICES", 0, true},
+		{"one of several", "AMD", env("HIP_VISIBLE_DEVICES", "1"), "HIP_VISIBLE_DEVICES", 1, true},
+		{"another vendor's variable", "Intel", env("CUDA_VISIBLE_DEVICES", "-1"), "", 0, false},
+		{"no variable", "Apple", env("CUDA_VISIBLE_DEVICES", "-1"), "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			variable, count, limited := gpualloc.Visible(tc.vendor, tc.env)
+			if variable != tc.variable || count != tc.count || limited != tc.limited {
+				t.Errorf("Visible = %q, %d, %v; want %q, %d, %v", variable, count, limited, tc.variable, tc.count, tc.limited)
+			}
+		})
+	}
+}
+
+// A task given no GPU inherits the worker's own device list, under run-as-user
+// too: otherwise it would see the cards the operator kept from the worker.
+func TestVariables_SurviveEnvironmentFiltering(t *testing.T) {
+	for vendor, variable := range map[string]string{
+		"NVIDIA": "CUDA_VISIBLE_DEVICES",
+		"AMD":    "HIP_VISIBLE_DEVICES",
+		"Intel":  "ZE_AFFINITY_MASK",
+	} {
+		t.Run(vendor, func(t *testing.T) {
+			t.Setenv(variable, "1")
+			env, ok := envutil.BaseEnv(envutil.Policy{Enabled: true})[variable]
+			if !ok || env != "1" {
+				t.Errorf("%s = %q, %v in a filtered environment, want 1", variable, env, ok)
+			}
+		})
 	}
 }

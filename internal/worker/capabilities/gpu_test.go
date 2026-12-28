@@ -3,9 +3,12 @@
 package capabilities
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -286,5 +289,18 @@ func TestDetectConfigured_KeepsWhatWasDetected(t *testing.T) {
 				t.Errorf("DetectedGPU = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNvidiaSMIMemory_LogsAnUnreadableFigure(t *testing.T) {
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	if got := nvidiaSMIMemory(fakeNvidiaSMI(t, "echo 24576; echo '[N/A]'"), time.Minute); got != 0 {
+		t.Errorf("nvidiaSMIMemory() = %d, want 0", got)
+	}
+	if out := logged.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "[N/A]") {
+		t.Errorf("log = %q, want a warning showing what nvidia-smi printed", out)
 	}
 }

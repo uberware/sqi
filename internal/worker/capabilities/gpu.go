@@ -220,7 +220,12 @@ func nvidiaSMIMemory(tool string, limit time.Duration) int {
 			slog.Default().WarnContext(ctx, "cannot read GPU memory from nvidia-smi", slog.Any("error", err))
 			return 0
 		}
-		return parseNvidiaSMIMemory(string(out))
+		mb := parseNvidiaSMIMemory(string(out))
+		if mb == 0 {
+			slog.Default().WarnContext(ctx, "cannot read GPU memory from nvidia-smi: it did not print a figure for every GPU",
+				slog.String("output", string(out[:min(len(out), 200)])))
+		}
+		return mb
 	})
 }
 

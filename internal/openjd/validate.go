@@ -2684,11 +2684,19 @@ const maxNotifyPeriodSeconds = 600
 // a zero notify period leaves no interval between the two signals.
 func validateActionTiming(a Action, ptr string) ValidationErrors {
 	var errs ValidationErrors
-	if a.TimeoutSet && a.TimeoutExpr == nil && a.TimeoutSeconds < 1 {
-		errs = append(errs, ValidationError{
-			Pointer: ptr + "/timeout",
-			Message: fmt.Sprintf("must be a positive number of seconds (got %d)", a.TimeoutSeconds),
-		})
+	if a.TimeoutSet && a.TimeoutExpr == nil {
+		switch {
+		case a.TimeoutSeconds < 1:
+			errs = append(errs, ValidationError{
+				Pointer: ptr + "/timeout",
+				Message: fmt.Sprintf("must be a positive number of seconds (got %d)", a.TimeoutSeconds),
+			})
+		case a.TimeoutSeconds > maxTimeoutSeconds:
+			errs = append(errs, ValidationError{
+				Pointer: ptr + "/timeout",
+				Message: fmt.Sprintf("must be at most %d seconds (got %d)", maxTimeoutSeconds, a.TimeoutSeconds),
+			})
+		}
 	}
 	c := a.Cancelation
 	if c == nil {

@@ -236,6 +236,10 @@ the step name, with characters other than letters, digits, `_` and `-`
 replaced by `_` and cut so that, with the interpreter's extension added, the
 name stays within 64 characters.
 
+It also leaves open the name of an embedded file with no `filename`. `sqi` uses
+the start of the file's `name` and a hash of the `name` and the script the file
+belongs to, so two scripts' files never share a name.
+
 ## Known divergence: sqi names under the reserved `worker` scope
 
 The spec reserves `worker`, `job`, `step`, and `task` as the first identifier

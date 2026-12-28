@@ -111,6 +111,7 @@ func TestValidate_CancelationMode(t *testing.T) {
 			"TERMINATE with a notify period", oneStep("", "        cancelation:\n          mode: TERMINATE\n          notifyPeriodInSeconds: 30\n"),
 			"/steps/0/script/actions/onRun/cancelation/notifyPeriodInSeconds: not allowed with mode TERMINATE",
 		},
+		{"null", oneStep("", "        cancelation: null\n"), ""},
 		{"TERMINATE", oneStep("", "        cancelation: {mode: TERMINATE}\n"), ""},
 		{"NOTIFY_THEN_TERMINATE with a notify period", oneStep("", "        cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: 30}\n"), ""},
 		{"NOTIFY_THEN_TERMINATE alone", oneStep("", "        cancelation: {mode: NOTIFY_THEN_TERMINATE}\n"), ""},
@@ -331,6 +332,30 @@ func TestExpandParameterSpace_NumericRangeElementsRender(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s range %q expands to %q, want %q", tc.typ, tc.rangeList, got, tc.want)
+		}
+	}
+}
+
+// TestValidate_TimeoutTooLarge pins the same upper bound on a literal timeout
+// as on one resolved from a format string: the worker counts nanoseconds in an
+// int64, so a larger one would overflow and stop the action at once.
+func TestValidate_TimeoutTooLarge(t *testing.T) {
+	const at = "/steps/0/script/actions/onRun/timeout: must be at most 4294967296 seconds"
+	runFieldValueCases(t, []fieldValueCase{
+		{"at the bound", oneStep("", "        timeout: 4294967296\n"), ""},
+		{"above the bound", oneStep("", "        timeout: 10000000000\n"), at},
+		{"a string above the bound", oneStep("", "        timeout: \"10000000000\"\n"), at},
+	})
+}
+
+// TestParse_CancelationMustBeAMapping pins that a cancelation written as
+// anything else is refused rather than ignored, which would stop the action
+// with no notice.
+func TestParse_CancelationMustBeAMapping(t *testing.T) {
+	for _, value := range []string{"NOTIFY_THEN_TERMINATE", "[TERMINATE]", "30"} {
+		_, err := openjd.Parse([]byte(oneStep("", "        cancelation: "+value+"\n")), openjd.FormatYAML)
+		if err == nil || !strings.Contains(err.Error(), "cancelation must be a mapping") {
+			t.Errorf("cancelation: %s: err = %v, want it refused", value, err)
 		}
 	}
 }
