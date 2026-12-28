@@ -321,7 +321,7 @@ for chunk in sqi.tail_task_logs(task_id, follow=True):
 |---|---|
 | `list_workers(*, farm_id, queue_id, compute_location, status, sort_by, sort_dir, limit, offset) -> Page[Worker]` | One page of workers. `queue_id` keeps the workers whose `queue_ids` contain it. |
 | `iter_workers(...) -> Iterator[Worker]` | Auto-paged companion. |
-| `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks` (`CurrentTask`), each with the `memory_bytes` it uses now, or `None` when the worker has not reported it. |
+| `get_worker(worker_id) -> Worker` | Worker detail, including `current_tasks` (`CurrentTask`), each with `memory_bytes`, its current memory use, or `None` when the worker has not reported it. |
 | `disable_worker(worker_id, *, reason=None) -> WorkerAction \| None` | Drain and stop new assignments. `reason` is stored and shown on the worker page. |
 | `enable_worker(worker_id) -> WorkerAction \| None` | Re-enable a disabled worker. |
 | `retry_worker_failed_tasks(worker_id, since, *, dry_run=False) -> WorkerRetryResult` | Retry every task the worker failed since `since` (timezone-aware, else `ValueError`). `dry_run=True` previews. Jobs whose retry hit an error are in `failed_jobs`; repeating the call retries what is still failed. Needs `workers.manage`. |

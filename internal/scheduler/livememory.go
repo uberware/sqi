@@ -14,11 +14,11 @@ import (
 type liveMemory struct {
 	mu      sync.Mutex
 	workers map[string]memoryReport
-	pruned  time.Time // the report time old entries were last dropped at
+	pruned  time.Time // time of the report that last dropped old entries
 }
 
 // liveMemoryKept is how old a worker's last report may be before it is dropped,
-// so that workers that come and go leave nothing behind.
+// so that entries of workers that are gone do not accumulate.
 const liveMemoryKept = time.Hour
 
 type memoryReport struct {

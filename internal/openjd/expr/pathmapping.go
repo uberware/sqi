@@ -77,8 +77,8 @@ func mapPath(s string, rules []PathMapRule, dst PathFormat) (string, bool) {
 // names counts the names of the rule's source as the specification does: each
 // component after the start of the path is one, and the start is none for the
 // POSIX root, one for a drive or for a URI's scheme and authority, and two for
-// a UNC share. A URI is counted as one whatever the rule's format, because a
-// template without EXPR labels it POSIX.
+// a UNC share. A URI is counted as one whatever the rule's format, because in a
+// job without EXPR a URI rule is labeled POSIX.
 func (r PathMapRule) names() int {
 	if root, _, ok := splitURI(r.SourcePath); ok {
 		return 1 + strings.Count(strings.TrimRight(r.SourcePath[len(root):], "/"), "/")
@@ -96,8 +96,8 @@ func (r PathMapRule) names() int {
 	return len(p.comps)
 }
 
-// SameSource reports whether the sources of r and o name the same location, so
-// that every path under it matches one or both and neither has more names.
+// SameSource reports whether the sources of r and o name the same location,
+// even if they spell it differently.
 func (r PathMapRule) SameSource(o PathMapRule) bool {
 	if r.SourcePath == "" || o.SourcePath == "" || r.names() != o.names() {
 		return false

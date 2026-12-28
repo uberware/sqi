@@ -334,12 +334,12 @@ container, which has the notify period to exit. A container started with
 **Overhead.** One sampler serves the whole worker. Each sample lists the
 machine's processes once (on Windows once for each running task and environment
 action, to follow processes that Windows starts outside the task's job object)
-and reads the memory of the attempts' processes only.
-On Linux a process's `/proc/<pid>/stat` is read when it first appears, and
-every process's is re-read every 10 seconds rather than on every sample. The
-CPU time of one sample with four tasks running, from `BenchmarkSampleTick`
-(`internal/worker/memwatch`) plus, on Linux, a tenth of
-`BenchmarkLister_Refresh` (`internal/worker/proctree`) for the re-read:
+and reads the memory of the attempts' processes only. On Linux a process's
+`/proc/<pid>/stat` is read when it first appears, and every process's is re-read
+every 10 seconds rather than on every sample. The CPU time of one sample with
+four tasks running, from `BenchmarkSampleTick` (`internal/worker/memwatch`)
+plus, on Linux, a tenth of `BenchmarkLister_Refresh`
+(`internal/worker/proctree`) for the re-read:
 
 | Host | Processes | CPU per sample | Share of one core |
 |------|-----------|----------------|-------------------|

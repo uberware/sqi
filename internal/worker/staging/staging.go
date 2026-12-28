@@ -189,8 +189,8 @@ func (s *Stager) StageIn(ctx context.Context, jobID, attemptID string, entries [
 	return rules, scratchDir, nil
 }
 
-// slot is the scratch copy of one path. A path several parameters hold has one,
-// so that whichever of them the task uses, it is mapped to the same copy.
+// slot is the scratch copy of one path. Parameters holding the same path share
+// it, so the task reads and writes one copy whichever of them it uses.
 type slot struct {
 	index    int                 // of the first entry for the path; names the scratch subdirectory
 	in       bool                // copied in before the task
@@ -231,9 +231,10 @@ func slots(entries []protocol.StageEntry) []slot {
 }
 
 // prepareEntries creates the scratch subdirectory of every slot of entries and
-// a path-map rule for each spelling of its path, so the other deliveries redirect both the task's
-// inputs and its outputs into scratch, and copies the inputs in by transfer.
-// Only the subdirectory is created for a path the task just writes.
+// a path-map rule for each spelling of its path, so the other deliveries
+// redirect both the task's inputs and its outputs into scratch, and copies the
+// inputs in by transfer. For a path the task only writes, it creates the
+// subdirectory alone.
 func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries []protocol.StageEntry, exprJob bool) ([]protocol.PathMapRule, error) {
 	var rules []protocol.PathMapRule
 	for _, sl := range slots(entries) {
@@ -258,7 +259,7 @@ func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries 
 }
 
 // StageOut copies every path an OUT/INOUT entry names from its scratch copy
-// ([slots]) back to where it came from.
+// ([slots]) back to its original path.
 //
 // Every source is opened through one os.Root at scratchDir, so the kernel
 // enforces containment and refuses reparse points at open time (see

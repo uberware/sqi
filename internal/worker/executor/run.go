@@ -161,9 +161,9 @@ func (e *Executor) runTask(
 
 	// ── Stage inputs + build effective path-map lookup ──────────────────────────
 	// buildEffectiveLookup handles stage_locally copy-in (if enabled), constructs
-	// the combined lookup (the staging rules and the farm's; see withStagingRules), and
-	// rewrites path_mapping.json when staging rules are added alongside the
-	// translation_file delivery.
+	// the combined lookup (the staging rules and the farm's; see
+	// withStagingRules), and rewrites path_mapping.json when staging rules are
+	// added alongside the translation_file delivery.
 	//
 	// Pre-execution failures below publish a "running" status immediately
 	// before the terminal "failed", as the nil-action and empty-command

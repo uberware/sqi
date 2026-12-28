@@ -632,10 +632,10 @@ that:
   `worker.shutdown_grace_period` (30 s) for running tasks to finish, a third of
   that again (10 s) for any still running to close once asked to before they
   are killed, 5 s to stop the Docker containers of the tasks killed, and 15 s
-  for what follows: up to 2 s for each task's final
-  status to be sent, up to 10 s more for any the broker has not yet stored,
-  and the deregistration and exit. This is the
-  service's *PreShutdown* timeout (see [Managing the service](#managing-the-service)).
+  for what follows: up to 2 s for each task's final status to be sent, up to
+  10 s more for any the broker has not yet stored, and the deregistration and
+  exit. This is the service's *PreShutdown* timeout (see
+  [Managing the service](#managing-the-service)).
 
 The flags of `service install`:
 

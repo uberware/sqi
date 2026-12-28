@@ -579,8 +579,8 @@ func TestContainers_HugeReadingsDoNotWrap(t *testing.T) {
 	}
 }
 
-// A lister that reuses records may still hold the one of an earlier process
-// with the new leader's PID, so adding a tree drops it before listing.
+// A lister that reuses records may hold one of an earlier process with the new
+// leader's PID, so adding a tree drops that record before listing.
 func TestMeter_AddForgetsTheLeadersOldRecord(t *testing.T) {
 	f := newFake()
 	f.run(10, 1, 10, 5, 100)

@@ -51,8 +51,8 @@ func TestExecutor_StagedStorageRoot(t *testing.T) {
 	}
 }
 
-// TestExecutor_StagedObjectKeepsItsBucketsRule keeps a storage location's rule for
-// the other files of a bucket when one of them is staged.
+// TestExecutor_StagedObjectKeepsItsBucketsRule stages one object of a bucket.
+// The storage location's rule still maps the bucket's other objects.
 func TestExecutor_StagedObjectKeepsItsBucketsRule(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("runs a POSIX shell command")
