@@ -19,7 +19,8 @@ import (
 
 // TestWorkerDrainTimeout_FromConfig pins that the drain timeout a service is
 // installed with covers the whole worker drain: the configured grace period,
-// then the SIGTERM→SIGKILL window (a third of it) for tasks still running.
+// then the SIGTERM→SIGKILL window (a third of it) for tasks still running, then
+// stopping their containers.
 func TestWorkerDrainTimeout_FromConfig(t *testing.T) {
 	t.Setenv("SQI_WORKER_SHUTDOWN_GRACE_PERIOD", "")
 	path := filepath.Join(t.TempDir(), "sqi-worker.yaml")
@@ -27,8 +28,8 @@ func TestWorkerDrainTimeout_FromConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := workerDrainTimeout(path)
-	if err != nil || got != 120*time.Second {
-		t.Fatalf("workerDrainTimeout = %v, %v; want 120s (90s grace + 30s kill window)", got, err)
+	if err != nil || got != 125*time.Second {
+		t.Fatalf("workerDrainTimeout = %v, %v; want 125s (90s grace + 30s kill window + 5s for containers)", got, err)
 	}
 }
 
