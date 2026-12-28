@@ -59,6 +59,21 @@ func New(vendor string, count int, mixed bool, lookupEnv func(string) (string, b
 	return &Allocator{variable: variable, devices: devices, inUse: make([]int, len(devices)), stopping: make([]int, len(devices))}
 }
 
+// Visible reports how many of vendor's GPUs the worker's own environment, read
+// with lookupEnv, leaves visible, and the variable that says so. limited is
+// false when it does not limit them.
+func Visible(vendor string, lookupEnv func(string) (string, bool)) (variable string, count int, limited bool) {
+	variable, ok := variables[vendor]
+	if !ok {
+		return "", 0, false
+	}
+	list, set := lookupEnv(variable)
+	if !set {
+		return "", 0, false
+	}
+	return variable, len(parseDevices(list)), true
+}
+
 // parseDevices splits a device-selection list. An entry of -1 ends it, as it
 // does for CUDA.
 func parseDevices(list string) []string {

@@ -4,7 +4,11 @@
 
 package capabilities
 
-import "golang.org/x/sys/windows"
+import (
+	"errors"
+
+	"golang.org/x/sys/windows"
+)
 
 // volumeBytes returns the total size of the volume holding the directory path.
 func volumeBytes(path string) (uint64, error) {
@@ -14,6 +18,11 @@ func volumeBytes(path string) (uint64, error) {
 	}
 	var total uint64
 	if err := windows.GetDiskFreeSpaceEx(p, nil, &total, nil); err != nil {
+		// Go counts an unreachable server as fs.ErrNotExist, which the caller
+		// takes for a directory not created yet.
+		if errors.Is(err, windows.ERROR_BAD_NETPATH) {
+			return 0, errors.New(err.Error())
+		}
 		return 0, err
 	}
 	return total, nil

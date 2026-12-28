@@ -23,7 +23,7 @@ const MemorySupported = true
 // process on every sample.
 func NewLister() *Lister {
 	c := &procCache{listPIDs: listPIDs, readProc: readProc, now: time.Now}
-	return &Lister{list: c.list, current: c.current}
+	return &Lister{list: c.list, current: c.current, forget: c.forget}
 }
 
 func listPIDs() ([]int, error) {

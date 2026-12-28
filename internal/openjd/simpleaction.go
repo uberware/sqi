@@ -73,7 +73,7 @@ func decodeSimpleActions(raw map[string]any, s *StepTemplate) error {
 	}
 	s.SimpleAction = sa
 	if s.expandedSimpleAction() {
-		s.Script = expandSimpleAction(sa, s.Name)
+		s.Script = expandSimpleAction(sa)
 	}
 	return nil
 }
@@ -82,7 +82,7 @@ func decodeSimpleActions(raw map[string]any, s *StepTemplate) error {
 // holding sa's script, and an onRun action that runs the interpreter with its
 // argument prefix, the file, and sa's own args. The file is runnable and its
 // endOfLine is unset (AUTO), as in the reference implementation.
-func expandSimpleAction(sa *SimpleAction, stepName string) *StepScript {
+func expandSimpleAction(sa *SimpleAction) *StepScript {
 	in := sa.in
 	args := make([]string, 0, len(in.prefix)+1+len(sa.Action.Args))
 	args = append(args, in.prefix...)
@@ -96,8 +96,10 @@ func expandSimpleAction(sa *SimpleAction, stepName string) *StepScript {
 		Let:    sa.Let,
 		LetSet: sa.LetSet,
 		EmbeddedFiles: []EmbeddedFile{{
-			Name:        SimpleActionFileName,
-			Filename:    simpleActionFilename(stepName, in.ext),
+			Name: SimpleActionFileName,
+			// Windows' cmd and powershell need the extension. The step's name
+			// is left out: it may be one Windows reserves, such as aux.
+			Filename:    SimpleActionFileName + in.ext,
 			FilenameSet: true,
 			Data:        sa.Script,
 			Type:        EmbeddedFileTypeText,
@@ -106,32 +108,6 @@ func expandSimpleAction(sa *SimpleAction, stepName string) *StepScript {
 		EmbeddedFilesSet: true,
 		Actions:          StepActions{OnRun: onRun},
 	}
-}
-
-// simpleActionFilename is the generated file's name: the step's name with
-// every character outside [A-Za-z0-9_-] replaced by "_", cut so that with ext
-// it fits the base filename limit (64), then ext. The base limit is used in
-// place of FEATURE_BUNDLE_1's 256 to keep the name within a filesystem's
-// 255-byte name limit and the file's path short on Windows. The extension is what Windows' cmd and powershell
-// need; the name only makes the file recognizable in a task's log.
-func simpleActionFilename(stepName, ext string) string {
-	var b strings.Builder
-	limit := maxEmbeddedFilenameLen - len(ext)
-	for _, r := range stepName {
-		if b.Len() == limit {
-			break
-		}
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		b.WriteString("script")
-	}
-	return b.String() + ext
 }
 
 // simpleActionPointer rewrites ptr, a JSON pointer into the script a

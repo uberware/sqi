@@ -70,6 +70,7 @@ type ContainerSource func(workDir string) (read func(context.Context) (bytes uin
 type source interface {
 	list() ([]proctree.Proc, error)
 	current(p proctree.Proc) bool // false for a stale record of a reused PID
+	forget(pid int)               // the next list reads pid's record afresh
 	memory(pid int) (cur, lifetimePeak uint64, err error)
 	token(pid int) (token string, readable bool, err error)
 }
@@ -290,6 +291,7 @@ type procKey struct {
 }
 
 func (m *Meter) addGroup(key *proctree.Tree, leader int, token string) {
+	m.s.src.forget(leader)
 	m.add(key, &tree{leader: leader, token: token, known: map[procKey]bool{}, scanPending: token != ""})
 }
 

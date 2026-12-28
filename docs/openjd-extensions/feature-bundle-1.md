@@ -74,9 +74,8 @@ steps:
 
 Each takes `script` (required), `args`, `timeout`, `cancelation` and, with
 `EXPR`, `let`. sqi expands it into an ordinary step script when the template is
-parsed. The script becomes an embedded file named `SimpleAction`, written with
-a name made from the step name (cut so the whole name stays within 64
-characters) and the interpreter's extension, and the action runs:
+parsed. The script becomes an embedded file named `SimpleAction`, written as
+`SimpleAction` plus the interpreter's extension, and the action runs:
 
 | Key | Command |
 |---|---|

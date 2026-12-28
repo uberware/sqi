@@ -85,3 +85,11 @@ func (c *procCache) current(p Proc) bool {
 	delete(c.procs, p.PID)
 	return false
 }
+
+// forget drops pid's cached record, so that the next listing reads it afresh.
+// It is for a process known to be new, whose PID an earlier one may have had.
+func (c *procCache) forget(pid int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.procs, pid)
+}

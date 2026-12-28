@@ -477,7 +477,9 @@ hostRequirements:
 > declaration) defaults to a 1-core reservation — per OpenJD jobtemplate-2023-09,
 > an omitted `min` defaults to the capability's reserved minimum, which is 1 for
 > `amount.worker.vcpu`. Only omitting `amount.worker.vcpu` entirely reserves the
-> whole machine. Declare an explicit `min` to reserve more than one core.
+> whole machine. Declare an explicit `min` to reserve more than one core. A
+> fraction is rounded up (`min: 2.5` reserves 3 cores), and a `min` below 1,
+> `0` included, reserves 1.
 
 ### Memory and GPUs
 
@@ -553,7 +555,8 @@ the worker's own environment already sets the variable, it picks from those
 entries instead, so a task never sees a card the operator kept from the worker.
 The worker still reports every card it detected, so set
 [`capabilities.gpu.count`](worker-configuration.md#capabilitiesgpucount) to the
-number of entries, or tasks will share cards. Only the variable in the table is
+number of entries, or tasks will share cards; the worker logs a warning at
+startup when it reports more than are visible. Only the variable in the table is
 read: a restriction made through another one, such as `ROCR_VISIBLE_DEVICES`, is
 not.
 

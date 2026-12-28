@@ -47,9 +47,9 @@ const (
 	maxAnswer   = 1 << 20 // bytes of one daemon answer
 
 	requestTimeout = 2 * time.Second
-	// stopTimeout bounds stopping one task's containers: it delays the task's
+	// StopTimeout bounds stopping one task's containers: it delays the task's
 	// status, and a worker's shutdown.
-	stopTimeout = 5 * time.Second
+	StopTimeout = 5 * time.Second
 	// settle is how old a directory's last change must be for a scan of it to
 	// be kept: a file added in the same tick of the filesystem's clock leaves
 	// the directory's time as it was.
@@ -203,7 +203,7 @@ func (f *idFiles) ids(gone map[string]bool) (ids []string) {
 // Watch notes the ID files already in workDir and returns a function that stops
 // the containers named since: an action's own, not one an earlier action of the
 // session left running. Once the ID files are read and the daemon is known, it
-// returns within stopTimeout.
+// returns within StopTimeout.
 func (c *Client) Watch(workDir string) (stop func()) {
 	before, pending := snapshot(workDir)
 	return func() {
@@ -224,7 +224,7 @@ func (c *Client) Watch(workDir string) (stop func()) {
 			c.warnRunning(ids, err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), StopTimeout)
 		defer cancel()
 		dirs := spellings(workDir)
 		var wg sync.WaitGroup
@@ -276,7 +276,12 @@ func (c *Client) stop(ctx context.Context, client *http.Client, dirs []string, i
 		return nil
 	}
 	file := info.HostConfig.ContainerIDFile
-	if !filepath.IsAbs(file) || !slices.ContainsFunc(dirs, func(d string) bool { return samePath(d, filepath.Dir(file)) }) {
+	if file != "" && !filepath.IsAbs(file) {
+		c.logger.WarnContext(ctx, "containers: not stopping a container whose --cidfile was given as a relative path, which does not show that the task started it; use {{Session.WorkingDirectory}}/"+filepath.Base(file),
+			slog.String("container", id), slog.String("cidfile", file))
+		return nil
+	}
+	if !slices.ContainsFunc(dirs, func(d string) bool { return samePath(d, filepath.Dir(file)) }) {
 		c.logger.WarnContext(ctx, "containers: not stopping a container that was not started with --cidfile in the session's working directory",
 			slog.String("container", id), slog.String("cidfile", file))
 		return nil

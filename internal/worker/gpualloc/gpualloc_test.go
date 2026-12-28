@@ -138,6 +138,32 @@ func TestAllocator_Concurrent(t *testing.T) {
 	}
 }
 
+func TestVisible(t *testing.T) {
+	env := func(name, value string) func(string) (string, bool) {
+		return func(n string) (string, bool) { return value, n == name }
+	}
+	for _, tc := range []struct {
+		name, vendor string
+		env          func(string) (string, bool)
+		variable     string
+		count        int
+		limited      bool
+	}{
+		{"unset", "NVIDIA", noEnv, "", 0, false},
+		{"all hidden", "NVIDIA", env("CUDA_VISIBLE_DEVICES", "-1"), "CUDA_VISIBLE_DEVICES", 0, true},
+		{"one of several", "AMD", env("HIP_VISIBLE_DEVICES", "1"), "HIP_VISIBLE_DEVICES", 1, true},
+		{"another vendor's variable", "Intel", env("CUDA_VISIBLE_DEVICES", "-1"), "", 0, false},
+		{"no variable", "Apple", env("CUDA_VISIBLE_DEVICES", "-1"), "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			variable, count, limited := gpualloc.Visible(tc.vendor, tc.env)
+			if variable != tc.variable || count != tc.count || limited != tc.limited {
+				t.Errorf("Visible = %q, %d, %v; want %q, %d, %v", variable, count, limited, tc.variable, tc.count, tc.limited)
+			}
+		})
+	}
+}
+
 // A task given no GPU inherits the worker's own device list, under run-as-user
 // too: otherwise it would see the cards the operator kept from the worker.
 func TestVariables_SurviveEnvironmentFiltering(t *testing.T) {

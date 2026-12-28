@@ -58,7 +58,7 @@ func TestMapPath(t *testing.T) {
 			want:  "s3://bucket/assets2/tex.png",
 		},
 		{
-			name: "longest source path wins and processing stops at first match",
+			name: "the source with the most names wins and one rule is applied",
 			s:    "/a/b/c/file",
 			rules: []PathMapRule{
 				{PathMapPOSIX, "/a", "/short"},
@@ -463,5 +463,65 @@ func TestApplyPathMapping_UnresolvedArgumentPropagates(t *testing.T) {
 	}
 	if got := v.Type.String(); got != "unresolved[path]" {
 		t.Errorf("unresolved arg gave type %q, want unresolved[path]", got)
+	}
+}
+
+// TestMapPath_RanksByNames pins which of several matching rules is used (wiki
+// How-Jobs-Are-Run, Applying Path Mapping Rules, item 3): the one whose source
+// has the most names, whatever the length of its text; WINDOWS over POSIX; and
+// the last of rules naming the same location.
+func TestMapPath_RanksByNames(t *testing.T) {
+	tests := []struct {
+		name, s string
+		rules   []PathMapRule
+		want    string
+	}{
+		{"longer text, same location: the last wins", "/mnt/p/x", []PathMapRule{{PathMapPOSIX, "/mnt/p///", "/first"}, {PathMapPOSIX, "/mnt/p", "/last"}}, "/last/x"},
+		{"longer text, fewer names", "/mnt/p/x", []PathMapRule{{PathMapPOSIX, "/mnt/./././", "/short"}, {PathMapPOSIX, "/mnt/p", "/deep"}}, "/deep/x"},
+		{"root against one name", "/a/x", []PathMapRule{{PathMapPOSIX, "/a", "/deep"}, {PathMapPOSIX, "/", "/root"}}, "/deep/x"},
+		{"a drive and a folder", `C:\a\x`, []PathMapRule{{PathMapWindows, `C:\a`, "/deep"}, {PathMapWindows, `C:\\\\`, "/drive"}}, "/deep/x"},
+		{"a share is two names", "//srv/share/x", []PathMapRule{{PathMapWindows, `\\srv\share`, "/win"}, {PathMapPOSIX, "//srv/share", "/posix"}}, "/win/x"},
+		{"more POSIX names than the share", "//srv/share/x/y", []PathMapRule{{PathMapWindows, `\\srv\share`, "/win"}, {PathMapPOSIX, "//srv/share/x", "/posix"}}, "/posix/y"},
+		{"URI, trailing slashes", "s3://b/p/x", []PathMapRule{{PathMapURI, "s3://b/p//", "/first"}, {PathMapURI, "s3://b/p", "/last"}}, "/last/x"},
+		{"URI labeled POSIX, folder and bucket", "s3://b/p/x", []PathMapRule{{PathMapPOSIX, "s3://b/p", "/deep"}, {PathMapPOSIX, "s3://b/", "/bucket"}}, "/deep/x"},
+		{"URI labeled POSIX, trailing slash", "s3://b/p/x", []PathMapRule{{PathMapPOSIX, "s3://b/p/", "/first"}, {PathMapPOSIX, "s3://b/p", "/last"}}, "/last/x"},
+		{"URI bucket and folder", "s3://b/p/x", []PathMapRule{{PathMapURI, "s3://b/p", "/deep"}, {PathMapURI, "s3://b//////", "/bucket"}}, "/deep/x"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, _ := mapPath(tc.s, tc.rules, PathPOSIX); got != tc.want {
+				t.Errorf("mapPath(%q) = %q, want %q", tc.s, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPathMapRule_SameSource(t *testing.T) {
+	tests := []struct {
+		name string
+		r, o PathMapRule
+		want bool
+	}{
+		{"same", PathMapRule{PathMapPOSIX, "/a/b", ""}, PathMapRule{PathMapPOSIX, "/a/b", ""}, true},
+		{"trailing slash", PathMapRule{PathMapPOSIX, "/a/b/", ""}, PathMapRule{PathMapPOSIX, "/a/b", ""}, true},
+		{"parent", PathMapRule{PathMapPOSIX, "/a", ""}, PathMapRule{PathMapPOSIX, "/a/b", ""}, false},
+		{"child", PathMapRule{PathMapPOSIX, "/a/b/c", ""}, PathMapRule{PathMapPOSIX, "/a/b", ""}, false},
+		{"POSIX case", PathMapRule{PathMapPOSIX, "/A", ""}, PathMapRule{PathMapPOSIX, "/a", ""}, false},
+		{"Windows case and separators", PathMapRule{PathMapWindows, `p:/X/`, ""}, PathMapRule{PathMapWindows, `P:\x`, ""}, true},
+		{"URI", PathMapRule{PathMapURI, "S3://B/p/", ""}, PathMapRule{PathMapURI, "s3://b/p", ""}, true},
+		{"URI labeled POSIX, trailing slash", PathMapRule{PathMapPOSIX, "s3://b/p/", ""}, PathMapRule{PathMapPOSIX, "s3://b/p", ""}, true},
+		{"URI labeled POSIX, bucket and object", PathMapRule{PathMapPOSIX, "s3://b/", ""}, PathMapRule{PathMapPOSIX, "s3://b/p", ""}, false},
+		{"share, WINDOWS and POSIX", PathMapRule{PathMapWindows, `\\srv\share\x`, ""}, PathMapRule{PathMapPOSIX, "//srv/share/x", ""}, true},
+		{"empty", PathMapRule{}, PathMapRule{}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.r.SameSource(tc.o); got != tc.want {
+				t.Errorf("SameSource = %v, want %v", got, tc.want)
+			}
+			if got := tc.o.SameSource(tc.r); got != tc.want {
+				t.Errorf("SameSource the other way round = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

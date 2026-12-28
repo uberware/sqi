@@ -10,7 +10,7 @@ const PROGRESS_CLEARING: ReadonlySet<string> = new Set(['pending', 'ready', 'ass
  * Applies a WebSocket task event to a cached task row. An absent
  * `unschedulable_reason` means "cleared"; absent `progress`/`status_text`
  * mean "unchanged" except when the task returns to a pre-run status, which
- * drops all progress fields.
+ * drops all progress fields and the previous attempt's peak memory.
  */
 export function patchTaskFromEvent(prev: Task, ev: WsTaskEvent): Task {
   const patched: Task = {
@@ -30,6 +30,7 @@ export function patchTaskFromEvent(prev: Task, ev: WsTaskEvent): Task {
     delete patched.progress
     delete patched.status_text
     delete patched.progress_at
+    delete patched.peak_memory_bytes
   }
   return patched
 }

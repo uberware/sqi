@@ -128,8 +128,8 @@ func TestSimpleAction_Desugars(t *testing.T) {
 			if f.Name != openjd.SimpleActionFileName || f.Type != openjd.EmbeddedFileTypeText || f.Data != "hello\n" || !f.Runnable {
 				t.Errorf("embedded file = %+v", f)
 			}
-			if f.Filename != "Step1"+tc.ext {
-				t.Errorf("filename = %q, want %q", f.Filename, "Step1"+tc.ext)
+			if f.Filename != openjd.SimpleActionFileName+tc.ext {
+				t.Errorf("filename = %q, want %q", f.Filename, openjd.SimpleActionFileName+tc.ext)
 			}
 			if f.EndOfLine != "AUTO" {
 				t.Errorf("endOfLine = %q, want AUTO", f.EndOfLine)
@@ -157,22 +157,15 @@ func (s fb1Src) replaceParams(params string) string {
 	return strings.Replace(string(s), "name: FB1\n", "name: FB1\nparameterDefinitions:\n"+params+"\n", 1)
 }
 
-// TestSimpleAction_FilenameFromStepName pins the generated file's name: the
-// step name with every character outside [A-Za-z0-9_-] replaced by "_", cut
-// so the filename with its extension stays within the base 64-character
-// filename limit.
-func TestSimpleAction_FilenameFromStepName(t *testing.T) {
-	long := strings.Repeat("a", 300)
-	tests := []struct{ step, want string }{
-		{"Render Beauty/Pass", "Render_Beauty_Pass.sh"},
-		{"Ünïcode-ok_1", "_n_code-ok_1.sh"},
-		{long, strings.Repeat("a", 61) + ".sh"},
-	}
-	for _, tc := range tests {
-		src := fmt.Sprintf("specificationVersion: jobtemplate-2023-09\n%s\nname: J\nsteps:\n- name: %q\n  bash:\n    script: echo hi\n", fb1, tc.step)
+// TestSimpleAction_FilenameIgnoresStepName pins the generated file's name. It
+// does not come from the step's: Windows reserves names such as aux and CON,
+// whatever their extension.
+func TestSimpleAction_FilenameIgnoresStepName(t *testing.T) {
+	for _, step := range []string{"Render Beauty/Pass", "aux", "CON"} {
+		src := fmt.Sprintf("specificationVersion: jobtemplate-2023-09\n%s\nname: J\nsteps:\n- name: %q\n  cmd:\n    script: echo hi\n", fb1, step)
 		tmpl := assertNoErrors(t, src)
-		if got := tmpl.Steps[0].Script.EmbeddedFiles[0].Filename; got != tc.want {
-			t.Errorf("step %.20q: filename = %q, want %q", tc.step, got, tc.want)
+		if got, want := tmpl.Steps[0].Script.EmbeddedFiles[0].Filename, "SimpleAction.bat"; got != want {
+			t.Errorf("step %q: filename = %q, want %q", step, got, want)
 		}
 	}
 }
