@@ -68,7 +68,7 @@ func runDetachedAction(t *testing.T, ctx context.Context, action *protocol.Actio
 	out := &recordingHandler{}
 
 	start := time.Now()
-	result := e.execProcess(ctx, msg, sess, run, nil, action, nil, out)
+	result := e.execProcess(ctx, msg, sess, run, nil, action, out)
 	// execProcess has returned, so every scanner is done with out.
 	return result, out.lines, time.Since(start)
 }

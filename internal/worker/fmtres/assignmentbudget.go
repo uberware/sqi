@@ -135,7 +135,7 @@ const (
 	// table (EnvSymbols, built in resolveEnvEntry) is a local variable that
 	// becomes eligible for GC once that environment's onEnter, Variables and
 	// embedded files are resolved; only the resolved text survives into
-	// s.staticEnv and the returned action. exprcheck.go's template
+	// the environment's layer and the returned action. exprcheck.go's template
 	// retained-bytes counter makes the same distinction on the server.
 	//
 	// Worst-case worker-wide cumulative allocation from this mechanism is

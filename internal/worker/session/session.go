@@ -53,7 +53,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,31 +162,15 @@ type Session struct {
 	// returns.
 	exprBudget *fmtres.AssignmentBudget
 
-	// staticEnv is the merged, fully-resolved static environment from every
-	// environment's Variables, accumulated in enterOne. Each environment's
-	// values are resolved against that environment's own Env.File.* scope,
-	// and later environments override earlier ones.
-	// The executor reuses this for the task's static environment rather than
-	// re-resolving msg env vars against a merged all-environments scope, which
-	// could resolve a same-named Env.File reference differently. Built during
-	// Create before the session is shared; read-only afterward.
-	staticEnv map[string]string
-
 	mu          sync.Mutex
 	activeTasks []string                     // task IDs currently executing; managed via AddTask / RemoveTask
 	enteredEnvs []protocol.AssignEnvironment // environments entered in declaration order; nil after ExitEnvironments
 
-	// dynamicEnv accumulates environment variables set via openjd_env /
-	// openjd_redacted_env directives emitted to stdout by environment actions.
-	// These apply to all subsequent actions in the session (later environments'
-	// onEnter/onExit actions and the task OnRun). Guarded by mu: written from the
-	// stdout-reading goroutine in runAction and read concurrently by executing
-	// tasks via EnvOverrides.
-	dynamicEnv map[string]string
-	// dynamicUnset records variables removed via openjd_unset_env. A key here
-	// must be absent from subsequent actions even if a static Variables entry or
-	// the worker environment sets it. Guarded by mu.
-	dynamicUnset map[string]bool
+	// layers holds one [envLayer] per environment not yet exited, outermost
+	// first, including the one whose onEnter or onExit is running. Guarded by
+	// mu, and so is what each layer holds: the goroutine reading an onEnter's
+	// stdout writes to one (applyEnvOp).
+	layers []*envLayer
 	// redactedValues holds every form of the values supplied via
 	// openjd_redacted_env that is scrubbed from logged output (see redact).
 	// Guarded by mu.
@@ -218,8 +201,8 @@ type Session struct {
 	// isolation.env_passthrough allowlist, computed once at session
 	// creation. Job-supplied variables (static Environment.variables, dynamic
 	// openjd_env exports, task template vars) are layered on top at action
-	// time via envutil.BuildFromBase and are never filtered; only what is
-	// inherited from the daemon is subject to the allowlist. Equal to the full
+	// time by ActionEnv and are never filtered; only what is inherited from
+	// the daemon is subject to the allowlist. Equal to the full
 	// (unfiltered) daemon environment when the assignment carries no
 	// run_as_user isolation, so the no-isolation path inherits the daemon
 	// environment byte for byte.
@@ -390,12 +373,12 @@ func (s *Session) ExitEnvironments(ctx context.Context, logger *slog.Logger) err
 
 	var firstErr error
 	for _, env := range slices.Backward(envs) {
-		if env.OnExit == nil {
-			continue
+		if env.OnExit != nil {
+			if err := s.exitOne(ctx, env, logger); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
-		if err := s.exitOne(ctx, env, logger); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		s.popLayer()
 	}
 	return firstErr
 }
@@ -411,10 +394,11 @@ func (s *Session) ExitEnvironments(ctx context.Context, logger *slog.Logger) err
 func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, logger *slog.Logger) error {
 	actx, cancel := actionTimeoutCtx(ctx, env.OnExit)
 	defer cancel()
-	// Resolve {{...}} format strings in the onExit action and the environment
-	// variable values against the environment-action scope. Teardown of the
+	// Resolve {{...}} format strings in the onExit action against the
+	// environment-action scope. The variables are not resolved again: the
+	// environment's layer holds the values from its entry. Teardown of the
 	// remaining environments continues if one fails to resolve.
-	resolvedExit, resolvedVars, resolvedFiles, err := s.resolveEnvAction(actx, env, env.OnExit, env.Variables)
+	resolvedExit, _, resolvedFiles, err := s.resolveEnvAction(actx, env, env.OnExit, nil)
 	if err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action could not be resolved — continuing teardown",
@@ -443,7 +427,7 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 		slog.String("session_id", s.ID),
 		slog.String("env", env.Name),
 	)
-	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, envutil.BuildFromBase(s.ActionEnv(nil), nil, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger, nil)); err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action failed — continuing teardown",
 			slog.String("session_id", s.ID),
@@ -872,7 +856,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 	// How-Jobs-Are-Run defines OPENJD_SESSION_WORKING_DIR for every action in
 	// a session.
 	baseEnv["OPENJD_SESSION_WORKING_DIR"] = workDir
-	overlayEnv(baseEnv, co.env, runtime.GOOS == "windows")
+	overlayEnv(baseEnv, co.env, foldEnvNames)
 	if cred != nil {
 		// Point HOME/USERPROFILE at the target user; the daemon's own is
 		// unwritable to them, and DCCs write configs wherever these point.
@@ -940,8 +924,6 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 		jobParams:       msg.JobParameters,
 		pathMapFile:     pathMapFile,
 		msg:             msg,
-		dynamicEnv:      make(map[string]string),
-		dynamicUnset:    make(map[string]bool),
 		redactedValues:  make(map[string]bool),
 		cred:            cred,
 		baseEnv:         baseEnv,
@@ -1086,30 +1068,22 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 		return err
 	}
 
-	// Accumulate this environment's resolved static variables into the merged
-	// session static environment (later environments override earlier ones, per
-	// OpenJD declaration order). The executor reuses this for the task so static
-	// env vars are resolved exactly once, against each env's own scope.
-	if len(resolvedVars) > 0 {
-		if s.staticEnv == nil {
-			s.staticEnv = make(map[string]string, len(resolvedVars))
-		}
-		maps.Copy(s.staticEnv, resolvedVars)
-	}
-
 	// Write embedded files before OnEnter runs (environment files may be
 	// consumed by the setup action, e.g., an activation script).
 	if err := writeEmbeddedFiles(s.WorkDir, resolvedFiles, s.cred); err != nil {
 		return fmt.Errorf("write embedded files: %w", err)
 	}
 
+	layer := s.pushLayer(resolvedVars)
 	if resolvedEnter != nil {
 		logger.InfoContext(
 			ctx, "session: entering environment",
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, s.buildActionEnv(resolvedVars, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger)); err != nil {
+		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, envutil.BuildFromBase(s.ActionEnv(nil), nil, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger, layer)); err != nil {
+			// Not entered, so not exited: nothing else removes its layer.
+			s.popLayer()
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -1345,89 +1319,6 @@ func (s *Session) teardownBudget() *fmtres.AssignmentBudget {
 	return fmtres.NewAssignmentBudget(s.exprBudget.Limits())
 }
 
-// ── Dynamic environment (openjd_env directives) ───────────────────────────────
-
-// applyEnvOp applies a parsed environment directive to the session's dynamic
-// environment state. Safe for concurrent use.
-func (s *Session) applyEnvOp(op openjd.EnvOp) {
-	// Registered before the value is visible to any action.
-	s.redact(op)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch op.Kind {
-	case openjd.EnvOpSet:
-		if s.dynamicEnv == nil {
-			s.dynamicEnv = make(map[string]string)
-		}
-		s.dynamicEnv[op.Name] = op.Value
-		delete(s.dynamicUnset, op.Name)
-	case openjd.EnvOpUnset:
-		delete(s.dynamicEnv, op.Name)
-		if s.dynamicUnset == nil {
-			s.dynamicUnset = make(map[string]bool)
-		}
-		s.dynamicUnset[op.Name] = true
-	}
-}
-
-// actionEnv merges the session's accumulated dynamic environment on top of the
-// supplied static variables (dynamicEnv overrides static), and returns the
-// merged override map plus the set of variables to unset. The caller passes both
-// to buildActionEnv (envutil.BuildFromBase) so that unset variables are removed
-// even when set by the static map or the session's filtered base environment.
-func (s *Session) actionEnv(staticVars map[string]string) (overrides map[string]string, unset map[string]bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.dynamicEnv) == 0 && len(s.dynamicUnset) == 0 {
-		return staticVars, nil
-	}
-	overrides = make(map[string]string, len(staticVars)+len(s.dynamicEnv))
-	maps.Copy(overrides, staticVars)
-	maps.Copy(overrides, s.dynamicEnv)
-	if len(s.dynamicUnset) > 0 {
-		unset = make(map[string]bool, len(s.dynamicUnset))
-		maps.Copy(unset, s.dynamicUnset)
-	}
-	return overrides, unset
-}
-
-// StaticEnv returns a snapshot of the merged, fully-resolved static environment
-// from all environments' Variables (see the staticEnv field). The executor uses
-// it as the base environment for the task, on top of which the session's dynamic
-// env (openjd_env directives) is applied. Returns nil when no environment sets
-// any variable. The returned map is a clone; callers may mutate it freely.
-func (s *Session) StaticEnv() map[string]string {
-	if len(s.staticEnv) == 0 {
-		return nil
-	}
-	return maps.Clone(s.staticEnv)
-}
-
-// EnvOverrides returns a snapshot of the environment variables accumulated from
-// openjd_env / openjd_redacted_env directives, for callers (e.g. the executor's
-// task-env construction) that must apply them on top of the task's static
-// environment. Returns nil when no directives have set any variables.
-func (s *Session) EnvOverrides() map[string]string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.dynamicEnv) == 0 {
-		return nil
-	}
-	return maps.Clone(s.dynamicEnv)
-}
-
-// EnvUnset returns a snapshot of the variables removed via openjd_unset_env, for
-// callers that must strip them from a subsequent action's environment. Returns
-// nil when no variables have been unset.
-func (s *Session) EnvUnset() map[string]bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.dynamicUnset) == 0 {
-		return nil
-	}
-	return maps.Clone(s.dynamicUnset)
-}
-
 // ── Isolation ─────────────────────────────────────────────────────────────────
 
 // Credential returns the OS identity every action in this session runs
@@ -1437,41 +1328,23 @@ func (s *Session) Credential() *isolation.Credential { return s.cred }
 
 // BaseEnv returns the daemon environment already filtered for this session by
 // the worker's isolation.env_passthrough policy (see the baseEnv field). It
-// governs only what is inherited from the daemon; callers layer job-supplied
-// variables on top via envutil.BuildFromBase, which never re-filters them.
+// governs only what is inherited from the daemon; [Session.ActionEnv] layers the
+// job's own variables on top, unfiltered.
 // The returned map must not be mutated by callers.
 func (s *Session) BaseEnv() map[string]string { return s.baseEnv }
 
-// buildActionEnv builds the final process environment for one action: the
-// session's filtered base (BaseEnv), staticOverrides applied on top, then the
-// session's accumulated dynamic environment (openjd_env directives) layered
-// over that, then every key in unset (merged with any dynamic unsets)
-// removed. Session actions (onEnter/onExit) build their command environment
-// only here, so BaseEnv's filtering, applied once at session creation, is
-// never applied to the job-data layers on top.
-func (s *Session) buildActionEnv(staticOverrides map[string]string, unset map[string]bool) []string {
-	overrides, dynUnset := s.actionEnv(staticOverrides)
-	if len(dynUnset) > 0 {
-		merged := make(map[string]bool, len(unset)+len(dynUnset))
-		maps.Copy(merged, unset)
-		maps.Copy(merged, dynUnset)
-		unset = merged
-	}
-	return envutil.BuildFromBase(s.baseEnv, overrides, unset)
-}
-
 // actionLineHandler returns a per-action stdout/stderr line handler that
 // processes OpenJD environment directives (stdout only) and returns the text
-// that should be logged for the line. Directive side effects are applied to the
-// session's dynamic environment; redacted directive lines and any line
+// that should be logged for the line. Directives change layer, or no variable
+// when it is nil (see applyEnvOp); redacted directive lines and any line
 // containing a known redacted value are scrubbed before logging.
 //
 // The returned text is also handed to the session's [OutputSink], when it has
 // one, so the attempt's task log shows the same redacted line, followed by a
 // warning when the line was a malformed directive.
-func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) func(stream, line string) string {
+func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger, layer *envLayer) func(stream, line string) string {
 	return func(stream, line string) string {
-		text, warning := s.loggedActionLine(ctx, logger, stream, line)
+		text, warning := s.loggedActionLine(ctx, logger, layer, stream, line)
 		if s.output != nil {
 			s.output(s.ID, stream, text)
 		}
@@ -1483,13 +1356,13 @@ func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) fu
 }
 
 // loggedActionLine applies line's OpenJD environment directive, if it is one
-// on stdout, and returns the text to log for it: a redacted directive with
-// its value replaced, any other openjd_redacted_env line (malformed, or on
+// on stdout, to layer, and returns the text to log for it: a redacted directive
+// with its value replaced, any other openjd_redacted_env line (malformed, or on
 // stderr, where directives are not applied) replaced whole, since its value
 // was never registered for scrubbing, and any other line with every known
 // redacted value replaced. For a malformed directive on stdout it also returns
 // a warning naming the directive and the fault, with no text from the line.
-func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, stream, line string) (text, warning string) {
+func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, layer *envLayer, stream, line string) (text, warning string) {
 	if stream == "stdout" {
 		op, found, err := openjd.ParseEnvDirective(line)
 		switch {
@@ -1497,7 +1370,7 @@ func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, str
 			directive, _, _ := strings.Cut(strings.TrimSpace(line), ":")
 			warning = "ignored a malformed " + directive + " line: " + err.Error()
 		case found:
-			s.applyEnvOp(op)
+			s.applyEnvOp(layer, op)
 			if op.Kind == openjd.EnvOpSet && op.Redacted {
 				logger.DebugContext(ctx, "session: applied redacted env directive",
 					slog.String("session_id", s.ID), slog.String("name", op.Name))
@@ -1523,7 +1396,7 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 //
 // The process runs under cred (via isolation.Apply; a nil cred applies
 // nothing) with env as its complete process environment, already built by
-// the caller (see Session.buildActionEnv). workDir is the process working
+// the caller (see [Session.ActionEnv]). workDir is the process working
 // directory. An action whose ctx is already done is not started.
 //
 // The action runs contained, as a task does: in its own process group on
@@ -2009,16 +1882,5 @@ func applyEOL(data, eol string) string {
 
 	default:
 		return data
-	}
-}
-
-// overlayEnv sets over's variables in env. With foldCase, a name in env that
-// differs only in case is replaced, so the process is not given both.
-func overlayEnv(env, over map[string]string, foldCase bool) {
-	for name, value := range over {
-		if foldCase {
-			maps.DeleteFunc(env, func(have, _ string) bool { return strings.EqualFold(have, name) })
-		}
-		env[name] = value
 	}
 }

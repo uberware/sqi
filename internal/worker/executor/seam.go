@@ -13,8 +13,7 @@ import (
 )
 
 // ResolveAssignment is [resolveAssignment] for callers outside this package: it
-// returns the resolved OnRun action, the session's static environment, and the
-// resolved embedded files for msg, exactly as the worker computes them before
+// returns the resolved OnRun action and the resolved embedded files for msg, exactly as the worker computes them before
 // launching a process.
 //
 // The path-mapping rules are msg.PathMap, as for a task without staging.
@@ -26,6 +25,6 @@ func ResolveAssignment(
 	ctx context.Context,
 	msg *protocol.AssignMsg,
 	sess *session.Session,
-) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+) (*protocol.Action, []protocol.EmbeddedFile, error) {
 	return resolveAssignment(ctx, msg, sess, msg.PathMap)
 }

@@ -47,7 +47,7 @@ func TestRedact_ShortValueWithSurroundingSpace(t *testing.T) {
 // wrote the separator as an escape and the value holds a literal '='.
 func TestActionLineHandler_ScrubsQuotedTextAfterEscapedSeparator(t *testing.T) {
 	s := &Session{ID: "sess"}
-	s.actionLineHandler(context.Background(), nopLogger())("stdout", `openjd_redacted_env: "K\u003dsec\"ret=zz"`)
+	s.actionLineHandler(context.Background(), nopLogger(), nil)("stdout", `openjd_redacted_env: "K\u003dsec\"ret=zz"`)
 	if got, want := s.ScrubRedacted(`printed sec\"ret=zz`), "printed <redacted>"; got != want {
 		t.Errorf("ScrubRedacted = %q; want %q", got, want)
 	}
@@ -90,7 +90,7 @@ func TestTaskLogNote(t *testing.T) {
 func TestActionLineHandler_WarningFollowsItsLine(t *testing.T) {
 	rec := &recordingSink{}
 	s := &Session{ID: "sess", output: rec.sink}
-	s.actionLineHandler(context.Background(), nopLogger())("stdout", "openjd_env: NOVALUE")
+	s.actionLineHandler(context.Background(), nopLogger(), nil)("stdout", "openjd_env: NOVALUE")
 	want := []sinkRecord{
 		{sessionID: "sess", stream: "stdout", line: "openjd_env: NOVALUE"},
 		{sessionID: "sess", stream: "stderr", line: "sqi: ignored a malformed openjd_env line: want NAME=value"},

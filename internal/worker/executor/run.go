@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os/exec"
 	"slices"
 	"sync"
@@ -184,12 +183,12 @@ func (e *Executor) runTask(
 
 	// ── Resolve OpenJD {{...}} format strings ──────────────────────────────────
 	// The session working directory (Session.WorkingDirectory) is known only at
-	// run time, so command/args, environment-variable values, and embedded
-	// file data are resolved here on the worker rather than server-side. A bad
-	// reference fails the task cleanly with a descriptive message naming the
-	// offending variable. resolvedFiles are the step embedded files with their
-	// data resolved against the task scope (which includes Task.File.*).
-	resolvedRun, resolvedEnvVars, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, lookup.Rules(), &failed)
+	// run time, so command/args and embedded file data are resolved here on the
+	// worker rather than server-side. A bad reference fails the task cleanly
+	// with a descriptive message naming the offending variable. resolvedFiles
+	// are the step embedded files with their data resolved against the task
+	// scope (which includes Task.File.*).
+	resolvedRun, resolvedFiles, ok := e.resolveTask(ctx, taskCtx, msg, sess, run, lookup.Rules(), &failed)
 	if !ok {
 		return
 	}
@@ -204,7 +203,7 @@ func (e *Executor) runTask(
 	}
 
 	// ── Execute process ───────────────────────────────────────────────────────
-	result := e.execProcess(taskCtx, msg, sess, run, lookup, resolvedRun, resolvedEnvVars, checker.wrap(e.outputHandler))
+	result := e.execProcess(taskCtx, msg, sess, run, lookup, resolvedRun, checker.wrap(e.outputHandler))
 
 	// ── Retrieve openjd_fail reason ────────────────────────────────
 	// Must be called inline (before deferred Deregister runs) so the stored
@@ -483,16 +482,13 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 //     Param.*, Session.*);
 //   - each step embedded file's data against that same task scope, so file data
 //     may reference Task.Param.* and Task.File.* (the materialized path of any
-//     step file, including itself or a sibling);
+//     step file, including itself or a sibling).
 //
-// The environment-variable map is the static environment session.Create
-// resolved at enter time, each environment's values against its own
-// environment scope (Task.Param.* is unavailable; Env.File.* is exposed so a
-// value may reference that environment's file paths).
+// Environment variable values are not resolved here: the session resolved each
+// environment's when it entered it (see [session.Session.ActionEnv]).
 //
-// It returns the resolved action copy, the environment-variable map, and the
-// step embedded files with their data resolved, or a descriptive error naming
-// the offending reference.
+// It returns the resolved action copy and the step embedded files with their
+// data resolved, or a descriptive error naming the offending reference.
 //
 // rules are the task's effective path-mapping rules: the staging rules and the
 // assignment's ([withStagingRules]). The apply_path_mapping expression function
@@ -507,7 +503,7 @@ func (e *Executor) publishTerminal(msg *protocol.AssignMsg, sessID, status strin
 // EXPR-aware evaluator (fmtres.ResolveActionExpr / ResolveEmbeddedFilesExpr).
 func resolveAssignment(
 	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, rules []protocol.PathMapRule,
-) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+) (*protocol.Action, []protocol.EmbeddedFile, error) {
 	if !msg.EXPR {
 		return resolveAssignmentBaseSpec(msg, sess, protocol.SwapInPlaceRules(msg.PathDeliveries, rules))
 	}
@@ -521,7 +517,7 @@ func resolveAssignment(
 // EXPR support.
 func resolveAssignmentBaseSpec(
 	msg *protocol.AssignMsg, sess *session.Session, paramRules []protocol.PathMapRule,
-) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+) (*protocol.Action, []protocol.EmbeddedFile, error) {
 	workDir := sess.WorkDir
 	pathMapFile := sess.PathMappingRulesFile()
 	hasPathMap := sess.HasPathMappingRules()
@@ -533,25 +529,17 @@ func resolveAssignmentBaseSpec(
 	// before resolving the command/args and the files' own data, so both can
 	// reference a file's on-disk path.
 	if err := fmtres.AddFileVars(taskScope, "Task.File", msg.EmbeddedFiles, workDir); err != nil {
-		return nil, nil, nil, fmt.Errorf("step embedded files: %w", err)
+		return nil, nil, fmt.Errorf("step embedded files: %w", err)
 	}
 	resolvedRun, err := fmtres.ResolveAction(msg.OnRun, taskScope)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve command: %w", err)
+		return nil, nil, fmt.Errorf("resolve command: %w", err)
 	}
 	resolvedFiles, err := fmtres.ResolveEmbeddedFiles(msg.EmbeddedFiles, taskScope)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve embedded file data: %w", err)
+		return nil, nil, fmt.Errorf("resolve embedded file data: %w", err)
 	}
-
-	// Reuse the static environment that session.Create resolved at enter
-	// time. Each environment's Variables are resolved against that
-	// environment's own Env.File.* scope; re-resolving here against a merged
-	// all-environments scope would repeat the work and could resolve a
-	// same-named Env.File.* reference to a different file (last-wins across
-	// environments).
-	resolvedEnvVars := sess.StaticEnv()
-	return resolvedRun, resolvedEnvVars, resolvedFiles, nil
+	return resolvedRun, resolvedFiles, nil
 }
 
 // resolveAssignmentExpr is resolveAssignment's EXPR-aware implementation. It
@@ -562,7 +550,7 @@ func resolveAssignmentBaseSpec(
 // table via ResolveActionExpr/ResolveEmbeddedFilesExpr.
 func resolveAssignmentExpr(
 	ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, rules []protocol.PathMapRule,
-) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
+) (*protocol.Action, []protocol.EmbeddedFile, error) {
 	paramRules := protocol.SwapInPlaceRules(msg.PathDeliveries, rules)
 	workDir := sess.WorkDir
 	pathMapFile := sess.PathMappingRulesFile()
@@ -587,27 +575,23 @@ func resolveAssignmentExpr(
 	// evaluation falls back to the compiled-in defaults.
 	syms, err := fmtres.TaskSymbols(ctx, msg, paramRules, workDir, pathMapFile, hasPathMap, budget)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("build expression symbols: %w", err)
+		return nil, nil, fmt.Errorf("build expression symbols: %w", err)
 	}
 
 	// One call over this table (see fmtres.ApplyTaskLet). Every resolution
 	// below (OnRun, then the embedded files) reuses this syms.
 	if err := fmtres.ApplyTaskLet(ctx, msg, syms, rules, budget); err != nil {
-		return nil, nil, nil, fmt.Errorf("let bindings: %w", err)
+		return nil, nil, fmt.Errorf("let bindings: %w", err)
 	}
 	resolvedRun, err := fmtres.ResolveActionExpr(ctx, msg.OnRun, syms, rules, budget)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve command: %w", err)
+		return nil, nil, fmt.Errorf("resolve command: %w", err)
 	}
 	resolvedFiles, err := fmtres.ResolveEmbeddedFilesExpr(ctx, msg.EmbeddedFiles, syms, rules, budget)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve embedded file data: %w", err)
+		return nil, nil, fmt.Errorf("resolve embedded file data: %w", err)
 	}
-
-	// Reuse the static environment that session.Create resolved at enter
-	// time, for the reason given in resolveAssignmentBaseSpec.
-	resolvedEnvVars := sess.StaticEnv()
-	return resolvedRun, resolvedEnvVars, resolvedFiles, nil
+	return resolvedRun, resolvedFiles, nil
 }
 
 // preExecExitCode returns the exit code reported for a task that failed before
@@ -762,7 +746,7 @@ var errResolveTimedOut = errors.New("the action's timeout passed while its expre
 func (e *Executor) resolveTask(
 	ctx, taskCtx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun,
 	rules []protocol.PathMapRule, failed *bool,
-) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, bool) {
+) (*protocol.Action, []protocol.EmbeddedFile, bool) {
 	resolveCtx := taskCtx
 	if secs := msg.OnRun.TimeoutSeconds; secs > 0 {
 		run.actionDeadline = time.Now().Add(time.Duration(secs) * time.Second)
@@ -770,9 +754,9 @@ func (e *Executor) resolveTask(
 		resolveCtx, cancel = context.WithDeadlineCause(taskCtx, run.actionDeadline, errResolveTimedOut)
 		defer cancel()
 	}
-	resolvedRun, resolvedEnvVars, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess, rules)
+	resolvedRun, resolvedFiles, err := resolveAssignment(resolveCtx, msg, sess, rules)
 	if err == nil {
-		return resolvedRun, resolvedEnvVars, resolvedFiles, true
+		return resolvedRun, resolvedFiles, true
 	}
 	switch {
 	case e.stoppedBeforeStart(ctx, msg, sess.ID, taskCtx, failed):
@@ -788,7 +772,7 @@ func (e *Executor) resolveTask(
 	default:
 		e.failResolution(ctx, msg, sess, failed, err)
 	}
-	return nil, nil, nil, false
+	return nil, nil, false
 }
 
 // failResolution publishes the terminal "failed" status for a task that could
@@ -817,10 +801,8 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 // Callers must check [processResult.Err] for start/wait failures and
 // [processResult.Cause] for forced termination.
 // resolvedRun is the OnRun action with its format strings already resolved by
-// the caller; envVars is the merged, format-string-resolved environment-variable
-// map to apply on top of the inherited process environment; handler receives
-// every scrubbed output line.
-func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, lookup *pathmap.Lookup, resolvedRun *protocol.Action, envVars map[string]string, handler OutputHandler) processResult {
+// the caller; handler receives every scrubbed output line.
+func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, lookup *pathmap.Lookup, resolvedRun *protocol.Action, handler OutputHandler) processResult {
 	// The onRun timeout started before resolution, and the embedded-file
 	// writes and log-check compile since can use up the rest. A process
 	// started now would be stopped at once, but under NOTIFY_THEN_TERMINATE it
@@ -834,7 +816,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// strings and environment sets the configured variable. swap_in_place ran
 	// during resolution. translation_file is written at session creation (and
 	// rewritten by buildEffectiveLookup when staging adds rules), not here.
-	action, envVars := applyDeliveries(msg.PathDeliveries, lookup, resolvedRun, envVars)
+	action, deliveryEnv := applyDeliveries(msg.PathDeliveries, lookup, resolvedRun, nil)
 
 	// Swap the job's command name for the operator's worker.commands entry, if
 	// there is one, before exec.Command so the mapped path is what the process
@@ -868,22 +850,13 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		return earlyResult(fault.Ambiguous(fmt.Errorf("apply run-as-user credential: %w", err)), time.Time{})
 	}
 
-	// Merge the session's dynamic environment (accumulated from openjd_env /
-	// openjd_redacted_env / openjd_unset_env directives emitted by environment
-	// actions) on top of the task's static environment variables. Precedence:
-	// session base env (lowest, already filtered once at session creation) <
-	// static env Variables < session dynamic env; openjd_unset_env removes a
-	// variable even if a static entry or the session base environment set it.
-	overrides := envVars
-	if dyn := sess.EnvOverrides(); len(dyn) > 0 {
-		overrides = make(map[string]string, len(envVars)+len(dyn))
-		maps.Copy(overrides, envVars)
-		maps.Copy(overrides, dyn)
-	}
+	// The variable of an environment delivery goes on top of every environment's:
+	// it holds this task's own path rules, which no environment can know.
+	//
 	// The token MarkEnv adds marks every process of the task's tree, so if this
 	// worker is killed the next one on its data directory finds and kills them
 	// (proctree.Ledger.Sweep).
-	cmd.Env = proctree.MarkEnv(envutil.BuildFromBase(sess.BaseEnv(), overrides, sess.EnvUnset()))
+	cmd.Env = proctree.MarkEnv(envutil.BuildFromBase(sess.ActionEnv(deliveryEnv), nil, nil))
 
 	startedAt := time.Now()
 

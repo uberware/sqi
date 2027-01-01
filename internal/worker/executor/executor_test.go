@@ -977,6 +977,38 @@ func TestExecutor_Dispatch_openjdEnvDirective(t *testing.T) {
 	}
 }
 
+// TestExecutor_Dispatch_PathDeliveryBeatsEnvironment pins that the variable of
+// an environment path delivery wins over one an environment exports.
+func TestExecutor_Dispatch_PathDeliveryBeatsEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("subprocess test uses Unix-style exec")
+	}
+
+	capture := &captureOutput{}
+	exec, nc, _ := newTestExecutor(t, capture)
+
+	msg := makeAssign("env", nil)
+	msg.Environments = append(msg.Environments, protocol.AssignEnvironment{
+		Name: "setup",
+		OnEnter: &protocol.Action{
+			Command: "sh",
+			Args:    []string{"-c", "echo 'openjd_env: SQI_TEST_ENV_KEY=from-env'"},
+		},
+	})
+	msg.PathDeliveries = []protocol.PathDelivery{{Kind: "environment", Variable: "SQI_TEST_ENV_KEY"}}
+	msg.PathMap = []protocol.PathMapRule{{SourcePathFormat: "POSIX", SourcePath: "/src", DestinationPath: "/dst"}}
+
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitForStatus(t, nc, 2, 10*time.Second)
+
+	want := capturedLine{stream: "stdout", line: "/src=/dst"}
+	if lines := capture.all(); !slices.Contains(lines, want) {
+		t.Errorf("task output = %v; want it to hold %v", lines, want)
+	}
+}
+
 // TestExecutor_ActiveTaskCount verifies that ActiveTaskCount increments on
 // Dispatch and decrements when the task exits.
 func TestExecutor_ActiveTaskCount(t *testing.T) {

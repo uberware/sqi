@@ -209,7 +209,7 @@ func newUnisolatedSession(t *testing.T, dataDir string) *session.Session {
 // runInSession launches action inside sess as
 // internal/worker/executor.execProcess does: cmd.Dir = sess.WorkDir, Setpgid
 // configured first, isolation.Apply second, environment built from
-// sess.BaseEnv() via envutil.BuildFromBase. It returns the combined
+// sess.ActionEnv via envutil.BuildFromBase. It returns the combined
 // stdout+stderr and the run error (nil on a clean zero-exit).
 func runInSession(sess *session.Session, action *protocol.Action, envOverrides map[string]string) (string, error) {
 	cmd := exec.CommandContext(context.Background(), action.Command, action.Args...)
@@ -218,7 +218,7 @@ func runInSession(sess *session.Session, action *protocol.Action, envOverrides m
 	if err := isolation.Apply(cmd, sess.Credential()); err != nil {
 		return "", fmt.Errorf("apply run-as-user credential: %w", err)
 	}
-	cmd.Env = envutil.BuildFromBase(sess.BaseEnv(), envOverrides, sess.EnvUnset())
+	cmd.Env = envutil.BuildFromBase(sess.ActionEnv(envOverrides), nil, nil)
 
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -583,7 +583,7 @@ func TestIsolation_DaemonSecretAbsentAllowlistedLicensePresent(t *testing.T) {
 	if err := isolation.Apply(cmd, sess.Credential()); err != nil {
 		t.Fatalf("apply credential: %v", err)
 	}
-	cmd.Env = envutil.BuildFromBase(sess.BaseEnv(), nil, sess.EnvUnset())
+	cmd.Env = envutil.BuildFromBase(sess.ActionEnv(nil), nil, nil)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run `env` as %s: %v (output: %q)", renderAUser, err, out)

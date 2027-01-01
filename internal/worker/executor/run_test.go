@@ -157,7 +157,7 @@ func TestTaskActionsCarryCredential(t *testing.T) {
 	e := New(statusPub, mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
 
 	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sess: sess, jobID: msg.JobID}
-	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "true"}, nil, e.outputHandler)
+	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "true"}, e.outputHandler)
 	if result.Err != nil {
 		t.Fatalf("execProcess: %v", result.Err)
 	}
@@ -268,7 +268,7 @@ func TestCredentialFailureResultHasTimes(t *testing.T) {
 	e := New(status.New(discardNATS{}, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
 
 	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sess: sess, jobID: msg.JobID}
-	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "never-started"}, nil, e.outputHandler)
+	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "never-started"}, e.outputHandler)
 	if result.Err == nil {
 		t.Fatal("execProcess: want the credential error")
 	}
@@ -307,7 +307,7 @@ func TestExecProcess_DeadlinePassedStartsNothing(t *testing.T) {
 		actionDeadline: time.Now().Add(-time.Second),
 	}
 	result := e.execProcess(context.Background(), msg, sess, run, nil,
-		&protocol.Action{Command: "true", TimeoutSeconds: 1}, nil, e.outputHandler)
+		&protocol.Action{Command: "true", TimeoutSeconds: 1}, e.outputHandler)
 	if startAttempted {
 		t.Error("the process was started after its timeout had passed")
 	}

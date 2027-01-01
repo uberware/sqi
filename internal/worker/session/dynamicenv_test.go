@@ -60,10 +60,10 @@ func TestDynamicEnv_SetVisibleToSubsequentEnv(t *testing.T) {
 	}
 }
 
-// TestDynamicEnv_UnsetRemovesStaticVariable verifies that openjd_unset_env removes
-// a variable that a static environment Variables entry sets for a subsequent
-// environment.
-func TestDynamicEnv_UnsetRemovesStaticVariable(t *testing.T) {
+// TestDynamicEnv_LaterVariablesBeatAnEarlierUnset verifies that an environment's
+// own variables win over an openjd_unset_env from an environment entered before
+// it.
+func TestDynamicEnv_LaterVariablesBeatAnEarlierUnset(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
@@ -82,9 +82,7 @@ func TestDynamicEnv_UnsetRemovesStaticVariable(t *testing.T) {
 				},
 			},
 			{
-				Name: "consumer",
-				// FOO is set statically here, but the earlier unset directive
-				// must win and remove it from this action's environment.
+				Name:      "consumer",
 				Variables: map[string]string{"FOO": "static-val"},
 				OnEnter: &protocol.Action{
 					Command: "sh",
@@ -100,8 +98,8 @@ func TestDynamicEnv_UnsetRemovesStaticVariable(t *testing.T) {
 	}
 
 	got := readFile(t, filepath.Join(s.WorkDir, "foo.txt"))
-	if got != "[]" {
-		t.Errorf("subsequent env saw FOO=%q; want empty (unset)", got)
+	if want := "[static-val]"; got != want {
+		t.Errorf("subsequent env saw FOO as %q; want %q", got, want)
 	}
 }
 
@@ -259,12 +257,10 @@ func TestDynamicEnv_LongLineDoesNotFailAction(t *testing.T) {
 	}
 }
 
-// TestStaticEnv_MergedResolvedAndCloned verifies the static environment is
-// resolved once at session-create time (against {{Param.*}}), merged across
-// environments with later-overrides-earlier precedence, and returned as a clone
-// the caller may mutate freely. The executor reuses this rather than re-resolving
-// env vars against a merged all-environments scope.
-func TestStaticEnv_MergedResolvedAndCloned(t *testing.T) {
+// TestActionEnv_MergedResolvedAndCloned verifies that ActionEnv holds the
+// variables of every environment, resolved against {{Param.*}}, with a later
+// environment's winning, and that the caller may change the returned map freely.
+func TestActionEnv_MergedResolvedAndCloned(t *testing.T) {
 	dataDir := t.TempDir()
 	mgr := NewManager(filepath.Join(dataDir, "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
 
@@ -282,7 +278,7 @@ func TestStaticEnv_MergedResolvedAndCloned(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	env := s.StaticEnv()
+	env := s.ActionEnv(nil)
 	if env["SHARED"] != "second" {
 		t.Errorf("SHARED = %q; want %q (later environment overrides earlier)", env["SHARED"], "second")
 	}
@@ -292,8 +288,8 @@ func TestStaticEnv_MergedResolvedAndCloned(t *testing.T) {
 
 	// Mutating the returned map must not affect the session's stored copy.
 	env["SHARED"] = "mutated"
-	if again := s.StaticEnv()["SHARED"]; again != "second" {
-		t.Errorf("StaticEnv returned an aliased map: second call SHARED = %q; want %q", again, "second")
+	if again := s.ActionEnv(nil)["SHARED"]; again != "second" {
+		t.Errorf("ActionEnv returned an aliased map: second call SHARED = %q; want %q", again, "second")
 	}
 }
 
