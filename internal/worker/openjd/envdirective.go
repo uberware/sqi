@@ -47,8 +47,8 @@ const (
 //   - Name is the (validated) environment variable name.
 //   - Value is the variable value (set only; empty for unset).
 //   - Raw is the value as printed (set only): for the JSON string form, the
-//     undecoded text between the first '=' and the closing quote; otherwise the
-//     same as Value.
+//     undecoded text between the separating '=' and the closing quote;
+//     otherwise the same as Value.
 //   - Redacted is true when the value originated from openjd_redacted_env and
 //     therefore must never be written to logs in cleartext.
 type EnvOp struct {
@@ -134,13 +134,20 @@ func parseSetDirective(payload string, redacted bool) (EnvOp, error) {
 	}, nil
 }
 
-// rawValue is the value part of a JSON string form's undecoded content. When
-// the separator was itself written as an escape, it is the whole content.
+// rawValue is the value part of a JSON string form's undecoded content: what
+// follows the separator, which is printed as '=' or as its \u003d escape. The
+// content before it is a valid name, so the first of either is the separator.
 func rawValue(quoted string) string {
-	if _, value, ok := strings.Cut(quoted, "="); ok {
-		return value
+	const escaped = `\u003d`
+	for i := range len(quoted) {
+		if quoted[i] == '=' {
+			return quoted[i+1:]
+		}
+		if end := i + len(escaped); end <= len(quoted) && strings.EqualFold(quoted[i:end], escaped) {
+			return quoted[end:]
+		}
 	}
-	return quoted
+	return quoted // not reached: the decoded text holds a separator
 }
 
 // validEnvName reports whether name is a plausible environment variable name per

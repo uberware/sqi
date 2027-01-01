@@ -28,6 +28,31 @@ func TestRedact_EveryFormOfAValue(t *testing.T) {
 	}
 }
 
+// A redacted value shorter than a line of a multi-line value is still scrubbed
+// without the whitespace around it: output rarely carries that whitespace.
+func TestRedact_ShortValueWithSurroundingSpace(t *testing.T) {
+	for _, tc := range []struct{ value, raw, in, want string }{
+		{value: "123\n", raw: `123\n`, in: "pin is 123", want: "pin is <redacted>"},
+		{value: "  ab  ", raw: "  ab  ", in: "ab", want: "<redacted>"},
+	} {
+		s := &Session{}
+		s.redact(openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "PIN", Redacted: true, Value: tc.value, Raw: tc.raw})
+		if got := s.ScrubRedacted(tc.in); got != tc.want {
+			t.Errorf("value %q: ScrubRedacted(%q) = %q; want %q", tc.value, tc.in, got, tc.want)
+		}
+	}
+}
+
+// The value's printed text is scrubbed on its own, even when the directive
+// wrote the separator as an escape and the value holds a literal '='.
+func TestActionLineHandler_ScrubsQuotedTextAfterEscapedSeparator(t *testing.T) {
+	s := &Session{ID: "sess"}
+	s.actionLineHandler(context.Background(), nopLogger())("stdout", `openjd_redacted_env: "K\u003dsec\"ret=zz"`)
+	if got, want := s.ScrubRedacted(`printed sec\"ret=zz`), "printed <redacted>"; got != want {
+		t.Errorf("ScrubRedacted = %q; want %q", got, want)
+	}
+}
+
 func TestRedact_RegistersNothing(t *testing.T) {
 	for name, op := range map[string]openjd.EnvOp{
 		"empty value":  {Kind: openjd.EnvOpSet, Name: "K", Redacted: true},
