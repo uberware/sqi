@@ -293,7 +293,6 @@ func TestCommandPlan_WriteListsEachCommandAndWhereItCameFrom(t *testing.T) {
 }
 
 func TestCapabilitiesCmd_PrintsTheCommandTable(t *testing.T) {
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
 	cfgPath := filepath.Join(t.TempDir(), "sqi-worker.yaml")
 	tool := filepath.ToSlash(filepath.Join(t.TempDir(), "mytool"))
 	if err := os.WriteFile(cfgPath, []byte("worker:\n  commands:\n    mytool:\n      path: \""+tool+"\"\n      args: [\"--flag\"]\n"), 0o600); err != nil {
@@ -379,7 +378,6 @@ func TestBuildCapabilities_AManualSuppressionBeatsAMapping(t *testing.T) {
 }
 
 func TestCapabilitiesCmd_AttributesAMappedTagToWorkerCommands(t *testing.T) {
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
 	// A detector for a tool no machine has, so the tag can only come from the
 	// mapping, whatever this host has installed.
 	tool := filepath.ToSlash(filepath.Join(t.TempDir(), "sqiprobetool"))

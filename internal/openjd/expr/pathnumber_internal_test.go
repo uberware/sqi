@@ -220,9 +220,21 @@ func TestWithNumber_HashThenDigits(t *testing.T) {
 // anything downstream could object".
 //
 // The invariant is "no candidate but the current best is still reachable when
-// the last one is chosen", so the assertion is on live heap across the call,
-// with the collector's pace forced for the duration so it reads retention
-// rather than the pacer. Two cheaper metrics cannot separate the forms:
+// the last one is chosen", so the assertion is on heap growth across the call,
+// measured so that it reads retention and not garbage the collector has yet to
+// reach. Two settings do that, both restored afterwards:
+//
+//   - debug.SetGCPercent overrides GOGC, so that collections run often enough
+//     that transient garbage never accumulates.
+//
+//   - GOMAXPROCS(1) makes the scan and the collector share one thread. With
+//     more, a loaded machine can leave the collector's threads waiting for a
+//     CPU while the scan goes on allocating, and under -race one call
+//     allocates hundreds of megabytes.
+//
+// The enumerating form's match list is reachable by construction, so no
+// collection can free it while the scan runs. Two cheaper metrics cannot
+// separate the forms:
 //
 //   - allocation count: both forms enter the regexp engine once per
 //     candidate, so their malloc counts are nearly equal and a
@@ -234,29 +246,13 @@ func TestWithNumber_HashThenDigits(t *testing.T) {
 //     same length does not help, because the per-call constant the ratio is
 //     meant to cancel does not appear in a two-call baseline.
 //
-//   - live heap separates them once the collector is taken out of the
-//     reading. Left to the default pacer it reads garbage accumulated since
-//     whichever collection fired mid-call, which depends on GOGC, GOMEMLIMIT,
-//     the live heap left by preceding tests and the pacer's state.
-//     debug.SetGCPercent below overrides the environment for the measurement
-//     window and restores it afterwards, so collection runs often enough that
-//     transient garbage never accumulates and what remains is reachable. The
-//     enumerating form's match list is reachable by construction and no pacer
-//     setting can collect it.
-//
-// At the 400,000 candidates below, the scanning form retains under 2 MB in
-// every build mode (plain, -race, -cover, and under hostile GOGC settings),
-// and the enumerating form retains over 14 MB. The 6 MB bound sits between
-// them, biased toward the passing side because a test that fails on correct
-// code is worse than the gap it closes. The retained figure and the live heap
-// it was taken against are logged on every run, so an engine or runtime change
-// moving either side shows up before it becomes a flake or a false green.
+// At the 400,000 candidates below, the scanning form reads under 2 MB, with and
+// without -race and on a loaded machine, and the enumerating form about 18 MB.
+// The 6 MB bound sits between them. The reading and the live heap it was taken
+// against are logged on every run, so an engine or runtime change moving
+// either side shows up before it becomes a flake or a false green.
 func TestWithNumber_ScanIsAllocationBounded(t *testing.T) {
-	// 400,000 candidates rather than 200,000. Raising the count does not
-	// widen the ratio between the two forms, because under -race the
-	// enumerating form's retained reading is itself affected by collection
-	// timing; what the larger count buys is a bigger absolute gap, so the
-	// bound can sit further from both sides in bytes.
+	// Enough candidates that the bound sits megabytes from both forms.
 	const pairs = 400_000
 	// gcPercentDuringMeasurement is low enough that collection is frequent
 	// relative to what one call allocates, so HeapAlloc tracks the live set.
@@ -281,6 +277,7 @@ func TestWithNumber_ScanIsAllocationBounded(t *testing.T) {
 			got[len(got)-8:], want[len(want)-8:])
 	}
 
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(gcPercentDuringMeasurement))
 
 	var before, after runtime.MemStats

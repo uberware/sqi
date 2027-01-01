@@ -56,8 +56,16 @@ func get(t *testing.T, client *http.Client, url string) (*http.Response, error) 
 	return client.Do(req)
 }
 
+// startupTimeout is how long startTestServer waits for a listener. It is far
+// above a normal boot because it only ends a hung one: a start that fails is
+// reported at once. Migrating a fresh SQLite database under the race detector
+// takes seconds of CPU time, so a boot is slow on a machine running other test
+// packages.
+const startupTimeout = time.Minute
+
 // startTestServer boots a real Server on free loopback ports, applies mutate
-// to its Config, waits for the listener, and returns the base URL.
+// to its Config, waits for the listener, and returns the base URL. It fails at
+// once, with the server's error, if the server exits first.
 //
 // Shared by the TLS tests and the plaintext-default test, so the only
 // difference in how they boot a server is the TLS config.
@@ -93,34 +101,36 @@ func startTestServer(t *testing.T, scheme string, mutate func(*Config)) (*Server
 	srv := New(cfg, logger, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- srv.Run(ctx) }()
+	var runErr error // set before exited closes
+	exited := make(chan struct{})
+	go func() {
+		runErr = srv.Run(ctx)
+		close(exited)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case <-exited:
 		case <-time.After(30 * time.Second):
 			t.Error("server did not shut down within 30s")
 		}
 	})
 
-	select {
-	case err := <-done:
-		t.Fatalf("server exited during startup: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
 	dialer := &net.Dialer{Timeout: 200 * time.Millisecond}
-	deadline := time.Now().Add(10 * time.Second)
-	for !time.Now().After(deadline) {
+	start := time.Now()
+	for time.Since(start) < startupTimeout {
+		select {
+		case <-exited:
+			t.Fatalf("server exited during startup: %v", runErr)
+		case <-time.After(50 * time.Millisecond):
+		}
 		c, err := dialer.DialContext(context.Background(), "tcp", httpAddr)
 		if err == nil {
 			_ = c.Close()
 			return srv, scheme + "://" + httpAddr
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("listener did not come up on %s within 10s", httpAddr)
+	t.Fatalf("listener did not come up on %s within %v", httpAddr, startupTimeout)
 	return nil, ""
 }
 

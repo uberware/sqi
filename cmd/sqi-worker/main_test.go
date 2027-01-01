@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,50 +43,31 @@ func captureStdout(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-// withFlagUnchanged resets a flag's Changed state to false for the duration
-// of the test, then restores it.
-//
-// pflag.Flag.Changed is sticky: it flips to true the first time a flag is
-// parsed from the command line and the library never resets it. Flag
-// objects in this binary are package-level singletons registered once in
-// init(), so within a single test process a later test asserting "the flag
-// was omitted" would otherwise observe a stale true left by an earlier test
-// that passed it explicitly, purely as an artifact of test ordering.
-func withFlagUnchanged(t *testing.T, fs *pflag.FlagSet, name string) {
-	t.Helper()
-	f := fs.Lookup(name)
-	if f == nil {
-		t.Fatalf("no such flag: %q", name)
+// resetFlags returns every flag of cmd and its subcommands to its default value
+// and clears pflag.Flag.Changed. Every command in this binary is a package-level
+// singleton shared by the whole test process, and pflag keeps both a flag's
+// value and its Changed mark from one parse to the next, so without this a
+// --force or --data-dir one test passed would still apply to a later test, or
+// to the same test run again, that omits it.
+func resetFlags(cmd *cobra.Command) {
+	reset := func(f *pflag.Flag) {
+		if err := f.Value.Set(f.DefValue); err != nil {
+			panic(fmt.Sprintf("reset --%s to its default %q: %v", f.Name, f.DefValue, err))
+		}
+		f.Changed = false
 	}
-	f.Changed = false
-	// Reset to false, not the saved original: restoring a stale true would
-	// leave exactly the leftover this helper exists to prevent, for
-	// whichever test runs next.
-	t.Cleanup(func() { f.Changed = false })
-}
-
-// resetFlagsChanged clears pflag.Flag.Changed for every flag in cmd's own
-// FlagSet and PersistentFlags, and recurses into every subcommand. Called
-// from prepareRoot before every Execute() so a stale Changed=true left by an
-// earlier test's cobra parse — Changed is sticky, pflag never resets it, and
-// every command in this binary is a package-level singleton reused across
-// the whole test process — cannot leak into a later test that means "this
-// flag was not passed". This is the general form of withFlagUnchanged: every
-// flag in the tree, before every Execute(), so no individual test needs to
-// know which flags an earlier one touched.
-func resetFlagsChanged(cmd *cobra.Command) {
-	cmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
-	cmd.PersistentFlags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+	cmd.Flags().VisitAll(reset)
+	cmd.PersistentFlags().VisitAll(reset)
 	for _, c := range cmd.Commands() {
-		resetFlagsChanged(c)
+		resetFlags(c)
 	}
 }
 
-// prepareRoot sets the args that rootCmd will parse on the next Execute() call
-// and redirects cobra's own output writers (help, usage, error messages) to a
-// discard buffer so test output stays clean.
+// prepareRoot resets every flag to its default, sets the args that rootCmd will
+// parse on the next Execute() call, and redirects cobra's own output writers
+// (help, usage, error messages) to a discard buffer so test output stays clean.
 func prepareRoot(args []string) {
-	resetFlagsChanged(rootCmd)
+	resetFlags(rootCmd)
 	rootCmd.SetArgs(args)
 	var sink bytes.Buffer
 	rootCmd.SetOut(&sink)
@@ -223,10 +205,6 @@ func TestConfigPrintCmd(t *testing.T) {
 
 	t.Run("non-existent config file returns load error", func(t *testing.T) {
 		// Exercise the error-return branch in runConfigPrint when Load fails.
-		// Restore the global config file path after this sub-test so it does not
-		// bleed into later tests (pflag does not reset flag values between
-		// Execute() calls).
-		t.Cleanup(func() { persistentFlags.ConfigFile = "" })
 		prepareRoot([]string{"--config", "/nonexistent/sqi-worker-test.yaml", "config", "print"})
 		err := Execute()
 		if err == nil {
@@ -274,10 +252,6 @@ func TestStartCmd_DryRun(t *testing.T) {
 // loadAndValidateConfig.
 func TestStartCmd_InvalidConfig(t *testing.T) {
 	t.Run("non-existent config file returns load error", func(t *testing.T) {
-		// Restore the global config file path after this sub-test so it does not
-		// bleed into later tests (pflag does not reset flag values between
-		// Execute() calls).
-		t.Cleanup(func() { persistentFlags.ConfigFile = "" })
 		prepareRoot([]string{"start", "--config", "/nonexistent/sqi-worker-test.yaml"})
 		err := Execute()
 		if err == nil {
@@ -305,8 +279,6 @@ func TestCapabilitiesCmd_RunsAndPrints(t *testing.T) {
 // command doesn't show could still make a worker fail a preset's
 // anyOf:["true"] gate at runtime.
 func TestCapabilitiesCmd_ManualSuppression(t *testing.T) {
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
-
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "sqi-worker.yaml")
 	cfgYAML := `
@@ -355,8 +327,6 @@ worker:
 // matches a preset's anyOf:["true"] gate, and a cleared tag ("key=") shows its
 // empty value in start --dry-run rather than reading like a present tag.
 func TestCapabilityOutput_BareAndClearedTags(t *testing.T) {
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
-
 	cfgPath := filepath.Join(t.TempDir(), "sqi-worker.yaml")
 	cfgYAML := "worker:\n  capability_tags:\n    - baretag\n    - \"clearedtag=\"\n"
 	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o644); err != nil {

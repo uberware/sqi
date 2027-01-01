@@ -26,10 +26,22 @@ import (
 // bounded new-work wake ([Scheduler.WakeQueueForTasks]) and the broadcast
 // ([Scheduler.WakeQueue]).
 
+// handoffHold is how long the scenarios' schedulers hold a parked request.
+const handoffHold = 30 * time.Second
+
+// handoffWithin is how soon a wake must lead to a lease, and a walk or a
+// re-park that should follow must be seen. It sits well below the hold, not
+// near a typical run: a wake that never comes leaves the request parked for
+// the whole hold, while one that does come takes milliseconds on an idle
+// machine but, on SQLite, where every walk and lease of the chain waits for
+// the single writer, seconds on a loaded one.
+const handoffWithin = handoffHold / 2
+
 // eachHandoffBackend runs scenario once per store backend (the fake, SQLite,
 // and PostgreSQL when configured), as a subtest named for the backend, with a
-// scheduler over a walk-counting wrapper of a fresh store and a 30 s hold. The
-// scheduler's context ends with the subtest, answering every parked request.
+// scheduler over a walk-counting wrapper of a fresh store that holds requests
+// for [handoffHold]. The scheduler's context ends with the subtest, answering
+// every parked request.
 func eachHandoffBackend(t *testing.T, scenario func(t *testing.T, s *Scheduler, wc *walkCounter)) {
 	t.Helper()
 	eachHandoffBackendWith(t, "f1", nil, scenario)
@@ -57,7 +69,7 @@ func eachHandoffBackendWith(
 				cancel()
 				waitParked(t, s.waiters, 0)
 			})
-			s.leaseHoldTimeout = 30 * time.Second
+			s.leaseHoldTimeout = handoffHold
 			scenario(t, s, wc)
 		})
 	}
@@ -225,6 +237,7 @@ func TestHandoffScenario_LoneIneligibleWorkerWalksOnce(t *testing.T) {
 
 		reportSucceeded(t, s, finishing)
 		waitWalks(t, wc, base+1)
+		waitParked(t, s.waiters, 1) // the walk is over and counted
 		time.Sleep(300 * time.Millisecond)
 		if got := wc.walks(); got != base+1 {
 			t.Fatalf("walks after the report = %d, want 1", got-base)
@@ -232,7 +245,6 @@ func TestHandoffScenario_LoneIneligibleWorkerWalksOnce(t *testing.T) {
 		if got := walksOf(s, leaseTriggerHandoff, "worker_specific"); got != 1 {
 			t.Errorf("hand-off walks skipping work for w1's sake = %d, want 1", got)
 		}
-		waitParked(t, s.waiters, 1)
 		assertNoReply(t, replies["w1"], "w1's request")
 	})
 }
@@ -254,7 +266,7 @@ func TestHandoffScenario_BusyFarmWakesFinisherFirst(t *testing.T) {
 		before := walksBy(s, leaseTriggerHandoff) + walksBy(s, leaseTriggerBroadcast)
 
 		reportSucceeded(t, s, running["w3"])
-		res := awaitLease(t, replies["w3"], time.Second)
+		res := awaitLease(t, replies["w3"], handoffWithin)
 		if len(res.ids) != 1 {
 			t.Fatalf("w3 leased %v, want one task", res.ids)
 		}
@@ -287,14 +299,10 @@ func TestHandoffScenario_ExcludedWorkerPassesOn(t *testing.T) {
 		replies := parkAll(t, s, "w1", "w2")
 		base := wc.walks()
 
-		start := time.Now()
 		reportSucceeded(t, s, finishing)
-		res := awaitLease(t, replies["w2"], time.Second)
+		res := awaitLease(t, replies["w2"], handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
 			t.Fatalf("w2 leased %v, want %v", res.ids, ids)
-		}
-		if took := time.Since(start); took >= time.Second {
-			t.Fatalf("leased %v after the report, want within a second", took)
 		}
 		waitWalks(t, wc, base+2)
 		waitParked(t, s.waiters, 1)
@@ -322,14 +330,10 @@ func TestHandoffScenario_MixedFarmReachesEligibleWorker(t *testing.T) {
 		ids := submitReadyIn(t, wc, "q1", ones(1), &reqs)
 		replies := parkAll(t, s, "w1", "w2")
 
-		start := time.Now()
 		reportSucceeded(t, s, finishing)
-		res := awaitLease(t, replies["w2"], time.Second)
+		res := awaitLease(t, replies["w2"], handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
 			t.Fatalf("w2 leased %v, want %v", res.ids, ids)
-		}
-		if took := time.Since(start); took >= time.Second {
-			t.Fatalf("leased %v after the report, want within a second", took)
 		}
 		if got := walksOf(s, leaseTriggerHandoff, "leased"); got != 1 {
 			t.Errorf("hand-off walks that leased = %d, want 1 (w2's)", got)
@@ -341,14 +345,9 @@ func TestHandoffScenario_MixedFarmReachesEligibleWorker(t *testing.T) {
 
 // TestHandoffScenario_FanOutOnPromotion: a finished task that promotes a
 // dependent step of six tasks wakes six parked workers at once through a
-// new-work chain, and every task is leased well inside the 30 s hold that
-// would answer a request the chain missed.
-//
-// The bound sits well below the hold, not near a typical run. The six woken
-// walks all reach for the step's first ready tasks, so most lose a lease or two
-// before one lands, and on SQLite every attempt waits for the single writer,
-// which can take seconds on a loaded machine. A stalled chain leaves a request
-// parked for the whole hold.
+// new-work chain, and every task is leased within [handoffWithin].
+// The six woken walks all reach for the step's first ready tasks, so most lose
+// a lease or two before one lands.
 func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
@@ -381,8 +380,7 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 		replies := parkAll(t, s, workers...)
 
 		reportSucceeded(t, s, attempts[sub.Tasks[0].ID])
-		const within = 5 * time.Second
-		deadline := time.After(within)
+		deadline := time.After(handoffWithin)
 		for _, id := range workers {
 			select {
 			case res := <-replies[id]:
@@ -394,7 +392,7 @@ func TestHandoffScenario_FanOutOnPromotion(t *testing.T) {
 				}
 			case <-deadline:
 				t.Fatalf("%s got no work within %v of the promotion; new-work walks so far: %s",
-					id, within, walksByOutcome(s, leaseTriggerNewWork))
+					id, handoffWithin, walksByOutcome(s, leaseTriggerNewWork))
 			}
 		}
 		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != len(workers) {
@@ -446,7 +444,7 @@ func TestHandoffScenario_SweepRestartsAStoppedChain(t *testing.T) {
 		assertNoReply(t, replies["w2"], "w2's request")
 
 		s.refreshQueueDepthGauge(s.ctx)
-		res := awaitLease(t, replies["w2"], time.Second)
+		res := awaitLease(t, replies["w2"], handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != avoided.TaskID {
 			t.Fatalf("w2 leased %v, want [%s]", res.ids, avoided.TaskID)
 		}
@@ -495,9 +493,9 @@ func numberedWorkers(n int) []string {
 
 // TestHandoffScenario_SubmissionWakesOnePerReadyTask: a submission of three
 // ready tasks wakes three of ten idle parked workers, not all ten, and the
-// three tasks are leased within a second. Each woken one-core worker that
-// leases ends full and passes the chain to two more, so the chain walks nine
-// times: three walks that lease and six that find nothing.
+// three tasks are leased within [handoffWithin]. Each woken one-core worker
+// that leases ends full and passes the chain to two more, so the chain walks
+// nine times: three walks that lease and six that find nothing.
 func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		oneCore := func(w *store.Worker) { w.CPUCount = 1 }
@@ -509,7 +507,7 @@ func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
 		base := wc.walks()
 
 		s.WakeQueueForTasks("q1", "f1", len(ids))
-		awaitLeased(t, replies, len(ids), time.Second)
+		awaitLeased(t, replies, len(ids))
 		waitWalks(t, wc, base+9)
 		settleWalks(t, wc, base+9)
 		waitParked(t, s.waiters, len(workers)-len(ids))
@@ -528,7 +526,7 @@ func TestHandoffScenario_SubmissionWakesOnePerReadyTask(t *testing.T) {
 // TestHandoffScenario_NewWorkFindsTheOneWorkerThatFits: the five
 // longest-parked workers run the wrong OS for a one-task submission; its
 // one-task wake passes from each to the next until the one matching worker,
-// parked last, leases the task within a second.
+// parked last, leases the task.
 func TestHandoffScenario_NewWorkFindsTheOneWorkerThatFits(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		windows := func(w *store.Worker) { w.OS = "windows" }
@@ -540,7 +538,7 @@ func TestHandoffScenario_NewWorkFindsTheOneWorkerThatFits(t *testing.T) {
 		ids := submitReadyIn(t, wc, "q1", ones(1), onLinuxOnly)
 
 		s.WakeQueueForTasks("q1", "f1", len(ids))
-		res := awaitLease(t, replies["w6"], time.Second)
+		res := awaitLease(t, replies["w6"], handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
 			t.Fatalf("w6 leased %v, want %v", res.ids, ids)
 		}
@@ -569,7 +567,7 @@ func TestHandoffScenario_NewWorkFansOutToEveryIdleWorker(t *testing.T) {
 		if got := parkedOn(s.waiters, "q1"); got != 0 {
 			t.Fatalf("requests still parked right after the wake = %d, want 0", got)
 		}
-		awaitLeased(t, replies, 40, 5*time.Second)
+		awaitLeased(t, replies, 40)
 		if got := walksOf(s, leaseTriggerNewWork, "leased"); got != len(workers) {
 			t.Errorf("new-work walks that leased = %d, want %d", got, len(workers))
 		}
@@ -579,13 +577,13 @@ func TestHandoffScenario_NewWorkFansOutToEveryIdleWorker(t *testing.T) {
 	})
 }
 
-// awaitLeased waits until the replies that arrive within the given time
+// awaitLeased waits until the replies that arrive within [handoffWithin]
 // lease want tasks in all, and fails if they do not. A request that replies is
 // removed from replies.
-func awaitLeased(t *testing.T, replies map[string]<-chan leaseOutcome, want int, within time.Duration) {
+func awaitLeased(t *testing.T, replies map[string]<-chan leaseOutcome, want int) {
 	t.Helper()
 	leased := 0
-	deadline := time.Now().Add(within)
+	deadline := time.Now().Add(handoffWithin)
 	for leased < want {
 		for id, ch := range replies {
 			select {
@@ -599,7 +597,7 @@ func awaitLeased(t *testing.T, replies map[string]<-chan leaseOutcome, want int,
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d tasks leased within %v", leased, want, within)
+			t.Fatalf("%d of %d tasks leased within %v", leased, want, handoffWithin)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -629,8 +627,8 @@ func reportFailed(t *testing.T, s *Scheduler, a store.TaskAttempt, fault bool) {
 // requeued, by a retry (now or after a backoff) or as the worker's own fault,
 // which frees the worker's core without going through a terminal report's
 // hand-off. The requeue's wake must reach that worker, the only one on the
-// farm, which leases the task again within a second rather than after the
-// sweep or its hold.
+// farm, which leases the task again within [handoffWithin] rather than after
+// its hold.
 func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -652,14 +650,10 @@ func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
 				reply := requestLease(s, "w1", "q1")
 				waitParked(t, s.waiters, 1)
 
-				start := time.Now()
 				reportFailed(t, s, a, tc.fault)
-				res := awaitLease(t, reply, 5*time.Second)
+				res := awaitLease(t, reply, tc.delay+handoffWithin)
 				if len(res.ids) != 1 || res.ids[0] != a.TaskID {
 					t.Fatalf("w1 leased %v, want [%s]", res.ids, a.TaskID)
-				}
-				if took := time.Since(start); took >= tc.delay+time.Second {
-					t.Errorf("w1 leased the requeued task %v after the report, want within a second of the %v backoff", took, tc.delay)
 				}
 			})
 		})
@@ -669,7 +663,7 @@ func TestHandoffScenario_RequeuedTaskReachesItsBusyWorker(t *testing.T) {
 // TestHandoffScenario_WorkerFaultWakesTheLoneWorkerAfterItsAvoidance: a worker
 // fault keeps the task off the faulting worker for the retry delay. On a farm
 // with no other worker, that worker's parked request is woken when the
-// avoidance ends and leases the task within a second of it, not at the sweep.
+// avoidance ends and leases the task then, not at the end of its hold.
 func TestHandoffScenario_WorkerFaultWakesTheLoneWorkerAfterItsAvoidance(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		const delay = time.Second // the policy keeps whole seconds
@@ -683,16 +677,12 @@ func TestHandoffScenario_WorkerFaultWakesTheLoneWorkerAfterItsAvoidance(t *testi
 
 		start := time.Now()
 		reportFailed(t, s, a, true)
-		res := awaitLease(t, reply, 5*time.Second)
+		res := awaitLease(t, reply, delay+handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
 			t.Fatalf("w1 leased %v, want [%s]", res.ids, a.TaskID)
 		}
-		took := time.Since(start)
-		if took < delay {
+		if took := time.Since(start); took < delay {
 			t.Errorf("w1 leased the task %v after its fault, want not before the %v avoidance", took, delay)
-		}
-		if took >= delay+time.Second {
-			t.Errorf("w1 leased the task %v after its fault, want within a second of the %v avoidance", took, delay)
 		}
 	})
 }
@@ -701,7 +691,7 @@ func TestHandoffScenario_WorkerFaultWakesTheLoneWorkerAfterItsAvoidance(t *testi
 // avoidance on (the default worker-failure limit), an immediate retry avoids
 // the one-core worker that failed it. That worker is woken for its freed core
 // but cannot see the task; the task's own wake goes to the idle worker, which
-// leases it within a second.
+// leases it.
 func TestHandoffScenario_RetryNeverSpendsItsWakeOnTheAvoidedWorker(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		s.cfg.DefaultMaxAttempts = 3
@@ -712,14 +702,10 @@ func TestHandoffScenario_RetryNeverSpendsItsWakeOnTheAvoidedWorker(t *testing.T)
 		a := runOn(t, wc, "w1", nil)
 		replies := parkAll(t, s, "w1", "w2")
 
-		start := time.Now()
 		reportFailed(t, s, a, false)
-		res := awaitLease(t, replies["w2"], 5*time.Second)
+		res := awaitLease(t, replies["w2"], handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
 			t.Fatalf("w2 leased %v, want [%s]", res.ids, a.TaskID)
-		}
-		if took := time.Since(start); took >= time.Second {
-			t.Errorf("w2 leased the retried task %v after the report, want within a second", took)
 		}
 		assertNoReply(t, replies["w1"], "w1's request")
 	})
@@ -728,8 +714,7 @@ func TestHandoffScenario_RetryNeverSpendsItsWakeOnTheAvoidedWorker(t *testing.T)
 // TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker: the worker that
 // failed a task still had free cores, so its request is parked idle, and it
 // is the longest-parked one when the backoff elapses. The task avoids it, so
-// the backoff's wake goes to the other idle worker, which leases the task
-// within a second of the backoff.
+// the backoff's wake goes to the other idle worker, which leases the task.
 func TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker(t *testing.T) {
 	eachHandoffBackend(t, func(t *testing.T, s *Scheduler, wc *walkCounter) {
 		const backoff = time.Second // the policy keeps whole seconds
@@ -742,7 +727,6 @@ func TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker(t *testing.T) {
 		replies := parkAll(t, s, "w1", "w2")
 		base := wc.walks()
 
-		start := time.Now()
 		reportFailed(t, s, a, false)
 		waitWalks(t, wc, base+1) // w1, woken for its freed core: the task is still in its backoff
 		waitParked(t, s.waiters, 2)
@@ -752,12 +736,9 @@ func TestHandoffScenario_DelayedRetryWakeSkipsTheAvoidedWorker(t *testing.T) {
 		waitWalks(t, wc, base+2)
 		waitParked(t, s.waiters, 2)
 
-		res := awaitLease(t, replies["w2"], 5*time.Second)
+		res := awaitLease(t, replies["w2"], backoff+handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
 			t.Fatalf("w2 leased %v, want [%s]", res.ids, a.TaskID)
-		}
-		if took := time.Since(start); took >= backoff+time.Second {
-			t.Errorf("w2 leased the retried task %v after the report, want within a second of the %v backoff", took, backoff)
 		}
 		assertNoReply(t, replies["w1"], "w1's request")
 	})
@@ -777,7 +758,7 @@ func TestHandoffScenario_WorkerFaultWakesTheFaultingWorkerForItsCoresOnly(t *tes
 		replies := parkAll(t, s, "w1", "w2")
 
 		reportFailed(t, s, a, true)
-		res := awaitLease(t, replies["w2"], time.Second)
+		res := awaitLease(t, replies["w2"], handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != a.TaskID {
 			t.Fatalf("w2 leased %v, want [%s]", res.ids, a.TaskID)
 		}
@@ -865,7 +846,7 @@ func TestHandoffScenario_OtherFarmWorkerDoesNotStopTheChain(t *testing.T) {
 		ids := submitReadyIn(t, wc, "q1", ones(1), nil)
 		s.WakeQueueForTasks("q1", "f1", len(ids))
 
-		res := awaitLease(t, rA, 2*time.Second)
+		res := awaitLease(t, rA, handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
 			t.Fatalf("wA leased %v, want %v", res.ids, ids)
 		}
@@ -899,7 +880,7 @@ func TestHandoffScenario_SweepChainSkipsOtherFarmWorkers(t *testing.T) {
 
 		s.refreshQueueDepthGauge(s.ctx)
 
-		res := awaitLease(t, rA, 2*time.Second)
+		res := awaitLease(t, rA, handoffWithin)
 		if len(res.ids) != 1 || res.ids[0] != ids[0] {
 			t.Fatalf("wA leased %v, want %v", res.ids, ids)
 		}
@@ -938,7 +919,7 @@ func TestHandoffScenario_ChainCoversTheJobsFarmNotTheQueues(t *testing.T) {
 
 				tt.wake(s)
 
-				res := awaitLease(t, rB, 2*time.Second)
+				res := awaitLease(t, rB, handoffWithin)
 				if len(res.ids) != 1 || res.ids[0] != ids[0] {
 					t.Fatalf("wB leased %v, want %v", res.ids, ids)
 				}
@@ -976,7 +957,7 @@ func TestHandoffScenario_FinisherParkedAfterItsHandoffWalksAgain(t *testing.T) {
 		reportSucceeded(t, s, a1)
 		close(g.release)
 
-		res := awaitLease(t, r1, 2*time.Second)
+		res := awaitLease(t, r1, handoffWithin)
 		if len(res.ids) != 1 {
 			t.Fatalf("w1 leased %v, want one task", res.ids)
 		}
@@ -1014,12 +995,12 @@ func TestHandoffScenario_RequestMidWalkDuringANewWorkWakeWalksAgain(t *testing.T
 		g.awaitRead(t) // w1's walk has read no ready steps
 		ids := submitReadyIn(t, wc, "q1", ones(2), nil)
 		s.WakeQueueForTasks("q1", "f1", len(ids))
-		if res := awaitLease(t, replies["w2"], 2*time.Second); len(res.ids) != 1 {
+		if res := awaitLease(t, replies["w2"], handoffWithin); len(res.ids) != 1 {
 			t.Fatalf("w2 leased %v, want one task", res.ids)
 		}
 		close(g.release)
 
-		res := awaitLease(t, r1, 2*time.Second)
+		res := awaitLease(t, r1, handoffWithin)
 		if len(res.ids) != 1 {
 			t.Fatalf("w1 leased %v, want one task", res.ids)
 		}
@@ -1054,7 +1035,7 @@ func TestHandoffScenario_FreedCoresWithoutARequeueWakeTheWorker(t *testing.T) {
 				}
 				reportFailed(t, s, a, fault)
 
-				res := awaitLease(t, replies["w1"], 2*time.Second)
+				res := awaitLease(t, replies["w1"], handoffWithin)
 				if len(res.ids) != 1 {
 					t.Fatalf("w1 leased %v, want one task", res.ids)
 				}

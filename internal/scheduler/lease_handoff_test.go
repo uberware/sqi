@@ -61,7 +61,7 @@ func (c *walkCounter) walksOfWorker(workerID string) int {
 // fails if it serves more.
 func waitWalks(t *testing.T, c *walkCounter, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(handoffWithin)
 	for {
 		got := c.walks()
 		if got == n {

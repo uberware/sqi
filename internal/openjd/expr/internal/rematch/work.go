@@ -30,8 +30,10 @@ const visitedWordsPerStep = 64
 // one step. On the NFA (go1.26.7, Apple M2 Max), copying costs 0.14-0.25 ns
 // an int, so 32 ints cost about one 3.5 ns step; at 32, patterns of 100 to
 // 8,300 groups run at 4.1-7.8 ns a step against 2.8-5.8 for ordinary ones (a
-// value of 16 overcharges: 2.3-3.2 ns). A pattern with at most 14 groups (at
-// most 30 ints, the whole match included) is charged nothing.
+// value of 16 overcharges: 2.3-3.2 ns). Where thousands of threads' slices
+// outgrow the caches, memory speed sets the cost: about 20 ns a step with a
+// 12 MB cache and dual-channel DDR4. A pattern with at most 14 groups (at most
+// 30 ints, the whole match included) is charged nothing.
 const capIntsPerStep = 32
 
 // capSteps is what filling or copying a capture slice of ncap ints costs.

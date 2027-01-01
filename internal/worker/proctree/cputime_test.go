@@ -101,15 +101,12 @@ func TestCPUTime_IncludesReapedChild(t *testing.T) {
 	}
 }
 
-// TestCPUTime_UnitsMatchWallClock pins the clock-tick conversion: one busy
-// process uses about one second of CPU time per second of wall clock. It is
-// not parallel: it needs a whole core.
-// On a Mac it also pins the timebase under Rosetta (GOARCH=amd64 on Apple
-// silicon), where mach_timebase_info would give the wrong one.
-func TestCPUTime_UnitsMatchWallClock(t *testing.T) {
+// TestCPUTime_UnitsMatchProcessTimes pins the clock-tick conversion against the
+// rusage wait4 returns. On a Mac it also pins the timebase under Rosetta
+// (GOARCH=amd64 on Apple silicon), where mach_timebase_info would give the
+// wrong one.
+func TestCPUTime_UnitsMatchProcessTimes(t *testing.T) {
+	t.Parallel()
 	tree, _, _ := startSh(t, busyLoop)
-	first, second := sampleDelta(t, tree, 300*time.Millisecond, 2*time.Second)
-	if d := second - first; d < time.Second || d > 2500*time.Millisecond {
-		t.Fatalf("a busy process used %v of CPU time over 2 s of wall clock; want 1s to 2.5s", d)
-	}
+	checkCPUTimeUnits(t, tree)
 }
