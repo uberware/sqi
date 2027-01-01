@@ -119,16 +119,13 @@ $null = [Console]::In.ReadLine()
 	}
 }
 
-// TestCPUTime_UnitsMatchWallClock pins the 100 ns conversion: one busy process
-// uses about one second of CPU time per second of wall clock. Like
-// TestCPUTime_IncludesExitedChild it is not parallel: it needs a whole core.
-func TestCPUTime_UnitsMatchWallClock(t *testing.T) {
+// TestCPUTime_UnitsMatchProcessTimes pins the 100 ns conversion of the job
+// object's accounting against GetProcessTimes.
+func TestCPUTime_UnitsMatchProcessTimes(t *testing.T) {
+	t.Parallel()
 	tree, _, out := startPowerShell(t, busyScript)
 	waitReady(t, out)
-	first, second := sampleDelta(t, tree, time.Second, 2*time.Second)
-	if d := second - first; d < time.Second || d > 2500*time.Millisecond {
-		t.Fatalf("a busy process used %v of CPU time over 2 s of wall clock; want 1s to 2.5s", d)
-	}
+	checkCPUTimeUnits(t, tree)
 }
 
 // TestCPUTime_FailsAfterRelease checks that a read of a tree's CPU time racing

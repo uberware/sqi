@@ -53,14 +53,6 @@ func hermeticKeygenEnv(t *testing.T) (configPath string) {
 	} {
 		t.Setenv(v, "")
 	}
-	// Every keygen test in this file passes --config explicitly (this
-	// function's return value, or its own), so persistentFlags.ConfigFile
-	// always points at a real path while the test runs, but that path
-	// lives under this test's t.TempDir() and is gone once it returns.
-	// Reset the package-level var so a later test that means to search the
-	// default paths (empty ConfigFile) does not inherit a now-deleted path.
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
-
 	path := filepath.Join(t.TempDir(), "empty-sqi-worker.yaml")
 	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write empty config file: %v", err)
@@ -261,7 +253,6 @@ func TestKeygenCmd_DataDir_ExplicitFlagBeatsConfig(t *testing.T) {
 	explicitDir := filepath.Join(t.TempDir(), "explicit-data")
 	configuredDir := filepath.Join(t.TempDir(), "configured-data")
 	cfgPath := writeWorkerConfigFile(t, configuredDir)
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
 
 	prepareRoot([]string{"keygen", "--config", cfgPath, "--data-dir", explicitDir})
 	_ = captureStdout(t, func() {
@@ -282,12 +273,10 @@ func TestKeygenCmd_DataDir_ExplicitFlagBeatsConfig(t *testing.T) {
 // omitting --data-dir resolves worker.data_dir through the config layer
 // rather than the platform default under the real home directory.
 func TestKeygenCmd_DataDir_ConfigFileHonoredWhenFlagOmitted(t *testing.T) {
-	withFlagUnchanged(t, keygenCmd.Flags(), "data-dir")
 	hermeticKeygenEnv(t)
 
 	configuredDir := filepath.Join(t.TempDir(), "configured-data")
 	cfgPath := writeWorkerConfigFile(t, configuredDir)
-	t.Cleanup(func() { persistentFlags.ConfigFile = "" })
 
 	prepareRoot([]string{"keygen", "--config", cfgPath})
 	_ = captureStdout(t, func() {

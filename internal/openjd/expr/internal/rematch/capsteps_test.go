@@ -3,6 +3,7 @@
 package rematch
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,7 @@ func findFirst(re *Regexp, s string) func(*Work) error {
 // nsPerStep times call, best of three, and divides by its steps.
 func nsPerStep(t *testing.T, call func(*Work) error) (float64, int64) {
 	t.Helper()
-	best := time.Duration(-1)
+	best := time.Duration(math.MaxInt64)
 	var steps int64
 	for range 3 {
 		w := NewWork(nil)
@@ -126,19 +127,47 @@ func nsPerStep(t *testing.T, call func(*Work) error) (float64, int64) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if best < 0 || elapsed < best {
-			best = elapsed
-		}
+		best = min(best, elapsed)
 		steps = w.Steps()
 	}
 	return float64(best.Nanoseconds()) / float64(steps), steps
 }
 
+// nsPerBareCopy times, best of three, copying one slice of ncap ints into each
+// of n others in turn, as a search keeping n such slices does, and returns the
+// time for each 32 ints. The 32 must not come from capSteps: a baseline divided
+// by the charge under test would grow with an undercharge and hide it.
+func nsPerBareCopy(ncap, n int) float64 {
+	src := make([]int, ncap)
+	slices := make([][]int, n)
+	for i := range slices {
+		slices[i] = make([]int, ncap)
+	}
+	const total = 1 << 27 // ints copied in each timing
+	rounds := max(1, total/(ncap*n))
+	best := time.Duration(math.MaxInt64)
+	for range 3 {
+		start := time.Now()
+		for range rounds {
+			for _, dst := range slices {
+				copy(dst, src)
+			}
+		}
+		best = min(best, time.Since(start))
+	}
+	return float64(best.Nanoseconds()) / (float64(rounds*n) * float64(ncap) / 32)
+}
+
 // TestWork_CaptureHeavyCostsAboutAsMuchPerStep pins that a step costs about
 // the same whatever the pattern's capture count. Uncharged, a search starting
 // thousands of threads that each copy thousands of capture slots would count
-// one step per thread and run at hundreds of ns per step against the 3-4 of
+// one step per thread and run at hundreds of ns per step against the 3-6 of
 // ordinary matching.
+//
+// Thousands of large capture slices outgrow the CPU caches, so a copy step
+// runs at the speed of the machine's memory, which can be more than 3x an
+// ordinary step. A pattern that dear must be within 3x a bare copy of slices of
+// the same size and number.
 func TestWork_CaptureHeavyCostsAboutAsMuchPerStep(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timing is not asserted under the race detector")
@@ -150,20 +179,28 @@ func TestWork_CaptureHeavyCostsAboutAsMuchPerStep(t *testing.T) {
 		pattern string
 		subject string
 		call    func(*Regexp, string) func(*Work) error
+		// slices is how many capture slices the search keeps at once: one for
+		// each thread, or for each match findAll returns.
+		slices int
 	}{
-		{"2000 groups, 2000 branches", strings.Repeat("()", 2000) + alternation(2000), strings.Repeat("a", 200), findFirst},
-		{"5000 groups, 5000 branches", strings.Repeat("()", 5000) + alternation(5000), strings.Repeat("a", 40), findFirst},
-		{"500 groups, 500 branches", strings.Repeat("()", 500) + alternation(500), strings.Repeat("a", 5000), findFirst},
-		{"100 groups in sequence", strings.Repeat("([a-z])", 100) + "X", strings.Repeat("a", 20000), findAll},
-		{"7000 groups, findall", strings.Repeat("()", 7000) + "a", strings.Repeat("a", 2000), findAll},
+		{"2000 groups, 2000 branches", strings.Repeat("()", 2000) + alternation(2000), strings.Repeat("a", 200), findFirst, 2000},
+		{"5000 groups, 5000 branches", strings.Repeat("()", 5000) + alternation(5000), strings.Repeat("a", 40), findFirst, 5000},
+		{"500 groups, 500 branches", strings.Repeat("()", 500) + alternation(500), strings.Repeat("a", 5000), findFirst, 500},
+		{"100 groups in sequence", strings.Repeat("([a-z])", 100) + "X", strings.Repeat("a", 20000), findAll, 100},
+		{"7000 groups, findall", strings.Repeat("()", 7000) + "a", strings.Repeat("a", 2000), findAll, 2000},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			re := mustCompile(t, tc.pattern)
 			got, steps := nsPerStep(t, tc.call(re, tc.subject))
 			t.Logf("%.2f ns/step over %d steps; ordinary %.2f ns/step; ratio %.2f", got, steps, base, got/base)
-			if got > 3*base {
-				t.Errorf("%.2f ns/step, more than 3x the ordinary %.2f", got, base)
+			if got <= 3*base {
+				return
+			}
+			bare := nsPerBareCopy(re.matchcap, tc.slices)
+			t.Logf("a bare copy costs %.2f ns per 32 ints; ratio %.2f", bare, got/bare)
+			if got > 3*bare {
+				t.Errorf("%.2f ns/step, more than 3x both an ordinary step (%.2f) and a bare copy (%.2f)", got, base, bare)
 			}
 		})
 	}

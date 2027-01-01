@@ -127,7 +127,7 @@ func parkedOn(r *waiterRegistry, key string) int {
 // waitParked polls until exactly n requests are parked in r.
 func waitParked(t *testing.T, r *waiterRegistry, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(handoffWithin)
 	for {
 		r.mu.Lock()
 		got := 0
