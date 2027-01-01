@@ -281,3 +281,97 @@ func TestManagerCreate_StoppedEntryStillRunsOnExit(t *testing.T) {
 		t.Errorf("environment A's onExit did not run after B's entry was stopped: %v", err)
 	}
 }
+
+// witnessExit is an onExit that appends line, expanded by the shell, to witness.
+func witnessExit(line, witness string) *protocol.Action {
+	return shAction("echo \""+line+"\" >> \""+witness+"\"", 0, nil)
+}
+
+// createExpectingFailure runs Create, which must fail, with an outer
+// environment around inner. Both environments' onExit append to witness, whose
+// content it returns. A non-empty cancelOn cancels Create's context once that
+// file exists.
+func createExpectingFailure(t *testing.T, inner protocol.AssignEnvironment, cancelOn string) string {
+	t.Helper()
+	t.Setenv("CID", "")
+	witness := filepath.Join(t.TempDir(), "witness")
+	inner.Name = "inner"
+	inner.OnExit = witnessExit("inner $CID", witness)
+	msg := &protocol.AssignMsg{
+		JobID: "j",
+		Environments: []protocol.AssignEnvironment{
+			{Name: "outer", OnExit: witnessExit("outer", witness)},
+			inner,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := newOutputTestManager(t)
+	result := make(chan error, 1)
+	go func() {
+		s, err := mgr.Create(ctx, msg)
+		if s != nil {
+			mgr.Cleanup(context.Background(), s, false)
+		}
+		result <- err
+	}()
+	if cancelOn != "" {
+		if !waitForFile(cancelOn, 10*time.Second) {
+			t.Fatal("the inner onEnter never started")
+		}
+		cancel()
+	}
+	if err := awaitRunAction(t, result, 20*time.Second); err == nil {
+		t.Fatal("Create succeeded; want an error")
+	}
+	got, err := os.ReadFile(witness)
+	if err != nil {
+		t.Fatalf("read witness: %v", err)
+	}
+	return string(got)
+}
+
+// TestManagerCreate_FailedOnEnterIsExited: an environment whose onEnter did not
+// succeed is exited, before the ones around it, and its onExit sees what
+// onEnter had set.
+func TestManagerCreate_FailedOnEnterIsExited(t *testing.T) {
+	const setCID = "echo 'openjd_env: CID=c-42'\n"
+	marker := filepath.Join(t.TempDir(), "marker")
+	for _, tc := range []struct {
+		name     string
+		onEnter  *protocol.Action
+		cancelOn string
+	}{
+		{name: "fails", onEnter: shAction(setCID+"exit 1", 0, nil)},
+		{name: "times out", onEnter: shAction(setCID+"sleep 300", 1, nil)},
+		{name: "canceled", onEnter: shAction(setCID+"touch \""+marker+"\"; sleep 300", 0, nil), cancelOn: marker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := createExpectingFailure(t, protocol.AssignEnvironment{OnEnter: tc.onEnter}, tc.cancelOn)
+			if want := "inner c-42\nouter\n"; got != want {
+				t.Errorf("onExit actions wrote %q; want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestManagerCreate_OnEnterThatCannotStartIsExited: the attempt to enter counts,
+// whether or not a process started.
+func TestManagerCreate_OnEnterThatCannotStartIsExited(t *testing.T) {
+	onEnter := &protocol.Action{Command: filepath.Join(t.TempDir(), "no-such-command")}
+	got := createExpectingFailure(t, protocol.AssignEnvironment{OnEnter: onEnter}, "")
+	if want := "inner \nouter\n"; got != want {
+		t.Errorf("onExit actions wrote %q; want %q", got, want)
+	}
+}
+
+// TestManagerCreate_UnresolvableEnvironmentIsNotExited: an environment that
+// fails before its onEnter is about to start is not exited.
+func TestManagerCreate_UnresolvableEnvironmentIsNotExited(t *testing.T) {
+	onEnter := shAction("echo {{Task.Param.X}}", 0, nil)
+	got := createExpectingFailure(t, protocol.AssignEnvironment{OnEnter: onEnter}, "")
+	if want := "outer\n"; got != want {
+		t.Errorf("onExit actions wrote %q; want %q", got, want)
+	}
+}

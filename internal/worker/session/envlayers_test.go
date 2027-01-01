@@ -251,9 +251,9 @@ func TestEnvironmentLayers_UndoneWithoutOnExit(t *testing.T) {
 	}
 }
 
-// The environments entered before one whose onEnter fails are exited without
-// the failed one's variables.
-func TestEnvironmentLayers_FailedEnterIsUndone(t *testing.T) {
+// An environment whose onEnter fails is exited with its variables, and the ones
+// around it are then exited without them.
+func TestEnvironmentLayers_FailedEnterIsExited(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
@@ -262,13 +262,13 @@ func TestEnvironmentLayers_FailedEnterIsUndone(t *testing.T) {
 		JobID: "j",
 		Environments: []protocol.AssignEnvironment{
 			{Name: "a", Variables: map[string]string{"V": "a"}, OnExit: showV("a-out", "")},
-			{Name: "b", Variables: map[string]string{"V": "b"}, OnEnter: shEnvAction("exit 1")},
+			{Name: "b", Variables: map[string]string{"V": "b"}, OnEnter: shEnvAction("exit 1"), OnExit: showV("b-out", "")},
 		},
 	}, WithOutput(rec.sink))
 	if err == nil {
 		t.Fatal("Create succeeded; want the onEnter failure")
 	}
-	if got, want := shownV(rec), []string{"a-out [a]"}; !slices.Equal(got, want) {
+	if got, want := shownV(rec), []string{"b-out [b]", "a-out [a]"}; !slices.Equal(got, want) {
 		t.Errorf("actions printed %q; want %q", got, want)
 	}
 }

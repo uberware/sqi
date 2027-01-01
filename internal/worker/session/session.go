@@ -164,7 +164,7 @@ type Session struct {
 
 	mu          sync.Mutex
 	activeTasks []string                     // task IDs currently executing; managed via AddTask / RemoveTask
-	enteredEnvs []protocol.AssignEnvironment // environments entered in declaration order; nil after ExitEnvironments
+	enteredEnvs []protocol.AssignEnvironment // environments whose entry was attempted, in declaration order; nil after ExitEnvironments
 
 	// layers holds one [envLayer] per environment not yet exited, outermost
 	// first, including the one whose onEnter or onExit is running. Guarded by
@@ -348,8 +348,10 @@ func (s *Session) ActiveTaskIDs() []string {
 	return ids
 }
 
-// ExitEnvironments runs each entered environment's OnExit action in reverse
-// entry order, whatever the session's outcome.
+// ExitEnvironments runs, in reverse entry order, the OnExit action of each
+// environment whose entry was attempted (see enterOne), including one whose
+// OnEnter failed, timed out, was canceled or did not start, whatever the
+// session's outcome.
 //
 // All teardown actions are attempted even if an earlier one fails. Errors
 // from individual OnExit actions are logged as warnings and the first one is
@@ -800,10 +802,10 @@ func (m *Manager) prepareSessionsDir(sessionID string, isolated bool) (string, e
 // <session_root>/<session_id>/, and enters each environment in
 // declaration order.
 //
-// If any OnEnter action fails, already-entered environments are exited in
-// reverse order and the working directory is removed before the
-// error is returned. Create returns either a ready-to-use session and a nil
-// error, or nil and a non-nil error.
+// If an environment fails to enter, those whose entry was attempted are exited
+// in reverse order (see [Session.ExitEnvironments]) and the working directory is
+// removed before the error is returned. Create returns either a ready-to-use
+// session and a nil error, or nil and a non-nil error.
 //
 // On success the returned Session is ready for task execution.
 func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...CreateOption) (*Session, error) {
@@ -946,10 +948,9 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 
 	// Enter environments in declaration order.
 	if err := s.enterEnvironments(ctx, msg.Environments, m.logger); err != nil {
-		// enterEnvironments already tore down the entered environments in
-		// reverse. Remove the working directory so the caller gets nil, err
-		// and need not call Cleanup. The session is discarded, so close its
-		// credential here.
+		// enterEnvironments already tore the environments down. Remove the
+		// working directory so the caller gets nil, err and need not call
+		// Cleanup. The session is discarded, so close its credential here.
 		s.forget()
 		closeCredential(ctx, cred, sessionID, m.logger)
 		if rmErr := os.RemoveAll(workDir); rmErr != nil {
@@ -1023,13 +1024,14 @@ func (m *Manager) Cleanup(ctx context.Context, s *Session, failed bool) {
 // ── Environment entry ─────────────────────────────────────────────────────────
 
 // enterEnvironments enters each environment in envs in declaration order.
-// If any OnEnter action fails, already-entered environments are torn down
-// in reverse order before the error is returned, also when ctx was canceled.
+// If an environment fails to enter, the environments whose entry was attempted,
+// that one included when it got as far as its OnEnter, are torn down in reverse
+// order before the error is returned, also when ctx was canceled.
 func (s *Session) enterEnvironments(ctx context.Context, envs []protocol.AssignEnvironment, logger *slog.Logger) error {
 	for i, env := range envs {
 		env.EmbeddedFiles = fmtres.NameFiles(fmt.Sprintf("environment %d", i), env.EmbeddedFiles)
 		if err := s.enterOne(ctx, env, logger); err != nil {
-			// Abort: tear down already-entered environments in reverse.
+			// Abort: tear down in reverse.
 			logger.WarnContext(
 				ctx, "session: environment entry failed — tearing down entered environments",
 				slog.String("session_id", s.ID),
@@ -1050,8 +1052,9 @@ func (s *Session) enterEnvironments(ctx context.Context, envs []protocol.AssignE
 }
 
 // enterOne writes the environment's embedded files and runs its OnEnter action.
-// On success, env is appended to s.enteredEnvs so ExitEnvironments includes it
-// in teardown.
+// Once the environment has resolved and its files are written, its entry counts
+// as attempted: it is appended to s.enteredEnvs, so ExitEnvironments includes it
+// in teardown however OnEnter ends.
 //
 // enterOne is called only from enterEnvironments, during Create, before the
 // session is shared with other goroutines, so it appends to s.enteredEnvs
@@ -1074,7 +1077,11 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 		return fmt.Errorf("write embedded files: %w", err)
 	}
 
+	// The layer and the record are added together: ExitEnvironments removes one
+	// layer for each recorded environment. Anything that can fail in starting
+	// OnEnter belongs below, so that a failure there still runs OnExit.
 	layer := s.pushLayer(resolvedVars)
+	s.enteredEnvs = append(s.enteredEnvs, env)
 	if resolvedEnter != nil {
 		logger.InfoContext(
 			ctx, "session: entering environment",
@@ -1082,8 +1089,6 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("env", env.Name),
 		)
 		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, envutil.BuildFromBase(s.ActionEnv(nil), nil, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger, layer)); err != nil {
-			// Not entered, so not exited: nothing else removes its layer.
-			s.popLayer()
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -1092,10 +1097,6 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("env", env.Name),
 		)
 	}
-
-	// Record as entered so ExitEnvironments includes it in reverse-order
-	// teardown. No lock: the session is not shared yet.
-	s.enteredEnvs = append(s.enteredEnvs, env)
 	return nil
 }
 

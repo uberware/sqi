@@ -792,16 +792,17 @@ entered counts as in flight: its `onEnter` actions get the same grace, and one
 still running at the end of it is stopped by its `cancelation:` method and the
 task is reported as `worker_shutdown`. A job or task cancel likewise reaches an
 `onEnter` in progress, and the task is reported as `canceled`. When an `onEnter`
-fails or is stopped, every environment already entered still runs its
-`onExit`, bounded only by that action's own `timeout:`. The worker keeps
-heartbeating throughout the drain, so a long grace period does not cost it its
-tasks.
+fails, is stopped or cannot start, its own environment and every one entered
+before it still run their `onExit`, each bounded only by that action's own
+`timeout:`. The worker keeps heartbeating throughout the drain, so a long grace
+period does not cost it its tasks.
 
 On machines an autoscaler terminates, set the autoscaler's termination hook to
 at least the grace period plus a third of it, plus, for jobs that use
 environments, the notify period of an entering environment whose
 `cancelation:` is `NOTIFY_THEN_TERMINATE` (30 s unless the template sets one,
-600 s at most) and the `onExit` timeouts of the environments already entered ([Capacity groups](capacity.md#draining-and-shutdown_grace_period)).
+600 s at most) and the `onExit` timeouts of that environment and the ones already
+entered ([Capacity groups](capacity.md#draining-and-shutdown_grace_period)).
 Must be `> 0`.
 
 ```yaml
