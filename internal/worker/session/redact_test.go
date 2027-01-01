@@ -3,6 +3,7 @@
 package session
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -59,4 +60,17 @@ func TestTaskLogNote(t *testing.T) {
 		t.Errorf("sink records = %+v; want %+v", got, want)
 	}
 	(&Session{}).taskLogNote("no sink") // must not panic
+}
+
+func TestActionLineHandler_WarningFollowsItsLine(t *testing.T) {
+	rec := &recordingSink{}
+	s := &Session{ID: "sess", output: rec.sink}
+	s.actionLineHandler(context.Background(), nopLogger())("stdout", "openjd_env: NOVALUE")
+	want := []sinkRecord{
+		{sessionID: "sess", stream: "stdout", line: "openjd_env: NOVALUE"},
+		{sessionID: "sess", stream: "stderr", line: "sqi: ignored a malformed openjd_env line: want NAME=value"},
+	}
+	if got := rec.all(); !slices.Equal(got, want) {
+		t.Errorf("sink records = %+v; want %+v", got, want)
+	}
 }
