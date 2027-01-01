@@ -197,7 +197,7 @@ type slot struct {
 	out      bool                // copied back after it
 	entry    protocol.StageEntry // the first entry for the path
 	location expr.PathMapRule    // the path as a rule's source, to compare others with
-	paths    []string            // the path as each entry spells it, without repeats
+	paths    []string            // the path as each entry spells it, without repeats or a URI's trailing slashes
 }
 
 // rel is the slot's path below the scratch directory. The subdirectory keeps
@@ -216,16 +216,17 @@ func slots(entries []protocol.StageEntry) []slot {
 		if !in && !back {
 			continue
 		}
-		location := protocol.PathMapRule{SourcePathFormat: protocol.DetectSourceFormat(e.Path, true), SourcePath: e.Path}.Expr()
+		rule := protocol.FolderRule(e.Path, "", true)
+		path, location := rule.SourcePath, rule.Expr()
 		if k := slices.IndexFunc(out, func(s slot) bool { return s.location.SameSource(location) }); k >= 0 {
 			out[k].in = out[k].in || in
 			out[k].out = out[k].out || back
-			if !slices.Contains(out[k].paths, e.Path) {
-				out[k].paths = append(out[k].paths, e.Path)
+			if !slices.Contains(out[k].paths, path) {
+				out[k].paths = append(out[k].paths, path)
 			}
 			continue
 		}
-		out = append(out, slot{index: i, in: in, out: back, entry: e, location: location, paths: []string{e.Path}})
+		out = append(out, slot{index: i, in: in, out: back, entry: e, location: location, paths: []string{path}})
 	}
 	return out
 }
@@ -248,11 +249,7 @@ func (s *Stager) prepareEntries(ctx context.Context, scratchDir string, entries 
 			}
 		}
 		for _, path := range sl.paths {
-			rules = append(rules, protocol.PathMapRule{
-				SourcePathFormat: protocol.DetectSourceFormat(path, exprJob),
-				SourcePath:       path,
-				DestinationPath:  dest,
-			})
+			rules = append(rules, protocol.FolderRule(path, dest, exprJob))
 		}
 	}
 	return rules, nil

@@ -232,6 +232,8 @@ type Session struct {
 	ledger *proctree.Ledger
 	// watchContainers stops the containers of a process the worker stops.
 	watchContainers ContainerWatch
+	// forget removes the session's [SessionRecord].
+	forget func()
 
 	// stallInterval is the Manager's stall sampling interval; see
 	// [WithStallSampleInterval].
@@ -554,6 +556,7 @@ type Manager struct {
 	// [stall.DefaultInterval]. Handed to every session.
 	stallSampleInterval time.Duration
 	watchContainers     ContainerWatch
+	record              SessionRecord
 }
 
 // ContainerWatch notes the containers already named in workDir and returns a
@@ -562,6 +565,13 @@ type Manager struct {
 // worker has stopped that process: `docker run` leaves its container running
 // when it is signaled.
 type ContainerWatch func(workDir string) (stop func())
+
+// SessionRecord records that a session working in workDir is open and returns a
+// function that forgets it, so that the next worker can stop the containers the
+// session leaves running if this one is killed (see
+// internal/worker/containers). It is called before the session's first process
+// starts, and the function it returns once its environments have exited.
+type SessionRecord func(workDir string) (forget func())
 
 // ManagerOption customizes a Manager constructed by NewManager, e.g.
 // WithSessionRootMode or WithCommands.
@@ -594,6 +604,11 @@ func WithContainers(watch ContainerWatch) ManagerOption {
 	return func(m *Manager) { m.watchContainers = watch }
 }
 
+// WithSessionRecord records every session this Manager creates while it is open.
+func WithSessionRecord(record SessionRecord) ManagerOption {
+	return func(m *Manager) { m.record = record }
+}
+
 // stopper calls watch on workDir and returns the function that stops the
 // containers named since; with a nil watch it does nothing.
 func (watch ContainerWatch) stopper(workDir string) func() {
@@ -601,6 +616,15 @@ func (watch ContainerWatch) stopper(workDir string) func() {
 		return func() {}
 	}
 	return watch(workDir)
+}
+
+// open calls record on workDir and returns the function that forgets the
+// session; with a nil record it does nothing.
+func (record SessionRecord) open(workDir string) func() {
+	if record == nil {
+		return func() {}
+	}
+	return record(workDir)
 }
 
 // WithStallSampleInterval sets how often a session's environment action with a
@@ -928,6 +952,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 		output:          co.output,
 		meter:           co.meter,
 		watchContainers: m.watchContainers,
+		forget:          m.record.open(workDir),
 		// Fresh per assignment, and set before enterEnvironments runs so
 		// every environment table built during entry shares it. See the
 		// exprBudget field.
@@ -942,6 +967,7 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 		// reverse. Remove the working directory so the caller gets nil, err
 		// and need not call Cleanup. The session is discarded, so close its
 		// credential here.
+		s.forget()
 		closeCredential(ctx, cred, sessionID, m.logger)
 		if rmErr := os.RemoveAll(workDir); rmErr != nil {
 			m.logger.WarnContext(
@@ -976,6 +1002,8 @@ func (m *Manager) Cleanup(ctx context.Context, s *Session, failed bool) {
 			slog.Any("error", err),
 		)
 	}
+
+	s.forget()
 
 	// The session's run-as-user credential (if any) is closed here on the
 	// normal path, as Create's error paths close it on theirs. It is closed

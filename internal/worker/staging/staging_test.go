@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uberware/sqi/internal/openjd/expr"
 	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/staging"
@@ -559,6 +560,27 @@ func TestStager_OnePathInSeveralParameters(t *testing.T) {
 				t.Errorf("output = %q, %v; want %q", got, err, "out")
 			}
 		})
+	}
+}
+
+// TestStager_URIFolderWithATrailingSlash stages a URI folder named with and
+// without a trailing slash to one scratch copy, and maps what is below it.
+func TestStager_URIFolderWithATrailingSlash(t *testing.T) {
+	for _, exprJob := range []bool{true, false} {
+		s := staging.New(t.TempDir(), "", true, discard())
+		rules, _, err := s.StageIn(t.Context(), "job", "attempt", []protocol.StageEntry{
+			{Path: "s3://b/d/", Direction: "OUT"}, {Path: "s3://b/d", Direction: "OUT"},
+		}, nil, exprJob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rules) != 1 {
+			t.Fatalf("exprJob %v: rules = %+v, want one", exprJob, rules)
+		}
+		want := filepath.Join(rules[0].DestinationPath, "x.exr")
+		if got, _ := expr.MapPath("s3://b/d/x.exr", []expr.PathMapRule{rules[0].Expr()}, expr.PathNative); got != want {
+			t.Errorf("exprJob %v: a path below the folder maps to %q, want %q", exprJob, got, want)
+		}
 	}
 }
 

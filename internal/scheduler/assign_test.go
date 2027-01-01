@@ -700,6 +700,21 @@ func TestBuildPathMap(t *testing.T) {
 			},
 		},
 		{
+			name: "URI source roots lose the slashes that end their path",
+			locs: []store.StorageLocation{
+				{Name: "assets", Roots: map[string]string{"default": "s3://my-bucket/assets/", "cloud_aws": "/local/assets/"}},
+				{Name: "bucket", Roots: map[string]string{"default": "gs://my-bucket/", "cloud_aws": "/local/bucket"}},
+				{Name: "host", Roots: map[string]string{"default": "file:///", "cloud_aws": "/host"}},
+			},
+			compute: "cloud_aws",
+			exprJob: true,
+			wantRules: []protocol.PathMapRule{
+				{SourcePathFormat: "URI", SourcePath: "s3://my-bucket/assets", DestinationPath: "/local/assets/"},
+				{SourcePathFormat: "URI", SourcePath: "gs://my-bucket", DestinationPath: "/local/bucket"},
+				{SourcePathFormat: "URI", SourcePath: "file://", DestinationPath: "/host"},
+			},
+		},
+		{
 			name: "bare drive roots gain their separator",
 			locs: []store.StorageLocation{
 				{Name: "proj", Roots: map[string]string{"default": "P:", "cloud_aws": "/mnt/p"}},

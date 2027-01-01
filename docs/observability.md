@@ -323,8 +323,15 @@ container, which has the notify period to exit. A container started with
   logs a warning when it stops the action, and the older ones' containers are
   left running.
 - Nothing is stopped when a task or action ends by itself, whatever its exit
-  code, or when the worker is killed outright: a restarted worker stops the
-  processes its predecessor left running, but not their containers.
+  code.
+- When a worker is killed outright, its containers run until a worker starts
+  again on the same [`data_dir`](worker-configuration.md#workerdata_dir). Before
+  it registers, that worker kills every container named in the working directory
+  of a session its predecessor had open, a service an `onEnter` started included.
+  It does not touch the containers of other workers on the host, or of sessions
+  that had ended. It waits at most about 10 seconds for Docker, and starts
+  whether or not Docker answers; a container it could not ask about is tried
+  again at the next start.
 - The limits above apply: the worker's own daemon, over a local socket or pipe,
   with access to it, and not Podman. If the worker cannot reach the daemon, or
   the daemon refuses, it logs a warning naming the container. A container that

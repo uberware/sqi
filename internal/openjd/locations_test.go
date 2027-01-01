@@ -278,6 +278,28 @@ func TestJoinPath_S3TrailingSlash(t *testing.T) {
 	}
 }
 
+// A URI root keeps the slashes of its "://".
+func TestJoinPath_URIRoots(t *testing.T) {
+	for _, tc := range []struct{ root, rel, want string }{
+		{"file:///", "/srv/a.exr", "file:///srv/a.exr"},
+		{"file://", "/srv/a.exr", "file:///srv/a.exr"},
+		{"FILE://", "/srv/a.exr", "FILE:///srv/a.exr"},
+		{"file:///srv/", "/a.exr", "file:///srv/a.exr"},
+		{"gs://", "/bucket/a.exr", "gs://bucket/a.exr"},
+		{"gs://bucket", "/a.exr", "gs://bucket/a.exr"},
+		{"gs://bucket/", "/a.exr", "gs://bucket/a.exr"},
+		{"https://host/p//", "/a.exr", "https://host/p/a.exr"},
+		{"s3://", "/bucket/a.exr", "s3://bucket/a.exr"},
+		{"file:///", "/", "file:///"},
+		{"gs://", "", "gs://"},
+		{"/", "/a.exr", "/a.exr"},
+	} {
+		if got := openjd.JoinPath(tc.root, tc.rel); got != tc.want {
+			t.Errorf("JoinPath(%q, %q) = %q, want %q", tc.root, tc.rel, got, tc.want)
+		}
+	}
+}
+
 func TestJoinPath_WindowsStyle(t *testing.T) {
 	result := openjd.JoinPath(`\\server\share`, "/renders/frame.exr")
 	// Windows-style root should use backslash separator.

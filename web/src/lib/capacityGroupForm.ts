@@ -238,7 +238,7 @@ export function validateValues(v: FormValues, providers?: ProviderContext): Fiel
       const raw = v[field].trim()
       const n = wholeNumber(raw)
       if (raw !== '' && (n === undefined || n < 0))
-        errors[field] = `${label} must be a whole number.`
+        errors[field] = `${label} must be a whole number of at least 0.`
     }
     const { error } = parseTags(v.tags)
     if (error !== undefined) errors.tags = error

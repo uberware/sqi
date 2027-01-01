@@ -183,9 +183,23 @@ describe('buildInput', () => {
     expect(buildInput(values, g).machine_profile).toEqual({ cpu_count: 8, scratch_gb: 500 })
   })
 
-  it('rejects scratch space that is not a whole number', () => {
-    const values = { ...valuesFromGroup(group()), scratchGb: '1.5' }
-    expect(validateValues(values).scratchGb).toBe('Scratch space must be a whole number.')
+  it.each([
+    ['ramMb', 'RAM'],
+    ['gpuCount', 'GPU count'],
+    ['gpuMemoryMb', 'GPU memory'],
+    ['scratchGb', 'Scratch space'],
+  ] as const)('rejects a %s that is fractional or negative', (field, label) => {
+    for (const text of ['1.5', '-1']) {
+      const values = { ...valuesFromGroup(group()), [field]: text }
+      expect(validateValues(values)[field]).toBe(`${label} must be a whole number of at least 0.`)
+    }
+    expect(validateValues({ ...valuesFromGroup(group()), [field]: '0' })[field]).toBeUndefined()
+  })
+
+  it('keeps a server error about a profile amount in the form', () => {
+    // A named group shows no machine fields to put it on.
+    const line = 'machine_profile.ram_mb -1 must be at least 0'
+    expect(mapServerErrors(line)).toEqual({ fields: {}, form: [line] })
   })
 
   it('hands a named group back the profile it loaded', () => {

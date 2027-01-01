@@ -6,6 +6,7 @@ package session
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -83,6 +84,52 @@ func TestEnvironmentActions_StopTheirContainersOnlyWhenStopped(t *testing.T) {
 			if watched != tt.wantWatched || len(stopped) != tt.wantStopped {
 				t.Errorf("watched %d, stopped %d; want %d, %d (create error %v)",
 					watched, len(stopped), tt.wantWatched, tt.wantStopped, err)
+			}
+		})
+	}
+}
+
+// A session is recorded before any of its actions runs and forgotten once its
+// environments have exited, while its working directory is still there.
+func TestManager_RecordsASessionWhileItsActionsCanRun(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		onEnter string
+		want    []string
+	}{
+		{"ended", "true", []string{"record", "start", "start", "forget"}},
+		{"onEnter failed", "exit 3", []string{"record", "start", "forget"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var events []string
+			var recorded string
+			mgr := NewManager(filepath.Join(t.TempDir(), "sessions"), false, isolation.NewFake(nil),
+				workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger(),
+				WithContainers(func(string) func() {
+					events = append(events, "start")
+					return func() {}
+				}),
+				WithSessionRecord(func(workDir string) func() {
+					recorded = workDir
+					events = append(events, "record")
+					return func() {
+						if _, err := os.Stat(workDir); err != nil {
+							t.Errorf("forgotten after its directory was removed: %v", err)
+						}
+						events = append(events, "forget")
+					}
+				}))
+			s, err := mgr.Create(context.Background(), &protocol.AssignMsg{JobID: "job-1", Environments: []protocol.AssignEnvironment{{
+				Name: "env", OnEnter: shAction(tt.onEnter, 0, nil), OnExit: shAction("true", 0, nil),
+			}}})
+			if err == nil {
+				if recorded != s.WorkDir {
+					t.Errorf("recorded %q, want %q", recorded, s.WorkDir)
+				}
+				mgr.Cleanup(context.Background(), s, false)
+			}
+			if !slices.Equal(events, tt.want) {
+				t.Errorf("events = %q, want %q", events, tt.want)
 			}
 		})
 	}
