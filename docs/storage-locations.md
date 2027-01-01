@@ -88,7 +88,8 @@ sqi applies two mechanisms:
   `https://`) in a job that declares the EXPR extension, `WINDOWS` for a root
   with a backslash or a drive letter, and `POSIX` otherwise. A `URI` source
   matches at `/` boundaries, with its scheme and host or bucket compared
-  whole and case-insensitively, and its path exactly. A `URI` root with no
+  whole and case-insensitively, and its path exactly. Slashes at the end of a
+  URI root are left out of the rule. A `URI` root with no
   host or bucket, such as `gs://` or `file:///`, matches only URIs that have
   none: `file:///` matches `file:///srv/a` but not `file://nas/srv/a`, and
   `gs://` matches no bucket. To map several buckets, give each one its own

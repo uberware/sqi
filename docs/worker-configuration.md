@@ -470,10 +470,11 @@ worker:
 | **Env var** | `SQI_WORKER_DATA_DIR` |
 
 Directory holding the worker ID file (`worker.id`), the worker's lock
-(`worker.lock`), its process-tree ledger (`proctrees/`), the default location
-of the nkey seed (`worker.nk`), and on Windows the DPAPI-encrypted run-as-user
-credential store (`<data_dir>\isolation\`). Created on first start as a
-private (`0700`) directory, and never widened for run-as-user traversal.
+(`worker.lock`), its process-tree ledger (`proctrees/`), its record of open
+sessions (`opensessions/`), the default location of the nkey seed (`worker.nk`),
+and on Windows the DPAPI-encrypted run-as-user credential store
+(`<data_dir>\isolation\`). Created on first start as a private (`0700`)
+directory, and never widened for run-as-user traversal.
 
 The worker ID lets the server recognize this worker across restarts. Do not
 delete `worker.id` unless you intend to re-register as a new worker. For
@@ -497,8 +498,11 @@ processes. It logs `killed a process tree the previous worker left running`
 for each tree, waits at most 5 seconds, and never kills a process it cannot
 prove was recorded. Windows needs none of this: a tree's job object dies with
 the worker, ending what is in it. A packaged app outside the job keeps running
-(see [`isolation`](#isolation--run-as-user-task-execution)). Four other cases are
-not covered:
+(see [`isolation`](#isolation--run-as-user-task-execution)). On every platform,
+the next worker then stops the Docker containers of the sessions its predecessor
+had open, which `<data_dir>/opensessions/` records (see
+[Stopping containers](observability.md#stopping-containers)). Four other cases
+are not covered:
 
 - A worker that is killed and not restarted. Its trees run until their work
   ends, while the server reclaims their tasks for other workers.

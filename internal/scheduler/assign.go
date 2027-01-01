@@ -485,11 +485,7 @@ func buildPathMap(locs []store.StorageLocation, computeLocation string, exprJob 
 			continue
 		}
 
-		rules = append(rules, protocol.PathMapRule{
-			SourcePathFormat: protocol.DetectSourceFormat(defaultRoot, exprJob),
-			SourcePath:       defaultRoot,
-			DestinationPath:  destRoot,
-		})
+		rules = append(rules, protocol.FolderRule(defaultRoot, destRoot, exprJob))
 	}
 	return rules
 }
@@ -543,8 +539,7 @@ func resolveLocURIsInParamValue(
 // ordinary path text and passes through, as OpenJD passes an unmapped URI.
 //
 // The test is [openjd.IsS3Root], not the general URI test [expr.IsURIPath]:
-// s3:// is the only object-store scheme a storage location accepts as a root
-// (any other root is treated as a filesystem path).
+// s3:// is the only object-store scheme workers can stage.
 type unstagedObjectStoreError struct {
 	Path string // the s3:// path the reference resolved to
 }

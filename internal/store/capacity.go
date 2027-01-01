@@ -316,15 +316,39 @@ func (g CapacityGroup) Validate() error {
 		bad("provider %q needs a named group: it wakes machines it already knows", CapacityProviderWakeOnLAN)
 	}
 	errs = append(errs, g.validateScaling()...)
-	if g.Kind == CapacityGroupSized && g.Profile.CPUCount < 1 {
-		bad("a sized group's profile must declare cpu_count of at least 1")
-	}
+	errs = append(errs, g.validateProfile()...)
 	switch g.RetireAction {
 	case CapacityRetireSleep, CapacityRetireShutdown:
 	default:
 		bad("retire_action %q must be %q or %q", g.RetireAction, CapacityRetireSleep, CapacityRetireShutdown)
 	}
 	return errors.Join(errs...)
+}
+
+// validateProfile checks the amounts the machine profile declares.
+func (g CapacityGroup) validateProfile() []error {
+	var errs []error
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
+	p := g.Profile
+	if g.Kind == CapacityGroupSized && p.CPUCount < 1 {
+		bad("a sized group's profile must declare cpu_count of at least 1")
+	}
+	for _, f := range []struct {
+		name   string
+		amount int
+	}{
+		{"cpu_count", p.CPUCount},
+		{"ram_mb", p.RAMMb},
+		{"gpu_count", p.GPUCount},
+		{"gpu_memory_mb", p.GPUMemoryMb},
+		{"scratch_gb", p.ScratchGB},
+	} {
+		if f.amount < 0 {
+			bad("machine_profile.%s %d must be at least 0", f.name, f.amount)
+		}
+	}
+	return errs
 }
 
 // validateScaling checks the machine counts and the timing rules.

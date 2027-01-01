@@ -31,6 +31,17 @@ func DetectSourceFormat(p string, exprJob bool) string {
 	return "POSIX"
 }
 
+// FolderRule returns the rule that maps the folder source, and what is below it,
+// to dest, labeled by [DetectSourceFormat]. A URI source loses the slashes that
+// end it, because in a URI rule they would count ([expr.TrimURIPath]).
+func FolderRule(source, dest string, exprJob bool) PathMapRule {
+	return PathMapRule{
+		SourcePathFormat: DetectSourceFormat(source, exprJob),
+		SourcePath:       expr.TrimURIPath(source),
+		DestinationPath:  dest,
+	}
+}
+
 // hasDrive reports whether p starts with a drive: an ASCII letter and a colon.
 func hasDrive(p string) bool {
 	return len(p) >= 2 && p[1] == ':' &&

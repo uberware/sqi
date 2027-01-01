@@ -118,8 +118,9 @@ to its default.
 
 The profile may declare `cpu_count`, `ram_mb`, `gpu_count`, `gpu_memory_mb`,
 `scratch_gb`, `os`, `arch`, `compute_location`, `tags`, `extensions` and
-`expr_limits`. A field you leave out is not declared, and a machine offering more
-than the profile declares is not a mismatch.
+`expr_limits`. The counts and sizes must not be negative. A field you leave out is not
+declared, and a machine offering more than the profile declares is not a
+mismatch.
 
 `scratch_gb` is the size in GiB of the disk holding a machine's session folders,
 as a worker [reports it](worker-capabilities.md#scratch_gb). A sized group whose

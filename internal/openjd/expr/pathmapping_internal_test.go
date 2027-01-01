@@ -146,7 +146,7 @@ func TestMapPath(t *testing.T) {
 		{
 			name:  "uri rule with a differently-cased scheme and authority still matches",
 			s:     "s3://bucket/assets",
-			rules: []PathMapRule{{PathMapURI, "S3://BUCKET/assets/", "/mnt/assets"}},
+			rules: []PathMapRule{{PathMapURI, "S3://BUCKET/assets", "/mnt/assets"}},
 			dst:   PathPOSIX,
 			want:  "/mnt/assets",
 		},
@@ -174,14 +174,14 @@ func TestMapPath(t *testing.T) {
 		{
 			name:  "uri source with an empty authority compares its scheme case-insensitively",
 			s:     "FILE:///srv/a.png",
-			rules: []PathMapRule{{PathMapURI, "file:///", "/mnt"}},
+			rules: []PathMapRule{{PathMapURI, "file://", "/mnt"}},
 			dst:   PathPOSIX,
 			want:  "/mnt/srv/a.png",
 		},
 		{
 			name:  "uri source with an empty authority does not match a host",
 			s:     "file://host/srv/a.png",
-			rules: []PathMapRule{{PathMapURI, "file:///", "/mnt"}},
+			rules: []PathMapRule{{PathMapURI, "file://", "/mnt"}},
 			dst:   PathPOSIX,
 			want:  "file://host/srv/a.png",
 		},
@@ -482,10 +482,11 @@ func TestMapPath_RanksByNames(t *testing.T) {
 		{"a drive and a folder", `C:\a\x`, []PathMapRule{{PathMapWindows, `C:\a`, "/deep"}, {PathMapWindows, `C:\\\\`, "/drive"}}, "/deep/x"},
 		{"a share is two names", "//srv/share/x", []PathMapRule{{PathMapWindows, `\\srv\share`, "/win"}, {PathMapPOSIX, "//srv/share", "/posix"}}, "/win/x"},
 		{"more POSIX names than the share", "//srv/share/x/y", []PathMapRule{{PathMapWindows, `\\srv\share`, "/win"}, {PathMapPOSIX, "//srv/share/x", "/posix"}}, "/posix/y"},
-		{"URI, trailing slashes", "s3://b/p/x", []PathMapRule{{PathMapURI, "s3://b/p//", "/first"}, {PathMapURI, "s3://b/p", "/last"}}, "/last/x"},
+		{"URI, an empty segment is a name", "s3://b/p//x", []PathMapRule{{PathMapURI, "s3://b/p/", "/deep"}, {PathMapURI, "s3://b/p", "/last"}}, "/deep/x"},
+		{"URI, same source in another case: the last wins", "s3://b/p/x", []PathMapRule{{PathMapURI, "S3://B/p", "/first"}, {PathMapURI, "s3://b/p", "/last"}}, "/last/x"},
 		{"URI labeled POSIX, folder and bucket", "s3://b/p/x", []PathMapRule{{PathMapPOSIX, "s3://b/p", "/deep"}, {PathMapPOSIX, "s3://b/", "/bucket"}}, "/deep/x"},
 		{"URI labeled POSIX, trailing slash", "s3://b/p/x", []PathMapRule{{PathMapPOSIX, "s3://b/p/", "/first"}, {PathMapPOSIX, "s3://b/p", "/last"}}, "/last/x"},
-		{"URI bucket and folder", "s3://b/p/x", []PathMapRule{{PathMapURI, "s3://b/p", "/deep"}, {PathMapURI, "s3://b//////", "/bucket"}}, "/deep/x"},
+		{"URI bucket and folder", "s3://b/p/x", []PathMapRule{{PathMapURI, "s3://b/p", "/deep"}, {PathMapURI, "s3://b", "/bucket"}}, "/deep/x"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -508,7 +509,8 @@ func TestPathMapRule_SameSource(t *testing.T) {
 		{"child", PathMapRule{PathMapPOSIX, "/a/b/c", ""}, PathMapRule{PathMapPOSIX, "/a/b", ""}, false},
 		{"POSIX case", PathMapRule{PathMapPOSIX, "/A", ""}, PathMapRule{PathMapPOSIX, "/a", ""}, false},
 		{"Windows case and separators", PathMapRule{PathMapWindows, `p:/X/`, ""}, PathMapRule{PathMapWindows, `P:\x`, ""}, true},
-		{"URI", PathMapRule{PathMapURI, "S3://B/p/", ""}, PathMapRule{PathMapURI, "s3://b/p", ""}, true},
+		{"URI", PathMapRule{PathMapURI, "S3://B/p", ""}, PathMapRule{PathMapURI, "s3://b/p", ""}, true},
+		{"URI, trailing slash", PathMapRule{PathMapURI, "s3://b/p/", ""}, PathMapRule{PathMapURI, "s3://b/p", ""}, false},
 		{"URI labeled POSIX, trailing slash", PathMapRule{PathMapPOSIX, "s3://b/p/", ""}, PathMapRule{PathMapPOSIX, "s3://b/p", ""}, true},
 		{"URI labeled POSIX, bucket and object", PathMapRule{PathMapPOSIX, "s3://b/", ""}, PathMapRule{PathMapPOSIX, "s3://b/p", ""}, false},
 		{"share, WINDOWS and POSIX", PathMapRule{PathMapWindows, `\\srv\share\x`, ""}, PathMapRule{PathMapPOSIX, "//srv/share/x", ""}, true},
@@ -523,5 +525,73 @@ func TestPathMapRule_SameSource(t *testing.T) {
 				t.Errorf("SameSource the other way round = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestMapPath_URISourceTrailingSlash pins that a URI source's trailing slash
+// counts: its path compares exactly, with empty segments kept, and the character
+// after it must be a slash (wiki How-Jobs-Are-Run, URI source paths, and
+// Expression Language, PathMappingRule).
+func TestMapPath_URISourceTrailingSlash(t *testing.T) {
+	tests := []struct {
+		name, source, s, want string
+	}{
+		{"an object below it", "s3://b/p/", "s3://b/p/x", "s3://b/p/x"},
+		{"without the slash", "s3://b/p/", "s3://b/p", "s3://b/p"},
+		{"the same text", "s3://b/p/", "s3://b/p/", "/mnt"},
+		{"an empty segment", "s3://b/p/", "s3://b/p//x", "/mnt/x"},
+		{"a bucket", "s3://b/", "s3://b/x", "s3://b/x"},
+		{"an empty authority", "file:///", "file:///srv/x", "file:///srv/x"},
+		{"no slash on the source, one on the path", "s3://b/p", "s3://b/p/", "/mnt/"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := mapPath(tc.s, []PathMapRule{{PathMapURI, tc.source, "/mnt"}}, PathPOSIX)
+			if got != tc.want {
+				t.Errorf("mapPath(%q) with source %q = %q, want %q", tc.s, tc.source, got, tc.want)
+			}
+		})
+	}
+}
+
+// A URI destination keeps the slashes of its "://".
+func TestMapPath_URIDestinationRoot(t *testing.T) {
+	for _, tc := range []struct{ dest, want string }{
+		{"file:///", "file:///p/x"},
+		{"gs://", "gs://p/x"},
+		{"gs://bucket/", "gs://bucket/p/x"},
+		{"gs://bucket/d//", "gs://bucket/d/p/x"},
+		{"/", "/p/x"},
+	} {
+		for _, r := range []struct {
+			path string
+			rule PathMapRule
+		}{
+			{"s3://b/p/x", PathMapRule{PathMapURI, "s3://b", tc.dest}},
+			{"s3://b/p/x", PathMapRule{PathMapPOSIX, "s3://b", tc.dest}},
+			{"/a/p/x", PathMapRule{PathMapPOSIX, "/a", tc.dest}},
+			{`C:\p\x`, PathMapRule{PathMapWindows, `C:\`, tc.dest}},
+		} {
+			if got, _ := mapPath(r.path, []PathMapRule{r.rule}, PathPOSIX); got != tc.want {
+				t.Errorf("mapPath(%q) with %+v = %q, want %q", r.path, r.rule, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestTrimURIPath(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"s3://b/p//", "s3://b/p"},
+		{"s3://b/", "s3://b"},
+		{"s3://b//p", "s3://b//p"},
+		{"file:///", "file://"},
+		{"gs://", "gs://"},
+		{"/mnt/p/", "/mnt/p/"},
+		{`C:\p\`, `C:\p\`},
+		{"", ""},
+	} {
+		if got := TrimURIPath(tc.in); got != tc.want {
+			t.Errorf("TrimURIPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

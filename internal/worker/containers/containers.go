@@ -207,44 +207,84 @@ func (f *idFiles) ids(gone map[string]bool) (ids []string) {
 func (c *Client) Watch(workDir string) (stop func()) {
 	before, pending := snapshot(workDir)
 	return func() {
-		names, dropped := idFileNames(workDir)
-		if dropped > 0 {
-			c.logger.WarnContext(context.Background(), "containers: too many ID files; the oldest containers are not stopped",
-				slog.String("dir", workDir), slog.Int("left_out", dropped))
-		}
-		names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(pending, name) })
+		names := slices.DeleteFunc(c.stoppableIDFiles(workDir), func(name string) bool { return slices.Contains(pending, name) })
 		ids := slices.DeleteFunc(readIDs(workDir, names), func(id string) bool { return slices.Contains(before, id) })
-		if len(ids) == 0 {
-			return
+		if len(ids) > 0 {
+			c.stopAll(context.Background(), targets(workDir, ids, ""))
 		}
-		// Found before the timeout starts: it may mean waiting for the sampler
-		// to run the docker CLI, which has a bound of its own.
-		client, err := c.daemon(context.Background(), true)
-		if err != nil {
-			c.warnRunning(ids, err)
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), StopTimeout)
-		defer cancel()
-		dirs := spellings(workDir)
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, maxStopping)
-		for _, id := range ids {
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-slots }()
-				if err := c.stop(ctx, client, dirs, id); err != nil {
-					c.warnRunning([]string{id}, err)
-				}
-			})
-		}
-		wg.Wait()
 	}
 }
 
-// warnRunning logs containers of a stopped task that could not be stopped.
+// stoppableIDFiles returns the names of workDir's ID files, and logs when it
+// left some out.
+func (c *Client) stoppableIDFiles(workDir string) []string {
+	names, dropped := idFileNames(workDir)
+	if dropped > 0 {
+		c.logger.WarnContext(context.Background(), "containers: too many ID files; the oldest containers are not stopped",
+			slog.String("dir", workDir), slog.Int("left_out", dropped))
+	}
+	return names
+}
+
+// target is a container to stop, and the paths its session may have named its
+// working directory by.
+type target struct {
+	id     string
+	dirs   []string
+	record string // the session's file in the [Ledger], for [Client.Sweep]
+}
+
+// targets returns the containers ids of the session working in workDir.
+func targets(workDir string, ids []string, record string) []target {
+	dirs := spellings(workDir)
+	out := make([]target, len(ids))
+	for i, id := range ids {
+		out[i] = target{id, dirs, record}
+	}
+	return out
+}
+
+// stopAll stops every container of all, as [Client.stop] does, and returns those
+// it could not, which it has logged. Once the daemon is known, it returns within
+// StopTimeout.
+func (c *Client) stopAll(ctx context.Context, all []target) (failed []target) {
+	// Found before the timeout starts: it may mean waiting for the sampler
+	// to run the docker CLI, which has a bound of its own.
+	client, err := c.daemon(ctx, true)
+	if err != nil {
+		ids := make([]string, len(all))
+		for i, t := range all {
+			ids[i] = t.id
+		}
+		c.warnRunning(ids, err)
+		return all
+	}
+	ctx, cancel := context.WithTimeout(ctx, StopTimeout)
+	defer cancel()
+	var (
+		wg sync.WaitGroup
+		mu sync.Mutex
+	)
+	slots := make(chan struct{}, maxStopping)
+	for _, t := range all {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if err := c.stop(ctx, client, t.dirs, t.id); err != nil {
+				c.warnRunning([]string{t.id}, err)
+				mu.Lock()
+				defer mu.Unlock()
+				failed = append(failed, t)
+			}
+		})
+	}
+	wg.Wait()
+	return failed
+}
+
+// warnRunning logs containers that could not be stopped.
 func (c *Client) warnRunning(ids []string, err error) {
-	c.logger.WarnContext(context.Background(), "containers: cannot stop a stopped task's container; it may still be running",
+	c.logger.WarnContext(context.Background(), "containers: cannot stop a task's container; it may still be running",
 		slog.Any("containers", ids), slog.Any("error", err))
 }
 
@@ -301,7 +341,7 @@ func (c *Client) stop(ctx context.Context, client *http.Client, dirs []string, i
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNoContent:
-		c.logger.InfoContext(ctx, "containers: stopped a stopped task's container", slog.String("container", id))
+		c.logger.InfoContext(ctx, "containers: stopped a task's container", slog.String("container", id))
 	case http.StatusNotFound, http.StatusConflict: // gone, or no longer running
 	default:
 		return fmt.Errorf("%s container %s: %s", method, id, resp.Status)

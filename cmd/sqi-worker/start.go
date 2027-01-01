@@ -40,7 +40,6 @@ import (
 	"github.com/uberware/sqi/internal/worker/openjd"
 	"github.com/uberware/sqi/internal/worker/power"
 	"github.com/uberware/sqi/internal/worker/preempt"
-	"github.com/uberware/sqi/internal/worker/proctree"
 	"github.com/uberware/sqi/internal/worker/protocol"
 	"github.com/uberware/sqi/internal/worker/registration"
 	"github.com/uberware/sqi/internal/worker/session"
@@ -140,14 +139,14 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	// the lock refuses a second worker there, which would share this one's
 	// worker ID. Holding it, kill every process tree a previous worker here
 	// left running when it was killed (Linux and macOS; a no-op elsewhere, and
-	// on Windows a tree's job object dies with the worker). This must come
-	// before the registration below, which reclaims and re-runs those trees'
-	// tasks.
-	workerID, release, ledger, err := claimWorkerIdentity(ctx, cfg, logger)
+	// on Windows a tree's job object dies with the worker), and then the Docker
+	// containers of the sessions it had open. This must come before the
+	// registration below, which reclaims and re-runs their tasks.
+	workerID, dataDir, err := claimWorkerIdentity(ctx, cfg, logger)
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer dataDir.release()
 
 	// ── Shutdown context ──────────────────────────────────────────────────────
 	//
@@ -284,7 +283,7 @@ func runWorker(ctx context.Context, cmd *cobra.Command) error {
 	// ── Session manager, and the task executor with its publishers ──
 	gpus := gpualloc.New(caps.DetectedGPU.Vendor, caps.DetectedGPU.Count, caps.DetectedGPU.Mixed, os.LookupEnv)
 	warnHiddenGPUs(ctx, caps, os.LookupEnv, logger)
-	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, ledger, m, mon, mem, docker.Watch, gpus, logger)
+	exec, reports, sessionRoot, err := newExecutor(nc, workerID, cfg, dataDir, m, mon, mem, docker.Watch, gpus, logger)
 	if err != nil {
 		return err
 	}
@@ -617,12 +616,12 @@ func shutdownSequence(
 // publisher, then the log chunk publisher) and the session root for the
 // start-up log.
 func newExecutor(
-	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, m *workmetrics.Metrics,
+	nc *nats.Conn, workerID string, cfg workerconfig.WorkerConfig, dataDir *claimedDataDir, m *workmetrics.Metrics,
 	mon *workerhealth.Monitor, mem *memwatch.Sampler, watch session.ContainerWatch, gpus *gpualloc.Allocator,
 	logger *slog.Logger,
 ) (exec *executor.Executor, reports reportFlusher, sessionRoot string, err error) {
 	// ── Isolation provider, session root and session manager ──────
-	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, ledger, watch, logger)
+	sessionMgr, sessionRoot, stagingIsolationCapable, err := newSessionManager(cfg, dataDir, watch, logger)
 	if err != nil {
 		return nil, reportFlusher{}, "", err
 	}
@@ -702,7 +701,7 @@ func newExecutor(
 // builds the session manager on them. It also returns the session root, for
 // the start-up log, and whether this worker can isolate, for the executor's
 // staging.
-func newSessionManager(cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, watch session.ContainerWatch, logger *slog.Logger) (mgr *session.Manager, sessionRoot string, isolationCapable bool, err error) {
+func newSessionManager(cfg workerconfig.WorkerConfig, dataDir *claimedDataDir, watch session.ContainerWatch, logger *slog.Logger) (mgr *session.Manager, sessionRoot string, isolationCapable bool, err error) {
 	// ── Isolation provider + session root ────────────────────────
 	//
 	// Provider built once at boot: POSIX credential switching via
@@ -748,8 +747,9 @@ func newSessionManager(cfg workerconfig.WorkerConfig, ledger *proctree.Ledger, w
 		sessionRoot, cfg.Worker.KeepFailedSessions, isolationProvider, cfg.Isolation,
 		exprLimitsFromConfig(cfg.Expr), logger,
 		session.WithSessionRootMode(sessionRootMode),
-		session.WithLedger(ledger),
+		session.WithLedger(dataDir.trees),
 		session.WithContainers(watch),
+		session.WithSessionRecord(dataDir.sessions.Recorder(logger)),
 		cmdPlan.option(logger),
 	)
 	return mgr, sessionRoot, isolationCapable, nil
@@ -773,18 +773,17 @@ func warnHiddenGPUs(ctx context.Context, caps capabilities.Capabilities, lookupE
 // drift apart.
 func shutdownKillGrace(grace time.Duration) time.Duration { return grace / 3 }
 
-// claimWorkerIdentity runs checkRootAndLoadWorkerID, then claimDataDir. The
-// returned release drops the data-dir lock.
-func claimWorkerIdentity(ctx context.Context, cfg workerconfig.WorkerConfig, logger *slog.Logger) (workerID string, release func(), ledger *proctree.Ledger, err error) {
+// claimWorkerIdentity runs checkRootAndLoadWorkerID, then claimDataDir.
+func claimWorkerIdentity(ctx context.Context, cfg workerconfig.WorkerConfig, logger *slog.Logger) (workerID string, dataDir *claimedDataDir, err error) {
 	workerID, err = checkRootAndLoadWorkerID(cfg, logger)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, err
 	}
-	release, ledger, err = claimDataDir(ctx, cfg.Worker.DataDir, logger)
+	dataDir, err = claimDataDir(ctx, cfg.Worker.DataDir, logger)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, err
 	}
-	return workerID, release, ledger, nil
+	return workerID, dataDir, nil
 }
 
 // checkRootAndLoadWorkerID performs the two boot-time identity checks that
