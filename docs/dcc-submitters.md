@@ -232,7 +232,9 @@ The presets run a bare `nuke`, but no Nuke installer creates a command of that
 name. The executable is versioned (`Nuke17.1.exe`, `Nuke17.1`), and a shell alias,
 which is what Foundry's own documentation suggests, is invisible to the worker,
 because it starts commands directly with no shell. The worker resolves `nuke` in
-this order:
+this order (a `nuke` that a
+[job's environment puts on `PATH`](worker-configuration.md#workercommands)
+comes first):
 
 1. the operator's [`worker.commands`](worker-configuration.md#workercommands)
    entry for `nuke`;

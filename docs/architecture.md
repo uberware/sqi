@@ -805,6 +805,23 @@ output dropped by the publisher (a line racing the flush is either in its final
 drain or dropped), and the session's cleanup, and the drain, wait for it. The
 run's cores are freed on the worker once the status is out.
 
+**Session environment.** A session keeps one layer per environment entered and
+not yet exited, outermost first (`internal/worker/session/envlayers.go`). A
+layer holds the environment's `variables:`, resolved at entry, and what its
+`onEnter` printed (`openjd_env`, `openjd_unset_env`). `Session.ActionEnv` applies
+the layers over the session's filtered base environment, and exiting an
+environment drops its layer. Redacted values stay registered for the whole
+session. Every job-supplied command, a task's `onRun` and an environment's
+`onEnter` and `onExit`, is started from `Session.PrepareAction`
+(`internal/worker/session/command.go`), which returns the command and its whole
+environment. When a layer changed `PATH`, it looks a bare command name up there,
+with the run-as account's rights under isolation
+(`isolation.FindExecutable`), and otherwise applies `worker.commands`. An
+environment is recorded for exit once its `onEnter` is about to start, so a
+failed or canceled `onEnter` still gets its `onExit`. The server gives an
+`onExit` with no timeout 300 seconds (`convertEnvironment`,
+`internal/scheduler/assign.go`).
+
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation
 does not reclaim an attempt whose terminal status is waiting for the stream.

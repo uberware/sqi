@@ -305,10 +305,14 @@ authentication. See [docs/auth.md](docs/auth.md) for the model and setup.
 - **OpenJD catch-up** (v0.6.0) ✅ Released: match the current OpenJD specification
 - **Deadline Cloud compatibility and hardware**: Deadline Cloud templates run unchanged; GPU and memory reporting
 - **LLM plugin**: optional and provider-agnostic, starting with error log diagnosis; plus Web Push notifications
-- **Natural language and real-application validation**: manage workers and jobs in plain language; presets tested with the real applications
+- **Queue environments and real-application validation**: a queue adds environments to every job it runs; presets tested with the real applications
 - **Release candidate**: native installers and a security review
 
 ### Phase 6: Version 1.0 Release
+
+### Future: natural-language management
+
+Manage workers and jobs in plain language. It follows 1.0.
 
 ### Future: turnkey cloud burst
 

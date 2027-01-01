@@ -620,7 +620,8 @@ Environments add to that: an environment still being entered when the grace
 period ends is stopped by its own `cancelation:` method (a notify period of
 30 s unless the template sets one, 600 s at most), and then it and the
 environments already entered run their `onExit`, bounded only by each action's
-own `timeout:`, so a hook for jobs that use environments allows for both.
+own `timeout:` (300 seconds when it sets none), so a hook for jobs that use
+environments allows for both.
 
 Set `shutdown_grace_period` to your longest render, and set the autoscaler's
 termination hook timeout (below) to at least `grace + grace / 3` plus a margin

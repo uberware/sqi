@@ -692,8 +692,9 @@ never resolves, and some software installs under a versioned name (Nuke on
 Windows is `Nuke17.1.exe`, never `nuke`). Without an entry the worker looks the
 name up on its own `PATH`.
 
-An entry is the first thing consulted. After it, a command of the same name
-already on `PATH` is used, and only if there is neither does a detector's
+An entry is the first thing consulted, unless an environment's `PATH` has the
+command (below). After it, a command of the same name already on `PATH` is
+used, and only if there is neither does a detector's
 install path apply: the Nuke built-in supplies the newest install it finds. A
 detector can also add arguments the application requires, however the command
 was found: the Silhouette built-in adds `-nogui` to `sfxcmd` on Linux, from
@@ -721,6 +722,12 @@ worker:
   Windows names match case-insensitively, as the platform does.
 - **Where it applies:** every command a job starts: a task's `onRun`, and an
   environment's `onEnter` and `onExit`.
+- **An environment wins over an entry.** When a job's environment changes
+  `PATH`, and the command is on it in a directory the worker's own `PATH` does
+  not have, the worker runs that program in place of the entry or detected
+  install, without their `args`. The task log says so:
+  `sqi: "nuke" is /path/to/nuke, from the PATH an environment set; this worker's own setting for it is not used`.
+  See [Variables an environment sets](openjd-submission.md#commands-on-an-environments-path).
 - **Who controls it:** only the operator. The table is worker configuration;
   nothing a job or the server sends can add to it.
 - **Run-as-user isolation:** the mapped path is started under the session's
@@ -794,8 +801,8 @@ task is reported as `worker_shutdown`. A job or task cancel likewise reaches an
 `onEnter` in progress, and the task is reported as `canceled`. When an `onEnter`
 fails, is stopped or cannot start, its own environment and every one entered
 before it still run their `onExit`, each bounded only by that action's own
-`timeout:`. The worker keeps heartbeating throughout the drain, so a long grace
-period does not cost it its tasks.
+`timeout:` (300 seconds when it sets none). The worker keeps heartbeating
+throughout the drain, so a long grace period does not cost it its tasks.
 
 On machines an autoscaler terminates, set the autoscaler's termination hook to
 at least the grace period plus a third of it, plus, for jobs that use
@@ -826,8 +833,8 @@ environments it ran in. The worker runs them before it reports the task's
 outcome, so the task log is complete when the task shows done
 ([Task logs](observability.md)). When this runs out, the worker reports the
 outcome the task reached, logs a warning, and lets the `onExit` run on to its
-own `timeout:`; what it prints after that is not in the task log. The task's
-cores are freed then too, so the worker can take new work while that `onExit`
+own `timeout:`, which is 300 seconds when the action sets none; what it prints
+after that is not in the task log. The task's cores are freed then too, so the worker can take new work while that `onExit`
 still runs. A shutdown once its grace period has passed ends the wait the same
 way; a cancel does not. `0` waits for as long as the `onExit` runs. Must be
 `>= 0`.
@@ -835,6 +842,15 @@ way; a cancel does not. `0` waits for as long as the `onExit` runs. Must be
 ```yaml
 worker:
   environment_exit_wait: "30m" # a cache upload in onExit can take a while
+```
+
+An upload that takes more than 300 seconds also needs a `timeout:` on the
+`onExit` action itself, or it is stopped:
+
+```yaml
+onExit:
+  command: upload-cache
+  timeout: 1800
 ```
 
 ---
