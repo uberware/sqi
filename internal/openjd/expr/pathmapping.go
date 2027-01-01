@@ -77,11 +77,16 @@ func mapPath(s string, rules []PathMapRule, dst PathFormat) (string, bool) {
 // names counts the names of the rule's source as the specification does: each
 // component after the start of the path is one, and the start is none for the
 // POSIX root, one for a drive or for a URI's scheme and authority, and two for
-// a UNC share. A URI is counted as one whatever the rule's format, because in a
-// job without EXPR a URI rule is labeled POSIX.
+// a UNC share. A URI's empty segments are names too. A URI is counted as one
+// whatever the rule's format, because in a job without EXPR a URI rule is
+// labeled POSIX; the slashes that end it are then ignored, as matching it does.
 func (r PathMapRule) names() int {
-	if root, _, ok := splitURI(r.SourcePath); ok {
-		return 1 + strings.Count(strings.TrimRight(r.SourcePath[len(root):], "/"), "/")
+	source := r.SourcePath
+	if r.SourceFormat != PathMapURI {
+		source = TrimURIPath(source)
+	}
+	if root, _, ok := splitURI(source); ok {
+		return 1 + strings.Count(source[len(root):], "/")
 	}
 	if r.SourceFormat != PathMapWindows {
 		return len(parsePath(r.SourcePath, PathPOSIX).comps)
@@ -160,6 +165,12 @@ func applyFileRule(s string, r PathMapRule, dst PathFormat) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	if IsURIPath(r.DestinationPath) {
+		if len(remainder) == 0 {
+			return r.DestinationPath, true
+		}
+		return JoinURI(r.DestinationPath, strings.Join(remainder, "/")), true
+	}
 	// parsedPath.parts() already returns a freshly built slice (it appends
 	// into a []string literal rather than slicing p.comps directly), so its
 	// backing array is not shared with the parsedPath it came from. But
@@ -179,16 +190,18 @@ func applyFileRule(s string, r PathMapRule, dst PathFormat) (string, bool) {
 // boundary at "/"), preserving the exact remaining URI text with no
 // normalization (wiki §Path Mapping, "@extension EXPR — URI source paths"). The
 // scheme and authority are one unit, compared whole and case-insensitively, so a
-// source such as "s3://" or "file:///" matches only an empty authority. The path
-// compares exactly; trailing slashes on the source are ignored. A source that is
-// not a URI matches nothing.
+// source such as "s3://" or "file://" matches only an empty authority. The path
+// compares exactly, empty segments included, so a source that ends in a slash
+// matches only itself and paths with a second slash there; whoever makes a rule
+// for a folder removes it ([TrimURIPath]). A source that is not a URI matches
+// nothing.
 func applyURIRule(s string, r PathMapRule) (string, bool) {
 	srcRoot, _, srcIsURI := splitURI(r.SourcePath)
 	root, _, isURI := splitURI(s)
 	if !srcIsURI || !isURI || !strings.EqualFold(root, srcRoot) {
 		return "", false
 	}
-	remainder, ok := strings.CutPrefix(s[len(root):], strings.TrimRight(r.SourcePath[len(srcRoot):], "/"))
+	remainder, ok := strings.CutPrefix(s[len(root):], r.SourcePath[len(srcRoot):])
 	if !ok {
 		return "", false
 	}
@@ -198,7 +211,31 @@ func applyURIRule(s string, r PathMapRule) (string, bool) {
 	if !strings.HasPrefix(remainder, "/") {
 		return "", false
 	}
+	if IsURIPath(r.DestinationPath) {
+		return JoinURI(r.DestinationPath, remainder[1:]), true
+	}
 	return strings.TrimRight(r.DestinationPath, "/") + remainder, true
+}
+
+// TrimURIPath returns a URI without the slashes that end its path, keeping
+// those of its "://": "s3://b/p/" gives "s3://b/p" and "file:///" gives
+// "file://". Any other text is returned unchanged.
+func TrimURIPath(text string) string {
+	root, _, ok := splitURI(text)
+	if !ok {
+		return text
+	}
+	return text[:len(root)+len(strings.TrimRight(text[len(root):], "/"))]
+}
+
+// JoinURI joins the relative path rel onto the URI root, whose path may end in
+// slashes. A root that is only a scheme ("gs://") leaves the authority to rel,
+// except that a file URI's is empty: "file://" and "srv/a" give "file:///srv/a".
+func JoinURI(root, rel string) string {
+	if scheme, ok := strings.CutSuffix(root, "://"); ok && !strings.EqualFold(scheme, "file") {
+		return root + rel
+	}
+	return TrimURIPath(root) + "/" + rel
 }
 
 // pathMappingFuncs is the group holding the single host-context function

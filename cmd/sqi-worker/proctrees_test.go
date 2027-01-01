@@ -32,38 +32,46 @@ func TestLockDataDir_SecondHolderRefused(t *testing.T) {
 
 func TestClaimDataDir_HoldsTheLockUntilReleased(t *testing.T) {
 	dir := t.TempDir()
-	release, ledger, err := claimDataDir(t.Context(), dir, slog.New(slog.DiscardHandler))
+	logger := slog.New(slog.DiscardHandler)
+	claimed, err := claimDataDir(t.Context(), dir, logger)
 	if err != nil {
 		t.Fatalf("claimDataDir: %v", err)
 	}
-	if ledger == nil {
-		t.Fatal("claimDataDir returned a nil ledger")
+	if claimed.trees == nil || claimed.sessions == nil {
+		t.Fatalf("claimDataDir = %+v, want both ledgers", claimed)
 	}
-	if fi, err := os.Stat(filepath.Join(dir, "proctrees")); err != nil || !fi.IsDir() {
-		t.Errorf("proctrees dir: %v, %v; want a directory", fi, err)
+	for _, name := range []string{"proctrees", "opensessions"} {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err != nil || !fi.IsDir() {
+			t.Errorf("%s dir: %v, %v; want a directory", name, fi, err)
+		}
 	}
-	if _, _, err := claimDataDir(t.Context(), dir, slog.New(slog.DiscardHandler)); err == nil {
+	if _, err := claimDataDir(t.Context(), dir, logger); err == nil {
 		t.Fatal("second claimDataDir while the first holds the lock = nil, want an error")
 	}
-	release()
-	again, _, err := claimDataDir(t.Context(), dir, slog.New(slog.DiscardHandler))
+	claimed.release()
+	again, err := claimDataDir(t.Context(), dir, logger)
 	if err != nil {
 		t.Fatalf("claimDataDir after release: %v", err)
 	}
-	again()
+	again.release()
 }
 
 func TestClaimDataDir_UncreatableLedgerFailsAndReleasesTheLock(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "proctrees"), nil, 0o600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"proctrees", "opensessions"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			logger := slog.New(slog.DiscardHandler)
+			if _, err := claimDataDir(t.Context(), dir, logger); err == nil {
+				t.Fatalf("claimDataDir with %s a regular file = nil, want an error", name)
+			}
+			l, err := lockDataDir(dir)
+			if err != nil {
+				t.Fatalf("lock still held after a failed claim: %v", err)
+			}
+			l.Release() //nolint:errcheck // end of test
+		})
 	}
-	if _, _, err := claimDataDir(t.Context(), dir, slog.New(slog.DiscardHandler)); err == nil {
-		t.Fatal("claimDataDir with proctrees a regular file = nil, want an error")
-	}
-	l, err := lockDataDir(dir)
-	if err != nil {
-		t.Fatalf("lock still held after a failed claim: %v", err)
-	}
-	l.Release() //nolint:errcheck // end of test
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/uberware/sqi/internal/openjd/expr"
 )
 
 // ── Named-location URI syntax ─────────────────────────────────────────────────
@@ -278,7 +280,7 @@ func ResolveRoot(locationName string, roots map[string]string, computeLocation s
 // JoinPath joins a resolved root with the relative path portion of a loc://
 // URI.  relPath includes the leading slash (or is empty).
 //
-// For S3 roots (e.g. "s3://bucket/prefix"), path separators are kept as "/".
+// For a URI root (e.g. "s3://bucket/prefix"), path separators are kept as "/".
 // For filesystem roots, the OS-appropriate separator is used.
 func JoinPath(root, relPath string) string {
 	if relPath == "" {
@@ -289,9 +291,8 @@ func JoinPath(root, relPath string) string {
 	if rel == "" {
 		return root
 	}
-	// S3 URIs always use forward slashes.
-	if strings.HasPrefix(root, "s3://") {
-		return strings.TrimRight(root, "/") + "/" + rel
+	if expr.IsURIPath(root) {
+		return expr.JoinURI(root, rel)
 	}
 	// Filesystem: use the root's separator style.
 	sep := "/"
@@ -304,8 +305,7 @@ func JoinPath(root, relPath string) string {
 // ── S3 root classification ────────────────────────────────────────────────────
 
 // IsS3Root reports whether root is an S3 object-store root — i.e. it begins with
-// the lowercase "s3://" scheme. Uppercase "S3://" is not treated as
-// S3 (it is a filesystem path), matching JoinPath's forward-slash rule.
+// the lowercase "s3://" scheme. Uppercase "S3://" is not treated as S3.
 func IsS3Root(root string) bool {
 	return strings.HasPrefix(root, "s3://")
 }

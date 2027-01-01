@@ -195,6 +195,32 @@ func (e *capacityEnv) seedWorkerIn(farmID string) store.Worker {
 	return w
 }
 
+// negativeProfile sets one amount of the body's machine profile to -1.
+func negativeProfile(field string) func(map[string]any) {
+	return func(b map[string]any) {
+		profile := map[string]any{"cpu_count": 16}
+		profile[field] = -1
+		b["machine_profile"] = profile
+	}
+}
+
+// negativeProfileCases are request bodies both create and update refuse.
+var negativeProfileCases = []struct {
+	name   string
+	mutate func(map[string]any)
+	detail string
+}{
+	{name: "negative ram_mb", mutate: negativeProfile("ram_mb"), detail: "machine_profile.ram_mb -1 must be at least 0"},
+	{name: "negative gpu_count", mutate: negativeProfile("gpu_count"), detail: "machine_profile.gpu_count -1 must be at least 0"},
+	{name: "negative gpu_memory_mb", mutate: negativeProfile("gpu_memory_mb"), detail: "machine_profile.gpu_memory_mb -1 must be at least 0"},
+	{name: "negative scratch_gb", mutate: negativeProfile("scratch_gb"), detail: "machine_profile.scratch_gb -1 must be at least 0"},
+	{name: "negative cpu_count", mutate: negativeProfile("cpu_count"), detail: "cpu_count of at least 1"},
+	{name: "negative cpu_count of a named group", mutate: func(b map[string]any) {
+		b["kind"] = "named"
+		negativeProfile("cpu_count")(b)
+	}, detail: "machine_profile.cpu_count -1 must be at least 0"},
+}
+
 func TestCapacityGroup_Create(t *testing.T) {
 	t.Run("happy path with defaults", func(t *testing.T) {
 		e := newCapacityEnv(t, false)
@@ -303,6 +329,16 @@ func TestCapacityGroup_Create(t *testing.T) {
 			}
 			if d := strOf(t, decodeMap(t, rr), "detail"); !strings.Contains(d, tc.detail) {
 				t.Errorf("detail %q does not mention %q", d, tc.detail)
+			}
+		})
+	}
+
+	for _, tc := range negativeProfileCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newCapacityEnv(t, false)
+			rr := e.do(http.MethodPost, "/api/v1/capacity-groups", e.groupBody(tc.mutate))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), tc.detail) {
+				t.Errorf("status = %d, want 400 naming %q: %s", rr.Code, tc.detail, rr.Body.String())
 			}
 		})
 	}
@@ -520,6 +556,17 @@ func TestCapacityGroup_Update(t *testing.T) {
 			rr := e.do(http.MethodPut, "/api/v1/capacity-groups/"+id, body)
 			if rr.Code != tc.want || !strings.Contains(rr.Body.String(), tc.detail) {
 				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+
+	for _, tc := range negativeProfileCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newCapacityEnv(t, false)
+			id := e.createGroupID(nil)
+			rr := e.do(http.MethodPut, "/api/v1/capacity-groups/"+id, e.groupBody(tc.mutate))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), tc.detail) {
+				t.Errorf("status = %d, want 400 naming %q: %s", rr.Code, tc.detail, rr.Body.String())
 			}
 		})
 	}
