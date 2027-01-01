@@ -5,14 +5,18 @@
 package isolation
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
+
+// lookupWaitDelay is how long a probe that has exited, or was told to stop, has
+// to let go of its output.
+const lookupWaitDelay = time.Second
 
 // lookupScript prints "denied N" for each argument, counted from 0, that is a
 // file this account may not execute, up to the first that it may, for which it
@@ -49,20 +53,46 @@ func lookupCommand(ctx context.Context, candidates []string) *exec.Cmd {
 	// Out of the worker's process group, so a Ctrl-C meant for the worker does
 	// not end the lookup of a task it lets finish.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = lookupWaitDelay
 	return cmd
 }
 
-// runLookup runs the probe and reads its answer.
+// runLookup runs the probe and reads its answer. It returns when ctx ends,
+// whatever state the probe is in: a candidate on a dead mount can leave it stuck
+// in the kernel, where not even a kill ends it. The goroutine then stays behind
+// to reap it. Everything the goroutine uses is its own or never closed.
 func runLookup(ctx context.Context, cmd *exec.Cmd, candidates []string) (path string, denied []string, err error) {
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	limit := len(candidates) * len(fmt.Sprintf("denied %d\n", len(candidates)))
+	go func() {
+		out := capLimitedWriter{limit: limit}
+		cmd.Stdout = &out
+		err := cmd.Run()
+		done <- result{out.buf.String(), err}
+	}()
+	var r result
+	select {
+	case r = <-done:
+	case <-ctx.Done():
+	}
+	// Checked however the select ended: an answer from a probe that was being
+	// stopped can be cut short, and would read as nothing found.
+	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	for line := range strings.Lines(out.String()) {
+	if r.err != nil {
+		return "", nil, r.err
+	}
+	return readLookup(r.out, candidates)
+}
+
+// readLookup reads the complete output of lookupScript for candidates.
+func readLookup(out string, candidates []string) (path string, denied []string, err error) {
+	for line := range strings.Lines(out) {
 		verdict, index, _ := strings.Cut(strings.TrimSpace(line), " ")
 		i, err := strconv.Atoi(index)
 		if err != nil || i < 0 || i >= len(candidates) {

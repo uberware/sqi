@@ -104,7 +104,7 @@ type capLimitedWriter struct {
 
 func (w *capLimitedWriter) Write(p []byte) (int, error) {
 	if w.buf.Len()+len(p) > w.limit {
-		return 0, fmt.Errorf("isolation: NSS command output exceeded %d bytes", w.limit)
+		return 0, fmt.Errorf("command output exceeded %d bytes", w.limit)
 	}
 	return w.buf.Write(p)
 }

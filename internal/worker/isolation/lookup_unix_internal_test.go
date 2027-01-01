@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The probe itself, run as the test's own account: what each kind of candidate
@@ -87,4 +89,57 @@ func TestLookup_ProbeThatFailsIsAnError(t *testing.T) {
 			t.Errorf("error = %v; want the cancel", err)
 		}
 	})
+}
+
+// However the probe misbehaves, the caller gets an error soon, and never an
+// answer that reads as "nothing found".
+func TestLookup_ProbeWaitIsBounded(t *testing.T) {
+	const bound = 4 * time.Second
+	for _, tc := range []struct {
+		name    string
+		script  string
+		timeout time.Duration
+		// unkillable stands for a probe stuck in the kernel, which a kill does
+		// not end.
+		unkillable bool
+		want       error
+	}{
+		{name: "child holds the output", script: "sleep 8 & exit 0", timeout: time.Minute, want: exec.ErrWaitDelay},
+		{name: "child holds the output past the timeout", script: "sleep 8 & exit 0", timeout: 200 * time.Millisecond, want: context.DeadlineExceeded},
+		{name: "does not end", script: "exec sleep 8", timeout: 200 * time.Millisecond, unkillable: true, want: context.DeadlineExceeded},
+		{name: "prints too much", script: `i=0; while [ $i -lt 1000 ]; do echo "denied 0"; i=$((i+1)); done; exit 0`, timeout: time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			cmd := lookupCommand(ctx, []string{"/x"})
+			cmd.Args[2] = tc.script
+			if tc.unkillable {
+				cmd.Cancel = func() error { return nil }
+			}
+			start := time.Now()
+			path, denied, err := runLookup(ctx, cmd, []string{"/x"})
+			if took := time.Since(start); took > bound {
+				t.Errorf("returned after %v; want within %v", took, bound)
+			}
+			if err == nil || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("= %q, %d denied, %v; want error %v", path, len(denied), err, tc.want)
+			}
+		})
+	}
+}
+
+// An answer that arrives once the context has ended is not used.
+func TestLookup_LateAnswerIsAnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, script := range []string{"exit 0", "echo found 0"} {
+		// The probe does not know of the cancel, so it ends well.
+		cmd := lookupCommand(context.Background(), []string{"/x"})
+		cmd.Args[2] = script
+		if path, _, err := runLookup(ctx, cmd, []string{"/x"}); !errors.Is(err, context.Canceled) {
+			t.Errorf("%q: = %q, %v; want the cancel", script, path, err)
+		}
+	}
 }
