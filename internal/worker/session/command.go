@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/uberware/sqi/internal/worker/envutil"
 	"github.com/uberware/sqi/internal/worker/fault"
+	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -27,6 +29,10 @@ const foldPaths = runtime.GOOS == "windows"
 // maxCommandError is the most bytes the error of a command that was not found
 // takes. It lists the session's PATH, which has no useful bound.
 const maxCommandError = 1024
+
+// findExecutable looks for a command with a run-as-user account's rights. It is
+// a seam like applyCredential: a fake account has no rights to look with.
+var findExecutable = isolation.FindExecutable
 
 // PrepareAction returns what to start for a, and the whole environment to start
 // it with: [Session.ActionEnv] with extra on top. a is never changed: it can
@@ -39,9 +45,10 @@ const maxCommandError = 1024
 // [Session.ResolveAction] makes of it, found on the worker's PATH when the
 // process starts.
 //
-// The error of a command that is not found is an ambiguous fault, as a failed
-// start is, and is scrubbed of redacted values. The returned action's command
-// is not scrubbed, so a caller that logs it or puts it in an error must do so.
+// The error, of a command that is not found or a lookup that could not run, is
+// an ambiguous fault, as a failed start is, and is scrubbed of redacted values.
+// The returned action's command is not scrubbed: a caller shows it with
+// [Session.ShownCommand] and [Session.ScrubCommandError].
 //
 // Every place that starts a job-supplied command calls this: the executor for a
 // task's onRun, and runEnvAction for an environment's onEnter and onExit. A new
@@ -69,7 +76,10 @@ func (s *Session) findCommand(ctx context.Context, logger *slog.Logger, a *proto
 	if a == nil || filepath.Base(a.Command) != a.Command || pathList == "" || pathList == basePath {
 		return s.ResolveAction(a), nil
 	}
-	found, denied := findOnPath(a.Command, pathList, s.WorkDir)
+	found, denied, err := s.lookUp(ctx, a.Command, pathList)
+	if err != nil {
+		return nil, fault.Ambiguous(s.ScrubError(err))
+	}
 	mapped := s.commands.Contains(a.Command)
 	if found == "" {
 		if mapped {
@@ -77,18 +87,19 @@ func (s *Session) findCommand(ctx context.Context, logger *slog.Logger, a *proto
 		}
 		return nil, fault.Ambiguous(s.notFoundError(a.Command, pathList, denied))
 	}
-	dir := filepath.Dir(found)
-	if mapped && hasDir(pathDirs(basePath, s.WorkDir), dir) {
-		return s.ResolveAction(a), nil
-	}
-	s.redactPathEntry(dir)
 	if mapped {
-		s.taskLogNote(fmt.Sprintf("%q is %s, from the PATH an environment set; this worker's own setting for it is not used", a.Command, found))
+		if hasDir(pathDirs(basePath, s.WorkDir), filepath.Dir(found)) {
+			return s.ResolveAction(a), nil
+		}
+		// Scrubbed before it is quoted, which could change a redacted value so
+		// that it no longer matches.
+		name, shown := s.scrubRedacted(a.Command), s.ShownCommand(found)
+		s.taskLogNote(fmt.Sprintf("%q is %s, from the PATH an environment set; this worker's own setting for it is not used", name, shown))
 		s.actionLogger(logger).InfoContext(
 			ctx, "session: an environment's PATH has the command — not using worker.commands for it",
 			slog.String("session_id", s.ID),
-			slog.String("command", s.scrubRedacted(a.Command)),
-			slog.String("path", s.scrubRedacted(found)),
+			slog.String("command", name),
+			slog.String("path", shown),
 		)
 	}
 	out := *a
@@ -99,12 +110,14 @@ func (s *Session) findCommand(ctx context.Context, logger *slog.Logger, a *proto
 // notFoundError is the error for a command that is not on the session's PATH,
 // scrubbed and cut to maxCommandError bytes.
 func (s *Session) notFoundError(command, pathList string, denied []string) error {
-	text := fmt.Sprintf("command %q not found on the session's PATH (%s)", command, pathList)
+	// The command is scrubbed before it is quoted, as in findCommand.
+	text := fmt.Sprintf("command %q not found on the session's PATH (%s)", s.scrubRedacted(command), pathList)
 	if len(denied) > 0 {
-		for _, path := range denied {
-			s.redactPathEntry(filepath.Dir(path))
+		shown := make([]string, len(denied))
+		for i, path := range denied {
+			shown[i] = s.ShownCommand(path)
 		}
-		text += "; not allowed to run " + strings.Join(denied, ", ")
+		text += "; not allowed to run " + strings.Join(shown, ", ")
 	}
 	// Scrubbed before the cut, which could otherwise leave part of a redacted
 	// value that no longer matches.
@@ -138,13 +151,22 @@ func (s *Session) ResolveAction(a *protocol.Action) *protocol.Action {
 	return &out
 }
 
-// findOnPath looks name up in pathList as the session's process would, and
-// returns "" when it is not there. denied lists files that were there but may
-// not be run, or whose directory may not be searched. The worker does the
-// looking, so both the permissions and, on Windows, PATHEXT are the worker's.
+// lookUp finds name in pathList with the rights the process will have: the
+// run-as-user account's when the session has one, otherwise the worker's.
+func (s *Session) lookUp(ctx context.Context, name, pathList string) (path string, denied []string, err error) {
+	if s.cred == nil {
+		path, denied = findOnPath(name, pathList, s.WorkDir)
+		return path, denied, nil
+	}
+	return findExecutable(ctx, s.cred, pathCandidates(name, pathList, s.WorkDir))
+}
+
+// findOnPath looks name up in pathList with the worker's own rights and, on
+// Windows, its PATHEXT, and returns "" when it is not there. denied lists, on
+// POSIX, files that may not be run or whose directory may not be searched.
+// Windows does not say why a file was passed over, so there it is empty.
 func findOnPath(name, pathList, workDir string) (path string, denied []string) {
-	for _, dir := range pathDirs(pathList, workDir) {
-		candidate := filepath.Join(dir, name)
+	for _, candidate := range pathCandidates(name, pathList, workDir) {
 		found, err := exec.LookPath(candidate)
 		if err == nil {
 			return found, nil
@@ -156,15 +178,32 @@ func findOnPath(name, pathList, workDir string) (path string, denied []string) {
 	return "", denied
 }
 
+// pathCandidates returns the paths name could be at, in pathList's order.
+func pathCandidates(name, pathList, workDir string) []string {
+	var candidates []string
+	for _, dir := range pathDirs(pathList, workDir) {
+		candidates = append(candidates, filepath.Join(dir, name))
+	}
+	return candidates
+}
+
 // pathDirs splits a PATH value into clean directories. A relative entry is
-// taken from workDir, where the process runs, and an empty one is skipped.
+// taken from workDir, where the process runs, and an empty one is skipped. On
+// Windows an entry with a root and no volume (\tools) is on workDir's volume,
+// and one with a volume and no root (C:bin) is skipped: it depends on a current
+// directory of that volume, which the process does not have.
 func pathDirs(pathList, workDir string) []string {
 	var dirs []string
 	for _, dir := range filepath.SplitList(pathList) {
-		if dir == "" {
+		switch {
+		case dir == "":
 			continue
-		}
-		if !filepath.IsAbs(dir) {
+		case filepath.IsAbs(dir):
+		case filepath.VolumeName(dir) != "":
+			continue
+		case os.IsPathSeparator(dir[0]):
+			dir = filepath.VolumeName(workDir) + dir
+		default:
 			dir = filepath.Join(workDir, dir)
 		}
 		dirs = append(dirs, filepath.Clean(dir))

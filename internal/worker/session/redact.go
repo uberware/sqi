@@ -5,7 +5,9 @@ package session
 import (
 	"cmp"
 	"maps"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/uberware/sqi/internal/worker/openjd"
@@ -45,19 +47,28 @@ func (s *Session) redact(op openjd.EnvOp) {
 	}
 }
 
-// redactPathEntry registers dir for scrubbing when it is one entry of a redacted
-// value that is a PATH. A command found there, or a file that may not be run, is
-// named by its own path, in which the value as a whole does not appear. Safe for
-// concurrent use.
-func (s *Session) redactPathEntry(dir string) {
+// ShownCommand returns command, which can be the path PrepareAction found it at,
+// as a log line, note or error may name it. Redacted values are scrubbed from
+// it. Its directory is hidden too when it is one entry of a redacted value that
+// is a PATH, in which the value as a whole does not appear. Safe for concurrent
+// use.
+func (s *Session) ShownCommand(command string) string {
+	if filepath.IsAbs(command) && s.isRedactedPathEntry(filepath.Dir(command)) {
+		command = redactedPlaceholder + string(filepath.Separator) + filepath.Base(command)
+	}
+	return s.scrubRedacted(command)
+}
+
+// isRedactedPathEntry reports whether dir is an entry of a redacted value.
+func (s *Session) isRedactedPathEntry(dir string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for v := range s.redactedValues {
 		if hasDir(pathDirs(v, s.WorkDir), dir) {
-			s.redactedValues[dir] = true
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // ScrubRedacted replaces any value registered via openjd_redacted_env in line
@@ -103,15 +114,35 @@ func (e *scrubbedError) Unwrap() error { return e.err }
 // err itself when there is none. The result matches what err matches. Safe for
 // concurrent use.
 func (s *Session) ScrubError(err error) error {
+	return rewriteError(err, s.scrubRedacted)
+}
+
+// ScrubCommandError is ScrubError for an error of running command, which it
+// replaces with [Session.ShownCommand] wherever the error names it.
+func (s *Session) ScrubCommandError(err error, command string) error {
+	shown := s.ShownCommand(command)
+	return rewriteError(err, func(text string) string {
+		if shown != command {
+			// os/exec quotes the path in some errors and not in others.
+			text = strings.ReplaceAll(text, strconv.Quote(command), strconv.Quote(shown))
+			text = strings.ReplaceAll(text, command, shown)
+		}
+		return s.scrubRedacted(text)
+	})
+}
+
+// rewriteError returns err with its text passed through rewrite, and err itself
+// when that changes nothing.
+func rewriteError(err error, rewrite func(string) string) error {
 	if err == nil {
 		return nil
 	}
 	text := err.Error()
-	scrubbed := s.scrubRedacted(text)
-	if scrubbed == text {
+	rewritten := rewrite(text)
+	if rewritten == text {
 		return err
 	}
-	return &scrubbedError{text: scrubbed, err: err}
+	return &scrubbedError{text: rewritten, err: err}
 }
 
 // taskLogNote writes a line from the worker itself into the attempt's task log,

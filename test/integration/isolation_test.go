@@ -742,6 +742,85 @@ func TestIsolation_CommandFoundOnSessionPath(t *testing.T) {
 	}
 }
 
+// writeOwnedTool writes a script called name in dir that prints output, with
+// mode and owned by uid and gid.
+func writeOwnedTool(t *testing.T, dir, name, output string, mode os.FileMode, uid, gid int) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+output+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestIsolation_CommandLookupUsesTheAccountsRights proves the lookup on an
+// environment's PATH sees what the target account sees, not what the worker,
+// which is root, does.
+func TestIsolation_CommandLookupUsesTheAccountsRights(t *testing.T) {
+	requireRoot(t)
+	root := isolatedDataDir(t)
+	// Only render-b may search private. Anyone may search open.
+	private, open := filepath.Join(root, "private"), filepath.Join(root, "open")
+	for dir, mode := range map[string]os.FileMode{private: 0o700, open: 0o755} {
+		if err := os.Mkdir(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chown(private, renderBUID, -1); err != nil {
+		t.Fatal(err)
+	}
+	writeOwnedTool(t, private, "both", "private", 0o755, renderBUID, 0)
+	writeOwnedTool(t, private, "hidden", "private", 0o755, renderBUID, 0)
+	writeOwnedTool(t, private, "hidden-data", "private", 0o644, renderBUID, 0)
+	writeOwnedTool(t, open, "both", "open", 0o755, 0, 0)
+	writeOwnedTool(t, open, "group", "group", 0o750, 0, renderShareGID)
+	writeOwnedTool(t, open, "denied", "denied", 0o700, renderBUID, 0)
+
+	mgr := session.NewManager(filepath.Join(isolatedDataDir(t), "sessions"), false, newRealProvider(t),
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, testLogger())
+	path := private + ":" + open
+	sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
+		JobID: "job-" + t.Name(), TaskID: "task-1", AttemptID: "attempt-1",
+		Isolation:    &protocol.IsolationSpec{User: renderAUser},
+		Environments: []protocol.AssignEnvironment{{Name: "tools", Variables: map[string]string{"PATH": path}}},
+	})
+	if err != nil {
+		t.Fatalf("create isolated session: %v", err)
+	}
+	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
+
+	// both is skipped in private, and group is usable only through render-a's
+	// supplementary group.
+	for name, want := range map[string]string{"both": "open", "group": "group"} {
+		action, _, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: name}, nil)
+		if err != nil {
+			t.Errorf("%s: PrepareAction: %v", name, err)
+			continue
+		}
+		if out, err := runInSession(sess, action, nil); err != nil || strings.TrimSpace(out) != want {
+			t.Errorf("%s ran %s: output %q, error %v; want %q", name, action.Command, out, err, want)
+		}
+	}
+	// A file the account cannot see reads the same as one that is nowhere.
+	for name, suffix := range map[string]string{
+		"nowhere": "", "hidden": "", "hidden-data": "",
+		"denied": "; not allowed to run " + filepath.Join(open, "denied"),
+	} {
+		_, _, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: name}, nil)
+		if want := fmt.Sprintf("command %q not found on the session's PATH (%s)%s", name, path, suffix); err == nil || err.Error() != want {
+			t.Errorf("%s: error = %v; want %s", name, err, want)
+		}
+	}
+}
+
 // TestIsolation_EnvironmentActionTimeoutReapsPrivilegeDroppedChild proves an
 // environment action runs contained as the target account: its process group
 // survives isolation.Apply, so a timeout stops the whole tree and not just the

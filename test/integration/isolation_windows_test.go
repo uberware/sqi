@@ -982,6 +982,90 @@ func TestIsolationWindowsSystem_EnvironmentActionStartsSuspendedAsTargetUser(t *
 	}
 }
 
+// TestIsolationWindowsSystem_CommandLookupUsesTheAccountsRights proves the
+// lookup on an environment's PATH sees what the target account sees, not what
+// the worker, which is SYSTEM, does.
+func TestIsolationWindowsSystem_CommandLookupUsesTheAccountsRights(t *testing.T) {
+	requireHarness(t)
+	userA, userB := os.Getenv("SQI_TEST_ISOLATION_USER_A"), os.Getenv("SQI_TEST_ISOLATION_USER_B")
+
+	// Only user B may open private, and only user A may open usable.
+	private, usable := t.TempDir(), t.TempDir()
+	for dir, user := range map[string]string{private: userB, usable: userA} {
+		cred := resolveHarnessCredential(t, user)
+		err := isolation.SecureWorkDir(dir, cred)
+		cred.Close() // test cleanup
+		if err != nil {
+			t.Fatalf("SecureWorkDir for %s: %v", user, err)
+		}
+	}
+	for _, f := range []struct{ dir, name, output string }{
+		{private, "both", "private"},
+		{private, "hidden", "private"},
+		{usable, "both", "usable"},
+		{usable, "denied", "denied"},
+	} {
+		if err := os.WriteFile(filepath.Join(f.dir, f.name+".bat"), []byte("@echo "+f.output+"\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	denied := filepath.Join(usable, "denied.bat")
+	if out, err := exec.CommandContext(context.Background(), "icacls", denied, "/deny", userA+":(X)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v: %s", err, out)
+	}
+
+	provider, err := isolation.NewProvider(isolation.Config{Provider: "logon_user", CredentialStore: harnessStore(t)})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	mgr := session.NewManager(filepath.Join(t.TempDir(), "sessions"), false, provider,
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger)
+	path := private + ";" + usable
+	sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
+		JobID: "job-lookup", TaskID: "task-1", AttemptID: "attempt-1",
+		Isolation:    &protocol.IsolationSpec{User: userA},
+		Environments: []protocol.AssignEnvironment{{Name: "tools", Variables: map[string]string{"PATH": path}}},
+	})
+	if err != nil {
+		t.Fatalf("create isolated session: %v", err)
+	}
+	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
+
+	action, env, err := sess.PrepareAction(context.Background(), logger, &protocol.Action{Command: "both"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareAction: %v", err)
+	}
+	cmd := exec.CommandContext(context.Background(), action.Command)
+	cmd.Dir, cmd.Env = sess.WorkDir, env
+	if err := isolation.Apply(cmd, sess.Credential()); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "usable" {
+		t.Errorf("both ran %s: output %q, error %v; want the program in the directory %s may open", action.Command, out, err, userA)
+	}
+
+	// A file the account cannot see reads the same as one that is nowhere.
+	for name, suffix := range map[string]string{"nowhere": "", "hidden": "", "denied": "; not allowed to run " + denied} {
+		_, _, err := sess.PrepareAction(context.Background(), logger, &protocol.Action{Command: name}, nil)
+		want := `command "` + name + `" not found on the session's PATH (` + path + ")" + suffix
+		// The extension's case comes from PATHEXT.
+		if err == nil || !strings.EqualFold(err.Error(), want) {
+			t.Errorf("%s: error = %v; want %s", name, err, want)
+		}
+	}
+
+	// The lookup must not leave its caller running as the account.
+	if got := currentAccountName(t); !strings.EqualFold(got, `NT AUTHORITY\SYSTEM`) {
+		t.Errorf("the process runs as %q after the lookup", got)
+	}
+	var token windows.Token
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &token); !errors.Is(err, windows.ERROR_NO_TOKEN) {
+		t.Errorf("OpenThreadToken = %v; want no impersonation token left on the thread", err)
+		token.Close() // test cleanup
+	}
+}
+
 // TestIsolationWindowsSystem_StallDetectedForOtherAccount proves the stall
 // watch reads the CPU time of a task running under the target account's logon
 // token. The task prints its PID and sleeps, idle and silent; it must be killed

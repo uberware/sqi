@@ -17,6 +17,7 @@ import (
 
 	"github.com/uberware/sqi/internal/worker/commands"
 	"github.com/uberware/sqi/internal/worker/fault"
+	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/openjd"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
@@ -207,6 +208,137 @@ func TestPrepareAction_ExtraPathIsNotAnEnvironments(t *testing.T) {
 	}
 }
 
+// A relative entry the worker's own PATH has is the same directory on the
+// session's PATH, so a program there is not an environment's.
+func TestPrepareAction_RelativeEntryOfTheBasePath(t *testing.T) {
+	t.Setenv("PATH", pathList("bin", os.Getenv("PATH")))
+	s, rec := createWithEnvs(t, commands.Table{pathTool: {Path: "/opt/mapped"}}, setsPath(t.TempDir(), "bin"))
+	writePathTool(t, filepath.Join(s.WorkDir, "bin"), pathTool, "rel")
+	got, _, err := s.PrepareAction(context.Background(), nopLogger(), &protocol.Action{Command: pathTool}, nil)
+	if err != nil || got.Command != "/opt/mapped" {
+		t.Errorf("PrepareAction = %+v, %v; want the mapping", got, err)
+	}
+	if notes := rec.lines("stderr"); len(notes) != 0 {
+		t.Errorf("notes = %q; want none", notes)
+	}
+}
+
+// stubFindExecutable replaces the lookup under an account's rights for the
+// test, and returns the candidates of each call.
+func stubFindExecutable(t *testing.T, cred *isolation.Credential, path string, denied []string, err error) *[][]string {
+	t.Helper()
+	var calls [][]string
+	orig := findExecutable
+	t.Cleanup(func() { findExecutable = orig })
+	findExecutable = func(_ context.Context, got *isolation.Credential, candidates []string) (string, []string, error) {
+		if got != cred {
+			t.Errorf("the lookup was given credential %p; want the session's, %p", got, cred)
+		}
+		calls = append(calls, candidates)
+		return path, denied, err
+	}
+	return &calls
+}
+
+// With a credential the account's lookup decides, whatever the worker can see.
+func TestPrepareAction_LooksUpAsTheAccount(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	writePathTool(t, first, pathTool, "first")
+	usable := writePathTool(t, second, pathTool, "second")
+	table := commands.Table{pathTool: {Path: "/opt/mapped"}}
+	a := &protocol.Action{Command: pathTool}
+	candidates := []string{filepath.Join(first, pathTool), filepath.Join(second, pathTool)}
+	cred := &isolation.Credential{}
+
+	t.Run("found", func(t *testing.T) {
+		s, _ := createWithEnvs(t, nil, setsPath(first, second))
+		s.cred = cred
+		defer func() { s.cred = nil }()
+		calls := stubFindExecutable(t, cred, usable, nil, nil)
+		got, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		if err != nil || got.Command != usable {
+			t.Errorf("PrepareAction = %+v, %v; want %s", got, err, usable)
+		}
+		if len(*calls) != 1 || !slices.Equal((*calls)[0], candidates) {
+			t.Errorf("lookups = %q; want one of %q", *calls, candidates)
+		}
+	})
+
+	t.Run("not seen", func(t *testing.T) {
+		s, _ := createWithEnvs(t, nil, setsPath(first, second))
+		s.cred = cred
+		defer func() { s.cred = nil }()
+		stubFindExecutable(t, cred, "", nil, nil)
+		_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		if want := "(" + pathList(first, second) + ")"; err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("error = %v; want it to end with %s", err, want)
+		}
+	})
+
+	// Neither the worker's rights nor the mapping stands in for a lookup that
+	// did not run.
+	t.Run("failed", func(t *testing.T) {
+		s, _ := createWithEnvs(t, table, setsPath(first, second))
+		setRedacted(s, "TOKEN", "hunter2")
+		s.cred = cred
+		defer func() { s.cred = nil }()
+		cause := errors.New("no hunter2 rights")
+		stubFindExecutable(t, cred, "", nil, cause)
+		got, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		if got != nil || !errors.Is(err, cause) || !fault.IsAmbiguous(err) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("PrepareAction = %+v, %v; want the lookup's error, scrubbed, as an ambiguous fault", got, err)
+		}
+	})
+
+	t.Run("PATH not changed", func(t *testing.T) {
+		s, _ := createWithEnvs(t, nil)
+		s.cred = cred
+		defer func() { s.cred = nil }()
+		calls := stubFindExecutable(t, cred, "", nil, nil)
+		if got, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil); err != nil || got != a {
+			t.Errorf("PrepareAction = %+v, %v; want the same action back", got, err)
+		}
+		if len(*calls) != 0 {
+			t.Errorf("lookups = %q; want none", *calls)
+		}
+	})
+
+	t.Run("no credential", func(t *testing.T) {
+		s, _ := createWithEnvs(t, nil, setsPath(second))
+		calls := stubFindExecutable(t, nil, "", nil, errors.New("not wanted"))
+		if _, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil); err != nil {
+			t.Errorf("PrepareAction: %v", err)
+		}
+		if len(*calls) != 0 {
+			t.Errorf("lookups = %q; want none", *calls)
+		}
+	})
+
+	// A cancel during the lookup is reported as a cancel, not as a fault.
+	t.Run("canceled", func(t *testing.T) {
+		s, _ := createWithEnvs(t, nil, setsPath(first))
+		s.cred = cred
+		defer func() { s.cred = nil }()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		stubFindExecutable(t, cred, "", nil, errors.New("killed"))
+		err := s.runEnvAction(ctx, a, nopLogger(), nil)
+		if !errors.Is(err, context.Canceled) || fault.IsWorker(err) {
+			t.Errorf("error = %v; want the cancel, not a fault", err)
+		}
+	})
+}
+
+func TestPathDirs_Windows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("entries with a volume or a root without one exist only on Windows")
+	}
+	got := pathDirs(`\tools;/more;C:bin;D:;bin;C:\abs`, `E:\work\s1`)
+	if want := []string{`E:\tools`, `E:\more`, `E:\work\s1\bin`, `C:\abs`}; !slices.Equal(got, want) {
+		t.Errorf("pathDirs = %q; want %q", got, want)
+	}
+}
+
 func TestPrepareAction_NotFound(t *testing.T) {
 	a := &protocol.Action{Command: pathTool}
 	first, second := t.TempDir(), t.TempDir()
@@ -229,6 +361,18 @@ func TestPrepareAction_NotFound(t *testing.T) {
 		_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
 		if want := `command "` + pathTool + `" not found on the session's PATH (<redacted>)`; err == nil || err.Error() != want {
 			t.Errorf("error = %v; want %s", err, want)
+		}
+	})
+
+	// Quoting would change a value with a quote in it, so that it no longer
+	// matched.
+	t.Run("redacted value in the command", func(t *testing.T) {
+		const secret = `se"cret`
+		s, _ := createWithEnvs(t, nil, setsPath(first))
+		setRedacted(s, "TOKEN", secret)
+		_, _, err := s.PrepareAction(context.Background(), nopLogger(), &protocol.Action{Command: "run-" + secret}, nil)
+		if want := `command "run-<redacted>" not found`; err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("error = %v; want it to start with %s", err, want)
 		}
 	})
 
@@ -287,12 +431,15 @@ func TestPrepareAction_DeniedIsNamed(t *testing.T) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
 	}
 
-	// One directory of a redacted PATH is scrubbed like the whole of it.
+	// One directory of a redacted PATH is hidden in the error, and nowhere else.
 	s, _ = createWithEnvs(t, nil, protocol.AssignEnvironment{})
 	setRedacted(s, "PATH", path)
 	_, _, err = s.PrepareAction(context.Background(), nopLogger(), a, nil)
 	if want := "(<redacted>); not allowed to run <redacted>/" + pathTool; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
+	}
+	if line := "ls " + dir; s.ScrubRedacted(line) != line {
+		t.Errorf("later output %q became %q", line, s.ScrubRedacted(line))
 	}
 }
 
@@ -330,6 +477,11 @@ func TestPrepareAction_RedactedDirectoryIsNotShown(t *testing.T) {
 			}
 			if !fault.IsAmbiguous(err) {
 				t.Errorf("error %v lost its fault", err)
+			}
+			// The directory on its own is no redacted value, so output that
+			// names it is left alone.
+			if line := "ls " + filepath.Dir(name); tc.value != "hunter2" && s.ScrubRedacted(line) != line {
+				t.Errorf("later output %q became %q", line, s.ScrubRedacted(line))
 			}
 			notes := strings.Join(rec.lines("stderr"), "\n")
 			if !strings.Contains(notes, "<redacted>") {

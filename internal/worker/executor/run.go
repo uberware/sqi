@@ -802,15 +802,6 @@ func (e *Executor) failResolution(ctx context.Context, msg *protocol.AssignMsg, 
 // resolvedRun is the OnRun action with its format strings already resolved by
 // the caller; handler receives every scrubbed output line.
 func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, run *taskRun, lookup *pathmap.Lookup, resolvedRun *protocol.Action, handler OutputHandler) processResult {
-	// The onRun timeout started before resolution, and the embedded-file
-	// writes and log-check compile since can use up the rest. A process
-	// started now would be stopped at once, but under NOTIFY_THEN_TERMINATE it
-	// would still run for the whole notify period, so it is not started.
-	if !run.actionDeadline.IsZero() && !time.Now().Before(run.actionDeadline) {
-		now := time.Now()
-		return processResult{ExitCode: -1, StartedAt: now, EndedAt: now, Cause: stopTimeout}
-	}
-
 	// Apply path-delivery transformations: command_flags appends rendered flag
 	// strings and environment sets the configured variable. swap_in_place ran
 	// during resolution. translation_file is written at session creation (and
@@ -825,13 +816,25 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// environment's: it holds this task's own path rules, which no environment
 	// can know.
 	prepared, env, err := sess.PrepareAction(ctx, e.logger, action, deliveryEnv)
+	// The onRun timeout started before resolution, and the embedded-file
+	// writes, the log-check compile and the command lookup since can use up the
+	// rest. A process started now would be stopped at once, but under
+	// NOTIFY_THEN_TERMINATE it would still run for the whole notify period, so it
+	// is not started.
+	if !run.actionDeadline.IsZero() && !time.Now().Before(run.actionDeadline) {
+		return notStarted(stopTimeout)
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			// The cancel ended the lookup, or would have ended the process.
+			return notStarted(stopCancel)
+		}
 		return earlyResult(err, time.Time{})
 	}
 	// From here on action only names the command in logs and errors, scrubbed:
 	// the path it was found at can hold a redacted value.
 	named := *prepared
-	named.Command = sess.ScrubRedacted(prepared.Command)
+	named.Command = sess.ShownCommand(prepared.Command)
 	action = &named
 
 	// exec.Command, not exec.CommandContext (noctx): CommandContext sends a
@@ -879,7 +882,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	stopContainers := sess.WatchContainers()
 	out, err := procout.Start(cmd)
 	if err != nil {
-		return earlyResult(sess.ScrubError(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err))), startedAt)
+		return earlyResult(sess.ScrubCommandError(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err)), prepared.Command), startedAt)
 	}
 
 	// Place the process (and, on Windows, everything it spawns) under
@@ -1254,6 +1257,13 @@ func (e *Executor) killAndWait(
 		waitErr := <-waitDone
 		return makeResult(waitErr, pid, startedAt, cause)
 	}
+}
+
+// notStarted is the result of a run stopped for cause before its process
+// started.
+func notStarted(cause stopCause) processResult {
+	now := time.Now()
+	return processResult{ExitCode: -1, StartedAt: now, EndedAt: now, Cause: cause}
 }
 
 // earlyResult is the result of a run that failed with err before there was a

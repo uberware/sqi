@@ -1377,9 +1377,17 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 func (s *Session) runEnvAction(ctx context.Context, action *protocol.Action, logger *slog.Logger, lineHandler func(stream, line string) string) error {
 	prepared, env, err := s.PrepareAction(ctx, logger, action, nil)
 	if err != nil {
+		if ctx.Err() != nil {
+			// The timeout or cancel ended the lookup, or would have ended the
+			// action.
+			named := *action
+			named.Command = s.ShownCommand(action.Command)
+			return ctxStopError(ctx, &named)
+		}
 		return err
 	}
-	return s.ScrubError(runAction(ctx, s.scrubRedacted(prepared.Command), prepared, s.WorkDir, env, s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, lineHandler))
+	err = runAction(ctx, s.ShownCommand(prepared.Command), prepared, s.WorkDir, env, s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, lineHandler)
+	return s.ScrubCommandError(err, prepared.Command)
 }
 
 // runAction starts action.Command as a child process and waits for it to exit.

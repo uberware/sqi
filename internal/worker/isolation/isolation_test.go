@@ -5,7 +5,9 @@ package isolation_test
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"runtime"
 	"testing"
 
 	"github.com/uberware/sqi/internal/worker/isolation"
@@ -150,5 +152,28 @@ func TestFakeIncapable(t *testing.T) {
 	})
 	if err := capable.Capable(); err != nil {
 		t.Errorf("NewFake.Capable() = %v, want nil", err)
+	}
+}
+
+// An account the worker cannot become is an error. The fake's account exists on
+// no host, so the real lookup must refuse it rather than use the worker's own
+// rights, with which the candidate would be found.
+func TestFindExecutable_NoFallbackToTheWorkersRights(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("root can become any uid")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := isolation.NewFake(map[string]isolation.FakeAccount{"render": {UID: 54321, GID: 54321}})
+	cred, err := p.Resolve(context.Background(), isolation.Spec{User: "render"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*isolation.Credential{"fake": cred, "nil": nil} {
+		if path, denied, err := isolation.FindExecutable(context.Background(), c, []string{self}); err == nil || path != "" || denied != nil {
+			t.Errorf("%s credential: FindExecutable = %q, %q, %v; want only an error", name, path, denied, err)
+		}
 	}
 }
