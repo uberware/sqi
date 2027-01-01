@@ -188,8 +188,9 @@ type Session struct {
 	// must be absent from subsequent actions even if a static Variables entry or
 	// the worker environment sets it. Guarded by mu.
 	dynamicUnset map[string]bool
-	// redactedValues holds the cleartext values supplied via openjd_redacted_env
-	// so they can be scrubbed from any logged output. Guarded by mu.
+	// redactedValues holds every form of the values supplied via
+	// openjd_redacted_env that is scrubbed from logged output (see redact).
+	// Guarded by mu.
 	redactedValues map[string]bool
 
 	// output receives every line an environment action prints, after
@@ -1346,11 +1347,11 @@ func (s *Session) teardownBudget() *fmtres.AssignmentBudget {
 
 // ── Dynamic environment (openjd_env directives) ───────────────────────────────
 
-const redactedPlaceholder = "<redacted>"
-
 // applyEnvOp applies a parsed environment directive to the session's dynamic
 // environment state. Safe for concurrent use.
 func (s *Session) applyEnvOp(op openjd.EnvOp) {
+	// Registered before the value is visible to any action.
+	s.redact(op)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch op.Kind {
@@ -1360,12 +1361,6 @@ func (s *Session) applyEnvOp(op openjd.EnvOp) {
 		}
 		s.dynamicEnv[op.Name] = op.Value
 		delete(s.dynamicUnset, op.Name)
-		if op.Redacted && op.Value != "" {
-			if s.redactedValues == nil {
-				s.redactedValues = make(map[string]bool)
-			}
-			s.redactedValues[op.Value] = true
-		}
 	case openjd.EnvOpUnset:
 		delete(s.dynamicEnv, op.Name)
 		if s.dynamicUnset == nil {
@@ -1472,12 +1467,16 @@ func (s *Session) buildActionEnv(staticOverrides map[string]string, unset map[st
 // containing a known redacted value are scrubbed before logging.
 //
 // The returned text is also handed to the session's [OutputSink], when it has
-// one, so the attempt's task log shows the same redacted line.
+// one, so the attempt's task log shows the same redacted line, followed by a
+// warning when the line was a malformed directive.
 func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) func(stream, line string) string {
 	return func(stream, line string) string {
-		text := s.loggedActionLine(ctx, logger, stream, line)
+		text, warning := s.loggedActionLine(ctx, logger, stream, line)
 		if s.output != nil {
 			s.output(s.ID, stream, text)
+		}
+		if warning != "" {
+			s.taskLogNote(warning)
 		}
 		return text
 	}
@@ -1488,53 +1487,28 @@ func (s *Session) actionLineHandler(ctx context.Context, logger *slog.Logger) fu
 // its value replaced, any other openjd_redacted_env line (malformed, or on
 // stderr, where directives are not applied) replaced whole, since its value
 // was never registered for scrubbing, and any other line with every known
-// redacted value replaced.
-func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, stream, line string) string {
+// redacted value replaced. For a malformed directive on stdout it also returns
+// a warning naming the directive and the fault, with no text from the line.
+func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, stream, line string) (text, warning string) {
 	if stream == "stdout" {
-		if op, ok := openjd.ParseEnvDirective(line); ok {
+		op, found, err := openjd.ParseEnvDirective(line)
+		switch {
+		case err != nil:
+			directive, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+			warning = "ignored a malformed " + directive + " line: " + err.Error()
+		case found:
 			s.applyEnvOp(op)
 			if op.Kind == openjd.EnvOpSet && op.Redacted {
 				logger.DebugContext(ctx, "session: applied redacted env directive",
 					slog.String("session_id", s.ID), slog.String("name", op.Name))
-				return "openjd_redacted_env: " + op.Name + "=" + redactedPlaceholder
+				return "openjd_redacted_env: " + op.Name + "=" + redactedPlaceholder, ""
 			}
 		}
 	}
 	if openjd.IsRedactedEnvDirective(line) {
-		return "openjd_redacted_env: " + redactedPlaceholder
+		return "openjd_redacted_env: " + redactedPlaceholder, warning
 	}
-	return s.scrubRedacted(line)
-}
-
-// ScrubRedacted replaces any value registered via openjd_redacted_env in line
-// with the redaction placeholder. The executor applies it to every task
-// stdout/stderr line: a step inherits redacted variables in its environment,
-// so a command that echoes one (e.g. `echo $SECRET`) would otherwise publish
-// the cleartext value to the log stream. Safe for concurrent use. Returns
-// line unchanged when no redacted values are registered.
-func (s *Session) ScrubRedacted(line string) string {
-	return s.scrubRedacted(line)
-}
-
-// scrubRedacted replaces any known redacted value in line with the redaction
-// placeholder so secrets never reach the logger. Safe for concurrent use.
-//
-// Matching is a plain substring replace, so a very short or common redacted
-// value (e.g. "1") may over-redact unrelated output; callers should treat
-// redacted values as opaque secrets, not arbitrary tokens.
-func (s *Session) scrubRedacted(line string) string {
-	s.mu.Lock()
-	var vals []string
-	for v := range s.redactedValues {
-		vals = append(vals, v)
-	}
-	s.mu.Unlock()
-	for _, v := range vals {
-		if v != "" {
-			line = strings.ReplaceAll(line, v, redactedPlaceholder)
-		}
-	}
-	return line
+	return s.scrubRedacted(line), warning
 }
 
 // ── Action execution ──────────────────────────────────────────────────────────
