@@ -53,7 +53,7 @@ func TestRunAction_FinishesWhenADescendantKeepsTheOutputOpen(t *testing.T) {
 			script := "(sleep 1; echo service still logging; touch '" + marker + "'; exec sleep 60) & echo child=$!; " +
 				"echo openjd_env: SERVICE=up; exit " + strconv.Itoa(tc.exit)
 			start := time.Now()
-			err := runAction(context.Background(), &protocol.Action{Command: "sh", Args: []string{"-c", script}},
+			err := runAction(context.Background(), "sh", &protocol.Action{Command: "sh", Args: []string{"-c", script}},
 				t.TempDir(), nil, nil, nil, nil, nil, "", nopLogger(), 0, handler)
 			elapsed := time.Since(start)
 

@@ -45,6 +45,21 @@ func (s *Session) redact(op openjd.EnvOp) {
 	}
 }
 
+// redactPathEntry registers dir for scrubbing when it is one entry of a redacted
+// value that is a PATH. A command found there, or a file that may not be run, is
+// named by its own path, in which the value as a whole does not appear. Safe for
+// concurrent use.
+func (s *Session) redactPathEntry(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for v := range s.redactedValues {
+		if hasDir(pathDirs(v, s.WorkDir), dir) {
+			s.redactedValues[dir] = true
+			return
+		}
+	}
+}
+
 // ScrubRedacted replaces any value registered via openjd_redacted_env in line
 // with the redaction placeholder. The executor applies it to every task
 // stdout/stderr line: a step inherits redacted variables in its environment,
@@ -72,6 +87,31 @@ func (s *Session) scrubRedacted(line string) string {
 		line = strings.ReplaceAll(line, v, redactedPlaceholder)
 	}
 	return line
+}
+
+// scrubbedError is an error whose text had a redacted value in it. It still
+// matches what err does.
+type scrubbedError struct {
+	text string
+	err  error
+}
+
+func (e *scrubbedError) Error() string { return e.text }
+func (e *scrubbedError) Unwrap() error { return e.err }
+
+// ScrubError returns err with every redacted value replaced in its text, and
+// err itself when there is none. The result matches what err matches. Safe for
+// concurrent use.
+func (s *Session) ScrubError(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	scrubbed := s.scrubRedacted(text)
+	if scrubbed == text {
+		return err
+	}
+	return &scrubbedError{text: scrubbed, err: err}
 }
 
 // taskLogNote writes a line from the worker itself into the attempt's task log,

@@ -235,27 +235,6 @@ func (s *Session) actionLogger(logger *slog.Logger) *slog.Logger {
 	return logger.With(slog.String("task_id", s.taskID), slog.String("attempt_id", s.attemptID))
 }
 
-// ResolveAction returns the action to start for a: the same one when its
-// command has no worker.commands entry, otherwise a copy that runs the entry's
-// executable with the entry's arguments ahead of the action's own. a itself is
-// never changed: it belongs to the assignment message, which a retry reuses.
-//
-// Both places that start job-supplied commands call this: the executor for a
-// task's onRun and runAction's callers for an environment's onEnter/onExit.
-// A new launch site must call it too, or it ignores the operator's mapping.
-func (s *Session) ResolveAction(a *protocol.Action) *protocol.Action {
-	if a == nil {
-		return nil
-	}
-	command, args := s.commands.Resolve(a.Command, a.Args)
-	if command == a.Command && len(args) == len(a.Args) {
-		return a
-	}
-	out := *a
-	out.Command, out.Args = command, args
-	return &out
-}
-
 // PathMappingRulesFile returns the absolute path to the OpenJD path-mapping
 // file written into the session working directory, or "" when the
 // assignment's path deliveries leave out the translation file. Exposed to
@@ -429,7 +408,7 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 		slog.String("session_id", s.ID),
 		slog.String("env", env.Name),
 	)
-	if err := runAction(actx, s.ResolveAction(resolvedExit), s.WorkDir, envutil.BuildFromBase(s.ActionEnv(nil), nil, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger, nil)); err != nil {
+	if err := s.runEnvAction(actx, resolvedExit, logger, s.actionLineHandler(ctx, logger, nil)); err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action failed — continuing teardown",
 			slog.String("session_id", s.ID),
@@ -1088,7 +1067,7 @@ func (s *Session) enterOne(ctx context.Context, env protocol.AssignEnvironment, 
 			slog.String("session_id", s.ID),
 			slog.String("env", env.Name),
 		)
-		if err := runAction(actx, s.ResolveAction(resolvedEnter), s.WorkDir, envutil.BuildFromBase(s.ActionEnv(nil), nil, nil), s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, s.actionLineHandler(ctx, logger, layer)); err != nil {
+		if err := s.runEnvAction(actx, resolvedEnter, logger, s.actionLineHandler(ctx, logger, layer)); err != nil {
 			return fmt.Errorf("on_enter: %w", err)
 		}
 		logger.InfoContext(
@@ -1393,11 +1372,23 @@ func (s *Session) loggedActionLine(ctx context.Context, logger *slog.Logger, lay
 // task's onRun has its own, longer default.
 const envActionDefaultNotifyPeriod = 30 * time.Second
 
+// runEnvAction prepares an environment's resolved action and runs it under ctx.
+// Its error is scrubbed of redacted values.
+func (s *Session) runEnvAction(ctx context.Context, action *protocol.Action, logger *slog.Logger, lineHandler func(stream, line string) string) error {
+	prepared, env, err := s.PrepareAction(ctx, logger, action, nil)
+	if err != nil {
+		return err
+	}
+	return s.ScrubError(runAction(ctx, s.scrubRedacted(prepared.Command), prepared, s.WorkDir, env, s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, lineHandler))
+}
+
 // runAction starts action.Command as a child process and waits for it to exit.
+// shown is the command as logs and errors name it: the path it was found at can
+// hold a redacted value.
 //
 // The process runs under cred (via isolation.Apply; a nil cred applies
 // nothing) with env as its complete process environment, already built by
-// the caller (see [Session.ActionEnv]). workDir is the process working
+// the caller (see [Session.PrepareAction]). workDir is the process working
 // directory. An action whose ctx is already done is not started.
 //
 // The action runs contained, as a task does: in its own process group on
@@ -1439,10 +1430,15 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // When the action is stopped, the containers it named (watch) are stopped too.
 //
 // A non-zero exit code is returned as an error that includes the exit code.
-func runAction(ctx context.Context, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, watch ContainerWatch, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
+func runAction(ctx context.Context, shown string, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, watch ContainerWatch, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
 	if action == nil || action.Command == "" {
 		return nil
 	}
+	// From here on action only names the command; path is what is started.
+	path := action.Command
+	named := *action
+	named.Command = shown
+	action = &named
 	if err := ctx.Err(); err != nil {
 		if errors.Is(context.Cause(ctx), errActionTimedOut) {
 			return timedOutError(action)
@@ -1451,7 +1447,7 @@ func runAction(ctx context.Context, action *protocol.Action, workDir string, env
 	}
 
 	stopContainers := watch.stopper(workDir)
-	out, tree, err := startContainedAction(action, workDir, env, cred, ledger, sessionID, logger)
+	out, tree, err := startContainedAction(path, action, workDir, env, cred, ledger, sessionID, logger)
 	if err != nil {
 		return err
 	}
@@ -1495,18 +1491,19 @@ func stallConfig(action *protocol.Action, sessionID string, pid int, interval ti
 	}
 }
 
-// startContainedAction starts action contained in its own process tree. It
-// follows the executor's start sequence for a task: the tree is configured
-// before the credential is applied, because isolation.Apply keeps the
-// SysProcAttr fields already set and would not see ones set later, and the
+// startContainedAction starts the program at path with action's arguments,
+// contained in its own process tree. action.Command only names it in logs and
+// errors. It follows the executor's start sequence for a task: the tree is
+// configured before the credential is applied, because isolation.Apply keeps
+// the SysProcAttr fields already set and would not see ones set later, and the
 // process is supervised straight after Start, before it runs on Windows. The
 // process's environment carries a fresh proctree token, and the tree is
 // recorded in ledger (nil records nothing) until it is released.
-func startContainedAction(action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, sessionID string, logger *slog.Logger) (*procout.Output, *proctree.Tree, error) {
+func startContainedAction(path string, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, sessionID string, logger *slog.Logger) (*procout.Output, *proctree.Tree, error) {
 	// exec.Command, not exec.CommandContext (noctx): CommandContext kills only
 	// the direct process, with a fixed signal, bypassing the action's
 	// cancelation method; awaitAction stops the whole tree by that method.
-	cmd := exec.Command(action.Command, action.Args...) //nolint:gosec,noctx // command comes from the server's assignment; context handled by awaitAction
+	cmd := exec.Command(path, action.Args...) //nolint:gosec,noctx // command comes from the server's assignment; context handled by awaitAction
 	cmd.Dir = workDir
 	proctree.Configure(cmd)
 	// This is job-supplied code (an OpenJD environment onEnter/onExit action)

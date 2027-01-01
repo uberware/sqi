@@ -884,7 +884,7 @@ jobs:
   #
   # `make test-isolation` exits 0 with a message when Docker is unavailable,
   # so the job does not trust its exit code: it fails if that message appears
-  # or if any of the 15 TestIsolation_ tests is not confirmed PASS.
+  # or if any of the 16 TestIsolation_ tests is not confirmed PASS.
   isolation-integration:
     name: Isolation integration (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -908,7 +908,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Fails on a Docker-unavailable skip or unless all 15 TestIsolation_
+      # Fails on a Docker-unavailable skip or unless all 16 TestIsolation_
       # tests report PASS; see the job comment.
       - name: Run isolation integration tests
         run: |
@@ -923,7 +923,7 @@ jobs:
           fi
 
           pass_count=$(grep -c '^--- PASS: TestIsolation_' isolation-output.log || true)
-          expected=15
+          expected=16
           if [ "$status" -ne 0 ] || [ "$pass_count" -ne "$expected" ]; then
             echo "::error::Expected $expected TestIsolation_ tests to pass (exit=$status, found=$pass_count)."
             exit 1

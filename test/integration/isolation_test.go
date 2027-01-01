@@ -690,6 +690,58 @@ func waitGroupGone(t *testing.T, pgid int, d time.Duration) bool {
 	return false
 }
 
+// TestIsolation_CommandFoundOnSessionPath proves a command is found on the PATH
+// an environment sets when the program is in a directory only the target account
+// may read, and runs as that account.
+func TestIsolation_CommandFoundOnSessionPath(t *testing.T) {
+	requireRoot(t)
+	toolDir := filepath.Join(isolatedDataDir(t), "tools")
+	if err := os.Mkdir(toolDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(toolDir, "sqi-test-whoami")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nid -un\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{tool, toolDir} {
+		if err := os.Chown(path, renderAUID, -1); err != nil {
+			t.Fatalf("give %s to %s: %v", path, renderAUser, err)
+		}
+	}
+	if canUserReadFile(t, renderBUser, tool) {
+		t.Fatalf("%s can read %s; the directory is not private", renderBUser, tool)
+	}
+
+	mgr := session.NewManager(filepath.Join(isolatedDataDir(t), "sessions"), false, newRealProvider(t),
+		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, testLogger())
+	sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
+		JobID:     "job-" + t.Name(),
+		TaskID:    "task-1",
+		AttemptID: "attempt-1",
+		Isolation: &protocol.IsolationSpec{User: renderAUser},
+		Environments: []protocol.AssignEnvironment{{
+			Name:      "tools",
+			Variables: map[string]string{"PATH": toolDir + ":" + os.Getenv("PATH")},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create isolated session: %v", err)
+	}
+	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
+
+	action, _, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: filepath.Base(tool)}, nil)
+	if err != nil {
+		t.Fatalf("PrepareAction: %v", err)
+	}
+	out, err := runInSession(sess, action, nil)
+	if err != nil {
+		t.Fatalf("run %s as %s: %v (output: %q)", action.Command, renderAUser, err, out)
+	}
+	if got := strings.TrimSpace(out); got != renderAUser {
+		t.Errorf("the command printed %q, want %q", got, renderAUser)
+	}
+}
+
 // TestIsolation_EnvironmentActionTimeoutReapsPrivilegeDroppedChild proves an
 // environment action runs contained as the target account: its process group
 // survives isolation.Apply, so a timeout stops the whole tree and not just the

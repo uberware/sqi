@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/uberware/sqi/internal/openjd/logprogress"
-	"github.com/uberware/sqi/internal/worker/envutil"
 	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
@@ -818,17 +817,28 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// rewritten by buildEffectiveLookup when staging adds rules), not here.
 	action, deliveryEnv := applyDeliveries(msg.PathDeliveries, lookup, resolvedRun, nil)
 
-	// Swap the job's command name for the operator's worker.commands entry, if
-	// there is one, before exec.Command so the mapped path is what the process
-	// is started from. The environment onEnter/onExit launch site in
-	// the session package makes the same call.
-	action = sess.ResolveAction(action)
+	// What to start and its environment: the command is found on the PATH the
+	// session's environments set, or through the operator's worker.commands. The
+	// session prepares an environment's onEnter and onExit the same way.
+	//
+	// The variable of an environment delivery goes on top of every
+	// environment's: it holds this task's own path rules, which no environment
+	// can know.
+	prepared, env, err := sess.PrepareAction(ctx, e.logger, action, deliveryEnv)
+	if err != nil {
+		return earlyResult(err, time.Time{})
+	}
+	// From here on action only names the command in logs and errors, scrubbed:
+	// the path it was found at can hold a redacted value.
+	named := *prepared
+	named.Command = sess.ScrubRedacted(prepared.Command)
+	action = &named
 
 	// exec.Command, not exec.CommandContext (noctx): CommandContext sends a
 	// fixed signal when ctx is canceled, bypassing the OpenJD
 	// Action.cancelation policy (TERMINATE vs NOTIFY_THEN_TERMINATE) that
 	// killAndWait applies.
-	cmd := exec.Command(action.Command, action.Args...) //nolint:gosec,noctx // command from the server's assignment; context handled manually
+	cmd := exec.Command(prepared.Command, prepared.Args...) //nolint:gosec,noctx // command from the server's assignment; context handled manually
 	cmd.Dir = sess.WorkDir
 
 	// Start the task in its own process group so a timeout or cancel
@@ -850,13 +860,10 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		return earlyResult(fault.Ambiguous(fmt.Errorf("apply run-as-user credential: %w", err)), time.Time{})
 	}
 
-	// The variable of an environment delivery goes on top of every environment's:
-	// it holds this task's own path rules, which no environment can know.
-	//
 	// The token MarkEnv adds marks every process of the task's tree, so if this
 	// worker is killed the next one on its data directory finds and kills them
 	// (proctree.Ledger.Sweep).
-	cmd.Env = proctree.MarkEnv(envutil.BuildFromBase(sess.ActionEnv(deliveryEnv), nil, nil))
+	cmd.Env = proctree.MarkEnv(env)
 
 	startedAt := time.Now()
 
@@ -872,7 +879,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	stopContainers := sess.WatchContainers()
 	out, err := procout.Start(cmd)
 	if err != nil {
-		return earlyResult(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err)), startedAt)
+		return earlyResult(sess.ScrubError(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err))), startedAt)
 	}
 
 	// Place the process (and, on Windows, everything it spawns) under

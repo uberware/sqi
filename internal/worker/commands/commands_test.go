@@ -193,3 +193,31 @@ func TestLookup_ReturnsTheEntryByTheHostsNameRules(t *testing.T) {
 		t.Errorf("windows lookup(NUKE) = %+v, %v; want the entry", got, ok)
 	}
 }
+
+func TestResolverContains_MatchesResolve(t *testing.T) {
+	table := Table{"nuke": {Path: "/opt/nuke"}}
+	for _, tc := range []struct {
+		name, command, goos string
+		want                bool
+	}{
+		{"exact", "nuke", "linux", true},
+		{"other case on POSIX", "Nuke", "linux", false},
+		{"other case on Windows", "Nuke", "windows", true},
+		{"absent", "blender", "linux", false},
+		{"a path", "bin/nuke", "linux", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newResolver(table, tc.goos)
+			if got := r.Contains(tc.command); got != tc.want {
+				t.Errorf("Contains(%q) = %t, want %t", tc.command, got, tc.want)
+			}
+			if path, _ := r.Resolve(tc.command, nil); (path != tc.command) != tc.want {
+				t.Errorf("Resolve(%q) = %q, which disagrees with Contains", tc.command, path)
+			}
+		})
+	}
+	var none *Resolver
+	if none.Contains("nuke") {
+		t.Error("a nil Resolver contains a name")
+	}
+}

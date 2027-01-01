@@ -43,7 +43,7 @@ func runActionStall(t *testing.T, action *protocol.Action, handler func(stream, 
 	dir := t.TempDir()
 	result := make(chan error, 1)
 	go func() {
-		result <- runAction(context.Background(), action, dir, nil, nil, nil, nil, nil, "", nopLogger(), stallInterval, handler)
+		result <- runAction(context.Background(), action.Command, action, dir, nil, nil, nil, nil, nil, "", nopLogger(), stallInterval, handler)
 	}()
 	return result
 }
@@ -109,7 +109,7 @@ func TestAwaitAction_CancelBeatsStall(t *testing.T) {
 	for range 6 {
 		action := script("sleep 30", "Start-Sleep 30")
 		action.StallTimeoutSeconds = 1
-		out, tree, err := startContainedAction(action, t.TempDir(), nil, nil, nil, "", nopLogger())
+		out, tree, err := startContainedAction(action.Command, action, t.TempDir(), nil, nil, nil, "", nopLogger())
 		if err != nil {
 			t.Fatalf("start: %v", err)
 		}
@@ -228,7 +228,7 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 		logger, buf := bufferLogger()
 		action := script("sleep 30", "Start-Sleep 30")
 		action.StallTimeoutSeconds = 1
-		out, tree, err := startContainedAction(action, t.TempDir(), nil, nil, nil, "", nopLogger())
+		out, tree, err := startContainedAction(action.Command, action, t.TempDir(), nil, nil, nil, "", nopLogger())
 		if err != nil {
 			t.Fatalf("start: %v", err)
 		}
