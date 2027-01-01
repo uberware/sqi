@@ -360,10 +360,9 @@ const defaultExitTimeoutSeconds = 300
 
 // convertEnvironment converts an [openjd.Environment] to the protocol
 // representation, merging its script embedded files and actions. An onExit with
-// no timeout gets [defaultExitTimeoutSeconds]. hasEXPR
-// gates copying the environment's let: block onto the wire — see
-// [protocol.AssignEnvironment.Let]. stallSeconds is the stall timeout carried
-// on each of its actions.
+// no timeout gets [defaultExitTimeoutSeconds]. hasEXPR gates copying the
+// environment's let: block onto the wire — see [protocol.AssignEnvironment.Let].
+// stallSeconds is the stall timeout carried on each of its actions.
 func convertEnvironment(e openjd.Environment, hasEXPR, isStepEnvironment bool, stallSeconds int) protocol.AssignEnvironment {
 	ae := protocol.AssignEnvironment{
 		Name:      e.Name,

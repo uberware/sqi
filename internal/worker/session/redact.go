@@ -16,14 +16,14 @@ import (
 const redactedPlaceholder = "<redacted>"
 
 // minRedactedLine is the shortest line of a multi-line redacted value that is
-// scrubbed on its own. It does not apply to the value as a whole. A shorter one, such as a lone brace, would blank
-// unrelated output.
+// scrubbed on its own. A shorter line, such as a lone brace, would blank
+// unrelated output. The limit does not apply to the value as a whole.
 const minRedactedLine = 4
 
 // redact registers the values of a redacted set directive for scrubbing: the
 // decoded value, with and without surrounding whitespace, its text as printed,
-// and each line of the decoded value, since output is scrubbed one line at a
-// time. Values stay registered for the life of
+// and each line of the decoded value of at least minRedactedLine bytes, since
+// output is scrubbed one line at a time. Values stay registered for the life of
 // the session. Safe for concurrent use.
 func (s *Session) redact(op openjd.EnvOp) {
 	if op.Kind != openjd.EnvOpSet || !op.Redacted {

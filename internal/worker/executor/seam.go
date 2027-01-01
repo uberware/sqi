@@ -13,8 +13,8 @@ import (
 )
 
 // ResolveAssignment is [resolveAssignment] for callers outside this package: it
-// returns the resolved OnRun action and the resolved embedded files for msg, exactly as the worker computes them before
-// launching a process.
+// returns the resolved OnRun action and the resolved embedded files for msg,
+// exactly as the worker computes them before launching a process.
 //
 // The path-mapping rules are msg.PathMap, as for a task without staging.
 // Otherwise it delegates verbatim and adds nothing.

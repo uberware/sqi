@@ -10,9 +10,10 @@ import (
 
 // ── Environment directive prefixes ────────────────────────────────────────────
 
-// Recognized OpenJD environment-mutation directive prefixes.  These are emitted
-// to stdout by environment onEnter/onExit actions to dynamically modify the
-// session environment for all subsequent actions.
+// Recognized OpenJD environment-mutation directive prefixes. An environment's
+// onEnter action prints them on stdout to change the variables of the actions
+// that follow, until that environment exits. Printed by an onExit action they
+// change no variable, but a redacted value is still registered for scrubbing.
 const (
 	prefixEnv         = "openjd_env:"
 	prefixRedactedEnv = "openjd_redacted_env:"

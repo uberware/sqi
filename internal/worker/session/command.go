@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -29,6 +30,15 @@ const foldPaths = runtime.GOOS == "windows"
 // maxCommandError is the most bytes the error of a command that was not found
 // takes. It lists the session's PATH, which has no useful bound.
 const maxCommandError = 1024
+
+// The most bytes the quoted command and the files that may not be run take of an
+// error that does not fit in maxCommandError. Their sum must leave room for the
+// wording and some of the PATH. maxShownName holds a quoted name of 255 bytes,
+// the longest file name common file systems allow.
+const (
+	maxShownName   = 260
+	maxShownDenied = 512
+)
 
 // findExecutable looks for a command with a run-as-user account's rights. It is
 // a seam like applyCredential: a fake account has no rights to look with.
@@ -108,28 +118,55 @@ func (s *Session) findCommand(ctx context.Context, logger *slog.Logger, a *proto
 }
 
 // notFoundError is the error for a command that is not on the session's PATH,
-// scrubbed and cut to maxCommandError bytes.
+// scrubbed of redacted values. denied lists the files that were found and may
+// not be run. An error over maxCommandError bytes is shortened: the command and
+// the denied files each to a limit of their own, and the PATH to the room they
+// leave. A "…" marks each cut.
 func (s *Session) notFoundError(command, pathList string, denied []string) error {
 	// The command is scrubbed before it is quoted, as in findCommand.
-	text := fmt.Sprintf("command %q not found on the session's PATH (%s)", s.scrubRedacted(command), pathList)
-	if len(denied) > 0 {
-		shown := make([]string, len(denied))
-		for i, path := range denied {
-			shown[i] = s.ShownCommand(path)
-		}
-		text += "; not allowed to run " + strings.Join(shown, ", ")
+	name := strconv.Quote(s.scrubRedacted(command))
+	shown := make([]string, len(denied))
+	for i, path := range denied {
+		shown[i] = s.ShownCommand(path)
 	}
-	// Scrubbed before the cut, which could otherwise leave part of a redacted
-	// value that no longer matches.
-	text = s.scrubRedacted(text)
-	if len(text) > maxCommandError {
-		end := maxCommandError
-		for end > 0 && !utf8.RuneStart(text[end]) {
-			end--
-		}
-		text = text[:end]
+	files := strings.Join(shown, ", ")
+	text := s.scrubRedacted(notFoundText(name, pathList, files))
+	if len(text) <= maxCommandError {
+		return errors.New(text)
 	}
-	return errors.New(text)
+	// Each part is scrubbed before it is cut, which could otherwise leave part of
+	// a redacted value that no longer matches.
+	name, pathList, files = s.scrubRedacted(name), s.scrubRedacted(pathList), s.scrubRedacted(files)
+	if len(name) > maxShownName {
+		name = shorten(name, maxShownName-1) + `"`
+	}
+	files = shorten(files, maxShownDenied)
+	pathList = shorten(pathList, maxCommandError-len(notFoundText(name, "", files)))
+	return errors.New(notFoundText(name, pathList, files))
+}
+
+// notFoundText is notFoundError's wording. denied is empty when no file was
+// found.
+func notFoundText(name, pathList, denied string) string {
+	text := "command " + name + " not found on the session's PATH (" + pathList + ")"
+	if denied != "" {
+		text += "; not allowed to run " + denied
+	}
+	return text
+}
+
+// shorten returns text when it is at most limit bytes, and otherwise as many of
+// its first characters as fit in limit bytes with a "…" after them.
+func shorten(text string, limit int) string {
+	const mark = "…"
+	if len(text) <= limit {
+		return text
+	}
+	end := limit - len(mark)
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + mark
 }
 
 // ResolveAction returns a with the operator's worker.commands entry for its

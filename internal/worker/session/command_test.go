@@ -375,31 +375,138 @@ func TestPrepareAction_NotFound(t *testing.T) {
 			t.Errorf("error = %v; want it to start with %s", err, want)
 		}
 	})
+}
 
-	// A redacted value that lies across the cut is replaced before the cut.
-	t.Run("cut after scrubbing", func(t *testing.T) {
-		const secret = "hunter2hunter2"
+// notFound returns the error text for command on a session whose PATH is
+// pathValue, when the lookup was refused the files in denied.
+func notFound(t *testing.T, s *Session, command, pathValue string, denied ...string) string {
+	t.Helper()
+	s.applyEnvOp(s.layers[0], openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "PATH", Value: pathValue})
+	s.cred = &isolation.Credential{}
+	defer func() { s.cred = nil }()
+	stubFindExecutable(t, s.cred, "", denied, nil)
+	_, _, err := s.PrepareAction(context.Background(), nopLogger(), &protocol.Action{Command: command}, nil)
+	if err == nil {
+		t.Fatal("PrepareAction found a command that exists nowhere")
+	}
+	text := err.Error()
+	if len(text) > maxCommandError || !utf8.ValidString(text) {
+		t.Errorf("error is %d bytes, valid UTF-8 %t; want at most %d and valid: %s",
+			len(text), utf8.ValidString(text), maxCommandError, text)
+	}
+	return text
+}
+
+// An error too long to show whole keeps what was not found and what may not be
+// run, and marks each place it was cut.
+func TestPrepareAction_LongNotFoundError(t *testing.T) {
+	const (
+		prefix = `command "` + pathTool + `" not found on the session's PATH (`
+		reason = "; not allowed to run "
+	)
+	root := t.TempDir()
+	tool := filepath.Join(root, pathTool)
+	longPath := root + strings.Repeat(string(filepath.ListSeparator)+filepath.Join(root, "another"), 100)
+	var manyDenied []string
+	for range 100 {
+		manyDenied = append(manyDenied, tool)
+	}
+	deniedList := strings.Join(manyDenied, ", ")
+	newSession := func(t *testing.T) *Session {
 		s, _ := createWithEnvs(t, nil, protocol.AssignEnvironment{})
-		setRedacted(s, "TOKEN", secret)
-		prefix := `command "` + pathTool + `" not found on the session's PATH (`
-		filler := strings.Repeat("a", maxCommandError-len(prefix)-5)
-		s.applyEnvOp(s.layers[0], openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "PATH", Value: filler + secret + "/bin"})
-		_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
-		if want := prefix + filler + "<reda"; err == nil || err.Error() != want {
-			t.Errorf("error = %v; want %s", err, want)
+		return s
+	}
+
+	t.Run("fits exactly", func(t *testing.T) {
+		tail := ")" + reason + tool
+		path := strings.Repeat("a", maxCommandError-len(prefix)-len(tail))
+		if got, want := notFound(t, newSession(t), pathTool, path, tool), prefix+path+tail; got != want {
+			t.Errorf("error = %s; want %s", got, want)
 		}
 	})
 
+	t.Run("long PATH", func(t *testing.T) {
+		kept := longPath[:maxCommandError-len(prefix)-len("…)")]
+		if got, want := notFound(t, newSession(t), pathTool, longPath), prefix+kept+"…)"; got != want {
+			t.Errorf("error = %s; want %s", got, want)
+		}
+	})
+
+	t.Run("long PATH, denied file", func(t *testing.T) {
+		tail := "…)" + reason + tool
+		kept := longPath[:maxCommandError-len(prefix)-len(tail)]
+		if got, want := notFound(t, newSession(t), pathTool, longPath, tool), prefix+kept+tail; got != want {
+			t.Errorf("error = %s; want %s", got, want)
+		}
+	})
+
+	t.Run("many denied files", func(t *testing.T) {
+		got := notFound(t, newSession(t), pathTool, root, manyDenied...)
+		list, ok := strings.CutPrefix(got, prefix+root+")"+reason)
+		kept, cut := strings.CutSuffix(list, "…")
+		if !ok || !cut || !strings.HasPrefix(kept, tool) || !strings.HasPrefix(deniedList, kept) {
+			t.Errorf("error = %s; want the whole PATH and a marked cut in the list", got)
+		}
+	})
+
+	t.Run("long PATH, many denied files", func(t *testing.T) {
+		got := notFound(t, newSession(t), pathTool, longPath, manyDenied...)
+		if !strings.HasPrefix(got, prefix+root) || !strings.Contains(got, "…)"+reason+tool) || !strings.HasSuffix(got, "…") {
+			t.Errorf("error = %s; want part of the PATH and of the list, each with a marked cut", got)
+		}
+	})
+
+	t.Run("long command name", func(t *testing.T) {
+		name := strings.Repeat("n", 2*maxCommandError)
+		got := notFound(t, newSession(t), name, longPath, filepath.Join(root, name))
+		if !strings.HasPrefix(got, `command "nnn`) ||
+			!strings.Contains(got, `n…" not found on the session's PATH (`+root) ||
+			!strings.Contains(got, "…)"+reason+filepath.Join(root, "nnn")) || !strings.HasSuffix(got, "n…") {
+			t.Errorf("error = %s; want part of the name, the PATH and the file, each with a marked cut", got)
+		}
+	})
+
+	// 255 bytes is the longest file name common file systems allow.
+	t.Run("longest file name", func(t *testing.T) {
+		name := strings.Repeat("n", 255)
+		if got := notFound(t, newSession(t), name, longPath, tool); !strings.HasPrefix(got, `command "`+name+`" not found`) {
+			t.Errorf("error = %s; want the whole name", got)
+		}
+	})
+
+	// The pads put each cut at every offset in a three-byte character.
 	t.Run("cut between characters", func(t *testing.T) {
 		for pad := range 3 {
-			s, _ := createWithEnvs(t, nil, setsPath(strings.Repeat("a", pad)+strings.Repeat("€", maxCommandError)))
-			_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
-			if err == nil {
-				t.Fatal("PrepareAction found a command that exists nowhere")
+			long := strings.Repeat("a", pad) + strings.Repeat("€", maxCommandError)
+			for _, tc := range []struct{ name, command, path, denied string }{
+				{"PATH", pathTool, long, tool},
+				{"denied", pathTool, root, long},
+				{"command", long, root, tool},
+			} {
+				got := notFound(t, newSession(t), tc.command, tc.path, tc.denied)
+				if !strings.Contains(got, "€…") {
+					t.Errorf("%s, pad %d: error = %s; want a whole character before the cut", tc.name, pad, got)
+				}
 			}
-			if n := len(err.Error()); n > maxCommandError || n < maxCommandError-2 || !utf8.ValidString(err.Error()) {
-				t.Errorf("pad %d: error is %d bytes, valid UTF-8 %t; want at most %d and valid",
-					pad, n, utf8.ValidString(err.Error()), maxCommandError)
+		}
+	})
+
+	// The value is moved over each cut one byte at a time. No other text in the
+	// error has a Q.
+	t.Run("redacted value across a cut", func(t *testing.T) {
+		const secret = "QQQQQQQQ"
+		s := newSession(t)
+		setRedacted(s, "TOKEN", secret)
+		for at := range maxCommandError {
+			long := strings.Repeat("a", at) + secret + strings.Repeat("b", maxCommandError)
+			for _, tc := range []struct{ name, command, path, denied string }{
+				{"PATH", "tool", long, "/denied/tool"},
+				{"denied", "tool", "/dir", long},
+				{"command", long, "/dir", "/denied/tool"},
+			} {
+				if got := notFound(t, s, tc.command, tc.path, tc.denied); strings.Contains(got, "Q") {
+					t.Fatalf("%s, value at %d: the error shows part of it: %s", tc.name, at, got)
+				}
 			}
 		}
 	})
@@ -428,6 +535,13 @@ func TestPrepareAction_DeniedIsNamed(t *testing.T) {
 	s, _ := createWithEnvs(t, nil, protocol.AssignEnvironment{Variables: map[string]string{"PATH": path}})
 	_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
 	if want := "(" + path + "); not allowed to run " + tool; err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("error = %v; want it to end with %s", err, want)
+	}
+
+	// The file is still named when the PATH is too long to show whole.
+	s, _ = createWithEnvs(t, nil, setsPath(path, strings.Repeat("a", maxCommandError)))
+	_, _, err = s.PrepareAction(context.Background(), nopLogger(), a, nil)
+	if want := "…); not allowed to run " + tool; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
 	}
 
