@@ -700,10 +700,13 @@ applies. A relative entry is taken from the session's working directory, and an
 empty one is skipped. A `PATH` that is unset, set empty or left as it was changes
 nothing: the command is found as usual.
 
-If the command is not on that `PATH`, the worker uses its
+A program found there in a directory the worker's own `PATH` does not have is the
+one that runs. If the command is found in a directory the worker's own `PATH` also
+has, or is not found, the worker uses its
 [`worker.commands`](worker-configuration.md#workercommands) entry or detected
-install for the name. With neither, the action fails with an error that names the
-`PATH`.
+install for the name. With neither, the program that was found runs, and a command
+that was not found fails with an error that names the `PATH`, even if the worker's
+own `PATH` has it.
 
 So a job environment can create a virtual environment, put it on `PATH` and let
 the step run its programs by name:

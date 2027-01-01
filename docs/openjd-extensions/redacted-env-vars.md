@@ -33,8 +33,8 @@ value is shown as `<redacted>` in the task log and the worker's log for the rest
 of the session, also after its environment has exited. Both the decoded value
 and the text as printed are replaced. Output is read one line at a time, so each
 line of a value with several lines is also replaced on its own, when it has 4
-characters or more, ignoring surrounding spaces. A shorter line printed alone is
-not replaced; the value as a whole always is.
+characters or more, ignoring surrounding spaces. A shorter line of such a value is
+not redacted. A value of one line has no minimum length.
 
 Replacement is plain text matching, so a short or common value also blanks
 unrelated output.

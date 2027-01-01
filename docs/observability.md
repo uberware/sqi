@@ -40,8 +40,8 @@ the value is. An `openjd_redacted_env` line the worker cannot apply (a
 malformed one, or one printed on stderr) is shown as
 `openjd_redacted_env: <redacted>`.
 
-The worker adds no header lines. It writes two kinds of line of its own, on
-stderr, each starting with `sqi: `:
+The worker adds no header lines. It writes two kinds of line that start with
+`sqi: `, on stderr:
 
 - a malformed `openjd_env`, `openjd_redacted_env` or `openjd_unset_env` line was
   ignored, and why (the line itself is not repeated);
@@ -49,17 +49,23 @@ stderr, each starting with `sqi: `:
   [`worker.commands`](worker-configuration.md#workercommands) entry or detected
   install for it was not used.
 
+It also writes one line with no prefix. When an `onEnter` or `onExit` prints a line
+over 4 MB, `[output line exceeded 4 MB — truncated]` takes its place, on the same
+stream, and the rest of what the action prints on that stream is dropped.
+
 [`SQI_LOG_CHECKS`](openjd-extensions/sqi-log-checks.md) do not see these lines.
 
-When a task ends on the worker (it succeeds
-or fails), the environments are exited before its final status is reported,
-so the task shows done only once its `onExit` actions have finished, with
-their output sent to the log first. A canceled task shows canceled at once,
-and the output of the `onExit` actions the worker then runs follows it into
-the log. When the worker hands a task back as it shuts down, the task is
-returned at once and its `onExit` output stays in the worker's own debug log,
-since the task runs again elsewhere. An `onExit` that fails is logged by the
-worker as a warning and does not change the task's outcome.
+When a task ends on the worker (it succeeds or fails), the environments are
+exited before its final status is reported, so the task shows done only once its
+`onExit` actions have finished, with their output sent to the log first. A
+canceled task shows canceled at once, and the output of the `onExit` actions the
+worker then runs follows it into the log. When the worker hands a task back as
+it shuts down, the task is returned at once and its `onExit` output stays in the
+worker's own debug log, since the task runs again elsewhere. A task whose
+environments could not all be entered, because an `onEnter` failed or a shutdown
+stopped it, waits longer: its failure or hand-back is reported once the `onExit`
+actions have run, each bounded only by its own `timeout`. An `onExit` that fails
+is logged by the worker as a warning and does not change the task's outcome.
 
 A finished task's status waits for its `onExit` actions for at most
 [`worker.environment_exit_wait`](worker-configuration.md#workerenvironment_exit_wait)

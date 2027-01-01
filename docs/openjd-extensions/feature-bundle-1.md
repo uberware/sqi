@@ -87,9 +87,14 @@ parsed. The script becomes an embedded file named `SimpleAction`, written as
 
 The interpreter is found on the worker's `PATH`, or through the worker's
 command table
-([`worker.commands`](../worker-configuration.md#workercommands)). The file takes the default `endOfLine`,
-`AUTO`. Its path is `{{Task.File.SimpleAction}}` in `args`; the action's `let`
-may not refer to `Task.File.*`.
+([`worker.commands`](../worker-configuration.md#workercommands)). When an
+environment changes `PATH`, the interpreter is looked up on that `PATH` instead
+of the worker's own: see
+[Commands on an environment's PATH](../openjd-submission.md#commands-on-an-environments-path).
+
+The file takes the default `endOfLine`, `AUTO`. Its path is
+`{{Task.File.SimpleAction}}` in `args`; the action's `let` may not refer to
+`Task.File.*`.
 
 On Windows, `bash` on `PATH` is often the WSL launcher
 (`C:\Users\<user>\AppData\Local\Microsoft\WindowsApps\bash.exe`). It runs
