@@ -43,7 +43,7 @@ func runActionStall(t *testing.T, action *protocol.Action, handler func(stream, 
 	dir := t.TempDir()
 	result := make(chan error, 1)
 	go func() {
-		result <- runAction(context.Background(), action, dir, nil, nil, nil, nil, nil, "", nopLogger(), stallInterval, handler)
+		result <- runAction(context.Background(), launchOf(action), dir, nil, nil, nil, nil, "", nopLogger(), stallInterval, handler)
 	}()
 	return result
 }
@@ -92,7 +92,7 @@ func TestAwaitAction_ExitedActionNeverStalled(t *testing.T) {
 		done <- actionOutcome{}
 
 		action := &protocol.Action{Command: "x", StallTimeoutSeconds: 1}
-		if _, stopErr := awaitAction(context.Background(), action, nil, exited, stalled, done, nopLogger(), nil); stopErr != nil {
+		if _, stopErr := awaitAction(context.Background(), launchOf(action), nil, exited, stalled, done, nopLogger(), nil); stopErr != nil {
 			t.Fatalf("awaitAction stop error = %v, want none for an action that exited", stopErr)
 		}
 	}
@@ -109,14 +109,14 @@ func TestAwaitAction_CancelBeatsStall(t *testing.T) {
 	for range 6 {
 		action := script("sleep 30", "Start-Sleep 30")
 		action.StallTimeoutSeconds = 1
-		out, tree, err := startContainedAction(action, t.TempDir(), nil, nil, nil, "", nopLogger())
+		out, tree, err := startContainedAction(launchOf(action), t.TempDir(), nil, nil, "", nopLogger())
 		if err != nil {
 			t.Fatalf("start: %v", err)
 		}
 		done := make(chan actionOutcome, 1)
 		go func() { done <- readAction(out, &stall.Activity{}, nil) }()
 
-		_, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, nopLogger(), nil)
+		_, stopErr := awaitAction(ctx, launchOf(action), tree, out.Exited(), stalled, done, nopLogger(), nil)
 		if relErr := tree.Release(); relErr != nil {
 			t.Errorf("release: %v", relErr)
 		}
@@ -138,12 +138,12 @@ func TestResolveAction_KeepsStallTimeout(t *testing.T) {
 			t.Fatalf("Create: %v", err)
 		}
 		defer mgr.Cleanup(context.Background(), s, false)
-		got := s.ResolveAction(&protocol.Action{Command: mappedName, StallTimeoutSeconds: want})
+		got := s.resolveAction(&protocol.Action{Command: mappedName, StallTimeoutSeconds: want})
 		if got.Command == mappedName {
 			t.Fatal("the command was not mapped, so the copy path was not exercised")
 		}
 		if got.StallTimeoutSeconds != want {
-			t.Errorf("ResolveAction StallTimeoutSeconds = %d, want %d", got.StallTimeoutSeconds, want)
+			t.Errorf("resolveAction StallTimeoutSeconds = %d, want %d", got.StallTimeoutSeconds, want)
 		}
 	})
 	for _, expr := range []bool{false, true} {
@@ -215,7 +215,7 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 			done := make(chan actionOutcome, 1)
 			done <- actionOutcome{}
 			action := &protocol.Action{Command: "x", StallTimeoutSeconds: 1}
-			if _, stopErr := awaitAction(context.Background(), action, nil, exited, firedStall(), done, logger, nil); stopErr != nil {
+			if _, stopErr := awaitAction(context.Background(), launchOf(action), nil, exited, firedStall(), done, logger, nil); stopErr != nil {
 				t.Fatalf("stop error = %v", stopErr)
 			}
 		}
@@ -228,13 +228,13 @@ func TestAwaitAction_NoStallWarningWhenExitOrCancelWins(t *testing.T) {
 		logger, buf := bufferLogger()
 		action := script("sleep 30", "Start-Sleep 30")
 		action.StallTimeoutSeconds = 1
-		out, tree, err := startContainedAction(action, t.TempDir(), nil, nil, nil, "", nopLogger())
+		out, tree, err := startContainedAction(launchOf(action), t.TempDir(), nil, nil, "", nopLogger())
 		if err != nil {
 			t.Fatalf("start: %v", err)
 		}
 		done := make(chan actionOutcome, 1)
 		go func() { done <- readAction(out, &stall.Activity{}, nil) }()
-		_, stopErr := awaitAction(endedCtx{context.Background()}, action, tree, out.Exited(), firedStall(), done, logger, nil)
+		_, stopErr := awaitAction(endedCtx{context.Background()}, launchOf(action), tree, out.Exited(), firedStall(), done, logger, nil)
 		if relErr := tree.Release(); relErr != nil {
 			t.Errorf("release: %v", relErr)
 		}

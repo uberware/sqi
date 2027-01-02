@@ -638,6 +638,93 @@ substituted as it is and is never read as a format string.
 
 ---
 
+## Variables an environment sets
+
+An environment gives the actions that follow it environment variables, in two
+ways: its `variables:` map, and lines its `onEnter` prints on stdout.
+
+```
+openjd_env: NAME=value
+openjd_redacted_env: NAME=value
+openjd_unset_env: NAME
+```
+
+`openjd_redacted_env` works like `openjd_env` and also
+[redacts the value](openjd-extensions/redacted-env-vars.md) in logs.
+
+The text after `openjd_env:` and `openjd_redacted_env:` can also be one JSON
+string holding `NAME=value`. Use this form for a value with line breaks or other
+characters a plain line cannot carry:
+
+```
+openjd_env: "BANNER=first line\nsecond line"
+```
+
+A name is letters, digits and underscores, and does not start with a digit. A
+value cannot hold a NUL character. The worker ignores a malformed line and says
+so in the [task log](observability.md).
+
+### Order
+
+Each action starts with these, and a later entry wins over an earlier one:
+
+1. the environment the task inherits from the worker;
+2. each environment entered and not yet exited, outermost first (the job's, then
+   the step's, each in the order listed): its `variables:`, then what its
+   `onEnter` printed;
+3. for a task's `onRun` only, the variable of a
+   [path-delivery `environment`](openjd-extensions/path-translation.md).
+
+So a later environment's `variables:` win over a value an earlier environment
+printed. A `variables:` value is resolved once, when the environment is entered.
+
+### Exit
+
+When an environment exits, everything it set or unset is undone. Its own
+`onExit` still sees its changes and those of the environments outside it. An
+`openjd_env` or `openjd_unset_env` line from an `onExit` changes nothing.
+
+An environment's `onExit` runs even when its `onEnter` fails, times out, is
+canceled or cannot start, so `onExit` must cope with a setup that only partly
+happened. It does not run when the environment fails before that, for example
+on a format string that does not resolve.
+
+An `onExit` with no `timeout:` is stopped after 300 seconds. Set a longer one
+for a slow cleanup.
+
+### Commands on an environment's PATH
+
+When an environment changes `PATH`, a `command` with no path separator is looked
+up on that `PATH`, for `onRun`, `onEnter` and `onExit`. On Windows, `PATHEXT`
+applies. A relative entry is taken from the session's working directory, and an
+empty one is skipped. A `PATH` that is unset, set empty or left as it was changes
+nothing: the command is found as usual.
+
+A program found there in a directory the worker's own `PATH` does not have is the
+one that runs. If the command is found in a directory the worker's own `PATH` also
+has, or is not found, the worker uses its
+[`worker.commands`](worker-configuration.md#workercommands) entry or detected
+install for the name. With neither, the program that was found runs, and a command
+that was not found fails with an error that names the `PATH`, even if the worker's
+own `PATH` has it.
+
+So a job environment can create a virtual environment, put it on `PATH` and let
+the step run its programs by name:
+
+```python
+import json, os, sys, venv
+
+venv.create("venv", with_pip=True)
+bin_dir = os.path.abspath(os.path.join("venv", "Scripts" if os.name == "nt" else "bin"))
+print("openjd_env: " + json.dumps("PATH=" + bin_dir + os.pathsep + os.environ["PATH"]))
+```
+
+With [run-as-user isolation](auth.md#task-isolation), the command is looked up
+with the job account's rights, so a program only the worker's account can reach is not
+found.
+
+---
+
 ## Validation errors
 
 `sqi-server` validates templates before persisting them. Errors are returned as

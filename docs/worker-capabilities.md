@@ -389,6 +389,11 @@ the worker decides where it resolves, in this order:
    numeric version (16.0 beats 9.0), and two installs of one version, such as
    `Nuke17.1v1` and `Nuke17.1v2`, are ordered by path so the later release wins.
 
+When a job's environment changes `PATH`, a command on it in a directory the
+worker's own `PATH` does not have comes before all three, and the worker's own
+`PATH` is not searched for a command that is not on it: see
+[`worker.commands`](worker-configuration.md#workercommands).
+
 A detected default carries no arguments unless the detector declares
 `command.args` for the platform: arguments the application's own invocation
 requires, such as a flag that keeps it from opening a window. Those are applied to

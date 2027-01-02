@@ -840,7 +840,8 @@ type AssignEnvironment struct {
 	OnEnter *Action `json:"on_enter,omitempty"`
 	// OnExit is the action the worker runs when exiting this environment.
 	OnExit *Action `json:"on_exit,omitempty"`
-	// Variables are environment variables set for all actions in this session.
+	// Variables are environment variables set for the actions that run while this
+	// environment is entered, its own onEnter and onExit included.
 	Variables map[string]string `json:"variables,omitempty"`
 	// EmbeddedFiles are files materialized before the onEnter action.
 	EmbeddedFiles []EmbeddedFile `json:"embedded_files,omitempty"`

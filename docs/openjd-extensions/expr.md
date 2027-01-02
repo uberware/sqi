@@ -471,10 +471,10 @@ registration, so neither can carry work-affecting state on its own.
 
 `msg.EXPR` selects between two resolution families at both places the
 worker renders format strings: `internal/worker/executor/run.go`'s
-`resolveAssignment` (the task's `onRun` action and step embedded files; the
-environment variables it returns are `sess.StaticEnv()`, resolved at enter
-time, on both branches) and `internal/worker/session/session.go`'s
-environment-entry and environment-exit resolution.
+`resolveAssignment` (the task's `onRun` action and step embedded files) and
+`internal/worker/session/session.go`'s environment-entry and environment-exit
+resolution. An environment's variables are resolved once, at entry, on both
+branches.
 
 - `EXPR` false (the zero value, every base-spec assignment): the
   `fmtstring.Resolve`-backed plain-substitution path, byte for byte the

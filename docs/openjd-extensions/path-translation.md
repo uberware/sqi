@@ -61,6 +61,10 @@ source is `URI` in a job that declares EXPR.
 `variable` to `src=dest` pairs joined by the OS path-list separator. When the
 extension is absent, the default is `swap_in_place` + `translation_file`.
 
+The `environment` delivery's variable is set for a task's `onRun` only. It wins
+over a variable of the same name from a job or step environment, whether set in
+`variables:` or printed with `openjd_env`.
+
 `swap_in_place` maps the value of every `PATH` parameter where it is filled
 in: `{{Param.<name>}}` and `{{Task.Param.<name>}}` in a task's command,
 arguments, embedded files and environment variables, and `{{Param.<name>}}` in

@@ -27,7 +27,7 @@ func Build(overrides map[string]string) []string {
 	if len(overrides) == 0 {
 		return os.Environ()
 	}
-	return flattenEnv(mergedEnv(overrides, nil))
+	return Flatten(mergedEnv(overrides, nil))
 }
 
 // BuildWithUnset is like [Build] but additionally removes every key in unset
@@ -45,7 +45,7 @@ func BuildWithUnset(overrides map[string]string, unset map[string]bool) []string
 	if len(unset) == 0 {
 		return Build(overrides)
 	}
-	return flattenEnv(mergedEnv(overrides, unset))
+	return Flatten(mergedEnv(overrides, unset))
 }
 
 // mergedEnv indexes os.Environ() into a map keyed by variable name, applies
@@ -66,11 +66,11 @@ func mergedEnv(overrides map[string]string, unset map[string]bool) map[string]st
 	return merged
 }
 
-// flattenEnv renders an environment map as a "KEY=VALUE" slice. Output order is
+// Flatten renders an environment map as a "KEY=VALUE" slice. Output order is
 // non-deterministic (map iteration).
-func flattenEnv(merged map[string]string) []string {
-	out := make([]string, 0, len(merged))
-	for k, v := range merged {
+func Flatten(env map[string]string) []string {
+	out := make([]string, 0, len(env))
+	for k, v := range env {
 		out = append(out, k+"="+v)
 	}
 	return out
@@ -127,7 +127,7 @@ type Policy struct {
 
 // BaseEnv returns the portion of the daemon environment a job-supplied process
 // may inherit. It governs only inherited variables; variables the job itself
-// supplies are never filtered (see BuildFromBase).
+// supplies are added to it later and are never filtered.
 func BaseEnv(p Policy) map[string]string {
 	raw := os.Environ()
 	out := make(map[string]string, len(raw))
@@ -164,22 +164,4 @@ func foldEnvName(name string) string {
 		return strings.ToUpper(name)
 	}
 	return name
-}
-
-// BuildFromBase renders a process environment from an already-filtered base,
-// applying job-supplied overrides on top and then removing every key in unset.
-//
-// Filtering happens exactly once, when base is built by BaseEnv at session
-// creation. Everything in overrides is job data — static Environment.variables,
-// dynamic openjd_env exports, task template variables — and passes through
-// unfiltered. Re-filtering here would drop a job's own exports, whose names no
-// operator allowlist would contain.
-func BuildFromBase(base, overrides map[string]string, unset map[string]bool) []string {
-	merged := make(map[string]string, len(base)+len(overrides))
-	maps.Copy(merged, base)
-	maps.Copy(merged, overrides)
-	for k := range unset {
-		delete(merged, k)
-	}
-	return flattenEnv(merged)
 }

@@ -690,15 +690,18 @@ supplies.
 The worker starts a job's command directly, with no shell, so a shell alias
 never resolves, and some software installs under a versioned name (Nuke on
 Windows is `Nuke17.1.exe`, never `nuke`). Without an entry the worker looks the
-name up on its own `PATH`.
+name up on its own `PATH`, or only on the `PATH` of the job's environments when
+one of them changed it (below).
 
-An entry is the first thing consulted. After it, a command of the same name
-already on `PATH` is used, and only if there is neither does a detector's
-install path apply: the Nuke built-in supplies the newest install it finds. A
-detector can also add arguments the application requires, however the command
-was found: the Silhouette built-in adds `-nogui` to `sfxcmd` on Linux, from
-`PATH` too (see [Detected commands](worker-capabilities.md#detected-commands)).
-`sqi-worker capabilities` prints what each command resolves to and why.
+An entry is the first thing consulted, unless an environment changed `PATH` and
+the command is on it in a directory the worker's own `PATH` does not have
+(below). After it, a command of the same name already on `PATH` is used, and
+only if there is neither does a detector's install path apply: the Nuke built-in
+supplies the newest install it finds. A detector can also add arguments the
+application requires, however the command was found: the Silhouette built-in
+adds `-nogui` to `sfxcmd` on Linux, from `PATH` too (see [Detected
+commands](worker-capabilities.md#detected-commands)). `sqi-worker capabilities`
+prints what each command resolves to and why.
 
 ```yaml
 worker:
@@ -721,6 +724,15 @@ worker:
   Windows names match case-insensitively, as the platform does.
 - **Where it applies:** every command a job starts: a task's `onRun`, and an
   environment's `onEnter` and `onExit`.
+- **An environment wins over an entry.** When a job's environment changes
+  `PATH`, and the command is on it in a directory the worker's own `PATH` does
+  not have, the worker runs that program in place of the entry or detected
+  install, without their `args`. The task log says so:
+  `sqi: "nuke" is /path/to/nuke, from the PATH an environment set; this worker's own setting for it is not used`.
+  A command found in a directory the worker's own `PATH` also has, or not found
+  on the changed `PATH`, still uses the entry or detected install. With neither,
+  a command that is not on the changed `PATH` fails, even if the worker's own
+  `PATH` has it. See [Commands on an environment's PATH](openjd-submission.md#commands-on-an-environments-path).
 - **Who controls it:** only the operator. The table is worker configuration;
   nothing a job or the server sends can add to it.
 - **Run-as-user isolation:** the mapped path is started under the session's
@@ -792,16 +804,17 @@ entered counts as in flight: its `onEnter` actions get the same grace, and one
 still running at the end of it is stopped by its `cancelation:` method and the
 task is reported as `worker_shutdown`. A job or task cancel likewise reaches an
 `onEnter` in progress, and the task is reported as `canceled`. When an `onEnter`
-fails or is stopped, every environment already entered still runs its
-`onExit`, bounded only by that action's own `timeout:`. The worker keeps
-heartbeating throughout the drain, so a long grace period does not cost it its
-tasks.
+fails, is stopped or cannot start, its own environment and every one entered
+before it still run their `onExit`, each bounded only by that action's own
+`timeout:` (300 seconds when it sets none). The worker keeps heartbeating
+throughout the drain, so a long grace period does not cost it its tasks.
 
 On machines an autoscaler terminates, set the autoscaler's termination hook to
 at least the grace period plus a third of it, plus, for jobs that use
 environments, the notify period of an entering environment whose
 `cancelation:` is `NOTIFY_THEN_TERMINATE` (30 s unless the template sets one,
-600 s at most) and the `onExit` timeouts of the environments already entered ([Capacity groups](capacity.md#draining-and-shutdown_grace_period)).
+600 s at most) and the `onExit` timeouts of that environment and the ones already
+entered ([Capacity groups](capacity.md#draining-and-shutdown_grace_period)).
 Must be `> 0`.
 
 ```yaml
@@ -825,15 +838,29 @@ environments it ran in. The worker runs them before it reports the task's
 outcome, so the task log is complete when the task shows done
 ([Task logs](observability.md)). When this runs out, the worker reports the
 outcome the task reached, logs a warning, and lets the `onExit` run on to its
-own `timeout:`; what it prints after that is not in the task log. The task's
-cores are freed then too, so the worker can take new work while that `onExit`
-still runs. A shutdown once its grace period has passed ends the wait the same
-way; a cancel does not. `0` waits for as long as the `onExit` runs. Must be
-`>= 0`.
+own `timeout:`, which is 300 seconds when the action sets none; what it prints
+after that is not in the task log. The task's cores are freed then too, so the
+worker can take new work while that `onExit` still runs. A shutdown once its
+grace period has passed ends the wait the same way; a cancel does not. `0` waits
+for as long as the `onExit` runs. Must be `>= 0`.
+
+This setting does not apply to a task whose environments could not all be
+entered, because an `onEnter` failed or a shutdown stopped it: the failure or
+hand-back is reported once the `onExit` actions have run, each bounded only by
+its own `timeout:`.
 
 ```yaml
 worker:
   environment_exit_wait: "30m" # a cache upload in onExit can take a while
+```
+
+An upload that takes more than 300 seconds also needs a `timeout:` on the
+`onExit` action itself, or it is stopped:
+
+```yaml
+onExit:
+  command: upload-cache
+  timeout: 1800
 ```
 
 ---

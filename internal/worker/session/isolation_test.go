@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	workerconfig "github.com/uberware/sqi/internal/worker/config"
+	"github.com/uberware/sqi/internal/worker/envutil"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
 	"github.com/uberware/sqi/internal/worker/openjd"
@@ -186,24 +187,14 @@ func newTestSessionWithoutCredential(t *testing.T) *Session {
 // to prove the credential and the filtered base environment reach the process
 // launch.
 func (s *Session) runEnvironmentAction(ctx context.Context, action *protocol.Action) error {
-	return runAction(ctx, action, s.WorkDir, s.buildActionEnv(nil, nil), s.cred, s.ledger, nil, nil, s.ID, nopLogger(), 0, nil)
+	launch := &Launch{Path: action.Command, Action: action, Env: envutil.Flatten(s.ActionEnv()), session: s}
+	return runAction(ctx, launch, s.WorkDir, s.cred, s.ledger, nil, nil, s.ID, nopLogger(), 0, nil)
 }
 
 // testOnEnterAction returns a trivial, always-succeeding POSIX action
 // standing in for a real environment's onEnter.
 func testOnEnterAction() *protocol.Action {
 	return &protocol.Action{Command: "true"}
-}
-
-// envSliceToMap converts a "KEY=VALUE" environment slice (as built by
-// envutil) into a map for assertions.
-func envSliceToMap(env []string) map[string]string {
-	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		out[k] = v
-	}
-	return out
 }
 
 // ── Guard tests: both job-code launch sites must carry the credential ────────
@@ -246,7 +237,7 @@ func TestSessionBaseEnvFilteredOnceAtCreate(t *testing.T) {
 
 	sess := newTestSessionWithCredential(t, &recordingApplier{})
 
-	if _, ok := sess.BaseEnv()["AWS_ACCESS_KEY_ID"]; ok {
+	if _, ok := sess.baseEnv["AWS_ACCESS_KEY_ID"]; ok {
 		t.Error("daemon secret must not reach the session base environment")
 	}
 }
@@ -257,9 +248,9 @@ func TestSessionBaseEnvFilteredOnceAtCreate(t *testing.T) {
 // isolation.env_passthrough is.
 func TestJobSuppliedEnvSurvivesFiltering(t *testing.T) {
 	sess := newTestSessionWithCredential(t, &recordingApplier{})
-	sess.applyEnvOp(openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "MY_EXPORT", Value: "v"})
+	sess.applyEnvOp(sess.pushLayer(nil), openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "MY_EXPORT", Value: "v"})
 
-	env := envSliceToMap(sess.buildActionEnv(nil, nil))
+	env := sess.ActionEnv()
 
 	if env["MY_EXPORT"] != "v" {
 		t.Error("a job's own openjd_env export must never be filtered by the allowlist")
@@ -270,7 +261,7 @@ func TestNoIsolationConfiguredIsByteForByteUnchanged(t *testing.T) {
 	t.Setenv("SOME_INHERITED", "value")
 	sess := newTestSessionWithoutCredential(t)
 
-	env := envSliceToMap(sess.buildActionEnv(nil, nil))
+	env := sess.ActionEnv()
 
 	if env["SOME_INHERITED"] != "value" {
 		t.Error("with no run_as_user the full daemon environment must still be inherited")
@@ -457,7 +448,7 @@ func TestSessionBaseEnvSetsWorkingDir(t *testing.T) {
 		"not isolated": newTestSessionWithoutCredential(t),
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := envSliceToMap(sess.buildActionEnv(nil, nil))
+			env := sess.ActionEnv()
 			if got := env["OPENJD_SESSION_WORKING_DIR"]; got != sess.WorkDir {
 				t.Errorf("OPENJD_SESSION_WORKING_DIR = %q; want %q", got, sess.WorkDir)
 			}

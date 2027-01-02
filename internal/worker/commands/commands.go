@@ -141,6 +141,13 @@ func (r *Resolver) lookup(name string) (Command, bool) {
 	return Command{}, false
 }
 
+// Contains reports whether name has an entry, by the same name rules as
+// Resolve.
+func (r *Resolver) Contains(name string) bool {
+	_, ok := r.lookup(name)
+	return ok
+}
+
 // Resolve returns what to run for command and the arguments to run it with. A
 // name with no entry is returned unchanged. A mapped name runs the entry's
 // Path, with the entry's Args before args. The returned slice is always the

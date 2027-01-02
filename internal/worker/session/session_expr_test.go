@@ -126,7 +126,7 @@ func TestManagerCreate_EnterEnvironment_EXPR_LetBindingSharedAcrossEnterAndFiles
 	if got := strings.TrimSpace(string(note)); got != "world-suffix" {
 		t.Errorf("note.txt (via EmbeddedFiles, resolved by ResolveEmbeddedFilesExpr) = %q; want %q", got, "world-suffix")
 	}
-	if got := s.StaticEnv()["MY_VAR"]; got != "world-var" {
+	if got := s.ActionEnv()["MY_VAR"]; got != "world-var" {
 		t.Errorf("MY_VAR (via Variables, resolved by ResolveVarsExpr) = %q; want %q", got, "world-var")
 	}
 }
@@ -212,7 +212,7 @@ func TestManagerCreate_EnterEnvironment_EXPR_StepEnvironmentSeesStepTemplateLet(
 	if got := strings.TrimSpace(string(entered)); got != "/tmp/out" {
 		t.Errorf("entered.txt = %q; want %q", got, "/tmp/out")
 	}
-	if got := s.StaticEnv()["OUT"]; got != "/tmp/out" {
+	if got := s.ActionEnv()["OUT"]; got != "/tmp/out" {
 		t.Errorf("OUT = %q; want %q", got, "/tmp/out")
 	}
 }
@@ -356,19 +356,16 @@ func TestSession_ExitEnvironments_EXPR_StepEnvironmentSeesStepTemplateLet(t *tes
 	}
 }
 
-// TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet is the exit-path
-// twin of TestManagerCreate_EnterEnvironment_EXPR_VariablesCannotSeeEnvLet.
-// resolveEnvAction builds its own fresh table and orders Variables against
-// ApplyEnvLet independently of resolveEnvEntry, so reversing those two lines
-// on the exit path alone would otherwise go unnoticed. The environment is
-// entered with variables that resolve cleanly (Param.Scene) and torn down
-// with one that references the environment's own let name, which §3.6.2 row 4
-// does not grant to Variables.
-func TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet(t *testing.T) {
+// TestSession_ExitEnvironments_KeepsVariablesResolvedAtEntry verifies that an
+// onExit runs with the variable values resolved when its environment was
+// entered. The variable is changed in between to one that cannot be resolved,
+// so resolving it again would fail the exit.
+func TestSession_ExitEnvironments_KeepsVariablesResolvedAtEntry(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
 
+	witness := filepath.Join(t.TempDir(), "exited.txt")
 	dataDir := t.TempDir()
 	mgr := NewManager(filepath.Join(dataDir, "sessions"), false, isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, nopLogger())
 
@@ -382,7 +379,7 @@ func TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet(t *testing.T) {
 				Name:      "env-a",
 				Let:       []string{`envlet = Param.Scene + "-suffix"`},
 				OnEnter:   &protocol.Action{Command: "sh", Args: []string{"-c", "echo entered"}},
-				OnExit:    &protocol.Action{Command: "sh", Args: []string{"-c", "echo exiting"}},
+				OnExit:    &protocol.Action{Command: "sh", Args: []string{"-c", `printf '%s' "$MY_VAR" > "$0"`, witness}},
 				Variables: map[string]string{"MY_VAR": "{{Param.Scene}}"},
 			},
 		},
@@ -393,16 +390,13 @@ func TestSession_ExitEnvironments_EXPR_VariablesCannotSeeEnvLet(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	// Swap in the offending variable for teardown only: entry must succeed so
-	// that ExitEnvironments has an entered environment to tear down.
 	s.msg.Environments[0].Variables["MY_VAR"] = "{{envlet}}"
 
-	err = s.ExitEnvironments(context.Background(), nopLogger())
-	if err == nil {
-		t.Fatal("ExitEnvironments: want an unknown-symbol error for a variable referencing the environment's own let binding; got success")
+	if err := s.ExitEnvironments(context.Background(), nopLogger()); err != nil {
+		t.Fatalf("ExitEnvironments: %v", err)
 	}
-	if !strings.Contains(err.Error(), `unknown symbol "envlet"`) {
-		t.Errorf("error = %v; want it to report unknown symbol \"envlet\"", err)
+	if got := readFile(t, witness); got != "world" {
+		t.Errorf("onExit saw MY_VAR=%q; want %q", got, "world")
 	}
 }
 

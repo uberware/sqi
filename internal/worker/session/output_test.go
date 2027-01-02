@@ -136,12 +136,15 @@ func TestEnvironmentOutput_RedactedInSink(t *testing.T) {
 // carries a redacted value or a redacted directive's secret in the clear: an
 // openjd_env line holding a registered value is scrubbed, and an
 // openjd_redacted_env line that is malformed, or printed on stderr (where
-// directives are not applied), is replaced whole.
+// directives are not applied), is replaced whole. A malformed directive on
+// stdout is followed by a warning that names the directive but quotes nothing.
 func TestEnvironmentOutput_DirectiveLinesRedacted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
 	const malformed = "openjd_redacted_env: " + redactedPlaceholder
+	const ignored = "sqi: ignored a malformed "
+	const badName = "a variable name is letters, digits and underscores, and does not start with a digit"
 	tests := []struct {
 		name       string
 		script     string
@@ -160,11 +163,19 @@ func TestEnvironmentOutput_DirectiveLinesRedacted(t *testing.T) {
 			name:       "invalid variable name",
 			script:     "echo 'openjd_redacted_env: MY-TOKEN=shh'",
 			wantStdout: []string{malformed},
+			wantStderr: []string{ignored + "openjd_redacted_env line: " + badName},
 		},
 		{
 			name:       "no equals sign",
 			script:     "echo 'openjd_redacted_env: shh'",
 			wantStdout: []string{malformed},
+			wantStderr: []string{ignored + "openjd_redacted_env line: want NAME=value"},
+		},
+		{
+			name:       "malformed openjd_env",
+			script:     "echo 'openjd_env: NOVALUE'",
+			wantStdout: []string{"openjd_env: NOVALUE"},
+			wantStderr: []string{ignored + "openjd_env line: want NAME=value"},
 		},
 		{
 			name:       "on stderr",
@@ -221,6 +232,34 @@ func TestEnvironmentOutput_StoppedEntrySinksEarlierExit(t *testing.T) {
 		t.Fatal("Create succeeded; want the failing onEnter's error")
 	}
 	if got, want := rec.lines("stdout"), []string{"enter-1", "enter-2", "exit-1"}; !slices.Equal(got, want) {
+		t.Errorf("stdout lines = %q; want %q", got, want)
+	}
+}
+
+// TestEnvironmentOutput_JSONDirective pins that the JSON string form of a
+// redacted directive sets the decoded value, and that both the decoded value
+// and its quoted text are scrubbed from later output.
+func TestEnvironmentOutput_JSONDirective(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	rec := &recordingSink{}
+	mgr := newOutputTestManager(t)
+	msg := &protocol.AssignMsg{
+		JobID: "j",
+		Environments: []protocol.AssignEnvironment{
+			{Name: "exporter", OnEnter: shEnvAction(`printf '%s\n' 'openjd_redacted_env: "SECRET=sh\"h"'`)},
+			{Name: "echoer", OnEnter: shEnvAction(`printf '%s\n' "$SECRET"; printf '%s\n' 'sh\"h'`)},
+		},
+	}
+	s, err := mgr.Create(context.Background(), msg, WithOutput(rec.sink))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	mgr.Cleanup(context.Background(), s, false)
+
+	want := []string{"openjd_redacted_env: SECRET=" + redactedPlaceholder, redactedPlaceholder, redactedPlaceholder}
+	if got := rec.lines("stdout"); !slices.Equal(got, want) {
 		t.Errorf("stdout lines = %q; want %q", got, want)
 	}
 }

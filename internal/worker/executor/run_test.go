@@ -157,7 +157,7 @@ func TestTaskActionsCarryCredential(t *testing.T) {
 	e := New(statusPub, mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
 
 	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sess: sess, jobID: msg.JobID}
-	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "true"}, nil, e.outputHandler)
+	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "true"}, e.outputHandler)
 	if result.Err != nil {
 		t.Fatalf("execProcess: %v", result.Err)
 	}
@@ -268,12 +268,62 @@ func TestCredentialFailureResultHasTimes(t *testing.T) {
 	e := New(status.New(discardNATS{}, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
 
 	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sess: sess, jobID: msg.JobID}
-	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "never-started"}, nil, e.outputHandler)
+	result := e.execProcess(context.Background(), msg, sess, run, nil, &protocol.Action{Command: "never-started"}, e.outputHandler)
 	if result.Err == nil {
 		t.Fatal("execProcess: want the credential error")
 	}
 	if result.StartedAt.IsZero() || result.EndedAt.IsZero() || result.EndedAt.Before(result.StartedAt) {
 		t.Errorf("result times = %v .. %v, want both set, in order", result.StartedAt, result.EndedAt)
+	}
+}
+
+// directRun is what execProcess needs to run one task directly: an executor,
+// the task's session, its assignment and its run state.
+type directRun struct {
+	e    *Executor
+	sess *session.Session
+	msg  *protocol.AssignMsg
+	run  *taskRun
+}
+
+// newDirectRun builds an executor and a session for task-1 / attempt-1 on a
+// session manager with opts, logging to logger, for a test that calls
+// execProcess itself. The session has entered envs.
+func newDirectRun(t *testing.T, logger *slog.Logger, envs []protocol.AssignEnvironment, opts ...session.ManagerOption) directRun {
+	t.Helper()
+	mgr := session.NewManager(filepath.Join(t.TempDir(), "sessions"), false,
+		isolation.NewFake(nil), workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, logger, opts...)
+	msg := &protocol.AssignMsg{JobID: "job-1", TaskID: "task-1", AttemptID: "attempt-1", Environments: envs}
+	sess, err := mgr.Create(context.Background(), msg)
+	if err != nil {
+		t.Fatalf("session Create: %v", err)
+	}
+	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
+	e := New(status.New(discardNATS{}, status.Config{WorkerID: "test-worker"}, logger), mgr, metrics.New(), DiscardOutput{}, Config{}, logger)
+	run := &taskRun{taskID: msg.TaskID, attemptID: msg.AttemptID, sess: sess, jobID: msg.JobID}
+	return directRun{e: e, sess: sess, msg: msg, run: run}
+}
+
+// A cancel that arrives while the command is looked up is reported as the
+// cancel, not as the worker failing to find the command.
+func TestExecProcess_CanceledDuringTheLookupIsACancel(t *testing.T) {
+	d := newDirectRun(t, slog.New(slog.DiscardHandler),
+		[]protocol.AssignEnvironment{{Name: "path", Variables: map[string]string{"PATH": t.TempDir()}}})
+	e, msg, sess, run := d.e, d.msg, d.sess, d.run
+	action := &protocol.Action{Command: "sqi-test-absent-tool"}
+
+	if result := e.execProcess(context.Background(), msg, sess, run, nil, action, e.outputHandler); result.Err == nil || result.Cause != stopNone {
+		t.Fatalf("not canceled: execProcess = %+v, want the not-found error", result)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if result := e.execProcess(ctx, msg, sess, run, nil, action, e.outputHandler); result.Err != nil || result.Cause != stopCancel || result.EndedAt.IsZero() {
+		t.Errorf("canceled: execProcess = %+v, want cause stopCancel and no error", result)
+	}
+	// The timeout counts the lookup too.
+	run.actionDeadline = time.Now().Add(-time.Second)
+	if result := e.execProcess(context.Background(), msg, sess, run, nil, action, e.outputHandler); result.Err != nil || result.Cause != stopTimeout {
+		t.Errorf("past the deadline: execProcess = %+v, want cause stopTimeout and no error", result)
 	}
 }
 
@@ -307,7 +357,7 @@ func TestExecProcess_DeadlinePassedStartsNothing(t *testing.T) {
 		actionDeadline: time.Now().Add(-time.Second),
 	}
 	result := e.execProcess(context.Background(), msg, sess, run, nil,
-		&protocol.Action{Command: "true", TimeoutSeconds: 1}, nil, e.outputHandler)
+		&protocol.Action{Command: "true", TimeoutSeconds: 1}, e.outputHandler)
 	if startAttempted {
 		t.Error("the process was started after its timeout had passed")
 	}

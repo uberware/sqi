@@ -636,7 +636,8 @@ delivery mechanisms:
    (pattern: `--remap {src}={dest}`). Use only for apps needing per-pair flags.
 4. **`environment`** — Set an environment variable to `src=dest` pairs joined by
    the OS path-list separator. Use only for apps needing per-pair environment
-   variables.
+   variables. It wins over a variable of the same name that a job or step
+   environment sets, with `variables:` or `openjd_env`.
 5. **`stage_locally`** — Copy job-level PATH parameters with `dataFlow` IN/INOUT
    to worker-local scratch before the run, and copy OUT/INOUT back after (sqi
    convenience, not in OpenJD spec). It works with no worker configuration,

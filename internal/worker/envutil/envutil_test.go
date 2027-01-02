@@ -141,7 +141,7 @@ func TestBuildWithUnset_NilUnset_MatchesBuild(t *testing.T) {
 	}
 }
 
-// ── Policy / BaseEnv / BuildFromBase ────────────────────────────────────────
+// ── Policy / BaseEnv ────────────────────────────────────────────────────────
 
 func TestBaseEnvDisabledInheritsEverything(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "secret")
@@ -200,48 +200,5 @@ func TestBaseEnvMinimalBaseIsCaseSensitiveOnPOSIX(t *testing.T) {
 
 	if _, ok := base["home"]; ok {
 		t.Error(`lowercase "home" must not be allowlisted as if it were HOME`)
-	}
-}
-
-// Job-supplied variables are never filtered. The allowlist governs only what
-// is inherited from the daemon; a job's own openjd_env exports have names no
-// operator allowlist would contain, and dropping them would break jobs.
-func TestBuildFromBaseNeverFiltersJobData(t *testing.T) {
-	base := map[string]string{"PATH": "/usr/bin"}
-	overrides := map[string]string{
-		"MY_JOB_EXPORT": "from-openjd-env",
-		"RENDER_SCENE":  "/shot/010.ma",
-	}
-
-	got := envutil.BuildFromBase(base, overrides, nil)
-
-	want := map[string]string{
-		"PATH":          "/usr/bin",
-		"MY_JOB_EXPORT": "from-openjd-env",
-		"RENDER_SCENE":  "/shot/010.ma",
-	}
-	gotMap := envSliceToMap(got)
-	if len(gotMap) != len(want) {
-		t.Errorf("job data must pass through untouched: got %d entries, want %d (got=%v, want=%v)", len(gotMap), len(want), gotMap, want)
-	}
-	for k, wantV := range want {
-		if gotV, ok := gotMap[k]; !ok || gotV != wantV {
-			t.Errorf("job data must pass through untouched: [%q] = (%q, %v); want (%q, true)", k, gotV, ok, wantV)
-		}
-	}
-}
-
-func TestBuildFromBaseUnsetRemovesFromBaseAndOverrides(t *testing.T) {
-	base := map[string]string{"PATH": "/usr/bin", "DROP_ME": "x"}
-	overrides := map[string]string{"ALSO_DROP": "y"}
-	unset := map[string]bool{"DROP_ME": true, "ALSO_DROP": true}
-
-	got := envSliceToMap(envutil.BuildFromBase(base, overrides, unset))
-
-	if _, ok := got["DROP_ME"]; ok {
-		t.Error("openjd_unset_env must remove a base variable")
-	}
-	if _, ok := got["ALSO_DROP"]; ok {
-		t.Error("openjd_unset_env must remove an override variable")
 	}
 }

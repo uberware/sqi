@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,12 @@ import (
 // table configured.
 func newMappedExecutor(t *testing.T, capture *captureOutput, table commands.Table) (*executor.Executor, *stubNATS) {
 	t.Helper()
+	return newMappedExecutorWith(t, capture, table, executor.Config{KillGracePeriod: 500 * time.Millisecond})
+}
+
+// newMappedExecutorWith is newMappedExecutor with the executor's settings given.
+func newMappedExecutorWith(t *testing.T, capture *captureOutput, table commands.Table, cfg executor.Config) (*executor.Executor, *stubNATS) {
+	t.Helper()
 	nc := &stubNATS{}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	mgr := session.NewManager(
@@ -34,7 +41,7 @@ func newMappedExecutor(t *testing.T, capture *captureOutput, table commands.Tabl
 		session.WithCommands(commands.NewResolver(table)),
 	)
 	statusPub := status.New(nc, status.Config{WorkerID: "test-worker"}, logger)
-	return executor.New(statusPub, mgr, metrics.New(), capture, executor.Config{KillGracePeriod: 500 * time.Millisecond}, logger), nc
+	return executor.New(statusPub, mgr, metrics.New(), capture, cfg, logger), nc
 }
 
 // mappedAssign runs mappedName with one job argument, as a task's onRun. The
@@ -94,5 +101,112 @@ func TestExecutor_AnUnmappedUnknownCommandFails(t *testing.T) {
 
 	if got := nc.lastStatus().Status; got != "failed" {
 		t.Errorf("last status = %q, want failed for a command that exists nowhere", got)
+	}
+}
+
+// writeTool writes a program called mappedName in a new directory and returns
+// the directory and the program's path. On Windows it is a batch file.
+func writeTool(t *testing.T, posix, windows string) (dir, path string) {
+	t.Helper()
+	dir = t.TempDir()
+	path, text := filepath.Join(dir, mappedName), posix
+	if runtime.GOOS == "windows" {
+		path, text = path+".bat", windows
+	}
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, path
+}
+
+// pathAssign runs mappedName as a task's onRun, in an environment that puts dir
+// ahead of the worker's own PATH.
+func pathAssign(dir string) *protocol.AssignMsg {
+	msg := mappedAssign(mappedName)
+	msg.OnRun.Args = nil
+	msg.Environments = []protocol.AssignEnvironment{{
+		Name:      "path",
+		Variables: map[string]string{"PATH": dir + string(filepath.ListSeparator) + os.Getenv("PATH")},
+	}}
+	return msg
+}
+
+func TestExecutor_RunsACommandAnEnvironmentPutOnPath(t *testing.T) {
+	dir, path := writeTool(t, "#!/bin/sh\necho from-the-environment\n", "@echo from-the-environment\r\n")
+	note := `sqi: "` + mappedName + `" is ` + path + ", from the PATH an environment set"
+	for _, tc := range []struct {
+		name      string
+		table     commands.Table
+		wantNotes int
+	}{
+		{"unmapped", nil, 0},
+		{"mapped", commands.Table{mappedName: {Path: testBinary(), Args: []string{"-test.run=^$"}}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, env := &captureOutput{}, &captureOutput{}
+			exec, nc := newMappedExecutorWith(t, task, tc.table, executor.Config{EnvironmentOutput: env})
+			if err := exec.Dispatch(context.Background(), pathAssign(dir)); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			waitForStatus(t, nc, 2, 20*time.Second)
+
+			if got := nc.lastStatus(); got.Status != "succeeded" {
+				t.Fatalf("last status = %+v, want succeeded", got)
+			}
+			if out := task.all(); len(out) != 1 || strings.TrimSpace(out[0].line) != "from-the-environment" {
+				t.Errorf("task output = %q, want the line of the environment's program", out)
+			}
+			notes := env.all()
+			if len(notes) != tc.wantNotes {
+				t.Fatalf("environment output = %q, want %d note(s)", notes, tc.wantNotes)
+			}
+			for _, n := range notes {
+				// The extension's case comes from PATHEXT on Windows.
+				if n.stream != "stderr" || !strings.HasPrefix(strings.ToLower(n.line), strings.ToLower(note)) {
+					t.Errorf("note = %q, want it on stderr and starting with %s", n, note)
+				}
+			}
+		})
+	}
+}
+
+// A command that is on neither PATH fails the task before it is reported as
+// running, and the reason names the PATH that was searched.
+func TestExecutor_ACommandNotOnTheSessionPathFails(t *testing.T) {
+	exec, nc := newMappedExecutor(t, &captureOutput{}, nil)
+	dir := t.TempDir()
+	if err := exec.Dispatch(context.Background(), pathAssign(dir)); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitForStatus(t, nc, 1, 20*time.Second)
+
+	got := nc.lastStatus()
+	if want := `command "` + mappedName + `" not found on the session's PATH (` + dir; got.Status != "failed" || !strings.Contains(got.Message, want) {
+		t.Errorf("last status = %q, message %q; want failed and %s", got.Status, got.Message, want)
+	}
+}
+
+// The path a command was found at can hold a redacted value, which the reason
+// for a failed start must not show.
+func TestExecutor_StartFailureHidesARedactedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX shell commands")
+	}
+	exec, nc := newMappedExecutor(t, &captureOutput{}, nil)
+	dir, _ := writeTool(t, "#!/sqi-test-no-such-interpreter\n", "")
+	msg := pathAssign(dir)
+	msg.Environments[0].Variables = nil
+	msg.Environments[0].OnEnter = shAction("echo 'openjd_redacted_env: PATH=" + dir + ":/usr/bin:/bin'")
+	if err := exec.Dispatch(context.Background(), msg); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitForStatus(t, nc, 2, 20*time.Second)
+
+	got := nc.lastStatus()
+	if got.Status != "failed" || !strings.Contains(got.Message, `start "<redacted>/`+mappedName+`"`) {
+		t.Errorf("last status = %q, message %q; want a failed start with its directory redacted", got.Status, got.Message)
+	}
+	if strings.Contains(got.Message, dir) {
+		t.Errorf("message %q shows a directory of the redacted PATH", got.Message)
 	}
 }

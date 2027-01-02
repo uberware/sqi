@@ -884,7 +884,7 @@ jobs:
   #
   # `make test-isolation` exits 0 with a message when Docker is unavailable,
   # so the job does not trust its exit code: it fails if that message appears
-  # or if any of the 15 TestIsolation_ tests is not confirmed PASS.
+  # or if any of the 17 TestIsolation_ tests is not confirmed PASS.
   isolation-integration:
     name: Isolation integration (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -908,7 +908,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Fails on a Docker-unavailable skip or unless all 15 TestIsolation_
+      # Fails on a Docker-unavailable skip or unless all 17 TestIsolation_
       # tests report PASS; see the job comment.
       - name: Run isolation integration tests
         run: |
@@ -923,7 +923,7 @@ jobs:
           fi
 
           pass_count=$(grep -c '^--- PASS: TestIsolation_' isolation-output.log || true)
-          expected=15
+          expected=17
           if [ "$status" -ne 0 ] || [ "$pass_count" -ne "$expected" ]; then
             echo "::error::Expected $expected TestIsolation_ tests to pass (exit=$status, found=$pass_count)."
             exit 1
@@ -1761,8 +1761,8 @@ jobs:
             -File scripts/test-isolation-windows.ps1 2>&1 | Tee-Object -FilePath isolation-windows.log
 
       # The script exits 0 when not elevated, so this fails on that message
-      # and requires all 21 tests to PASS by name: 8 TestIsolationWindows_*
-      # (elevated admin) and 13 TestIsolationWindowsSystem_* (SYSTEM).
+      # and requires all 22 tests to PASS by name: 8 TestIsolationWindows_*
+      # (elevated admin) and 14 TestIsolationWindowsSystem_* (SYSTEM).
       - name: Assert the suite actually ran
         shell: bash
         run: |
@@ -1782,6 +1782,7 @@ jobs:
             TestIsolationWindowsSystem_Capable
             TestIsolationWindowsSystem_ChildCanWriteSessionDir
             TestIsolationWindowsSystem_ChildRunsAsTargetUser
+            TestIsolationWindowsSystem_CommandLookupUsesTheAccountsRights
             TestIsolationWindowsSystem_CrossUserSessionDirDenied
             TestIsolationWindowsSystem_DaemonEnvNotInherited
             TestIsolationWindowsSystem_EnvironmentActionStartsSuspendedAsTargetUser
@@ -1804,7 +1805,7 @@ jobs:
             fi
           done
           if [ "$missing" -eq 0 ]; then
-            echo "Confirmed all ${#expected[@]}/21 named isolation tests passed."
+            echo "Confirmed all ${#expected[@]}/22 named isolation tests passed."
           fi
           exit $missing
 

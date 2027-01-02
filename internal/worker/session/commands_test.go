@@ -120,10 +120,10 @@ func TestResolveAction_ReturnsACopyAndNeverMutatesTheAssignment(t *testing.T) {
 	defer mgr.Cleanup(context.Background(), s, false)
 	orig := &protocol.Action{Command: "nuke", Args: []string{"-x"}, TimeoutSeconds: 30}
 
-	got := s.ResolveAction(orig)
+	got := s.resolveAction(orig)
 
 	if got.Command != "/opt/nuke" || !slices.Equal(got.Args, []string{"--nc", "-x"}) {
-		t.Errorf("ResolveAction = %q %q, want /opt/nuke [--nc -x]", got.Command, got.Args)
+		t.Errorf("resolveAction = %q %q, want /opt/nuke [--nc -x]", got.Command, got.Args)
 	}
 	if got.TimeoutSeconds != 30 {
 		t.Errorf("TimeoutSeconds = %d, want it carried over", got.TimeoutSeconds)
@@ -133,7 +133,7 @@ func TestResolveAction_ReturnsACopyAndNeverMutatesTheAssignment(t *testing.T) {
 	}
 }
 
-func TestResolveAction_PassesNilAndUnmappedThrough(t *testing.T) {
+func TestResolveAction_PassesUnmappedThrough(t *testing.T) {
 	mgr := newMappedManager(t, commands.Table{"nuke": {Path: "/opt/nuke"}})
 	s, err := mgr.Create(context.Background(), &protocol.AssignMsg{JobID: "job-1"})
 	if err != nil {
@@ -141,12 +141,9 @@ func TestResolveAction_PassesNilAndUnmappedThrough(t *testing.T) {
 	}
 	defer mgr.Cleanup(context.Background(), s, false)
 
-	if got := s.ResolveAction(nil); got != nil {
-		t.Errorf("ResolveAction(nil) = %+v, want nil", got)
-	}
 	other := &protocol.Action{Command: "blender"}
-	if got := s.ResolveAction(other); got != other {
-		t.Errorf("ResolveAction of an unmapped command = %+v, want the same action back", got)
+	if got := s.resolveAction(other); got != other {
+		t.Errorf("resolveAction of an unmapped command = %+v, want the same action back", got)
 	}
 }
 
@@ -160,7 +157,7 @@ func TestNoCommandsOption_ResolvesNothing(t *testing.T) {
 	defer mgr.Cleanup(context.Background(), s, false)
 
 	a := &protocol.Action{Command: "nuke"}
-	if got := s.ResolveAction(a); got != a {
+	if got := s.resolveAction(a); got != a {
 		t.Errorf("a manager built without WithCommands changed an action: %+v", got)
 	}
 }

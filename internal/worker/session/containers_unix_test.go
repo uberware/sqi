@@ -98,7 +98,7 @@ func TestManager_RecordsASessionWhileItsActionsCanRun(t *testing.T) {
 		want    []string
 	}{
 		{"ended", "true", []string{"record", "start", "start", "forget"}},
-		{"onEnter failed", "exit 3", []string{"record", "start", "forget"}},
+		{"onEnter failed", "exit 3", []string{"record", "start", "start", "forget"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var events []string

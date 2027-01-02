@@ -793,7 +793,11 @@ its chunks would reuse sequence numbers already sent and be discarded as
 duplicates. The publisher remembers the last 1,024 attempts it flushed. A
 hand-back (the shutdown drain giving an attempt back) is not held up by the
 environments: the executor flushes, publishes the hand-back, and exits the
-environments afterwards in cleanup, where the publisher drops their output.
+environments afterwards in cleanup, where the publisher drops their output. An
+attempt whose environments could not all be entered is the exception:
+`session.Manager.Create` runs the `onExit` actions before it returns, so the
+failure or hand-back is published after them, each bounded only by its own
+timeout.
 Nor is an outcome the run has already reached held up for long by an `onExit`
 that is slow or hung: the drain cancelling execution, or
 `worker.environment_exit_wait` running out, ends the wait
@@ -804,6 +808,26 @@ lose `onExit` output. The `onExit` keeps running to its own timeout, its later
 output dropped by the publisher (a line racing the flush is either in its final
 drain or dropped), and the session's cleanup, and the drain, wait for it. The
 run's cores are freed on the worker once the status is out.
+
+**Session environment.** A session keeps one layer per environment entered and
+not yet exited, outermost first (`internal/worker/session/envlayers.go`). A
+layer holds the environment's `variables:`, resolved at entry, and what its
+`onEnter` printed (`openjd_env`, `openjd_unset_env`). `Session.ActionEnv`
+applies the layers over the session's filtered base environment, and exiting an
+environment drops its layer. Redacted values stay registered for the whole
+session. Every job-supplied command, a task's `onRun` and an environment's
+`onEnter` and `onExit`, is started from `Session.PrepareAction`
+(`internal/worker/session/command.go`), which returns the command and its whole
+environment. When a layer changed `PATH`, it looks a bare command name up there,
+with the run-as account's rights under isolation (`isolation.FindExecutable`),
+and a program found in a directory the worker's own `PATH` does not have is the
+one that runs. In every other case (`PATH` not changed, or the command not found
+there or found in a directory the worker's own `PATH` also has) it applies the
+worker's `worker.commands` entry or detected install for the name. With neither,
+a command that is not on a changed `PATH` fails. An environment is recorded for
+exit once its `onEnter` is about to start, so a failed or canceled `onEnter`
+still gets its `onExit`. The server gives an `onExit` with no timeout 300
+seconds (`convertEnvironment`, `internal/scheduler/assign.go`).
 
 A worker's heartbeat lists the attempts its executor holds plus the attempts
 the publisher still has a status pending for, so the server's reconciliation

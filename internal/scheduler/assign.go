@@ -354,11 +354,15 @@ func convertEmbeddedFiles(files []openjd.EmbeddedFile) []protocol.EmbeddedFile {
 	return out
 }
 
+// defaultExitTimeoutSeconds is the timeout of an environment's onExit action
+// that sets none, so a hung cleanup cannot hold a worker indefinitely.
+const defaultExitTimeoutSeconds = 300
+
 // convertEnvironment converts an [openjd.Environment] to the protocol
-// representation, merging its script embedded files and actions. hasEXPR
-// gates copying the environment's let: block onto the wire — see
-// [protocol.AssignEnvironment.Let]. stallSeconds is the stall timeout carried
-// on each of its actions.
+// representation, merging its script embedded files and actions. An onExit with
+// no timeout gets [defaultExitTimeoutSeconds]. hasEXPR gates copying the
+// environment's let: block onto the wire — see [protocol.AssignEnvironment.Let].
+// stallSeconds is the stall timeout carried on each of its actions.
 func convertEnvironment(e openjd.Environment, hasEXPR, isStepEnvironment bool, stallSeconds int) protocol.AssignEnvironment {
 	ae := protocol.AssignEnvironment{
 		Name:      e.Name,
@@ -367,6 +371,9 @@ func convertEnvironment(e openjd.Environment, hasEXPR, isStepEnvironment bool, s
 	if e.Script != nil {
 		ae.OnEnter = convertAction(e.Script.Actions.OnEnter, stallSeconds)
 		ae.OnExit = convertAction(e.Script.Actions.OnExit, stallSeconds)
+		if ae.OnExit != nil && ae.OnExit.TimeoutSeconds == 0 {
+			ae.OnExit.TimeoutSeconds = defaultExitTimeoutSeconds
+		}
 		ae.EmbeddedFiles = convertEmbeddedFiles(e.Script.EmbeddedFiles)
 		if hasEXPR {
 			ae.Let = e.Script.Let
