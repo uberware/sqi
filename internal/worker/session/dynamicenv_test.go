@@ -278,7 +278,7 @@ func TestActionEnv_MergedResolvedAndCloned(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	env := s.ActionEnv(nil)
+	env := s.ActionEnv()
 	if env["SHARED"] != "second" {
 		t.Errorf("SHARED = %q; want %q (later environment overrides earlier)", env["SHARED"], "second")
 	}
@@ -288,7 +288,7 @@ func TestActionEnv_MergedResolvedAndCloned(t *testing.T) {
 
 	// Mutating the returned map must not affect the session's stored copy.
 	env["SHARED"] = "mutated"
-	if again := s.ActionEnv(nil)["SHARED"]; again != "second" {
+	if again := s.ActionEnv()["SHARED"]; again != "second" {
 		t.Errorf("ActionEnv returned an aliased map: second call SHARED = %q; want %q", again, "second")
 	}
 }
@@ -297,7 +297,7 @@ func TestActionEnv_MergedResolvedAndCloned(t *testing.T) {
 // executor to every task stdout/stderr line) replaces registered redacted values
 // and leaves output untouched when none are registered.
 func TestScrubRedacted(t *testing.T) {
-	s := &Session{redactedValues: map[string]bool{"shh": true}}
+	s := &Session{redactedValues: []string{"shh"}}
 	if got, want := s.ScrubRedacted("token=shh done"), "token="+redactedPlaceholder+" done"; got != want {
 		t.Errorf("ScrubRedacted = %q; want %q", got, want)
 	}
@@ -306,7 +306,7 @@ func TestScrubRedacted(t *testing.T) {
 	}
 
 	// With nothing registered, lines pass through unchanged.
-	empty := &Session{redactedValues: map[string]bool{}}
+	empty := &Session{}
 	if got := empty.ScrubRedacted("shh"); got != "shh" {
 		t.Errorf("ScrubRedacted with no registered values = %q; want unchanged", got)
 	}

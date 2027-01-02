@@ -67,18 +67,29 @@ func TestRedact_RegistersNothing(t *testing.T) {
 	}
 }
 
+func TestRedact_RegistersAValueOnce(t *testing.T) {
+	s := &Session{}
+	for _, value := range []string{"same\nlonger\nsame", "same", "longer"} {
+		s.redact(openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "K", Redacted: true, Value: value, Raw: value})
+	}
+	if want := []string{"same\nlonger\nsame", "longer", "same"}; !slices.Equal(s.redactedValues, want) {
+		t.Errorf("registered %q; want %q", s.redactedValues, want)
+	}
+}
+
 func TestScrubRedacted_LongestValueFirst(t *testing.T) {
-	s := &Session{redactedValues: map[string]bool{"abcd": true, "abcdefgh": true}}
-	for range 50 { // map order varies
-		if got := s.ScrubRedacted("x abcdefgh y"); got != "x <redacted> y" {
-			t.Fatalf("ScrubRedacted = %q; a shorter value left part of a longer one", got)
-		}
+	s := &Session{}
+	for _, value := range []string{"abcd", "abcdefgh", "abcdef"} {
+		s.redact(openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "K", Redacted: true, Value: value, Raw: value})
+	}
+	if got := s.ScrubRedacted("x abcdefgh y"); got != "x <redacted> y" {
+		t.Errorf("ScrubRedacted = %q; a shorter value left part of a longer one", got)
 	}
 }
 
 func TestTaskLogNote(t *testing.T) {
 	rec := &recordingSink{}
-	s := &Session{ID: "sess", output: rec.sink, redactedValues: map[string]bool{"hunter2": true}}
+	s := &Session{ID: "sess", output: rec.sink, redactedValues: []string{"hunter2"}}
 	s.taskLogNote("saw hunter2")
 	want := []sinkRecord{{sessionID: "sess", stream: "stderr", line: "sqi: saw <redacted>"}}
 	if got := rec.all(); !slices.Equal(got, want) {

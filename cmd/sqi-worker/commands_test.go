@@ -135,10 +135,13 @@ func TestCommandPlanOption_ReachesTheSessions(t *testing.T) {
 	}
 	defer mgr.Cleanup(context.Background(), s, false)
 
-	got := s.ResolveAction(&protocol.Action{Command: "nuke", Args: []string{"-x"}})
+	got, err := s.PrepareAction(context.Background(), slog.New(slog.DiscardHandler), &protocol.Action{Command: "nuke", Args: []string{"-x"}}, nil)
+	if err != nil {
+		t.Fatalf("PrepareAction: %v", err)
+	}
 
-	if got.Command != "/opt/nuke" || !slices.Equal(got.Args, []string{"--nc", "-x"}) {
-		t.Errorf("ResolveAction = %q %q, want /opt/nuke [--nc -x]", got.Command, got.Args)
+	if got.Path != "/opt/nuke" || !slices.Equal(got.Action.Args, []string{"--nc", "-x"}) {
+		t.Errorf("PrepareAction = %q %q, want /opt/nuke [--nc -x]", got.Path, got.Action.Args)
 	}
 }
 

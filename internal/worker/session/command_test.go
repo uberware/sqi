@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -67,6 +68,18 @@ func setsPath(dirs ...string) protocol.AssignEnvironment {
 	return protocol.AssignEnvironment{Name: "path", Variables: map[string]string{"PATH": pathList(dirs...)}}
 }
 
+// prepareAction is PrepareAction, returning the action with the command it
+// starts, and its environment.
+func prepareAction(s *Session, a *protocol.Action, extra map[string]string) (*protocol.Action, []string, error) {
+	launch, err := s.PrepareAction(context.Background(), nopLogger(), a, extra)
+	if err != nil {
+		return nil, nil, err
+	}
+	started := *launch.Action
+	started.Command = launch.Path
+	return &started, launch.Env, nil
+}
+
 func TestPrepareAction_Command(t *testing.T) {
 	// Directories shared by every case: one on the worker's own PATH and one
 	// only an environment adds.
@@ -88,7 +101,7 @@ func TestPrepareAction_Command(t *testing.T) {
 		env     *protocol.AssignEnvironment
 		prepare func(t *testing.T, s *Session) // after the environment is entered
 		command string                         // default pathTool
-		same    bool                           // want the action itself back
+		same    bool                           // want the action as it was given
 		want    protocol.Action
 		wantRel string // a wanted command below the working directory
 		note    bool
@@ -154,7 +167,7 @@ func TestPrepareAction_Command(t *testing.T) {
 			}
 			given := *a
 
-			got, env, err := s.PrepareAction(context.Background(), nopLogger(), a, map[string]string{"EXTRA": "1"})
+			got, env, err := prepareAction(s, a, map[string]string{"EXTRA": "1"})
 			if err != nil {
 				t.Fatalf("PrepareAction: %v", err)
 			}
@@ -163,9 +176,6 @@ func TestPrepareAction_Command(t *testing.T) {
 				want = protocol.Action{Command: filepath.Join(s.WorkDir, tc.wantRel, filepath.Base(envTool)), Args: a.Args}
 			}
 			if tc.same {
-				if got != a {
-					t.Errorf("PrepareAction = %+v; want the same action back", got)
-				}
 				want = given
 			}
 			// The extension's case comes from PATHEXT on Windows.
@@ -199,9 +209,9 @@ func TestPrepareAction_Command(t *testing.T) {
 func TestPrepareAction_ExtraPathIsNotAnEnvironments(t *testing.T) {
 	s, _ := createWithEnvs(t, nil)
 	a := &protocol.Action{Command: pathTool}
-	got, env, err := s.PrepareAction(context.Background(), nopLogger(), a, map[string]string{"PATH": "/rules"})
-	if err != nil || got != a {
-		t.Errorf("PrepareAction = %+v, %v; want the same action back", got, err)
+	got, env, err := prepareAction(s, a, map[string]string{"PATH": "/rules"})
+	if err != nil || got.Command != a.Command {
+		t.Errorf("PrepareAction = %+v, %v; want the same command", got, err)
 	}
 	if !slices.Contains(env, "PATH=/rules") {
 		t.Error("the returned environment lacks the extra PATH")
@@ -214,7 +224,7 @@ func TestPrepareAction_RelativeEntryOfTheBasePath(t *testing.T) {
 	t.Setenv("PATH", pathList("bin", os.Getenv("PATH")))
 	s, rec := createWithEnvs(t, commands.Table{pathTool: {Path: "/opt/mapped"}}, setsPath(t.TempDir(), "bin"))
 	writePathTool(t, filepath.Join(s.WorkDir, "bin"), pathTool, "rel")
-	got, _, err := s.PrepareAction(context.Background(), nopLogger(), &protocol.Action{Command: pathTool}, nil)
+	got, _, err := prepareAction(s, &protocol.Action{Command: pathTool}, nil)
 	if err != nil || got.Command != "/opt/mapped" {
 		t.Errorf("PrepareAction = %+v, %v; want the mapping", got, err)
 	}
@@ -255,7 +265,7 @@ func TestPrepareAction_LooksUpAsTheAccount(t *testing.T) {
 		s.cred = cred
 		defer func() { s.cred = nil }()
 		calls := stubFindExecutable(t, cred, usable, nil, nil)
-		got, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		got, _, err := prepareAction(s, a, nil)
 		if err != nil || got.Command != usable {
 			t.Errorf("PrepareAction = %+v, %v; want %s", got, err, usable)
 		}
@@ -269,7 +279,7 @@ func TestPrepareAction_LooksUpAsTheAccount(t *testing.T) {
 		s.cred = cred
 		defer func() { s.cred = nil }()
 		stubFindExecutable(t, cred, "", nil, nil)
-		_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		_, _, err := prepareAction(s, a, nil)
 		if want := "(" + pathList(first, second) + ")"; err == nil || !strings.HasSuffix(err.Error(), want) {
 			t.Errorf("error = %v; want it to end with %s", err, want)
 		}
@@ -284,7 +294,7 @@ func TestPrepareAction_LooksUpAsTheAccount(t *testing.T) {
 		defer func() { s.cred = nil }()
 		cause := errors.New("no hunter2 rights")
 		stubFindExecutable(t, cred, "", nil, cause)
-		got, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		got, _, err := prepareAction(s, a, nil)
 		if got != nil || !errors.Is(err, cause) || !fault.IsAmbiguous(err) || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("PrepareAction = %+v, %v; want the lookup's error, scrubbed, as an ambiguous fault", got, err)
 		}
@@ -295,8 +305,8 @@ func TestPrepareAction_LooksUpAsTheAccount(t *testing.T) {
 		s.cred = cred
 		defer func() { s.cred = nil }()
 		calls := stubFindExecutable(t, cred, "", nil, nil)
-		if got, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil); err != nil || got != a {
-			t.Errorf("PrepareAction = %+v, %v; want the same action back", got, err)
+		if got, _, err := prepareAction(s, a, nil); err != nil || got.Command != a.Command {
+			t.Errorf("PrepareAction = %+v, %v; want the same command", got, err)
 		}
 		if len(*calls) != 0 {
 			t.Errorf("lookups = %q; want none", *calls)
@@ -306,7 +316,7 @@ func TestPrepareAction_LooksUpAsTheAccount(t *testing.T) {
 	t.Run("no credential", func(t *testing.T) {
 		s, _ := createWithEnvs(t, nil, setsPath(second))
 		calls := stubFindExecutable(t, nil, "", nil, errors.New("not wanted"))
-		if _, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil); err != nil {
+		if _, _, err := prepareAction(s, a, nil); err != nil {
 			t.Errorf("PrepareAction: %v", err)
 		}
 		if len(*calls) != 0 {
@@ -346,7 +356,7 @@ func TestPrepareAction_NotFound(t *testing.T) {
 
 	t.Run("names the PATH", func(t *testing.T) {
 		s, _ := createWithEnvs(t, nil, setsPath(first, second))
-		_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		_, _, err := prepareAction(s, a, nil)
 		if want := `command "` + pathTool + `" not found on the session's PATH (` + path + `)`; err == nil || err.Error() != want {
 			t.Errorf("error = %v; want %s", err, want)
 		}
@@ -358,9 +368,22 @@ func TestPrepareAction_NotFound(t *testing.T) {
 	t.Run("redacted PATH", func(t *testing.T) {
 		s, _ := createWithEnvs(t, nil, protocol.AssignEnvironment{})
 		setRedacted(s, "PATH", path)
-		_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+		_, _, err := prepareAction(s, a, nil)
 		if want := `command "` + pathTool + `" not found on the session's PATH (<redacted>)`; err == nil || err.Error() != want {
 			t.Errorf("error = %v; want %s", err, want)
+		}
+	})
+
+	// A later environment can keep only some directories of a redacted PATH, in
+	// which the value as a whole does not appear.
+	t.Run("directory of a redacted PATH", func(t *testing.T) {
+		other := t.TempDir()
+		s, _ := createWithEnvs(t, nil, protocol.AssignEnvironment{})
+		setRedacted(s, "PATH", path)
+		s.applyEnvOp(s.layers[0], openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "PATH", Value: pathList(other, second)})
+		_, _, err := prepareAction(s, a, nil)
+		if want := "session's PATH (" + pathList(other, "<redacted>") + ")"; err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("error = %v; want it to end with %s", err, want)
 		}
 	})
 
@@ -370,7 +393,7 @@ func TestPrepareAction_NotFound(t *testing.T) {
 		const secret = `se"cret`
 		s, _ := createWithEnvs(t, nil, setsPath(first))
 		setRedacted(s, "TOKEN", secret)
-		_, _, err := s.PrepareAction(context.Background(), nopLogger(), &protocol.Action{Command: "run-" + secret}, nil)
+		_, _, err := prepareAction(s, &protocol.Action{Command: "run-" + secret}, nil)
 		if want := `command "run-<redacted>" not found`; err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("error = %v; want it to start with %s", err, want)
 		}
@@ -385,7 +408,7 @@ func notFound(t *testing.T, s *Session, command, pathValue string, denied ...str
 	s.cred = &isolation.Credential{}
 	defer func() { s.cred = nil }()
 	stubFindExecutable(t, s.cred, "", denied, nil)
-	_, _, err := s.PrepareAction(context.Background(), nopLogger(), &protocol.Action{Command: command}, nil)
+	_, _, err := prepareAction(s, &protocol.Action{Command: command}, nil)
 	if err == nil {
 		t.Fatal("PrepareAction found a command that exists nowhere")
 	}
@@ -533,14 +556,14 @@ func TestPrepareAction_DeniedIsNamed(t *testing.T) {
 	a := &protocol.Action{Command: pathTool}
 
 	s, _ := createWithEnvs(t, nil, protocol.AssignEnvironment{Variables: map[string]string{"PATH": path}})
-	_, _, err := s.PrepareAction(context.Background(), nopLogger(), a, nil)
+	_, _, err := prepareAction(s, a, nil)
 	if want := "(" + path + "); not allowed to run " + tool; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
 	}
 
 	// The file is still named when the PATH is too long to show whole.
 	s, _ = createWithEnvs(t, nil, setsPath(path, strings.Repeat("a", maxCommandError)))
-	_, _, err = s.PrepareAction(context.Background(), nopLogger(), a, nil)
+	_, _, err = prepareAction(s, a, nil)
 	if want := "…); not allowed to run " + tool; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
 	}
@@ -548,7 +571,7 @@ func TestPrepareAction_DeniedIsNamed(t *testing.T) {
 	// One directory of a redacted PATH is hidden in the error, and nowhere else.
 	s, _ = createWithEnvs(t, nil, protocol.AssignEnvironment{})
 	setRedacted(s, "PATH", path)
-	_, _, err = s.PrepareAction(context.Background(), nopLogger(), a, nil)
+	_, _, err = prepareAction(s, a, nil)
 	if want := "(<redacted>); not allowed to run <redacted>/" + pathTool; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
 	}
@@ -607,6 +630,70 @@ func TestPrepareAction_RedactedDirectoryIsNotShown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An action can register its own path, or the directory it is in, as redacted
+// while it runs. Nothing logged or returned after that shows it.
+func TestRunEnvAction_RedactsItsOwnPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a POSIX shell script")
+	}
+	dir := filepath.Join(t.TempDir(), "hunter2")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"part of the path":        "hunter2",
+		"its directory in a PATH": pathList(dir, "/elsewhere"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tool := filepath.Join(dir, pathTool)
+			script := "#!/bin/sh\necho 'openjd_redacted_env: T=" + value + "'\necho problem >&2\nexit 3\n"
+			if err := os.WriteFile(tool, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := createWithEnvs(t, nil)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			err := s.enterOne(context.Background(), protocol.AssignEnvironment{
+				Name: "inner", OnEnter: &protocol.Action{Command: tool},
+			}, logger)
+			if err == nil || !strings.Contains(err.Error(), "<redacted>") {
+				t.Errorf("error = %v; want the failure with the path redacted", err)
+			}
+			if !strings.Contains(logs.String(), "env action stderr") {
+				t.Errorf("log = %q; want the action's output", logs.String())
+			}
+			for where, text := range map[string]string{"error": fmt.Sprint(err), "log": logs.String()} {
+				if strings.Contains(text, "hunter2") {
+					t.Errorf("the %s shows the redacted value: %s", where, text)
+				}
+			}
+		})
+	}
+}
+
+// The stall watch is given its log attributes when the action starts and logs
+// them later, after the action may have registered a redacted value.
+func TestStallConfig_CommandIsRedactedWhenLogged(t *testing.T) {
+	s := &Session{}
+	s.pushLayer(nil)
+	path := filepath.Join(t.TempDir(), "hunter2", pathTool)
+	launch := &Launch{Path: path, Action: &protocol.Action{Command: path}, session: s}
+	attrs := stallConfig(launch, "sess", 1, 0, nopLogger()).Attrs
+	setRedacted(s, "T", "hunter2")
+	var text, encoded bytes.Buffer
+	slog.New(slog.NewTextHandler(&text, nil)).LogAttrs(context.Background(), slog.LevelWarn, "m", attrs...)
+	slog.New(slog.NewJSONHandler(&encoded, nil)).LogAttrs(context.Background(), slog.LevelWarn, "m", attrs...)
+	got := map[string]string{"text": text.String(), "JSON": encoded.String()}
+	for _, a := range attrs {
+		got["sink"] += a.Value.String() + " " // as internal/log's Sink reads it
+	}
+	for where, line := range got {
+		if strings.Contains(line, "hunter2") || !strings.Contains(line, "redacted") || !strings.Contains(line, pathTool) {
+			t.Errorf("%s log = %s; want the command with its path redacted", where, line)
+		}
 	}
 }
 

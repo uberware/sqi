@@ -195,18 +195,12 @@ func TestEnvironmentLayers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("V", "base")
-			rec := &recordingSink{}
-			s, err := newOutputTestManager(t).Create(context.Background(), &protocol.AssignMsg{
-				JobID: "j",
-				Environments: []protocol.AssignEnvironment{
-					{Name: "a", Variables: tc.aVars, OnEnter: showV("a-in", tc.aEnter), OnExit: showV("a-out", "")},
-					{Name: "b", Variables: tc.bVars, OnEnter: showV("b-in", tc.bEnter), OnExit: showV("b-out", tc.bExit)},
-				},
-			}, WithOutput(rec.sink))
-			if err != nil {
-				t.Fatalf("Create: %v", err)
-			}
-			task, ok := s.ActionEnv(nil)["V"]
+			s, rec := createWithEnvs(
+				t, nil,
+				protocol.AssignEnvironment{Name: "a", Variables: tc.aVars, OnEnter: showV("a-in", tc.aEnter), OnExit: showV("a-out", "")},
+				protocol.AssignEnvironment{Name: "b", Variables: tc.bVars, OnEnter: showV("b-in", tc.bEnter), OnExit: showV("b-out", tc.bExit)},
+			)
+			task, ok := s.ActionEnv()["V"]
 			if !ok {
 				task = "unset"
 			}
@@ -232,17 +226,11 @@ func TestEnvironmentLayers_UndoneWithoutOnExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
-	rec := &recordingSink{}
-	s, err := newOutputTestManager(t).Create(context.Background(), &protocol.AssignMsg{
-		JobID: "j",
-		Environments: []protocol.AssignEnvironment{
-			{Name: "a", Variables: map[string]string{"V": "a"}, OnExit: showV("a-out", "")},
-			{Name: "b", Variables: map[string]string{"V": "b"}},
-		},
-	}, WithOutput(rec.sink))
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	s, rec := createWithEnvs(
+		t, nil,
+		protocol.AssignEnvironment{Name: "a", Variables: map[string]string{"V": "a"}, OnExit: showV("a-out", "")},
+		protocol.AssignEnvironment{Name: "b", Variables: map[string]string{"V": "b"}},
+	)
 	if err := s.ExitEnvironments(context.Background(), nopLogger()); err != nil {
 		t.Fatalf("ExitEnvironments: %v", err)
 	}
@@ -279,17 +267,11 @@ func TestEnvironmentLayers_ExitRedacts(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX shell commands")
 	}
-	rec := &recordingSink{}
-	s, err := newOutputTestManager(t).Create(context.Background(), &protocol.AssignMsg{
-		JobID: "j",
-		Environments: []protocol.AssignEnvironment{
-			{Name: "outer", OnExit: shEnvAction(`echo "hunter2 [${T-unset}]"`)},
-			{Name: "inner", OnExit: shEnvAction("echo 'openjd_redacted_env: T=hunter2'")},
-		},
-	}, WithOutput(rec.sink))
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	s, rec := createWithEnvs(
+		t, nil,
+		protocol.AssignEnvironment{Name: "outer", OnExit: shEnvAction(`echo "hunter2 [${T-unset}]"`)},
+		protocol.AssignEnvironment{Name: "inner", OnExit: shEnvAction("echo 'openjd_redacted_env: T=hunter2'")},
+	)
 	if err := s.ExitEnvironments(context.Background(), nopLogger()); err != nil {
 		t.Fatalf("ExitEnvironments: %v", err)
 	}
@@ -302,11 +284,10 @@ func TestEnvironmentLayers_ExitRedacts(t *testing.T) {
 // A redacted value set at entry stays scrubbed once its environment has exited.
 func TestEnvironmentLayers_RedactionOutlivesLayer(t *testing.T) {
 	s := &Session{}
-	s.applyEnvOp(s.pushLayer(nil), openjd.EnvOp{
-		Kind: openjd.EnvOpSet, Name: "T", Value: "hunter2", Raw: "hunter2", Redacted: true,
-	})
+	s.pushLayer(nil)
+	setRedacted(s, "T", "hunter2")
 	s.popLayer()
-	if _, ok := s.ActionEnv(nil)["T"]; ok {
+	if _, ok := s.ActionEnv()["T"]; ok {
 		t.Error("T is still set after its layer was removed")
 	}
 	if got, want := s.ScrubRedacted("x hunter2"), "x <redacted>"; got != want {
@@ -314,13 +295,14 @@ func TestEnvironmentLayers_RedactionOutlivesLayer(t *testing.T) {
 	}
 }
 
-func TestActionEnv_ExtraBeatsEveryLayer(t *testing.T) {
+func TestPrepareAction_ExtraBeatsEveryLayer(t *testing.T) {
 	s := &Session{baseEnv: map[string]string{"V": "base"}}
 	s.pushLayer(map[string]string{"V": "layer"})
-	if got := s.ActionEnv(map[string]string{"V": "extra"})["V"]; got != "extra" {
-		t.Errorf("V = %q; want extra", got)
+	_, env, err := prepareAction(s, &protocol.Action{Command: "x"}, map[string]string{"V": "extra"})
+	if err != nil || !slices.Equal(env, []string{"V=extra"}) {
+		t.Errorf("environment = %q, %v; want only V=extra", env, err)
 	}
-	if got := s.ActionEnv(nil)["V"]; got != "layer" {
+	if got := s.ActionEnv()["V"]; got != "layer" {
 		t.Errorf("V = %q after a call with extra; want layer", got)
 	}
 	if got := s.baseEnv["V"]; got != "base" {

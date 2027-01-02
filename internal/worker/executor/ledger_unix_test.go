@@ -56,7 +56,7 @@ func ledgerRun(t *testing.T, ledgerDir string, removeDir bool, script string) (<
 			t.Fatal(err)
 		}
 	}
-	d := newDirectRun(t, logger, session.WithLedger(l))
+	d := newDirectRun(t, logger, nil, session.WithLedger(l))
 	out := &recordingHandler{}
 	done := make(chan processResult, 1)
 	go func() {

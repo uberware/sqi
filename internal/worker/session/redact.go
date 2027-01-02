@@ -4,7 +4,7 @@ package session
 
 import (
 	"cmp"
-	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -37,33 +37,56 @@ func (s *Session) redact(op openjd.EnvOp) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.redactedValues == nil {
-		s.redactedValues = make(map[string]bool)
-	}
+	next := slices.Clone(s.redactedValues)
 	for _, v := range values {
 		if v != "" {
-			s.redactedValues[v] = true
+			next = append(next, v)
 		}
 	}
+	// Equal values end up next to each other, which is what Compact removes.
+	slices.SortFunc(next, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
+	})
+	s.redactedValues = slices.Compact(next)
 }
 
-// ShownCommand returns command, which can be the path PrepareAction found it at,
+// shownCommand returns command, which can be the path PrepareAction found it at,
 // as a log line, note or error may name it. Redacted values are scrubbed from
 // it. Its directory is hidden too when it is one entry of a redacted value that
 // is a PATH, in which the value as a whole does not appear. Safe for concurrent
 // use.
-func (s *Session) ShownCommand(command string) string {
+func (s *Session) shownCommand(command string) string {
 	if filepath.IsAbs(command) && s.isRedactedPathEntry(filepath.Dir(command)) {
 		command = redactedPlaceholder + string(filepath.Separator) + filepath.Base(command)
 	}
 	return s.scrubRedacted(command)
 }
 
+// shownPathList returns pathList, a PATH value, as an error may show it: redacted
+// values are scrubbed from it, and a directory that is one entry of a redacted
+// value is hidden, as [Session.shownCommand] hides it. Safe for concurrent use.
+func (s *Session) shownPathList(pathList string) string {
+	// The list is scrubbed first, so that one redacted as a whole is hidden as
+	// a whole.
+	pathList = s.scrubRedacted(pathList)
+	entries := filepath.SplitList(pathList)
+	hidden := false
+	for i, entry := range entries {
+		if dirs := pathDirs(entry, s.WorkDir); len(dirs) == 1 && s.isRedactedPathEntry(dirs[0]) {
+			entries[i], hidden = redactedPlaceholder, true
+		}
+	}
+	if !hidden {
+		return pathList
+	}
+	return strings.Join(entries, string(os.PathListSeparator))
+}
+
 // isRedactedPathEntry reports whether dir is an entry of a redacted value.
 func (s *Session) isRedactedPathEntry(dir string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for v := range s.redactedValues {
+	for _, v := range s.redactedValues {
 		if hasDir(pathDirs(v, s.WorkDir), dir) {
 			return true
 		}
@@ -91,9 +114,8 @@ func (s *Session) ScrubRedacted(line string) string {
 // redacted values as opaque secrets, not arbitrary tokens.
 func (s *Session) scrubRedacted(line string) string {
 	s.mu.Lock()
-	vals := slices.Collect(maps.Keys(s.redactedValues))
+	vals := s.redactedValues
 	s.mu.Unlock()
-	slices.SortFunc(vals, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	for _, v := range vals {
 		line = strings.ReplaceAll(line, v, redactedPlaceholder)
 	}
@@ -117,17 +139,18 @@ func (s *Session) ScrubError(err error) error {
 	return rewriteError(err, s.scrubRedacted)
 }
 
-// ScrubCommandError is ScrubError for an error of running command, which it
-// replaces with [Session.ShownCommand] wherever the error names it.
-func (s *Session) ScrubCommandError(err error, command string) error {
-	shown := s.ShownCommand(command)
+// ScrubError is [Session.ScrubError] for an error of running l, in which the
+// program's path is also replaced with the form that may be shown. That form is
+// worked out again here: l itself may have registered a redacted value.
+func (l *Launch) ScrubError(err error) error {
+	shown := l.String()
 	return rewriteError(err, func(text string) string {
-		if shown != command {
+		if shown != l.Path {
 			// os/exec quotes the path in some errors and not in others.
-			text = strings.ReplaceAll(text, strconv.Quote(command), strconv.Quote(shown))
-			text = strings.ReplaceAll(text, command, shown)
+			text = strings.ReplaceAll(text, strconv.Quote(l.Path), strconv.Quote(shown))
+			text = strings.ReplaceAll(text, l.Path, shown)
 		}
-		return s.scrubRedacted(text)
+		return l.session.scrubRedacted(text)
 	})
 }
 

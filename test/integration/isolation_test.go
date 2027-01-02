@@ -165,8 +165,8 @@ func newRealProvider(t *testing.T) isolation.Provider {
 // session.Manager, the code path internal/worker/executor drives. dataDir is
 // caller-supplied so a test can create two sessions under the same daemon
 // data directory, as a worker hosting concurrent sessions for two queues
-// would.
-func newIsolatedSession(t *testing.T, dataDir, user, group string, isolationCfg workerconfig.IsolationConfig) *session.Session {
+// would. The session has entered envs.
+func newIsolatedSession(t *testing.T, dataDir, user, group string, isolationCfg workerconfig.IsolationConfig, envs ...protocol.AssignEnvironment) *session.Session {
 	t.Helper()
 	provider := newRealProvider(t)
 	mgr := session.NewManager(filepath.Join(dataDir, "sessions"), false, provider, isolationCfg, fmtres.ExprLimits{}, testLogger())
@@ -176,6 +176,7 @@ func newIsolatedSession(t *testing.T, dataDir, user, group string, isolationCfg 
 		AttemptID: "attempt-1",
 		Isolation: &protocol.IsolationSpec{User: user, Group: group},
 	}
+	msg.Environments = envs
 	sess, err := mgr.Create(context.Background(), msg)
 	if err != nil {
 		t.Fatalf("create isolated session for %q: %v", user, err)
@@ -209,16 +210,16 @@ func newUnisolatedSession(t *testing.T, dataDir string) *session.Session {
 // runInSession launches action inside sess as
 // internal/worker/executor.execProcess does: cmd.Dir = sess.WorkDir, Setpgid
 // configured first, isolation.Apply second, environment built from
-// sess.ActionEnv via envutil.BuildFromBase. It returns the combined
-// stdout+stderr and the run error (nil on a clean zero-exit).
-func runInSession(sess *session.Session, action *protocol.Action, envOverrides map[string]string) (string, error) {
+// sess.ActionEnv. It returns the combined stdout+stderr and the run error (nil
+// on a clean zero-exit).
+func runInSession(sess *session.Session, action *protocol.Action) (string, error) {
 	cmd := exec.CommandContext(context.Background(), action.Command, action.Args...)
 	cmd.Dir = sess.WorkDir
 	proctree.Configure(cmd)
 	if err := isolation.Apply(cmd, sess.Credential()); err != nil {
 		return "", fmt.Errorf("apply run-as-user credential: %w", err)
 	}
-	cmd.Env = envutil.BuildFromBase(sess.ActionEnv(envOverrides), nil, nil)
+	cmd.Env = envutil.Flatten(sess.ActionEnv())
 
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -337,7 +338,7 @@ func TestIsolation_ProcessRunsAsTargetUID(t *testing.T) {
 	requireRoot(t)
 	sess := newIsolatedSession(t, isolatedDataDir(t), renderAUser, "", workerconfig.IsolationConfig{})
 
-	out, err := runInSession(sess, &protocol.Action{Command: "id", Args: []string{"-u"}}, nil)
+	out, err := runInSession(sess, &protocol.Action{Command: "id", Args: []string{"-u"}})
 	if err != nil {
 		t.Fatalf("run `id -u` as %s inside the session working directory: %v (output: %q)", renderAUser, err, out)
 	}
@@ -371,7 +372,7 @@ func TestIsolation_RunnableEmbeddedFileIsExecutable(t *testing.T) {
 	}
 
 	runPath := filepath.Join(sess.WorkDir, "run")
-	out, err := runInSession(sess, &protocol.Action{Command: runPath}, nil)
+	out, err := runInSession(sess, &protocol.Action{Command: runPath})
 	if err != nil {
 		t.Fatalf("execute runnable embedded file as %s: %v (output: %q)", renderAUser, err, out)
 	}
@@ -396,7 +397,7 @@ func TestIsolation_NonRunnableEmbeddedFileIsReadable(t *testing.T) {
 	}
 
 	dataPath := filepath.Join(sess.WorkDir, "data")
-	out, err := runInSession(sess, &protocol.Action{Command: "cat", Args: []string{dataPath}}, nil)
+	out, err := runInSession(sess, &protocol.Action{Command: "cat", Args: []string{dataPath}})
 	if err != nil {
 		t.Fatalf("read non-runnable embedded file as %s: %v (output: %q)", renderAUser, err, out)
 	}
@@ -569,7 +570,7 @@ func TestIsolation_SessionDirIsPrivateToTargetUser(t *testing.T) {
 // operator-allowlisted licensing variable must. cmd.Dir is "/" rather than a
 // session WorkDir, for the same reason as
 // TestIsolation_SupplementaryGroupsPreserved: the test is about
-// session.BaseEnv()'s filtering.
+// filtering of the session's base environment.
 func TestIsolation_DaemonSecretAbsentAllowlistedLicensePresent(t *testing.T) {
 	requireRoot(t)
 	t.Setenv("AWS_ACCESS_KEY_ID", "must-not-leak")
@@ -583,7 +584,7 @@ func TestIsolation_DaemonSecretAbsentAllowlistedLicensePresent(t *testing.T) {
 	if err := isolation.Apply(cmd, sess.Credential()); err != nil {
 		t.Fatalf("apply credential: %v", err)
 	}
-	cmd.Env = envutil.BuildFromBase(sess.ActionEnv(nil), nil, nil)
+	cmd.Env = envutil.Flatten(sess.ActionEnv())
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run `env` as %s: %v (output: %q)", renderAUser, err, out)
@@ -700,42 +701,26 @@ func TestIsolation_CommandFoundOnSessionPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool := filepath.Join(toolDir, "sqi-test-whoami")
-	if err := os.WriteFile(tool, []byte("#!/bin/sh\nid -un\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{tool, toolDir} {
-		if err := os.Chown(path, renderAUID, -1); err != nil {
-			t.Fatalf("give %s to %s: %v", path, renderAUser, err)
-		}
+	writeOwnedTool(t, toolDir, filepath.Base(tool), "$(id -un)", 0o700, renderAUID, -1)
+	if err := os.Chown(toolDir, renderAUID, -1); err != nil {
+		t.Fatalf("give %s to %s: %v", toolDir, renderAUser, err)
 	}
 	if canUserReadFile(t, renderBUser, tool) {
 		t.Fatalf("%s can read %s; the directory is not private", renderBUser, tool)
 	}
 
-	mgr := session.NewManager(filepath.Join(isolatedDataDir(t), "sessions"), false, newRealProvider(t),
-		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, testLogger())
-	sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
-		JobID:     "job-" + t.Name(),
-		TaskID:    "task-1",
-		AttemptID: "attempt-1",
-		Isolation: &protocol.IsolationSpec{User: renderAUser},
-		Environments: []protocol.AssignEnvironment{{
-			Name:      "tools",
-			Variables: map[string]string{"PATH": toolDir + ":" + os.Getenv("PATH")},
-		}},
+	sess := newIsolatedSession(t, isolatedDataDir(t), renderAUser, "", workerconfig.IsolationConfig{}, protocol.AssignEnvironment{
+		Name:      "tools",
+		Variables: map[string]string{"PATH": toolDir + ":" + os.Getenv("PATH")},
 	})
-	if err != nil {
-		t.Fatalf("create isolated session: %v", err)
-	}
-	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
 
-	action, _, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: filepath.Base(tool)}, nil)
+	launch, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: filepath.Base(tool)}, nil)
 	if err != nil {
 		t.Fatalf("PrepareAction: %v", err)
 	}
-	out, err := runInSession(sess, action, nil)
+	out, err := runInSession(sess, &protocol.Action{Command: launch.Path})
 	if err != nil {
-		t.Fatalf("run %s as %s: %v (output: %q)", action.Command, renderAUser, err, out)
+		t.Fatalf("run %s as %s: %v (output: %q)", launch.Path, renderAUser, err, out)
 	}
 	if got := strings.TrimSpace(out); got != renderAUser {
 		t.Errorf("the command printed %q, want %q", got, renderAUser)
@@ -784,29 +769,20 @@ func TestIsolation_CommandLookupUsesTheAccountsRights(t *testing.T) {
 	writeOwnedTool(t, open, "group", "group", 0o750, 0, renderShareGID)
 	writeOwnedTool(t, open, "denied", "denied", 0o700, renderBUID, 0)
 
-	mgr := session.NewManager(filepath.Join(isolatedDataDir(t), "sessions"), false, newRealProvider(t),
-		workerconfig.IsolationConfig{}, fmtres.ExprLimits{}, testLogger())
 	path := private + ":" + open
-	sess, err := mgr.Create(context.Background(), &protocol.AssignMsg{
-		JobID: "job-" + t.Name(), TaskID: "task-1", AttemptID: "attempt-1",
-		Isolation:    &protocol.IsolationSpec{User: renderAUser},
-		Environments: []protocol.AssignEnvironment{{Name: "tools", Variables: map[string]string{"PATH": path}}},
-	})
-	if err != nil {
-		t.Fatalf("create isolated session: %v", err)
-	}
-	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
+	sess := newIsolatedSession(t, isolatedDataDir(t), renderAUser, "", workerconfig.IsolationConfig{},
+		protocol.AssignEnvironment{Name: "tools", Variables: map[string]string{"PATH": path}})
 
 	// both is skipped in private, and group is usable only through render-a's
 	// supplementary group.
 	for name, want := range map[string]string{"both": "open", "group": "group"} {
-		action, _, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: name}, nil)
+		launch, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: name}, nil)
 		if err != nil {
 			t.Errorf("%s: PrepareAction: %v", name, err)
 			continue
 		}
-		if out, err := runInSession(sess, action, nil); err != nil || strings.TrimSpace(out) != want {
-			t.Errorf("%s ran %s: output %q, error %v; want %q", name, action.Command, out, err, want)
+		if out, err := runInSession(sess, &protocol.Action{Command: launch.Path}); err != nil || strings.TrimSpace(out) != want {
+			t.Errorf("%s ran %s: output %q, error %v; want %q", name, launch.Path, out, err, want)
 		}
 	}
 	// A file the account cannot see reads the same as one that is nowhere.
@@ -814,7 +790,7 @@ func TestIsolation_CommandLookupUsesTheAccountsRights(t *testing.T) {
 		"nowhere": "", "hidden": "", "hidden-data": "",
 		"denied": "; not allowed to run " + filepath.Join(open, "denied"),
 	} {
-		_, _, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: name}, nil)
+		_, err := sess.PrepareAction(context.Background(), testLogger(), &protocol.Action{Command: name}, nil)
 		if want := fmt.Sprintf("command %q not found on the session's PATH (%s)%s", name, path, suffix); err == nil || err.Error() != want {
 			t.Errorf("%s: error = %v; want %s", name, err, want)
 		}
@@ -1043,7 +1019,7 @@ func TestIsolation_NoRunAsUserBehaviorUnchanged(t *testing.T) {
 			"has no use for the wider, isolation-only 0711)", got)
 	}
 
-	out, err := runInSession(sess, &protocol.Action{Command: "env"}, nil)
+	out, err := runInSession(sess, &protocol.Action{Command: "env"})
 	if err != nil {
 		t.Fatalf("run task with no isolation configured: %v (output: %q)", err, out)
 	}

@@ -187,7 +187,8 @@ func newTestSessionWithoutCredential(t *testing.T) *Session {
 // to prove the credential and the filtered base environment reach the process
 // launch.
 func (s *Session) runEnvironmentAction(ctx context.Context, action *protocol.Action) error {
-	return runAction(ctx, action.Command, action, s.WorkDir, envutil.BuildFromBase(s.ActionEnv(nil), nil, nil), s.cred, s.ledger, nil, nil, s.ID, nopLogger(), 0, nil)
+	launch := &Launch{Path: action.Command, Action: action, Env: envutil.Flatten(s.ActionEnv()), session: s}
+	return runAction(ctx, launch, s.WorkDir, s.cred, s.ledger, nil, nil, s.ID, nopLogger(), 0, nil)
 }
 
 // testOnEnterAction returns a trivial, always-succeeding POSIX action
@@ -236,7 +237,7 @@ func TestSessionBaseEnvFilteredOnceAtCreate(t *testing.T) {
 
 	sess := newTestSessionWithCredential(t, &recordingApplier{})
 
-	if _, ok := sess.BaseEnv()["AWS_ACCESS_KEY_ID"]; ok {
+	if _, ok := sess.baseEnv["AWS_ACCESS_KEY_ID"]; ok {
 		t.Error("daemon secret must not reach the session base environment")
 	}
 }
@@ -249,7 +250,7 @@ func TestJobSuppliedEnvSurvivesFiltering(t *testing.T) {
 	sess := newTestSessionWithCredential(t, &recordingApplier{})
 	sess.applyEnvOp(sess.pushLayer(nil), openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "MY_EXPORT", Value: "v"})
 
-	env := sess.ActionEnv(nil)
+	env := sess.ActionEnv()
 
 	if env["MY_EXPORT"] != "v" {
 		t.Error("a job's own openjd_env export must never be filtered by the allowlist")
@@ -260,7 +261,7 @@ func TestNoIsolationConfiguredIsByteForByteUnchanged(t *testing.T) {
 	t.Setenv("SOME_INHERITED", "value")
 	sess := newTestSessionWithoutCredential(t)
 
-	env := sess.ActionEnv(nil)
+	env := sess.ActionEnv()
 
 	if env["SOME_INHERITED"] != "value" {
 		t.Error("with no run_as_user the full daemon environment must still be inherited")
@@ -447,7 +448,7 @@ func TestSessionBaseEnvSetsWorkingDir(t *testing.T) {
 		"not isolated": newTestSessionWithoutCredential(t),
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := sess.ActionEnv(nil)
+			env := sess.ActionEnv()
 			if got := env["OPENJD_SESSION_WORKING_DIR"]; got != sess.WorkDir {
 				t.Errorf("OPENJD_SESSION_WORKING_DIR = %q; want %q", got, sess.WorkDir)
 			}

@@ -806,7 +806,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// strings and environment sets the configured variable. swap_in_place ran
 	// during resolution. translation_file is written at session creation (and
 	// rewritten by buildEffectiveLookup when staging adds rules), not here.
-	action, deliveryEnv := applyDeliveries(msg.PathDeliveries, lookup, resolvedRun, nil)
+	action, deliveryEnv := applyDeliveries(msg.PathDeliveries, lookup, resolvedRun)
 
 	// What to start and its environment: the command is found on the PATH the
 	// session's environments set, or through the operator's worker.commands. The
@@ -815,7 +815,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// The variable of an environment delivery goes on top of every
 	// environment's: it holds this task's own path rules, which no environment
 	// can know.
-	prepared, env, err := sess.PrepareAction(ctx, e.logger, action, deliveryEnv)
+	launch, err := sess.PrepareAction(ctx, e.logger, action, deliveryEnv)
 	// The onRun timeout started before resolution, and the embedded-file
 	// writes, the log-check compile and the command lookup since can use up the
 	// rest. A process started now would be stopped at once, but under
@@ -831,17 +831,13 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		}
 		return earlyResult(err, time.Time{})
 	}
-	// From here on action only names the command in logs and errors, scrubbed:
-	// the path it was found at can hold a redacted value.
-	named := *prepared
-	named.Command = sess.ShownCommand(prepared.Command)
-	action = &named
+	action = launch.Action
 
 	// exec.Command, not exec.CommandContext (noctx): CommandContext sends a
 	// fixed signal when ctx is canceled, bypassing the OpenJD
 	// Action.cancelation policy (TERMINATE vs NOTIFY_THEN_TERMINATE) that
 	// killAndWait applies.
-	cmd := exec.Command(prepared.Command, prepared.Args...) //nolint:gosec,noctx // command from the server's assignment; context handled manually
+	cmd := exec.Command(launch.Path, action.Args...) //nolint:gosec,noctx // command from the server's assignment; context handled manually
 	cmd.Dir = sess.WorkDir
 
 	// Start the task in its own process group so a timeout or cancel
@@ -866,7 +862,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// The token MarkEnv adds marks every process of the task's tree, so if this
 	// worker is killed the next one on its data directory finds and kills them
 	// (proctree.Ledger.Sweep).
-	cmd.Env = proctree.MarkEnv(env)
+	cmd.Env = proctree.MarkEnv(launch.Env)
 
 	startedAt := time.Now()
 
@@ -882,7 +878,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	stopContainers := sess.WatchContainers()
 	out, err := procout.Start(cmd)
 	if err != nil {
-		return earlyResult(sess.ScrubCommandError(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err)), prepared.Command), startedAt)
+		return earlyResult(launch.ScrubError(fault.Ambiguous(fmt.Errorf("start %q: %w", action.Command, err))), startedAt)
 	}
 
 	// Place the process (and, on Windows, everything it spawns) under
@@ -1347,10 +1343,8 @@ func (e *Executor) takeFailReason(attemptID string) (string, bool) {
 // configured variable. swap_in_place maps PATH parameter values during
 // resolution (resolveAssignment), and translation_file is handled at
 // session/executor file-write time, so neither runs here. Returns the
-// (possibly new) action and the env map; a non-nil env is written in place,
-// and a nil one is replaced by a new map when the environment delivery sets a
-// variable.
-func applyDeliveries(deliveries []protocol.PathDelivery, lookup *pathmap.Lookup, action *protocol.Action, env map[string]string) (outAction *protocol.Action, outEnv map[string]string) {
+// (possibly new) action and the variables to set, nil when there are none.
+func applyDeliveries(deliveries []protocol.PathDelivery, lookup *pathmap.Lookup, action *protocol.Action) (outAction *protocol.Action, env map[string]string) {
 	// Index enabled deliveries by kind; a kind declared twice applies once, with
 	// its last settings.
 	type kindCfg struct{ pattern, variable string }
@@ -1372,15 +1366,10 @@ func applyDeliveries(deliveries []protocol.PathDelivery, lookup *pathmap.Lookup,
 			out = &na
 		}
 	}
-	// 2. environment: set the configured variable. The assignment may carry no
-	//    OpenJD environment variables, in which case env is nil — allocate it
-	//    before writing rather than panicking on a nil-map assignment.
+	// 2. environment: set the configured variable.
 	if c, ok := kinds["environment"]; ok {
 		if v := lookup.EnvValue(); v != "" {
-			if env == nil {
-				env = make(map[string]string, 1)
-			}
-			env[c.variable] = v
+			env = map[string]string{c.variable: v}
 		}
 	}
 	return out, env

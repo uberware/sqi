@@ -119,19 +119,20 @@ func (s *Session) applyEnvOp(layer *envLayer, op openjd.EnvOp) {
 }
 
 // ActionEnv returns the environment of an action started now: the session's
-// filtered base ([Session.BaseEnv]), then the changes of every environment
-// entered and not yet exited, outermost first, then extra. An environment's
-// changes are its variables and the directives its onEnter printed. The base
-// was filtered at session creation, and nothing layered on it is filtered. The
-// returned map is the caller's. Safe for concurrent use.
-func (s *Session) ActionEnv(extra map[string]string) map[string]string {
-	env := make(map[string]string, len(s.baseEnv)+len(extra))
-	maps.Copy(env, s.baseEnv)
+// filtered base (baseEnv), then the changes of every environment entered and not
+// yet exited, outermost first. An environment's changes are its variables and
+// the directives its onEnter printed. The base was filtered at session creation,
+// and nothing layered on it is filtered. The returned map is the caller's. Safe
+// for concurrent use.
+func (s *Session) ActionEnv() map[string]string {
+	env := maps.Clone(s.baseEnv)
+	if env == nil {
+		env = make(map[string]string)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, layer := range s.layers {
 		layer.onto(env, foldEnvNames)
 	}
-	overlayEnv(env, extra, foldEnvNames)
 	return env
 }

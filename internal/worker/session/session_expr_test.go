@@ -126,7 +126,7 @@ func TestManagerCreate_EnterEnvironment_EXPR_LetBindingSharedAcrossEnterAndFiles
 	if got := strings.TrimSpace(string(note)); got != "world-suffix" {
 		t.Errorf("note.txt (via EmbeddedFiles, resolved by ResolveEmbeddedFilesExpr) = %q; want %q", got, "world-suffix")
 	}
-	if got := s.ActionEnv(nil)["MY_VAR"]; got != "world-var" {
+	if got := s.ActionEnv()["MY_VAR"]; got != "world-var" {
 		t.Errorf("MY_VAR (via Variables, resolved by ResolveVarsExpr) = %q; want %q", got, "world-var")
 	}
 }
@@ -212,7 +212,7 @@ func TestManagerCreate_EnterEnvironment_EXPR_StepEnvironmentSeesStepTemplateLet(
 	if got := strings.TrimSpace(string(entered)); got != "/tmp/out" {
 		t.Errorf("entered.txt = %q; want %q", got, "/tmp/out")
 	}
-	if got := s.ActionEnv(nil)["OUT"]; got != "/tmp/out" {
+	if got := s.ActionEnv()["OUT"]; got != "/tmp/out" {
 		t.Errorf("OUT = %q; want %q", got, "/tmp/out")
 	}
 }

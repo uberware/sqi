@@ -28,6 +28,11 @@ func setDrainDelay(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { procout.DrainDelay = orig })
 }
 
+// launchOf returns a launch of action as it is, with no environment given.
+func launchOf(action *protocol.Action) *Launch {
+	return &Launch{Path: action.Command, Action: action, session: &Session{}}
+}
+
 // runActionAsync runs action through runAction in the background and returns
 // the channel its error arrives on.
 func runActionAsync(ctx context.Context, t *testing.T, action *protocol.Action, handler func(stream, line string) string) <-chan error {
@@ -35,7 +40,7 @@ func runActionAsync(ctx context.Context, t *testing.T, action *protocol.Action, 
 	dir := t.TempDir()
 	result := make(chan error, 1)
 	go func() {
-		result <- runAction(ctx, action.Command, action, dir, nil, nil, nil, nil, nil, "", nopLogger(), 0, handler)
+		result <- runAction(ctx, launchOf(action), dir, nil, nil, nil, nil, "", nopLogger(), 0, handler)
 	}()
 	return result
 }

@@ -172,9 +172,10 @@ type Session struct {
 	// stdout writes to one (applyEnvOp).
 	layers []*envLayer
 	// redactedValues holds every form of the values supplied via
-	// openjd_redacted_env that is scrubbed from logged output (see redact).
-	// Guarded by mu.
-	redactedValues map[string]bool
+	// openjd_redacted_env that is scrubbed from logged output (see redact),
+	// longest first. Guarded by mu. A new slice replaces it and none is changed
+	// in place, so one read under mu can be used after it is released.
+	redactedValues []string
 
 	// output receives every line an environment action prints, after
 	// actionLineHandler has applied its directive and redaction, so the
@@ -376,10 +377,9 @@ func (s *Session) exitOne(ctx context.Context, env protocol.AssignEnvironment, l
 	actx, cancel := actionTimeoutCtx(ctx, env.OnExit)
 	defer cancel()
 	// Resolve {{...}} format strings in the onExit action against the
-	// environment-action scope. The variables are not resolved again: the
-	// environment's layer holds the values from its entry. Teardown of the
-	// remaining environments continues if one fails to resolve.
-	resolvedExit, _, resolvedFiles, err := s.resolveEnvAction(actx, env, env.OnExit, nil)
+	// environment-action scope. Teardown of the remaining environments
+	// continues if one fails to resolve.
+	resolvedExit, resolvedFiles, err := s.resolveEnvAction(actx, env)
 	if err != nil {
 		logger.WarnContext(
 			ctx, "session: environment exit action could not be resolved — continuing teardown",
@@ -552,7 +552,7 @@ func WithSessionRootMode(mode os.FileMode) ManagerOption {
 }
 
 // WithCommands gives every session this Manager creates the operator's
-// worker.commands resolver; see Session.ResolveAction.
+// worker.commands resolver; see Session.resolveAction.
 func WithCommands(r *commands.Resolver) ManagerOption {
 	return func(m *Manager) { m.commands = r }
 }
@@ -905,7 +905,6 @@ func (m *Manager) Create(ctx context.Context, msg *protocol.AssignMsg, opts ...C
 		jobParams:       msg.JobParameters,
 		pathMapFile:     pathMapFile,
 		msg:             msg,
-		redactedValues:  make(map[string]bool),
 		cred:            cred,
 		baseEnv:         baseEnv,
 		commands:        m.commands,
@@ -1108,10 +1107,8 @@ func (s *Session) envScope(files []protocol.EmbeddedFile) (fmtstring.MapScope, e
 // scope (base spec) or symbol table (EXPR) that [Session.resolveEnvParts]
 // built for that environment's action and variable values.
 //
-// It is a closure because only one of resolveEnvParts' two callers wants it:
-// entry materializes files, teardown does not (see
-// [Session.resolveEnvAction]). Each caller keeps its own error wrapping
-// ("resolve embedded file data: %w" versus "resolve environment: %w").
+// It is a closure so that each caller words a file's error itself, apart from
+// those of the action and the variables.
 type envFileResolver func([]protocol.EmbeddedFile) ([]protocol.EmbeddedFile, error)
 
 // resolveEnvParts is the single implementation of environment resolution,
@@ -1240,14 +1237,15 @@ func (s *Session) resolveEnvEntry(ctx context.Context, env protocol.AssignEnviro
 	return resolvedEnter, resolvedVars, resolvedFiles, nil
 }
 
-// resolveEnvAction resolves an environment's onExit action, its variable values
-// and its embedded files' data against the environment-action format-string
-// scope or table built from env; see [Session.resolveEnvParts], which it shares
-// with [Session.resolveEnvEntry].
+// resolveEnvAction resolves an environment's onExit action and its embedded
+// files' data against the environment-action format-string scope or table built
+// from env; see [Session.resolveEnvParts], which it shares with
+// [Session.resolveEnvEntry]. The variables are not resolved again: the
+// environment's layer holds the values from its entry.
 //
-// It returns the resolved action copy (nil when action is nil), the resolved
-// variable map (nil when vars is nil) and the resolved files, or an error naming
-// the offending reference when any value cannot be resolved.
+// It returns the resolved action copy (nil when env.OnExit is nil) and the
+// resolved files, or an error naming the offending reference when any value
+// cannot be resolved.
 //
 // The EXPR path does not charge s.exprBudget. Teardown builds a new table
 // and evaluates the environment's let: block a second time, so charging the
@@ -1270,18 +1268,16 @@ func (s *Session) resolveEnvEntry(ctx context.Context, env protocol.AssignEnviro
 // teardown would accumulate the evaluations' position charges against one
 // cap, so a large environment that entered within the limit could fail at
 // exit and have its onExit skipped.
-func (s *Session) resolveEnvAction(
-	ctx context.Context, env protocol.AssignEnvironment, action *protocol.Action, vars map[string]string,
-) (*protocol.Action, map[string]string, []protocol.EmbeddedFile, error) {
-	resolvedAction, resolvedVars, resolveFiles, err := s.resolveEnvParts(ctx, env, action, vars, s.teardownBudget)
+func (s *Session) resolveEnvAction(ctx context.Context, env protocol.AssignEnvironment) (*protocol.Action, []protocol.EmbeddedFile, error) {
+	resolvedAction, _, resolveFiles, err := s.resolveEnvParts(ctx, env, env.OnExit, nil, s.teardownBudget)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	resolvedFiles, err := resolveFiles(env.EmbeddedFiles)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("embedded file data: %w", err)
+		return nil, nil, fmt.Errorf("embedded file data: %w", err)
 	}
-	return resolvedAction, resolvedVars, resolvedFiles, nil
+	return resolvedAction, resolvedFiles, nil
 }
 
 // teardownBudget returns a fresh [fmtres.AssignmentBudget] carrying this
@@ -1305,13 +1301,6 @@ func (s *Session) teardownBudget() *fmtres.AssignmentBudget {
 // under, or nil when the assignment carried no run_as_user isolation, in
 // which case every action runs as the worker daemon.
 func (s *Session) Credential() *isolation.Credential { return s.cred }
-
-// BaseEnv returns the daemon environment already filtered for this session by
-// the worker's isolation.env_passthrough policy (see the baseEnv field). It
-// governs only what is inherited from the daemon; [Session.ActionEnv] layers the
-// job's own variables on top, unfiltered.
-// The returned map must not be mutated by callers.
-func (s *Session) BaseEnv() map[string]string { return s.baseEnv }
 
 // actionLineHandler returns a per-action stdout/stderr line handler that
 // processes OpenJD environment directives (stdout only) and returns the text
@@ -1375,29 +1364,27 @@ const envActionDefaultNotifyPeriod = 30 * time.Second
 // runEnvAction prepares an environment's resolved action and runs it under ctx.
 // Its error is scrubbed of redacted values.
 func (s *Session) runEnvAction(ctx context.Context, action *protocol.Action, logger *slog.Logger, lineHandler func(stream, line string) string) error {
-	prepared, env, err := s.PrepareAction(ctx, logger, action, nil)
+	launch, err := s.PrepareAction(ctx, logger, action, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The timeout or cancel ended the lookup, or would have ended the
 			// action.
 			named := *action
-			named.Command = s.ShownCommand(action.Command)
+			named.Command = s.shownCommand(action.Command)
 			return ctxStopError(ctx, &named)
 		}
 		return err
 	}
-	err = runAction(ctx, s.ShownCommand(prepared.Command), prepared, s.WorkDir, env, s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, lineHandler)
-	return s.ScrubCommandError(err, prepared.Command)
+	err = runAction(ctx, launch, s.WorkDir, s.cred, s.ledger, s.meter, s.watchContainers, s.ID, s.actionLogger(logger), s.stallInterval, lineHandler)
+	return launch.ScrubError(err)
 }
 
-// runAction starts action.Command as a child process and waits for it to exit.
-// shown is the command as logs and errors name it: the path it was found at can
-// hold a redacted value.
+// runAction starts launch's program as a child process and waits for it to exit.
+// An action with no command does nothing. Below, action is launch.Action.
 //
 // The process runs under cred (via isolation.Apply; a nil cred applies
-// nothing) with env as its complete process environment, already built by
-// the caller (see [Session.PrepareAction]). workDir is the process working
-// directory. An action whose ctx is already done is not started.
+// nothing) with launch.Env as its complete process environment. workDir is the
+// process working directory. An action whose ctx is already done is not started.
 //
 // The action runs contained, as a task does: in its own process group on
 // POSIX, and in a job object on Windows that it joins before it runs (see
@@ -1438,15 +1425,11 @@ func (s *Session) runEnvAction(ctx context.Context, action *protocol.Action, log
 // When the action is stopped, the containers it named (watch) are stopped too.
 //
 // A non-zero exit code is returned as an error that includes the exit code.
-func runAction(ctx context.Context, shown string, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, watch ContainerWatch, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
-	if action == nil || action.Command == "" {
+func runAction(ctx context.Context, launch *Launch, workDir string, cred *isolation.Credential, ledger *proctree.Ledger, meter *memwatch.Meter, watch ContainerWatch, sessionID string, logger *slog.Logger, stallInterval time.Duration, lineHandler func(stream, line string) string) error {
+	if launch.Path == "" {
 		return nil
 	}
-	// From here on action only names the command; path is what is started.
-	path := action.Command
-	named := *action
-	named.Command = shown
-	action = &named
+	action := launch.Action
 	if err := ctx.Err(); err != nil {
 		if errors.Is(context.Cause(ctx), errActionTimedOut) {
 			return timedOutError(action)
@@ -1455,7 +1438,7 @@ func runAction(ctx context.Context, shown string, action *protocol.Action, workD
 	}
 
 	stopContainers := watch.stopper(workDir)
-	out, tree, err := startContainedAction(path, action, workDir, env, cred, ledger, sessionID, logger)
+	out, tree, err := startContainedAction(launch, workDir, cred, ledger, sessionID, logger)
 	if err != nil {
 		return err
 	}
@@ -1463,19 +1446,19 @@ func runAction(ctx context.Context, shown string, action *protocol.Action, workD
 	defer func() {
 		if relErr := tree.Release(); relErr != nil {
 			logger.WarnContext(context.Background(), "session: release environment action process tree",
-				slog.String("command", action.Command), slog.Any("error", relErr))
+				slog.Any("command", launch), slog.Any("error", relErr))
 		}
 	}()
 
 	act := &stall.Activity{}
 	done := make(chan actionOutcome, 1)
 	go func() { done <- readAction(out, act, lineHandler) }()
-	stallCfg := stallConfig(action, sessionID, out.Pid(), stallInterval, logger)
+	stallCfg := stallConfig(launch, sessionID, out.Pid(), stallInterval, logger)
 	stalled, stopWatch := stall.Start(ctx, stallCfg, tree, act, out.Exited())
 	defer stopWatch()
-	res, stopErr := awaitAction(ctx, action, tree, out.Exited(), stalled, done, logger, stallCfg.Attrs)
+	res, stopErr := awaitAction(ctx, launch, tree, out.Exited(), stalled, done, logger, stallCfg.Attrs)
 	meter.ActionExited(tree)
-	logActionOutcome(ctx, logger, action.Command, res)
+	logActionOutcome(ctx, logger, launch, res)
 	if stopErr != nil {
 		stopContainers()
 		return stopErr
@@ -1483,35 +1466,35 @@ func runAction(ctx context.Context, shown string, action *protocol.Action, workD
 	return res.err(action.Command)
 }
 
-// stallConfig is the stall watch's configuration for action, running as
+// stallConfig is the stall watch's configuration for launch, running as
 // process pid: the timeout it carries, sampled every interval. logger already
 // names the task and attempt (see [Session.actionLogger]).
-func stallConfig(action *protocol.Action, sessionID string, pid int, interval time.Duration, logger *slog.Logger) stall.Config {
+func stallConfig(launch *Launch, sessionID string, pid int, interval time.Duration, logger *slog.Logger) stall.Config {
 	return stall.Config{
-		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
+		Timeout:  time.Duration(launch.Action.StallTimeoutSeconds) * time.Second,
 		Interval: interval,
 		Logger:   logger,
 		Attrs: []slog.Attr{
 			slog.String("session_id", sessionID),
-			slog.String("command", action.Command),
+			slog.Any("command", launch),
 			slog.Int("pid", pid),
 		},
 	}
 }
 
-// startContainedAction starts the program at path with action's arguments,
-// contained in its own process tree. action.Command only names it in logs and
-// errors. It follows the executor's start sequence for a task: the tree is
+// startContainedAction starts launch's program, contained in its own process
+// tree. It follows the executor's start sequence for a task: the tree is
 // configured before the credential is applied, because isolation.Apply keeps
 // the SysProcAttr fields already set and would not see ones set later, and the
 // process is supervised straight after Start, before it runs on Windows. The
 // process's environment carries a fresh proctree token, and the tree is
 // recorded in ledger (nil records nothing) until it is released.
-func startContainedAction(path string, action *protocol.Action, workDir string, env []string, cred *isolation.Credential, ledger *proctree.Ledger, sessionID string, logger *slog.Logger) (*procout.Output, *proctree.Tree, error) {
+func startContainedAction(launch *Launch, workDir string, cred *isolation.Credential, ledger *proctree.Ledger, sessionID string, logger *slog.Logger) (*procout.Output, *proctree.Tree, error) {
+	action := launch.Action
 	// exec.Command, not exec.CommandContext (noctx): CommandContext kills only
 	// the direct process, with a fixed signal, bypassing the action's
 	// cancelation method; awaitAction stops the whole tree by that method.
-	cmd := exec.Command(path, action.Args...) //nolint:gosec,noctx // command comes from the server's assignment; context handled by awaitAction
+	cmd := exec.Command(launch.Path, action.Args...) //nolint:gosec,noctx // command comes from the server's assignment; context handled by awaitAction
 	cmd.Dir = workDir
 	proctree.Configure(cmd)
 	// This is job-supplied code (an OpenJD environment onEnter/onExit action)
@@ -1522,7 +1505,7 @@ func startContainedAction(path string, action *protocol.Action, workDir string, 
 	if err := applyCredential(cmd, cred); err != nil {
 		return nil, nil, fault.Ambiguous(fmt.Errorf("apply run-as-user credential: %w", err))
 	}
-	cmd.Env = proctree.MarkEnv(env)
+	cmd.Env = proctree.MarkEnv(launch.Env)
 
 	// procout, not StdoutPipe, so the action's exit is seen while a descendant
 	// still holds its output open, such as a service an onEnter action starts
@@ -1618,7 +1601,8 @@ func readAction(out *procout.Output, act *stall.Activity, lineHandler func(strea
 // which arrives only after the output drain: an action that has exited is
 // never stopped, so a timeout, cancel or stall during the drain, or at the same
 // moment as the exit, cannot kill a service the action left running.
-func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tree, exited <-chan struct{}, stalled <-chan stall.Stall, done <-chan actionOutcome, logger *slog.Logger, stallAttrs []slog.Attr) (res actionOutcome, stopErr error) {
+func awaitAction(ctx context.Context, launch *Launch, tree *proctree.Tree, exited <-chan struct{}, stalled <-chan stall.Stall, done <-chan actionOutcome, logger *slog.Logger, stallAttrs []slog.Attr) (res actionOutcome, stopErr error) {
+	action := launch.Action
 	var timeout <-chan time.Time
 	if action.TimeoutSeconds > 0 {
 		timer := time.NewTimer(time.Duration(action.TimeoutSeconds) * time.Second)
@@ -1654,7 +1638,7 @@ func awaitAction(ctx context.Context, action *protocol.Action, tree *proctree.Tr
 		// context.Background(), not ctx: ctx may be the reason for the stop,
 		// and the warning should still be logged.
 		logger.WarnContext(context.Background(), "session: stop environment action",
-			slog.String("command", action.Command), slog.Any("error", err))
+			slog.Any("command", launch), slog.Any("error", err))
 	}
 	return <-done, stopErr
 }
@@ -1674,17 +1658,17 @@ func stallError(ctx context.Context, action *protocol.Action) error {
 
 // logActionOutcome logs the action's output at debug level, and warns when a
 // process the action started still held the output after the drain delay.
-func logActionOutcome(ctx context.Context, logger *slog.Logger, command string, res actionOutcome) {
+func logActionOutcome(ctx context.Context, logger *slog.Logger, launch *Launch, res actionOutcome) {
 	if res.stillOpen {
 		logger.WarnContext(ctx,
 			"session: an environment action exited but a process it started still holds the output; output after the drain delay is not captured",
-			slog.String("command", command), slog.Duration("waited", procout.DrainDelay))
+			slog.Any("command", launch), slog.Duration("waited", procout.DrainDelay))
 	}
 	if res.stdoutText != "" {
 		logger.DebugContext(
 			ctx,
 			"session: env action stdout",
-			slog.String("command", command),
+			slog.Any("command", launch),
 			slog.String("output", res.stdoutText),
 		)
 	}
@@ -1692,7 +1676,7 @@ func logActionOutcome(ctx context.Context, logger *slog.Logger, command string, 
 		logger.DebugContext(
 			ctx,
 			"session: env action stderr",
-			slog.String("command", command),
+			slog.Any("command", launch),
 			slog.String("output", res.stderrText),
 		)
 	}

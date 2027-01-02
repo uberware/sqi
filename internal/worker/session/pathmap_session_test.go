@@ -340,7 +340,7 @@ func TestCreate_EnvVariablesMapPathParamsWithSwapInPlace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
-			env := sess.ActionEnv(nil)
+			env := sess.ActionEnv()
 			want := map[string]string{"IN": tc.wantIn, "RAW": "/original/in", "LABEL": "/original/label"}
 			for k, w := range want {
 				if env[k] != w {

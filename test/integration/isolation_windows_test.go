@@ -691,7 +691,7 @@ func TestIsolationWindowsSystem_DaemonEnvNotInherited(t *testing.T) {
 	defer cred.Close() // test cleanup
 
 	cmd := exec.CommandContext(context.Background(), "cmd", "/c", "echo [%AWS_ACCESS_KEY_ID%]")
-	cmd.Env = envutil.BuildFromBase(base, nil, nil)
+	cmd.Env = envutil.Flatten(base)
 	if err := isolation.Apply(cmd, cred); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -1032,22 +1032,22 @@ func TestIsolationWindowsSystem_CommandLookupUsesTheAccountsRights(t *testing.T)
 	}
 	t.Cleanup(func() { mgr.Cleanup(context.Background(), sess, false) })
 
-	action, env, err := sess.PrepareAction(context.Background(), logger, &protocol.Action{Command: "both"}, nil)
+	launch, err := sess.PrepareAction(context.Background(), logger, &protocol.Action{Command: "both"}, nil)
 	if err != nil {
 		t.Fatalf("PrepareAction: %v", err)
 	}
-	cmd := exec.CommandContext(context.Background(), action.Command)
-	cmd.Dir, cmd.Env = sess.WorkDir, env
+	cmd := exec.CommandContext(context.Background(), launch.Path)
+	cmd.Dir, cmd.Env = sess.WorkDir, launch.Env
 	if err := isolation.Apply(cmd, sess.Credential()); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "usable" {
-		t.Errorf("both ran %s: output %q, error %v; want the program in the directory %s may open", action.Command, out, err, userA)
+		t.Errorf("both ran %s: output %q, error %v; want the program in the directory %s may open", launch.Path, out, err, userA)
 	}
 
 	// A file the account cannot see reads the same as one that is nowhere.
 	for name, suffix := range map[string]string{"nowhere": "", "hidden": "", "denied": "; not allowed to run " + denied} {
-		_, _, err := sess.PrepareAction(context.Background(), logger, &protocol.Action{Command: name}, nil)
+		_, err := sess.PrepareAction(context.Background(), logger, &protocol.Action{Command: name}, nil)
 		want := `command "` + name + `" not found on the session's PATH (` + path + ")" + suffix
 		// The extension's case comes from PATHEXT.
 		if err == nil || !strings.EqualFold(err.Error(), want) {

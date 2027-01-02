@@ -147,25 +147,24 @@ func TestResolveEnvAction_TeardownUsesTheConfiguredLimits(t *testing.T) {
 		t.Fatalf("Create: ~12 MB of bindings is under the configured 15 MB per-table limit: %v", err)
 	}
 
-	if _, _, _, err := s.resolveEnvAction(t.Context(), env, nil, nil); err != nil {
+	if _, _, err := s.resolveEnvAction(t.Context(), env); err != nil {
 		t.Fatalf("teardown must re-resolve the same block under the SAME configured limits "+
 			"(and a fresh ledger): %v", err)
 	}
 }
 
 // TestResolveEnvAction_TeardownBudgetIsFreshPerEvaluation pins that each of
-// resolveEnvAction's four evaluations (EnvSymbols, ResolveVarsExpr,
-// ApplyEnvLet, ResolveActionExpr) gets its own budget. With one budget passed
-// to all four, their position charges would accumulate against a single
-// 10,000 cap.
+// resolveEnvAction's evaluations gets its own budget. With one budget passed to
+// all of them, their position charges would accumulate against a single 10,000
+// cap.
 //
-// An environment with 9,000 variables and a 1,500-arg onExit then enters
-// successfully (9,001 positions against the assignment-wide ledger) and fails
-// at teardown: 9,000 variables + 1 command + 1,500 args = 10,501 against one
-// shared cap. [Session.ExitEnvironments] treats a resolve failure as a
-// warning and continues, so the onExit is skipped and the license check-in,
-// daemon shutdown or unmount never runs, the leak the teardown exemption from
-// the assignment-wide ledger exists to prevent.
+// An environment with a 9,990-arg onExit and 20 embedded files enters
+// successfully, since entry does not resolve the onExit, and would then fail at
+// teardown: 1 command + 9,990 args + 20 files = 10,011 against one shared cap.
+// [Session.ExitEnvironments] treats a resolve failure as a warning and
+// continues, so the onExit is skipped and the license check-in, daemon shutdown
+// or unmount never runs, the leak the teardown exemption from the
+// assignment-wide ledger exists to prevent.
 //
 // This is reachable at the default limits, and more easily when an operator
 // raises the server's openjd.expr_template_positions (values up to 100,000
@@ -175,21 +174,20 @@ func TestResolveEnvAction_TeardownUsesTheConfiguredLimits(t *testing.T) {
 // s.teardownBudget method value makes this test fail, naming the
 // assignment-wide budget.
 func TestResolveEnvAction_TeardownBudgetIsFreshPerEvaluation(t *testing.T) {
-	vars := make(map[string]string, 9_000)
-	for i := range 9_000 {
-		vars["V"+strconv.Itoa(i)] = "x"
-	}
-	args := make([]string, 1_500)
+	args := make([]string, 9_990)
 	for i := range args {
 		args[i] = "a"
 	}
-
+	files := make([]protocol.EmbeddedFile, 20)
+	for i := range files {
+		name := "f" + strconv.Itoa(i)
+		files[i] = protocol.EmbeddedFile{Name: name, Filename: name, Data: "x"}
+	}
 	env := protocol.AssignEnvironment{
-		Name:      "env",
-		Variables: vars,
-		// Portable: Create executes this action, and the budget
-		// property under test does not care which process runs. See noopAction.
-		OnEnter: noopAction(),
+		Name:          "env",
+		EmbeddedFiles: files,
+		// onExit is only resolved, never started, so its command need not exist.
+		OnExit: &protocol.Action{Command: noopAction().Command, Args: args},
 	}
 	msg := &protocol.AssignMsg{JobID: "j", EXPR: true, Environments: []protocol.AssignEnvironment{env}}
 
@@ -199,16 +197,12 @@ func TestResolveEnvAction_TeardownBudgetIsFreshPerEvaluation(t *testing.T) {
 	)
 	s, err := mgr.Create(context.Background(), msg)
 	if err != nil {
-		t.Fatalf("Create: 9,001 positions is under the 10,000 assignment-wide default: %v", err)
+		t.Fatalf("Create: %v", err)
 	}
 
-	// onExit is only resolved, never started, so its command need not exist;
-	// it is kept portable so the file carries no POSIX-only name to copy into
-	// a test that does start one. The 1,500 args are what matters here.
-	onExit := &protocol.Action{Command: noopAction().Command, Args: args}
-	if _, _, _, err := s.resolveEnvAction(t.Context(), env, onExit, vars); err != nil {
-		t.Fatalf("teardown must resolve 9,000 variables and a 1,500-arg onExit -- each evaluation "+
-			"gets its OWN ledger, so nothing accumulates across the four. A shared budget makes "+
-			"ExitEnvironments skip this onExit with only a log line. Got: %v", err)
+	if _, _, err := s.resolveEnvAction(t.Context(), env); err != nil {
+		t.Fatalf("teardown must resolve a 9,990-arg onExit and 20 files: each evaluation gets its "+
+			"own ledger. A shared budget makes ExitEnvironments skip this onExit with only a log "+
+			"line. Got: %v", err)
 	}
 }

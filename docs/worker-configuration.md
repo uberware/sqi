@@ -732,7 +732,7 @@ worker:
   A command found in a directory the worker's own `PATH` also has, or not found
   on the changed `PATH`, still uses the entry or detected install. With neither,
   a command that is not on the changed `PATH` fails, even if the worker's own
-  `PATH` has it. See [Variables an environment sets](openjd-submission.md#commands-on-an-environments-path).
+  `PATH` has it. See [Commands on an environment's PATH](openjd-submission.md#commands-on-an-environments-path).
 - **Who controls it:** only the operator. The table is worker configuration;
   nothing a job or the server sends can add to it.
 - **Run-as-user isolation:** the mapped path is started under the session's
