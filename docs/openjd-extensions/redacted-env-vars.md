@@ -46,7 +46,7 @@ specification, which lets only the action that enters an environment set a
 variable, and asks for the value to be redacted in the line and in any later one.
 
 A malformed line, or one printed on stderr, is shown as
-`openjd_redacted_env: <redacted>`. Its value is not known, so it is **not**
+`openjd_redacted_env: <redacted>`. Its value is not known, so it is not
 redacted in later output.
 
 Limits:

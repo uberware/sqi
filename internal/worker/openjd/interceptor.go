@@ -362,8 +362,8 @@ func (i *Interceptor) HandleLine(ctx context.Context, taskID, attemptID, session
 
 // matchProgress feeds a forwarded line to attemptID's SQI_LOG_PROGRESS matcher
 // and applies what it reports, except a field a directive has already set.
-// An openjd_redacted_env directive line is never matched: it is printed to carry
-// a secret, which the executor has replaced by the time the line gets here.
+// An openjd_redacted_env directive line is never matched, so no status text comes
+// from one.
 func (i *Interceptor) matchProgress(ctx context.Context, attemptID, line string) {
 	i.mu.Lock()
 	st := i.attempts[attemptID]

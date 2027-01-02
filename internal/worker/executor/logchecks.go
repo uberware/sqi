@@ -74,9 +74,8 @@ func compilePatterns(list string, patterns []string) ([]*regexp.Regexp, error) {
 
 // observe checks one scrubbed output line. It is safe for concurrent use.
 //
-// An openjd_redacted_env directive line is never scanned. Its value is already
-// replaced here, and skipping it keeps a secret out of the failure reason even
-// if it were not.
+// An openjd_redacted_env directive line is never scanned, so no failure reason
+// quotes one.
 func (c *logChecker) observe(line string) {
 	if c == nil || c.failed.Load() || openjd.IsRedactedEnvDirective(line) {
 		return

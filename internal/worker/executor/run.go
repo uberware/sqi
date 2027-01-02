@@ -1555,8 +1555,9 @@ func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, se
 // a later piece that happens to begin with a directive prefix is taken for a
 // directive.
 //
-// An openjd_redacted_env line is the exception. It is scrubbed whole, up to
-// maxDirectiveLine, since a later piece of it would be a piece of the secret.
+// An openjd_redacted_env line, recognized by its first maxOutputLine bytes, is
+// the exception. It is scrubbed whole, up to maxDirectiveLine, since a later
+// piece of it would be a piece of the secret.
 //
 // scrub returns the text to show for a line, with redacted values replaced (see
 // [session.Session.ScrubTaskLine]); it may be nil to disable scrubbing.
