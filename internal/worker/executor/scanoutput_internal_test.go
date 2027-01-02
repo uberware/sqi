@@ -204,3 +204,59 @@ func TestScanOutput_LongLineWarnsOnce(t *testing.T) {
 		t.Fatalf("got %d over-64-KiB warnings, want 1 (log: %s)", n, logs.String())
 	}
 }
+
+// TestScanOutput_LongRedactedDirective pins how an openjd_redacted_env line over
+// 64 KiB is read: it reaches scrub as one line, whatever ends it, and only its
+// scrubbed text reaches the handler, within the size of a piece. Nothing past
+// maxDirectiveLine is kept, and the lines after it arrive as usual.
+func TestScanOutput_LongRedactedDirective(t *testing.T) {
+	const prefix = "openjd_redacted_env: K="
+	cases := []struct {
+		name, input string
+		// scrubbed is the text scrub returns for the directive.
+		scrubbed string
+		wantSeen int // the length of the line scrub is given
+		want     []string
+	}{
+		{"then a line", prefix + aRun(200000) + "\nnext\n", "K hidden", len(prefix) + 200000, []string{"K hidden", "next"}},
+		{"crlf", prefix + aRun(200000) + "\r\nnext\r\n", "K hidden", len(prefix) + 200000, []string{"K hidden", "next"}},
+		{"unterminated", prefix + aRun(200000), "K hidden", len(prefix) + 200000, []string{"K hidden"}},
+		{"ends where the buffer does", prefix + aRun(maxOutputLine-len(prefix)) + "\nnext\n", "K hidden", maxOutputLine, []string{"K hidden", "next"}},
+		{"over the limit", prefix + aRun(maxDirectiveLine) + "\nnext\n", "K hidden", maxDirectiveLine, []string{"K hidden", "next"}},
+		{"long scrubbed text", prefix + aRun(200000) + "\nnext\n", aRun(maxOutputLine + 1), len(prefix) + 200000, []string{aRun(maxOutputLine), "next"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &captureHandler{}
+			var seen []int
+			scrub := func(line string) string {
+				if !strings.HasPrefix(line, prefix) {
+					return line
+				}
+				seen = append(seen, len(line))
+				return tc.scrubbed
+			}
+			scanOutput(context.Background(), strings.NewReader(tc.input), "stdout", "t", "a", "s",
+				h, scrub, slog.New(slog.DiscardHandler))
+
+			if !slices.Equal(seen, []int{tc.wantSeen}) {
+				t.Errorf("scrub was given directive lines of %v bytes; want one of %d", seen, tc.wantSeen)
+			}
+			if !slices.Equal(h.lines, tc.want) {
+				t.Errorf("delivered pieces of %v bytes; want %v", lengths(h.lines), lengths(tc.want))
+			}
+		})
+	}
+}
+
+// TestScanOutput_DirectiveTextInsideALongLine pins that a later piece of a long
+// line that happens to start like a directive does not swallow the rest of it.
+func TestScanOutput_DirectiveTextInsideALongLine(t *testing.T) {
+	h := &captureHandler{}
+	line := aRun(maxOutputLine) + "openjd_redacted_env: K=" + aRun(maxOutputLine)
+	scanOutput(context.Background(), strings.NewReader(line+"\n"), "stdout", "t", "a", "s",
+		h, func(s string) string { return s }, slog.New(slog.DiscardHandler))
+	if got := strings.Join(h.lines, ""); got != line {
+		t.Errorf("pieces reassemble to %d bytes; want the original %d", len(got), len(line))
+	}
+}

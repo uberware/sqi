@@ -4,6 +4,8 @@ package session
 
 import (
 	"cmp"
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,14 +96,26 @@ func (s *Session) isRedactedPathEntry(dir string) bool {
 	return false
 }
 
-// ScrubRedacted replaces any value registered via openjd_redacted_env in line
-// with the redaction placeholder. The executor applies it to every task
-// stdout/stderr line: a step inherits redacted variables in its environment,
-// so a command that echoes one (e.g. `echo $SECRET`) would otherwise publish
-// the cleartext value to the log stream. Safe for concurrent use. Returns
-// line unchanged when no redacted values are registered.
-func (s *Session) ScrubRedacted(line string) string {
-	return s.scrubRedacted(line)
+// ScrubTaskLine returns the text to show for line, which a task's onRun printed
+// on stream. An openjd_redacted_env line on stdout has its value replaced, and
+// the value is registered, so it is also hidden in every later line of the
+// session. One that is malformed, or on stderr, is replaced whole. In any other
+// line the registered values are replaced: a task inherits redacted variables,
+// so its command may echo one. Safe for concurrent use.
+//
+// The directive sets no variable here: OpenJD lets only an environment's onEnter
+// set one, but asks for the value to be redacted wherever the line is printed.
+func (s *Session) ScrubTaskLine(ctx context.Context, logger *slog.Logger, stream, line string) string {
+	text, _ := s.loggedActionLine(ctx, logger, nil, stream, line)
+	return text
+}
+
+// ScrubRedacted returns text with every registered value replaced. It is for text
+// other than a task's output, such as a failure reason that quotes part of the
+// assignment; output goes through [Session.ScrubTaskLine]. Safe for concurrent
+// use.
+func (s *Session) ScrubRedacted(text string) string {
+	return s.scrubRedacted(text)
 }
 
 // scrubRedacted replaces any known redacted value in line with the redaction

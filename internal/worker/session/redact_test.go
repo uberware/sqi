@@ -53,6 +53,37 @@ func TestActionLineHandler_ScrubsQuotedTextAfterEscapedSeparator(t *testing.T) {
 	}
 }
 
+// A task's directive is redacted and its value registered, but it sets no
+// variable, even while an environment is entered.
+func TestScrubTaskLine(t *testing.T) {
+	const hidden = "openjd_redacted_env: " + redactedPlaceholder
+	for _, tc := range []struct{ name, stream, line, want, later, wantLater string }{
+		{"plain", "stdout", "openjd_redacted_env: K=hunter2", "openjd_redacted_env: K=" + redactedPlaceholder, "x hunter2", "x " + redactedPlaceholder},
+		{"JSON", "stdout", `openjd_redacted_env: "K=a\"b"`, "openjd_redacted_env: K=" + redactedPlaceholder, `a"b a\"b`, redactedPlaceholder + " " + redactedPlaceholder},
+		{"malformed", "stdout", "openjd_redacted_env: hunter2", hidden, "x", "x"},
+		{"on stderr", "stderr", "openjd_redacted_env: K=hunter2", hidden, "x", "x"},
+		{"openjd_env", "stdout", "openjd_env: K=v", "openjd_env: K=v", "v", "v"},
+		{"malformed openjd_env", "stdout", "openjd_env: K", "openjd_env: K", "K", "K"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recordingSink{}
+			s := &Session{ID: "sess", output: rec.sink, layers: []*envLayer{{}}}
+			if got := s.ScrubTaskLine(context.Background(), nopLogger(), tc.stream, tc.line); got != tc.want {
+				t.Errorf("ScrubTaskLine(%q) = %q; want %q", tc.line, got, tc.want)
+			}
+			if got := s.ScrubTaskLine(context.Background(), nopLogger(), "stderr", tc.later); got != tc.wantLater {
+				t.Errorf("later line %q became %q; want %q", tc.later, got, tc.wantLater)
+			}
+			if env := s.ActionEnv(); len(env) != 0 {
+				t.Errorf("the task set variables: %v", env)
+			}
+			if got := rec.all(); len(got) != 0 {
+				t.Errorf("the environment output sink received %+v; want nothing", got)
+			}
+		})
+	}
+}
+
 func TestRedact_RegistersNothing(t *testing.T) {
 	for name, op := range map[string]openjd.EnvOp{
 		"empty value":  {Kind: openjd.EnvOpSet, Name: "K", Redacted: true},

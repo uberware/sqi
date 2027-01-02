@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
+	"github.com/uberware/sqi/internal/worker/openjd"
 	"github.com/uberware/sqi/internal/worker/pathmap"
 	"github.com/uberware/sqi/internal/worker/procout"
 	"github.com/uberware/sqi/internal/worker/proctree"
@@ -220,7 +222,7 @@ func (e *Executor) runTask(
 
 	// The checker's verdict only matters to a task the cases below would
 	// otherwise mark succeeded; it sits after the exit-code case for that reason.
-	checkReason, checkFailed := checker.verdict()
+	checkReason, checkFailed := checker.verdict(sess.ScrubRedacted)
 
 	// ── Publish terminal status and update metrics ────────────────────────────
 	// Cases are ordered so that openjdFailed and the worker-shutdown paths take
@@ -329,7 +331,7 @@ func (e *Executor) runTask(
 
 	default:
 		// Successful completion: copy outputs back before publishing terminal status.
-		e.completeSucceeded(ctx, msg, sess.ID, scratchDir, result, lp, &failed)
+		e.completeSucceeded(ctx, msg, sess, scratchDir, result, lp, &failed)
 	}
 }
 
@@ -413,8 +415,8 @@ func (e *Executor) installLogProgress(ctx context.Context, msg *protocol.AssignM
 // completeSucceeded stages a successful task's outputs out and publishes its
 // terminal "succeeded" status, or the "failed" one stageOutputs publishes when
 // staging out fails.
-func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMsg, sessID, scratchDir string, result processResult, lp *int, failed *bool) {
-	if !e.stageOutputs(ctx, msg, sessID, scratchDir, failed) {
+func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, scratchDir string, result processResult, lp *int, failed *bool) {
+	if !e.stageOutputs(ctx, msg, sess, scratchDir, failed) {
 		e.m.ExecDuration.WithLabelValues("failed").Observe(result.duration().Seconds())
 		return
 	}
@@ -423,11 +425,11 @@ func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMs
 		ctx, "executor: task succeeded",
 		slog.String("task_id", msg.TaskID),
 		slog.String("attempt_id", msg.AttemptID),
-		slog.String("session_id", sessID),
+		slog.String("session_id", sess.ID),
 		slog.Int("pid", result.PID),
 		slog.Duration("duration", result.duration()),
 	)
-	e.publishTerminal(msg, sessID, "succeeded", &zero, "", nil, lp, result)
+	e.publishTerminal(msg, sess.ID, "succeeded", &zero, "", nil, lp, result)
 }
 
 // failLogChecks publishes the terminal "failed" status for a task whose process
@@ -931,15 +933,18 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// after redaction (scanOutput scrubs before it calls the handler), the same
 	// text the task log shows. act counts the bytes read, for the stall watch.
 	act := &stall.Activity{}
+	scrub := func(stream string) func(string) string {
+		return func(line string) string { return sess.ScrubTaskLine(ctx, e.logger, stream, line) }
+	}
 	var readWg sync.WaitGroup
 	readWg.Add(2)
 	go func() {
 		defer readWg.Done()
-		scanOutput(ctx, act.Reader(out.Stdout), "stdout", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
+		scanOutput(ctx, act.Reader(out.Stdout), "stdout", msg.TaskID, msg.AttemptID, sess.ID, handler, scrub("stdout"), e.logger)
 	}()
 	go func() {
 		defer readWg.Done()
-		scanOutput(ctx, act.Reader(out.Stderr), "stderr", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
+		scanOutput(ctx, act.Reader(out.Stderr), "stderr", msg.TaskID, msg.AttemptID, sess.ID, handler, scrub("stderr"), e.logger)
 	}()
 
 	// Wait for the process, then end the scanners and wait for them, so every
@@ -961,7 +966,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		waitDone <- waitErr
 	}()
 
-	stalled, stopWatch := e.startStallWatch(ctx, msg, action, tree, act, treeDone)
+	stalled, stopWatch := e.startStallWatch(ctx, msg, launch, tree, act, treeDone)
 	defer stopWatch()
 
 	// The OpenJD Action.cancelation method governs how the process is terminated
@@ -970,7 +975,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// period).
 	timeout := processTimeout(action.TimeoutSeconds, run.actionDeadline)
 	end := taskEnd{done: treeDone, exited: out.Exited(), alive: tree.Alive}
-	result := e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
+	result := e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, launch)
 	// Signaling `docker run` does not stop its container. Stopped here, with the
 	// task's processes gone and before the status is sent.
 	if result.Cause != stopNone {
@@ -1032,17 +1037,17 @@ func (t taskEnd) finished() bool {
 // The watch also stops once the task's tree has finished (treeDone closes) or
 // ctx ends.
 func (e *Executor) startStallWatch(
-	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
+	ctx context.Context, msg *protocol.AssignMsg, launch *session.Launch,
 	tree *proctree.Tree, act *stall.Activity, treeDone <-chan struct{},
 ) (stalled <-chan stall.Stall, stop func()) {
 	cfg := stall.Config{
-		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
+		Timeout:  time.Duration(launch.Action.StallTimeoutSeconds) * time.Second,
 		Interval: e.cfg.StallSampleInterval,
 		Logger:   e.logger,
 		Attrs: []slog.Attr{
 			slog.String("task_id", msg.TaskID),
 			slog.String("attempt_id", msg.AttemptID),
-			slog.String("command", action.Command),
+			slog.Any("command", launch),
 		},
 	}
 	if e.stallHooks != nil {
@@ -1057,7 +1062,7 @@ func (e *Executor) startStallWatch(
 // cancel and the shutdown drain take precedence over a stall. Any other is
 // stopped as stalled, and the stall's facts are logged at WARN here, where the
 // stop is committed.
-func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, s stall.Stall, end taskEnd) (cause stopCause, ok bool) {
+func (e *Executor) stallStop(ctx context.Context, run *taskRun, launch *session.Launch, s stall.Stall, end taskEnd) (cause stopCause, ok bool) {
 	if e.stallHooks != nil && e.stallHooks.fired != nil {
 		e.stallHooks.fired(end)
 	}
@@ -1073,7 +1078,7 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 		e.logger, s,
 		slog.String("task_id", run.taskID),
 		slog.String("attempt_id", run.attemptID),
-		slog.String("command", command),
+		slog.Any("command", launch),
 		slog.Int("pid", run.pid),
 	)
 	return stopStall, true
@@ -1083,8 +1088,8 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 
 // waitForExit blocks until the process exits, the per-task timeout elapses
 // (only when timeout is positive), ctx is canceled or the stall watch fires (a
-// stall arrives on stalled), whichever comes first. cancelation is the OpenJD
-// Action.cancelation method honored when the process must be forcibly
+// stall arrives on stalled), whichever comes first. launch.Action carries the
+// OpenJD cancelation method honored when the process must be forcibly
 // terminated. end tells whether the process and its tree have finished, which
 // waitDone reports only after the output drain.
 func (e *Executor) waitForExit(
@@ -1097,9 +1102,9 @@ func (e *Executor) waitForExit(
 	startedAt time.Time,
 	pid int,
 	timeout time.Duration,
-	action *protocol.Action,
+	launch *session.Launch,
 ) processResult {
-	cancelation := action.Cancelation
+	cancelation := launch.Action.Cancelation
 	var timedOut <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -1116,7 +1121,7 @@ func (e *Executor) waitForExit(
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
 		case s := <-stalled:
 			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, run, action.Command, s, end); ok {
+			if cause, ok := e.stallStop(ctx, run, launch, s, end); ok {
 				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
 			}
 		}
@@ -1511,11 +1516,13 @@ func (e *Executor) failPathSetup(ctx context.Context, msg *protocol.AssignMsg, s
 // returns true immediately. On copy-out failure it logs the error, publishes a
 // terminal failed status, sets *failed, and returns false; the caller must
 // return.
-func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, sessID, scratchDir string, failed *bool) bool {
+func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, scratchDir string, failed *bool) bool {
 	if scratchDir == "" {
 		return true
 	}
-	soErr := e.stager.StageOut(ctx, scratchDir, msg.Staging)
+	// Scrubbed because the error names the output's path, which can hold a value
+	// the task redacted while it ran.
+	soErr := sess.ScrubError(e.stager.StageOut(ctx, scratchDir, msg.Staging))
 	if soErr == nil {
 		return true
 	}
@@ -1526,7 +1533,7 @@ func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, se
 	)
 	*failed = true
 	minusOne := -1
-	e.publishEnded(msg, sessID, "failed", &minusOne, soErr.Error(), nil)
+	e.publishEnded(msg, sess.ID, "failed", &minusOne, soErr.Error(), nil)
 	return false
 }
 
@@ -1548,8 +1555,12 @@ func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, se
 // a later piece that happens to begin with a directive prefix is taken for a
 // directive.
 //
-// scrub redacts any openjd_redacted_env values the step may echo to its own
-// output; it may be nil to disable scrubbing.
+// An openjd_redacted_env line, recognized by its first maxOutputLine bytes, is
+// the exception. It is scrubbed whole, up to maxDirectiveLine, since a later
+// piece of it would be a piece of the secret.
+//
+// scrub returns the text to show for a line, with redacted values replaced (see
+// [session.Session.ScrubTaskLine]); it may be nil to disable scrubbing.
 //
 // Stdout and stderr are read in separate goroutines to prevent pipe
 // deadlocks.
@@ -1586,8 +1597,20 @@ func scanOutput(
 			lines.end(chunk[:len(chunk)-1])
 			continue
 		case errors.Is(err, bufio.ErrBufferFull):
-			lines.partial(chunk)
-			continue
+			if scrub == nil || lines.split || !openjd.IsRedactedEnvDirective(string(chunk)) {
+				lines.partial(chunk)
+				continue
+			}
+			var line []byte
+			line, err = readLongLine(br, chunk, maxDirectiveLine)
+			text := scrub(strings.TrimRight(string(line), "\r\n"))
+			// What is left is the variable's name, which is ASCII, so the cut
+			// is not inside a character.
+			handler.HandleLine(ctx, taskID, attemptID, sessionID, stream, text[:min(len(text), maxOutputLine)])
+			if err == nil {
+				continue
+			}
+			chunk = nil
 		}
 		// EOF or a read error: deliver the final unterminated line, if any.
 		if len(chunk) > 0 || lines.split {

@@ -143,11 +143,10 @@ before the process starts.
 
 **Which lines.** The matcher sees every stdout and stderr line of the `onRun`
 process that the interceptor forwards to the task log: not the `openjd_*`
-directive lines it consumes, and never an `openjd_redacted_env:` directive line,
-which carries its secret in the clear. Lines are matched after redaction
-(`ScrubRedacted`), so status text is drawn from the same scrubbed text the task
-log shows. A line longer than 64 KiB arrives in pieces, and each piece is
-matched on its own.
+directive lines it consumes, and never an `openjd_redacted_env:` directive line.
+Lines are matched after redaction (`ScrubTaskLine`), so status text is drawn from
+the same scrubbed text the task log shows. A line longer than 64 KiB arrives in
+pieces, and each piece is matched on its own.
 
 **Snapshots.** A match updates the attempt's progress and status, the same
 values the directives set, and a change is published as a `running` snapshot

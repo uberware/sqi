@@ -32,9 +32,10 @@ type logChecker struct {
 	// seen[i] is set once some line has matched require[i].
 	seen []atomic.Bool
 
-	failed     atomic.Bool
-	mu         sync.Mutex
-	failReason string
+	failed atomic.Bool
+	mu     sync.Mutex
+	// The first failOn match: the pattern and the line it matched.
+	failPattern, failLine string
 }
 
 // newLogChecker compiles c. A nil c means the step declared no checks and
@@ -73,10 +74,8 @@ func compilePatterns(list string, patterns []string) ([]*regexp.Regexp, error) {
 
 // observe checks one scrubbed output line. It is safe for concurrent use.
 //
-// An openjd_redacted_env directive line carries its secret in the clear
-// (nothing has registered the value for scrubbing yet when the line is read),
-// so the checker never scans it: a failOn pattern that happened to match it
-// would otherwise put the secret in the failure reason.
+// An openjd_redacted_env directive line is never scanned, so no failure reason
+// quotes one.
 func (c *logChecker) observe(line string) {
 	if c == nil || c.failed.Load() || openjd.IsRedactedEnvDirective(line) {
 		return
@@ -101,26 +100,30 @@ func (c *logChecker) recordFailure(pattern, line string) {
 	if c.failed.Load() {
 		return
 	}
-	c.failReason = fmt.Sprintf("log line matched failOn pattern %q: %q", pattern, truncateLine(line))
+	c.failPattern, c.failLine = pattern, line
 	c.failed.Store(true)
 }
 
 // verdict reports whether the checks failed and why: the first failOn match if
 // there was one, else the first requireLine pattern no line matched. Call it
 // after the process has exited and its output has been drained.
-func (c *logChecker) verdict() (reason string, failed bool) {
+//
+// scrub replaces redacted values. It is applied here because a pattern can hold
+// a value the task redacted while it ran, and before the text is quoted, which
+// could change the value so that it no longer matches.
+func (c *logChecker) verdict(scrub func(string) string) (reason string, failed bool) {
 	if c == nil {
 		return "", false
 	}
 	c.mu.Lock()
-	reason, failed = c.failReason, c.failed.Load()
+	pattern, line, failed := c.failPattern, c.failLine, c.failed.Load()
 	c.mu.Unlock()
 	if failed {
-		return reason, true
+		return fmt.Sprintf("log line matched failOn pattern %q: %q", scrub(pattern), truncateLine(scrub(line))), true
 	}
 	for i, re := range c.require {
 		if !c.seen[i].Load() {
-			return fmt.Sprintf("the task never printed a line matching requireLine pattern %q", re.String()), true
+			return fmt.Sprintf("the task never printed a line matching requireLine pattern %q", scrub(re.String())), true
 		}
 	}
 	return "", false

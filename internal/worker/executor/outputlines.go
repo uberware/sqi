@@ -4,6 +4,7 @@ package executor
 
 import (
 	"bufio"
+	"errors"
 	"slices"
 	"unicode/utf8"
 )
@@ -12,6 +13,10 @@ import (
 // single piece. A longer line is delivered as consecutive pieces of at most
 // this many bytes. It equals bufio.Scanner's default token limit.
 const maxOutputLine = bufio.MaxScanTokenSize
+
+// maxDirectiveLine is the most bytes kept of an openjd_redacted_env line, which
+// is read whole even when it is longer than maxOutputLine.
+const maxDirectiveLine = 4 * 1024 * 1024
 
 // lineSplitter turns the slices bufio.Reader.ReadSlice returns into lines and,
 // for a line longer than maxOutputLine, pieces. emit must not retain the slice
@@ -100,6 +105,20 @@ func pieceLen(b []byte) int {
 		n = min(len(b), maxOutputLine)
 	}
 	return n
+}
+
+// readLongLine returns the line that begins with start and continues in br, up
+// to and including its '\n', and the error that ended it, if any. Bytes past
+// limit are read and dropped. start may be br's own buffer.
+func readLongLine(br *bufio.Reader, start []byte, limit int) ([]byte, error) {
+	line := slices.Clone(start)
+	for {
+		chunk, err := br.ReadSlice('\n')
+		line = append(line, chunk[:min(len(chunk), limit-len(line))]...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
+		}
+	}
 }
 
 // lastRuneStart returns the index of the last byte in b that can start a

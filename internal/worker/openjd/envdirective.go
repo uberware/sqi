@@ -12,8 +12,9 @@ import (
 
 // Recognized OpenJD environment-mutation directive prefixes. An environment's
 // onEnter action prints them on stdout to change the variables of the actions
-// that follow, until that environment exits. Printed by an onExit action they
-// change no variable, but a redacted value is still registered for scrubbing.
+// that follow, until that environment exits. Printed by an onExit action or by a
+// task's onRun they change no variable, but a redacted value is still registered
+// for scrubbing.
 const (
 	prefixEnv         = "openjd_env:"
 	prefixRedactedEnv = "openjd_redacted_env:"
@@ -62,7 +63,8 @@ type EnvOp struct {
 
 // IsRedactedEnvDirective reports whether line, with surrounding whitespace
 // trimmed as [ParseEnvDirective] trims it, starts an openjd_redacted_env
-// directive, well-formed or not. Such a line carries a secret in the clear.
+// directive, well-formed or not. Such a line is printed with a secret in the
+// clear.
 func IsRedactedEnvDirective(line string) bool {
 	return strings.HasPrefix(strings.TrimSpace(line), prefixRedactedEnv)
 }
