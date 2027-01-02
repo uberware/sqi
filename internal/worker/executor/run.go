@@ -966,7 +966,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 		waitDone <- waitErr
 	}()
 
-	stalled, stopWatch := e.startStallWatch(ctx, msg, action, tree, act, treeDone)
+	stalled, stopWatch := e.startStallWatch(ctx, msg, launch, tree, act, treeDone)
 	defer stopWatch()
 
 	// The OpenJD Action.cancelation method governs how the process is terminated
@@ -975,7 +975,7 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// period).
 	timeout := processTimeout(action.TimeoutSeconds, run.actionDeadline)
 	end := taskEnd{done: treeDone, exited: out.Exited(), alive: tree.Alive}
-	result := e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, action)
+	result := e.waitForExit(ctx, tree, run, waitDone, end, stalled, startedAt, pid, timeout, launch)
 	// Signaling `docker run` does not stop its container. Stopped here, with the
 	// task's processes gone and before the status is sent.
 	if result.Cause != stopNone {
@@ -1037,17 +1037,17 @@ func (t taskEnd) finished() bool {
 // The watch also stops once the task's tree has finished (treeDone closes) or
 // ctx ends.
 func (e *Executor) startStallWatch(
-	ctx context.Context, msg *protocol.AssignMsg, action *protocol.Action,
+	ctx context.Context, msg *protocol.AssignMsg, launch *session.Launch,
 	tree *proctree.Tree, act *stall.Activity, treeDone <-chan struct{},
 ) (stalled <-chan stall.Stall, stop func()) {
 	cfg := stall.Config{
-		Timeout:  time.Duration(action.StallTimeoutSeconds) * time.Second,
+		Timeout:  time.Duration(launch.Action.StallTimeoutSeconds) * time.Second,
 		Interval: e.cfg.StallSampleInterval,
 		Logger:   e.logger,
 		Attrs: []slog.Attr{
 			slog.String("task_id", msg.TaskID),
 			slog.String("attempt_id", msg.AttemptID),
-			slog.String("command", action.Command),
+			slog.Any("command", launch),
 		},
 	}
 	if e.stallHooks != nil {
@@ -1062,7 +1062,7 @@ func (e *Executor) startStallWatch(
 // cancel and the shutdown drain take precedence over a stall. Any other is
 // stopped as stalled, and the stall's facts are logged at WARN here, where the
 // stop is committed.
-func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, s stall.Stall, end taskEnd) (cause stopCause, ok bool) {
+func (e *Executor) stallStop(ctx context.Context, run *taskRun, launch *session.Launch, s stall.Stall, end taskEnd) (cause stopCause, ok bool) {
 	if e.stallHooks != nil && e.stallHooks.fired != nil {
 		e.stallHooks.fired(end)
 	}
@@ -1078,7 +1078,7 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 		e.logger, s,
 		slog.String("task_id", run.taskID),
 		slog.String("attempt_id", run.attemptID),
-		slog.String("command", command),
+		slog.Any("command", launch),
 		slog.Int("pid", run.pid),
 	)
 	return stopStall, true
@@ -1088,8 +1088,8 @@ func (e *Executor) stallStop(ctx context.Context, run *taskRun, command string, 
 
 // waitForExit blocks until the process exits, the per-task timeout elapses
 // (only when timeout is positive), ctx is canceled or the stall watch fires (a
-// stall arrives on stalled), whichever comes first. cancelation is the OpenJD
-// Action.cancelation method honored when the process must be forcibly
+// stall arrives on stalled), whichever comes first. launch.Action carries the
+// OpenJD cancelation method honored when the process must be forcibly
 // terminated. end tells whether the process and its tree have finished, which
 // waitDone reports only after the output drain.
 func (e *Executor) waitForExit(
@@ -1102,9 +1102,9 @@ func (e *Executor) waitForExit(
 	startedAt time.Time,
 	pid int,
 	timeout time.Duration,
-	action *protocol.Action,
+	launch *session.Launch,
 ) processResult {
-	cancelation := action.Cancelation
+	cancelation := launch.Action.Cancelation
 	var timedOut <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -1121,7 +1121,7 @@ func (e *Executor) waitForExit(
 			return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, stopCancel, cancelation)
 		case s := <-stalled:
 			stalled = nil // it fires once
-			if cause, ok := e.stallStop(ctx, run, action.Command, s, end); ok {
+			if cause, ok := e.stallStop(ctx, run, launch, s, end); ok {
 				return e.killAndWait(ctx, tree, run, waitDone, startedAt, pid, cause, cancelation)
 			}
 		}

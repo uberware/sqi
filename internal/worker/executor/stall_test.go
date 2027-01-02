@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -117,6 +119,49 @@ func TestRunTask_SilentIdleTaskStalls(t *testing.T) {
 	}
 	if !pidAttr.MatchString(stallLines[0]) {
 		t.Errorf("stall WARN %q lacks the task's pid", stallLines[0])
+	}
+}
+
+// TestRunTask_StallLogsHideARedactedCommand checks that the stall watch's log
+// lines hide a value the task registered after it started, when the task's own
+// command holds that value.
+func TestRunTask_StallLogsHideARedactedCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the task is a shell script file")
+	}
+	tool := filepath.Join(t.TempDir(), "hunter2-tool")
+	const body = "#!/bin/sh\necho 'openjd_redacted_env: PW=hunter2'\nexec sleep 30\n"
+	if err := os.WriteFile(tool, []byte(body), 0o755); err != nil { //nolint:gosec // the task has to run it
+		t.Fatal(err)
+	}
+	out := &recordingHandler{}
+	ticks := make(chan time.Time)
+	fired := make(chan struct{})
+	e, rec, _ := stallExecutor(t, out, &stallHooks{ticks: ticks, fired: func(taskEnd) { close(fired) }})
+	logs := &lockedBuffer{}
+	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	if err := e.Dispatch(context.Background(), faultAssign(&protocol.Action{Command: tool, StallTimeoutSeconds: 1})); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	waitFirstLine(t, out, 30*time.Second)
+	fireStall(t, ticks, fired)
+	waitTerminal(t, rec)
+
+	for _, msg := range []string{"stall: quiet for the whole timeout", "stall: no CPU time or output"} {
+		found := false
+		for l := range strings.SplitSeq(logs.String(), "\n") {
+			if !strings.Contains(l, msg) {
+				continue
+			}
+			found = true
+			if strings.Contains(l, "hunter2") || !strings.Contains(l, "<redacted>-tool") {
+				t.Errorf("the command is not redacted in %q", l)
+			}
+		}
+		if !found {
+			t.Errorf("no log line %q", msg)
+		}
 	}
 }
 
