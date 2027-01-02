@@ -290,8 +290,8 @@ func TestEnvironmentLayers_RedactionOutlivesLayer(t *testing.T) {
 	if _, ok := s.ActionEnv()["T"]; ok {
 		t.Error("T is still set after its layer was removed")
 	}
-	if got, want := s.ScrubRedacted("x hunter2"), "x <redacted>"; got != want {
-		t.Errorf("ScrubRedacted = %q; want %q", got, want)
+	if got, want := s.scrubRedacted("x hunter2"), "x <redacted>"; got != want {
+		t.Errorf("scrubRedacted = %q; want %q", got, want)
 	}
 }
 

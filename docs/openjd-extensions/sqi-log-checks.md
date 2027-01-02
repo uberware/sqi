@@ -115,10 +115,9 @@ The scheduler copies the step's block into the task assignment
 
 **Which lines.** A checker wraps the output handler that `scanOutput` feeds, so it
 sees every stdout and stderr line of the `onRun` process. Lines are matched
-after redaction (`ScrubRedacted`), the same text the task log shows, so a
+after redaction (`ScrubTaskLine`), the same text the task log shows, so a
 failure reason never leaks a redacted environment value. The
-`openjd_redacted_env:` directive line itself is never scanned, because it carries
-the secret in the clear before the value is registered for scrubbing.
+`openjd_redacted_env:` directive line itself is never scanned.
 
 **Pieces of a long line.** The worker delivers a line longer than 64 KiB in
 pieces. Each piece is checked on its own, as if it were a line, so a

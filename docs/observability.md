@@ -43,8 +43,8 @@ malformed one, or one printed on stderr) is shown as
 The worker adds no header lines. It writes two kinds of line that start with
 `sqi: `, on stderr:
 
-- a malformed `openjd_env`, `openjd_redacted_env` or `openjd_unset_env` line was
-  ignored, and why (the line itself is not repeated);
+- a malformed `openjd_env`, `openjd_redacted_env` or `openjd_unset_env` line an
+  environment printed was ignored, and why (the line itself is not repeated);
 - a command was found on a `PATH` an environment set, so the worker's
   [`worker.commands`](worker-configuration.md#workercommands) entry or detected
   install for it was not used.

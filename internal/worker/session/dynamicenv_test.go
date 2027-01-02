@@ -293,22 +293,21 @@ func TestActionEnv_MergedResolvedAndCloned(t *testing.T) {
 	}
 }
 
-// TestScrubRedacted verifies the exported Session.ScrubRedacted (applied by the
-// executor to every task stdout/stderr line) replaces registered redacted values
-// and leaves output untouched when none are registered.
+// TestScrubRedacted verifies that scrubRedacted replaces registered redacted values and
+// leaves output untouched when none are registered.
 func TestScrubRedacted(t *testing.T) {
 	s := &Session{redactedValues: []string{"shh"}}
-	if got, want := s.ScrubRedacted("token=shh done"), "token="+redactedPlaceholder+" done"; got != want {
-		t.Errorf("ScrubRedacted = %q; want %q", got, want)
+	if got, want := s.scrubRedacted("token=shh done"), "token="+redactedPlaceholder+" done"; got != want {
+		t.Errorf("scrubRedacted = %q; want %q", got, want)
 	}
-	if got := s.ScrubRedacted("no secret here"); got != "no secret here" {
-		t.Errorf("ScrubRedacted altered a line with no redacted value: %q", got)
+	if got := s.scrubRedacted("no secret here"); got != "no secret here" {
+		t.Errorf("scrubRedacted altered a line with no redacted value: %q", got)
 	}
 
 	// With nothing registered, lines pass through unchanged.
 	empty := &Session{}
-	if got := empty.ScrubRedacted("shh"); got != "shh" {
-		t.Errorf("ScrubRedacted with no registered values = %q; want unchanged", got)
+	if got := empty.scrubRedacted("shh"); got != "shh" {
+		t.Errorf("scrubRedacted with no registered values = %q; want unchanged", got)
 	}
 }
 

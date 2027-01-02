@@ -39,14 +39,25 @@ not redacted. A value of one line has no minimum length.
 Replacement is plain text matching, so a short or common value also blanks
 unrelated output.
 
-An `onExit` action's `openjd_redacted_env` line sets no variable, but its value
-is redacted from then on.
+Only an environment's `onEnter` sets a variable. An `openjd_redacted_env` line
+printed by an `onExit` action or by a task's own `onRun` command sets none, but
+its value is redacted in that line and from then on. This follows the
+specification, which lets only the action that enters an environment set a
+variable, and asks for the value to be redacted in the line and in any later one.
 
-!!! warning "Not for a task's own command"
-    A step's `onRun` output is not read for environment directives. An
-    `openjd_redacted_env` line a task prints sets no variable and **redacts
-    nothing**: the line reaches the task log as printed. Print it from an
-    environment's `onEnter`.
+A malformed line, or one printed on stderr, is shown as
+`openjd_redacted_env: <redacted>`. Its value is not known, so it is **not**
+redacted in later output.
 
-Implemented in `internal/worker/openjd/envdirective.go` and
-`internal/worker/session`.
+Limits:
+
+- Stdout and stderr are read separately, so a value printed on stderr just after
+  its directive can reach the log before it is known.
+- Output longer than 64 KiB on one line is delivered in pieces, and each piece is
+  redacted on its own. A value that falls across the end of a piece, or is itself
+  longer than a piece, can show. The directive line is not affected: it is
+  read whole, and only its first 4 MiB are used when it is longer.
+
+Implemented in `internal/worker/openjd/envdirective.go`,
+`internal/worker/session` and, for a task's own output, `scanOutput` in
+`internal/worker/executor/run.go`.

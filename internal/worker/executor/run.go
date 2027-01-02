@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/uberware/sqi/internal/worker/fault"
 	"github.com/uberware/sqi/internal/worker/fmtres"
 	"github.com/uberware/sqi/internal/worker/isolation"
+	"github.com/uberware/sqi/internal/worker/openjd"
 	"github.com/uberware/sqi/internal/worker/pathmap"
 	"github.com/uberware/sqi/internal/worker/procout"
 	"github.com/uberware/sqi/internal/worker/proctree"
@@ -931,15 +933,18 @@ func (e *Executor) execProcess(ctx context.Context, msg *protocol.AssignMsg, ses
 	// after redaction (scanOutput scrubs before it calls the handler), the same
 	// text the task log shows. act counts the bytes read, for the stall watch.
 	act := &stall.Activity{}
+	scrub := func(stream string) func(string) string {
+		return func(line string) string { return sess.ScrubTaskLine(ctx, e.logger, stream, line) }
+	}
 	var readWg sync.WaitGroup
 	readWg.Add(2)
 	go func() {
 		defer readWg.Done()
-		scanOutput(ctx, act.Reader(out.Stdout), "stdout", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
+		scanOutput(ctx, act.Reader(out.Stdout), "stdout", msg.TaskID, msg.AttemptID, sess.ID, handler, scrub("stdout"), e.logger)
 	}()
 	go func() {
 		defer readWg.Done()
-		scanOutput(ctx, act.Reader(out.Stderr), "stderr", msg.TaskID, msg.AttemptID, sess.ID, handler, sess.ScrubRedacted, e.logger)
+		scanOutput(ctx, act.Reader(out.Stderr), "stderr", msg.TaskID, msg.AttemptID, sess.ID, handler, scrub("stderr"), e.logger)
 	}()
 
 	// Wait for the process, then end the scanners and wait for them, so every
@@ -1548,8 +1553,11 @@ func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, se
 // a later piece that happens to begin with a directive prefix is taken for a
 // directive.
 //
-// scrub redacts any openjd_redacted_env values the step may echo to its own
-// output; it may be nil to disable scrubbing.
+// An openjd_redacted_env line is the exception. It is scrubbed whole, up to
+// maxDirectiveLine, since a later piece of it would be a piece of the secret.
+//
+// scrub returns the text to show for a line, with redacted values replaced (see
+// [session.Session.ScrubTaskLine]); it may be nil to disable scrubbing.
 //
 // Stdout and stderr are read in separate goroutines to prevent pipe
 // deadlocks.
@@ -1586,8 +1594,20 @@ func scanOutput(
 			lines.end(chunk[:len(chunk)-1])
 			continue
 		case errors.Is(err, bufio.ErrBufferFull):
-			lines.partial(chunk)
-			continue
+			if scrub == nil || lines.split || !openjd.IsRedactedEnvDirective(string(chunk)) {
+				lines.partial(chunk)
+				continue
+			}
+			var line []byte
+			line, err = readLongLine(br, chunk, maxDirectiveLine)
+			text := scrub(strings.TrimRight(string(line), "\r\n"))
+			// What is left is the variable's name, which is ASCII, so the cut
+			// is not inside a character.
+			handler.HandleLine(ctx, taskID, attemptID, sessionID, stream, text[:min(len(text), maxOutputLine)])
+			if err == nil {
+				continue
+			}
+			chunk = nil
 		}
 		// EOF or a read error: deliver the final unterminated line, if any.
 		if len(chunk) > 0 || lines.split {
