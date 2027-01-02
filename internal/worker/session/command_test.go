@@ -575,8 +575,8 @@ func TestPrepareAction_DeniedIsNamed(t *testing.T) {
 	if want := "(<redacted>); not allowed to run <redacted>/" + pathTool; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("error = %v; want it to end with %s", err, want)
 	}
-	if line := "ls " + dir; s.scrubRedacted(line) != line {
-		t.Errorf("later output %q became %q", line, s.scrubRedacted(line))
+	if line := "ls " + dir; s.ScrubRedacted(line) != line {
+		t.Errorf("later output %q became %q", line, s.ScrubRedacted(line))
 	}
 }
 
@@ -617,8 +617,8 @@ func TestPrepareAction_RedactedDirectoryIsNotShown(t *testing.T) {
 			}
 			// The directory on its own is no redacted value, so output that
 			// names it is left alone.
-			if line := "ls " + filepath.Dir(name); tc.value != "hunter2" && s.scrubRedacted(line) != line {
-				t.Errorf("later output %q became %q", line, s.scrubRedacted(line))
+			if line := "ls " + filepath.Dir(name); tc.value != "hunter2" && s.ScrubRedacted(line) != line {
+				t.Errorf("later output %q became %q", line, s.ScrubRedacted(line))
 			}
 			notes := strings.Join(rec.lines("stderr"), "\n")
 			if !strings.Contains(notes, "<redacted>") {

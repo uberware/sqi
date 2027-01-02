@@ -110,6 +110,14 @@ func (s *Session) ScrubTaskLine(ctx context.Context, logger *slog.Logger, stream
 	return text
 }
 
+// ScrubRedacted returns text with every registered value replaced. It is for text
+// other than a task's output, such as a failure reason that quotes part of the
+// assignment; output goes through [Session.ScrubTaskLine]. Safe for concurrent
+// use.
+func (s *Session) ScrubRedacted(text string) string {
+	return s.scrubRedacted(text)
+}
+
 // scrubRedacted replaces any known redacted value in line with the redaction
 // placeholder so secrets never reach the logger. The longest values go first,
 // so that a value containing another is replaced whole. Safe for concurrent

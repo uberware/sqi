@@ -29,7 +29,7 @@ func TestNewLogChecker_NilChecks(t *testing.T) {
 		t.Fatalf("newLogChecker(nil) = (%v, %v), want (nil, nil)", c, err)
 	}
 	// A nil checker is usable: it never fails and wraps to the same handler.
-	if reason, failed := c.verdict(); failed || reason != "" {
+	if reason, failed := c.verdict(asPrinted); failed || reason != "" {
 		t.Errorf("nil checker verdict = (%q, %v), want (\"\", false)", reason, failed)
 	}
 	c.observe("anything")
@@ -207,7 +207,7 @@ func TestLogChecker(t *testing.T) {
 			for _, l := range tc.lines {
 				c.observe(l)
 			}
-			reason, failed := c.verdict()
+			reason, failed := c.verdict(asPrinted)
 			if failed != tc.wantFailed {
 				t.Fatalf("failed = %v, want %v (reason %q)", failed, tc.wantFailed, reason)
 			}
@@ -217,6 +217,9 @@ func TestLogChecker(t *testing.T) {
 		})
 	}
 }
+
+// asPrinted is the scrub function of a session with nothing redacted.
+func asPrinted(s string) string { return s }
 
 // quoted renders s the way the reason format's %q does.
 func quoted(s string) string { return `"` + s + `"` }
@@ -243,7 +246,7 @@ func TestLogChecker_WrapObservesAndForwards(t *testing.T) {
 	if len(h.lines) != 2 || h.lines[0] != "all fine" || h.lines[1] != "boom here" {
 		t.Errorf("forwarded lines = %q, want both lines unchanged", h.lines)
 	}
-	if _, failed := c.verdict(); !failed {
+	if _, failed := c.verdict(asPrinted); !failed {
 		t.Error("wrap did not feed lines to the checker")
 	}
 }
@@ -262,7 +265,7 @@ func TestLogChecker_ConcurrentObserve(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	reason, failed := c.verdict()
+	reason, failed := c.verdict(asPrinted)
 	if !failed || reason != `log line matched failOn pattern "bad": "bad line"` {
 		t.Errorf("verdict = (%q, %v)", reason, failed)
 	}

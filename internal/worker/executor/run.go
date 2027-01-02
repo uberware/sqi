@@ -222,7 +222,7 @@ func (e *Executor) runTask(
 
 	// The checker's verdict only matters to a task the cases below would
 	// otherwise mark succeeded; it sits after the exit-code case for that reason.
-	checkReason, checkFailed := checker.verdict()
+	checkReason, checkFailed := checker.verdict(sess.ScrubRedacted)
 
 	// ── Publish terminal status and update metrics ────────────────────────────
 	// Cases are ordered so that openjdFailed and the worker-shutdown paths take
@@ -331,7 +331,7 @@ func (e *Executor) runTask(
 
 	default:
 		// Successful completion: copy outputs back before publishing terminal status.
-		e.completeSucceeded(ctx, msg, sess.ID, scratchDir, result, lp, &failed)
+		e.completeSucceeded(ctx, msg, sess, scratchDir, result, lp, &failed)
 	}
 }
 
@@ -415,8 +415,8 @@ func (e *Executor) installLogProgress(ctx context.Context, msg *protocol.AssignM
 // completeSucceeded stages a successful task's outputs out and publishes its
 // terminal "succeeded" status, or the "failed" one stageOutputs publishes when
 // staging out fails.
-func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMsg, sessID, scratchDir string, result processResult, lp *int, failed *bool) {
-	if !e.stageOutputs(ctx, msg, sessID, scratchDir, failed) {
+func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, scratchDir string, result processResult, lp *int, failed *bool) {
+	if !e.stageOutputs(ctx, msg, sess, scratchDir, failed) {
 		e.m.ExecDuration.WithLabelValues("failed").Observe(result.duration().Seconds())
 		return
 	}
@@ -425,11 +425,11 @@ func (e *Executor) completeSucceeded(ctx context.Context, msg *protocol.AssignMs
 		ctx, "executor: task succeeded",
 		slog.String("task_id", msg.TaskID),
 		slog.String("attempt_id", msg.AttemptID),
-		slog.String("session_id", sessID),
+		slog.String("session_id", sess.ID),
 		slog.Int("pid", result.PID),
 		slog.Duration("duration", result.duration()),
 	)
-	e.publishTerminal(msg, sessID, "succeeded", &zero, "", nil, lp, result)
+	e.publishTerminal(msg, sess.ID, "succeeded", &zero, "", nil, lp, result)
 }
 
 // failLogChecks publishes the terminal "failed" status for a task whose process
@@ -1516,11 +1516,13 @@ func (e *Executor) failPathSetup(ctx context.Context, msg *protocol.AssignMsg, s
 // returns true immediately. On copy-out failure it logs the error, publishes a
 // terminal failed status, sets *failed, and returns false; the caller must
 // return.
-func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, sessID, scratchDir string, failed *bool) bool {
+func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, sess *session.Session, scratchDir string, failed *bool) bool {
 	if scratchDir == "" {
 		return true
 	}
-	soErr := e.stager.StageOut(ctx, scratchDir, msg.Staging)
+	// Scrubbed because the error names the output's path, which can hold a value
+	// the task redacted while it ran.
+	soErr := sess.ScrubError(e.stager.StageOut(ctx, scratchDir, msg.Staging))
 	if soErr == nil {
 		return true
 	}
@@ -1531,7 +1533,7 @@ func (e *Executor) stageOutputs(ctx context.Context, msg *protocol.AssignMsg, se
 	)
 	*failed = true
 	minusOne := -1
-	e.publishEnded(msg, sessID, "failed", &minusOne, soErr.Error(), nil)
+	e.publishEnded(msg, sess.ID, "failed", &minusOne, soErr.Error(), nil)
 	return false
 }
 

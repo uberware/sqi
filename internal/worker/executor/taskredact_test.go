@@ -3,10 +3,12 @@
 package executor_test
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/uberware/sqi/internal/worker/executor"
 	"github.com/uberware/sqi/internal/worker/protocol"
 )
 
@@ -141,4 +143,68 @@ echo "then hunter2"`
 		"line:stdout:openjd_redacted_env: PW=<redacted>",
 		"line:stdout:then <redacted>",
 	})
+}
+
+// TestTaskOutput_RedactedValueInFailureReason pins that a value the task
+// redacts is hidden in a failure reason that quotes text of the assignment,
+// which was fixed before the task ran.
+func TestTaskOutput_RedactedValueInFailureReason(t *testing.T) {
+	skipOnWindows(t)
+	tests := []struct {
+		name string
+		// secret is printed as the whole of a directive's value.
+		secret string
+		then   string
+		edit   func(*testing.T, *protocol.AssignMsg)
+		want   string
+	}{
+		{
+			name:   "path of an output that was not produced",
+			secret: "hunter2",
+			edit: func(t *testing.T, m *protocol.AssignMsg) {
+				m.PathDeliveries = []protocol.PathDelivery{{Kind: "stage_locally"}}
+				m.Staging = []protocol.StageEntry{{Path: filepath.Join(t.TempDir(), "hunter2", "f.exr"), Direction: "OUT"}}
+			},
+			want: "/<redacted>/f.exr",
+		},
+		{
+			name:   "requireLine pattern",
+			secret: "hunter2",
+			then:   "echo 'login hunter2'",
+			edit: func(_ *testing.T, m *protocol.AssignMsg) {
+				m.LogChecks = &protocol.LogChecks{RequireLine: []string{"login hunter2"}}
+			},
+			want: `requireLine pattern "login <redacted>"`,
+		},
+		{
+			name:   "failOn pattern",
+			secret: "hunter2",
+			then:   "echo 'login failed'",
+			edit: func(_ *testing.T, m *protocol.AssignMsg) {
+				m.LogChecks = &protocol.LogChecks{FailOn: []string{"hunter2|failed"}}
+			},
+			want: `failOn pattern "<redacted>|failed": "login failed"`,
+		},
+		{
+			name:   "pattern whose quoting changes the value",
+			secret: `hunter2"x`,
+			edit: func(_ *testing.T, m *protocol.AssignMsg) {
+				m.LogChecks = &protocol.LogChecks{RequireLine: []string{`login hunter2"x`}}
+			},
+			want: `requireLine pattern "login <redacted>"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exec, nc, _ := newEnvOutputExecutorWith(t, executor.Config{StagingDefaults: true, StagingScratchDir: t.TempDir()})
+			msg := envOutputAssign("a-task-reason", shAction("echo 'openjd_redacted_env: PW="+tt.secret+"'\n"+tt.then))
+			msg.Environments = nil
+			tt.edit(t, msg)
+			dispatchAndWait(t, exec, nc, msg)
+			last := nc.lastStatus()
+			if last.Status != "failed" || !strings.Contains(last.Message, tt.want) || strings.Contains(last.Message, "hunter2") {
+				t.Errorf("terminal = %q %q; want failed with %q and no secret", last.Status, last.Message, tt.want)
+			}
+		})
+	}
 }

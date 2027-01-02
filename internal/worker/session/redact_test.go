@@ -22,8 +22,8 @@ func TestRedact_EveryFormOfAValue(t *testing.T) {
 		"got line-two":                      "got <redacted>",
 		"func() { }":                        "func() { }", // a line under 4 characters is not registered alone
 	} {
-		if got := s.scrubRedacted(in); got != want {
-			t.Errorf("scrubRedacted(%q) = %q; want %q", in, got, want)
+		if got := s.ScrubRedacted(in); got != want {
+			t.Errorf("ScrubRedacted(%q) = %q; want %q", in, got, want)
 		}
 	}
 }
@@ -37,8 +37,8 @@ func TestRedact_ShortValueWithSurroundingSpace(t *testing.T) {
 	} {
 		s := &Session{}
 		s.redact(openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "PIN", Redacted: true, Value: tc.value, Raw: tc.raw})
-		if got := s.scrubRedacted(tc.in); got != tc.want {
-			t.Errorf("value %q: scrubRedacted(%q) = %q; want %q", tc.value, tc.in, got, tc.want)
+		if got := s.ScrubRedacted(tc.in); got != tc.want {
+			t.Errorf("value %q: ScrubRedacted(%q) = %q; want %q", tc.value, tc.in, got, tc.want)
 		}
 	}
 }
@@ -48,8 +48,8 @@ func TestRedact_ShortValueWithSurroundingSpace(t *testing.T) {
 func TestActionLineHandler_ScrubsQuotedTextAfterEscapedSeparator(t *testing.T) {
 	s := &Session{ID: "sess"}
 	s.actionLineHandler(context.Background(), nopLogger(), nil)("stdout", `openjd_redacted_env: "K\u003dsec\"ret=zz"`)
-	if got, want := s.scrubRedacted(`printed sec\"ret=zz`), "printed <redacted>"; got != want {
-		t.Errorf("scrubRedacted = %q; want %q", got, want)
+	if got, want := s.ScrubRedacted(`printed sec\"ret=zz`), "printed <redacted>"; got != want {
+		t.Errorf("ScrubRedacted = %q; want %q", got, want)
 	}
 }
 
@@ -113,8 +113,8 @@ func TestScrubRedacted_LongestValueFirst(t *testing.T) {
 	for _, value := range []string{"abcd", "abcdefgh", "abcdef"} {
 		s.redact(openjd.EnvOp{Kind: openjd.EnvOpSet, Name: "K", Redacted: true, Value: value, Raw: value})
 	}
-	if got := s.scrubRedacted("x abcdefgh y"); got != "x <redacted> y" {
-		t.Errorf("scrubRedacted = %q; a shorter value left part of a longer one", got)
+	if got := s.ScrubRedacted("x abcdefgh y"); got != "x <redacted> y" {
+		t.Errorf("ScrubRedacted = %q; a shorter value left part of a longer one", got)
 	}
 }
 

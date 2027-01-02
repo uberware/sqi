@@ -53,10 +53,14 @@ Limits:
 
 - Stdout and stderr are read separately, so a value printed on stderr just after
   its directive can reach the log before it is known.
-- Output longer than 64 KiB on one line is delivered in pieces, and each piece is
-  redacted on its own. A value that falls across the end of a piece, or is itself
-  longer than a piece, can show. The directive line is not affected: it is
-  read whole, and only its first 4 MiB are used when it is longer.
+- A line of a task's output longer than 64 KiB is delivered in pieces, and each
+  piece is redacted on its own. A value that falls across the end of a piece, or
+  is itself longer than a piece, can show. The directive line is not affected: it
+  is read whole. Lines an environment prints are redacted before they are cut.
+- A directive line over 4 MiB never shows its value. In a task's output the value
+  is cut at 4 MiB; one written as a JSON string is then malformed. An
+  environment's line is replaced by a
+  [note that it was too long](../observability.md#task-logs) and sets no variable.
 
 Implemented in `internal/worker/openjd/envdirective.go`,
 `internal/worker/session` and, for a task's own output, `scanOutput` in

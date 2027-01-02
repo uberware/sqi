@@ -131,7 +131,7 @@ func TestRunTask_StallLogsHideARedactedCommand(t *testing.T) {
 	}
 	tool := filepath.Join(t.TempDir(), "hunter2-tool")
 	const body = "#!/bin/sh\necho 'openjd_redacted_env: PW=hunter2'\nexec sleep 30\n"
-	if err := os.WriteFile(tool, []byte(body), 0o755); err != nil { //nolint:gosec // the task has to run it
+	if err := os.WriteFile(tool, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	out := &recordingHandler{}
